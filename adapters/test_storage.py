@@ -407,6 +407,27 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(shifted), 40)
         self.assertEqual(sum(shifted), 0)
 
+    def test_a_batch_counts_each_rows_locks_once(self):
+        folders = [self.target(f"{n}/target") for n in range(32)]
+        reads = []
+        look = storage.Storage.look
+
+        class Counting(list):
+            def __len__(self):
+                reads.append(1)
+                return super().__len__()
+
+        def counting(told, row):
+            row = look(told, row)
+            if row is not None:
+                row.locks = Counting(row.locks)
+            return row
+
+        with patch.object(storage.Storage, "look", counting):
+            self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(any(folder.exists() for folder in folders))
+        self.assertEqual(len(reads), 32)
+
     def test_many_removals_ask_once_what_is_open(self):
         folders = [self.target(f"{n}/target") for n in range(20)]
         with patch.object(storage, "opened", wraps=set) as asked:
