@@ -408,17 +408,14 @@ class Door(BaseHTTPRequestHandler):
                 conn.putheader("Transfer-Encoding", "chunked")
             elif lengths:
                 conn.putheader("Content-Length", str(int(lengths[0])))
-            try:
-                conn.endheaders()
-            except ssl.SSLCertVerificationError as error:
-                why = f"the certificate of {host} was not accepted ({error.verify_message}), so nothing was sent"
-                fix = "check this computer's clock, root certificates and any proxy before trying again"
-                raise Refused(502, f"{why}; {fix}") from None
+            conn.endheaders()
 
         upstream = self.server.borrow(host)
         reused = upstream.sock is not None
         keep = False
         try:
+            if not reused:
+                upstream.connect()
             try:
                 send_head(upstream)
             except (ConnectionError, ssl.SSLEOFError):
@@ -460,6 +457,10 @@ class Door(BaseHTTPRequestHandler):
             # A service may quote any key it knows, not only the one it was sent.
             self.back(answer, host, pairs)
             keep = not gone and not answer.will_close and answer.isclosed()
+        except ssl.SSLCertVerificationError as error:
+            why = f"the certificate of {host} was not accepted ({error.verify_message}), so nothing was sent"
+            fix = "check this computer's clock, root certificates and any proxy before trying again"
+            raise Refused(502, f"{why}; {fix}") from None
         finally:
             if keep:
                 self.server.give_back(host, upstream)

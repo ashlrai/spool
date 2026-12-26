@@ -1095,6 +1095,17 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(method="POST", Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
+    def test_a_failed_tls_handshake_does_not_look_like_a_sent_request(self):
+        for error in (vault.ssl.SSLEOFError, ConnectionResetError):
+            with self.subTest(error=error):
+                context = MagicMock()
+                context.wrap_socket.side_effect = error
+                there = lambda host: http.client.HTTPSConnection(host, timeout=10, context=context)
+                with patch.object(vault, "connect", there):
+                    reply = self.ask(method="POST", Authorization=TICKET)
+                self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
+                self.assertFalse(self.mark.exists())
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):
