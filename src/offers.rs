@@ -777,7 +777,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             let at = now();
             if let Some(prev) = ledger.claude_offer.as_ref()
                 && same_panel(prev, &key, &p, options.refresh)
-                && !(prev.duet && tracks_duet(pool) && p.duet_valid(at))
+                && !prev.duet
             {
                 let prev = prev.clone();
                 let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
