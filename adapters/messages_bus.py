@@ -15,9 +15,10 @@ import sys
 import unicodedata
 
 SHORTCUTS = "/usr/bin/shortcuts"
-ALIAS = r"[a-z][a-z0-9_-]{0,63}"
-KEY = r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
-DIGEST = r"[a-f0-9]{64}"
+ALIAS = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+KEY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+DIGEST = re.compile(r"[a-f0-9]{64}")
+INVISIBLE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u17b4-\u17b5\u180b-\u180f\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U00016fe4\U0001d159\U000e0100-\U000e01ef]")
 FIELDS = {"version", "pool_sha256", "id", "agent", "transport", "workspace",
           "target", "text", "expect"}
 
@@ -77,15 +78,15 @@ def packet(args, action, reviewed=None):
     check(row["pool_sha256"] == args.expect_pool and row["id"] == args.id
           and row["transport"] == "imessage" and row["workspace"] == "local"
           and row["target"] == args.target, "route_changed")
-    check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
-          and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
+    check(isinstance(row["agent"], str) and KEY.fullmatch(row["agent"])
+          and isinstance(row["expect"], str) and DIGEST.fullmatch(row["expect"]))
     body = row["text"]
     ascii_body = None
     check(isinstance(body, str) and len(body) <= 4096 and body
           and not body.isspace()
           and (len(body) <= 1024 or (ascii_body := body.isascii())
                or len(body.encode("utf-8", "surrogatepass")) <= 4096)
-          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u17b4-\u17b5\u180b-\u180f\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U00016fe4\U0001d159\U000e0100-\U000e01ef]", body))
+          and not re.search(INVISIBLE, body))
     if not (body.isascii() if ascii_body is None else ascii_body):
         # Printable characters need no category lookup; the rest are looked up once each.
         if not body.isprintable() and not body.translate({9: None, 10: None, 13: None}).isprintable():
@@ -110,8 +111,8 @@ def available(name):
 
 
 def bridge(args):
-    check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
-          and re.fullmatch(ALIAS, args.target), "invalid_scope")
+    check(KEY.fullmatch(args.id) and DIGEST.fullmatch(args.expect_pool)
+          and ALIAS.fullmatch(args.target), "invalid_scope")
     euid = None
     for path in (args.spool, args.pool):
         check(path.root == "/" and ".." not in path.parts, "invalid_paths")
@@ -135,7 +136,7 @@ def bridge(args):
                              "of preview, passing this result's expect as --expect and its "
                              "target as --confirm after submit; otherwise do not submit."))
 
-    check(args.confirm == args.target and re.fullmatch(DIGEST, args.expect), "review_required")
+    check(args.confirm == args.target and DIGEST.fullmatch(args.expect), "review_required")
     reviewed = packet(args, "preview")
     check(reviewed["expect"] == args.expect, "preview_changed")
     # List Shortcuts only for a message that can still be claimed.

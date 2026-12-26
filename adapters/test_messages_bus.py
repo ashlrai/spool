@@ -356,6 +356,20 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
             self.assertEqual(Counted.calls, 1)
 
+    def test_packet_validation_never_uses_string_pattern_cache_lookups(self):
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+        lookups = []
+        compile_once = bus.re._compile
+
+        def counted(pattern, flags=0):
+            lookups.append(pattern)
+            return compile_once(pattern, flags)
+
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus.re, "_compile", counted):
+            self.assertEqual(bus.packet(self.args, "preview"), self.row)
+        self.assertEqual(sum(isinstance(pattern, str) for pattern in lookups), 0)
+
     def test_unreadable_engine_output_is_held_before_any_claim(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
