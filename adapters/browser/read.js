@@ -80,10 +80,8 @@ function readDashboard(source, account, labels, offers) {
       const title = g.getAttribute("aria-label");
       const target = title === "Weekly reset" ? item :
         title === "2x usage and a free reset" ? promos : null;
-      if (target && !under.has(g) && !inside(g, blocked) && rendered(g)) {
-        if (target.length) return null;
-        target.push(g);
-      }
+      if (target && !under.has(g) && !inside(g, blocked) && rendered(g) &&
+          target.push(g) > 1) return null;
     }
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
@@ -136,8 +134,7 @@ function readDashboard(source, account, labels, offers) {
       if (!nodes.some(h =>
         h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage")) continue;
       if (!rendered(d)) continue;
-      matches.push({ d, nodes, under, blocked });
-      if (matches.length > 1) return null;
+      if (matches.push({ d, nodes, under, blocked }) > 1) return null;
     }
     if (matches.length !== 1 || matches[0].d.closest(busy) || matches[0].nodes.some(n => n.matches(busy))) return null;
     const { d: panel, nodes, under, blocked } = matches[0];
@@ -283,8 +280,7 @@ function readDashboard(source, account, labels, offers) {
         rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
         !cell.querySelector(unsafe + "," + modal) && (headers[i] === null ?
           /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]))) {
-        tables.push(table);
-        if (tables.length > 1) return null;
+        if (tables.push(table) > 1) return null;
       }
     }
     if (tables.length !== 1) return null;
