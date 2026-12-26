@@ -78,13 +78,14 @@ export function observation(report, options, now) {
   );
   if (rates === null) throw told(NO_PLAN);
   check(rates);
-  if (rates.extra_usage?.is_enabled === true) {
+  const extraEnabled = rates.extra_usage?.is_enabled;
+  if (extraEnabled === true) {
     throw told(
       "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
         "Claude account, then run spool usage --refresh.",
     );
   }
-  check(rates.extra_usage?.is_enabled === false);
+  check(extraEnabled === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
   if (rates.limits === null) {
     throw late("Claude Code could not fetch your limits just now. " + RETRY);

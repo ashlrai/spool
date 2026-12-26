@@ -1588,6 +1588,23 @@ test("check the result before blaming a missing plan on an answer without a repo
   }
 });
 
+test("read the extra usage switch once before trusting it", () => {
+  let reads = 0;
+  const data = report();
+  Object.defineProperty(data.rate_limits.extra_usage, "is_enabled", {
+    configurable: true,
+    get() {
+      reads++;
+      return reads === 1 ? undefined : false;
+    },
+  });
+  assert.throws(
+    () => observation(data, {}, 1),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 1);
+});
+
 test("an unexpected session window blocks the weekly profile, dual requires both", () => {
   assert.deepEqual(Object.keys(observation(report(), {}, 1).windows), ["claude-week"]);
   const two = report([week, short]);
