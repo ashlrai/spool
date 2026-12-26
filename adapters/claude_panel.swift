@@ -1070,7 +1070,10 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             .joined(separator:" ").lowercased()
         try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable","cost","fee","price","dollar"].contains(where:{labels.contains($0)}))
         let controls=items.filter{role($0)=="AXButton"}
-        try check(controls.allSatisfy{named($0,"Reset for free") || named($0,"Cancel") || named($0,"Close")})
+        try check(controls.allSatisfy { control in
+            let names = [text(control,"AXDescription"),text(control,"AXTitle")].filter { !$0.isEmpty }
+            return Set(names).count == 1 && ["Reset for free","Cancel","Close"].contains(names[0])
+        })
         let confirm=try only(controls.filter{named($0,"Reset for free")})
         try check(Int(Date().timeIntervalSince1970)<deadline && CFEqual(try parentArea(confirm),view.area))
         try press(confirm,view.area)
