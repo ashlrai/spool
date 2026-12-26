@@ -115,8 +115,7 @@ def available(name):
         except UnicodeDecodeError:
             return False
     exact = re.compile(rb"(?:\A|[\n\r])" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
-    first = exact.search(listed.stdout)
-    return bool(first) and exact.search(listed.stdout, first.end()) is None
+    return bool(first := exact.search(listed.stdout)) and exact.search(listed.stdout, first.end()) is None
 
 
 def bridge(args):
