@@ -610,6 +610,20 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(scrub.feed(b"end secret-num"), b"end ")
         self.assertEqual(scrub.feed(b"ber-17 goes on", True), b"[K17] goes on")
 
+    def test_empty_chunks_do_not_repeat_key_searches(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
+        with patch.object(scrub.whole, "spans", wraps=scrub.whole.spans) as spans, \
+             patch.object(scrub, "part", wraps=scrub.part) as part:
+            for _ in range(10):
+                self.assertEqual(scrub.feed(b""), b"")
+            self.assertEqual(scrub.feed(b"", True), b"")
+            self.assertEqual(spans.call_count, 0)
+            self.assertEqual(part.search.call_count, 0)
+            self.assertEqual(scrub.feed(b"sec"), b"")
+            self.assertEqual(scrub.feed(b"", True), b"sec")
+            self.assertEqual(spans.call_count, 2)
+            self.assertEqual(part.search.call_count, 1)
+
     def test_shared_key_beginnings_are_not_searched_for_once_per_key(self):
         keys = [{"name": f"K{i}", "secret": f"secret-number-{i}"} for i in range(20)]
         entries = vault.table(tuple((key["name"], key["secret"]) for key in keys))

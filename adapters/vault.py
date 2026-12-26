@@ -175,7 +175,7 @@ class Scrub:
     def feed(self, data, last=False):
         data = self.rest + data
         self.rest = b""
-        if not self.keys:
+        if not self.keys or not data:
             return data
         spans = self.whole.spans(data)
         if not last:
