@@ -210,6 +210,7 @@ def local_process(binary, args, cwd, env, deadline, consume):
             env=env,
             cwd=cwd,
             start_new_session=not WINDOWS,
+            umask=-1 if WINDOWS else 0o077,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

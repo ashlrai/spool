@@ -140,6 +140,25 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_cli_created_files_have_private_permissions(self):
+        if grok.WINDOWS:
+            self.skipTest("Unix file permissions")
+        exe = self.root / "grok"
+        exe.write_text(
+            "#!" + sys.executable + "\n"
+            "from pathlib import Path\n"
+            "Path('usage-cache').write_text('private')\n"
+        )
+        exe.chmod(0o700)
+        previous = os.umask(0)
+        try:
+            grok.local_command(
+                str(exe), (), str(self.root), {}, time.monotonic() + 5
+            )
+        finally:
+            os.umask(previous)
+        self.assertEqual((self.root / "usage-cache").stat().st_mode & 0o777, 0o600)
+
     def test_cli_temporary_files_stay_in_the_private_directory(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         if grok.WINDOWS:
