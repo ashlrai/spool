@@ -424,6 +424,12 @@ test("an offer reaches the host only with its known fields", async () => {
   assert.deepEqual(w.sent[0].payload.rows, rows);
   assert.deepEqual(w.sent[0].payload.offer, good);
   for (const offer of [
+    null,
+    undefined,
+    false,
+    "",
+    Object.assign([], good),
+    { ...good, rows: [] },
     { ...good, note: "private" },
     { ...good, rows: [["private"]] },
     { ...good, weekly_reset: { note: "private" } },
@@ -434,6 +440,7 @@ test("an offer reaches the host only with its known fields", async () => {
     const bad = worker({ profiles, read: ({ result }) => { result.result = { rows, offer }; } });
     await bad.click();
     assert.equal(bad.sent[0].payload.rows, null);
+    assert.equal("offer" in bad.sent[0].payload, false);
     assert.doesNotMatch(JSON.stringify([bad.sent, bad.titles]), /private/);
     assert.deepEqual(bad.closed, [1]);
   }

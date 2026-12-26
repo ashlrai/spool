@@ -178,9 +178,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       const grid = list => Array.isArray(list) && list.length <= 32 &&
         list.every(row => Array.isArray(row) && row.length === width &&
           row.every(v => printable(v)));
-      if (!grid(rows) || (!rows.length && !offer)) return null;
+      if (!grid(rows) || (!rows.length && !offers)) return null;
       // The host gets the known fields of an offer and nothing else from the page.
-      if (offer && (!grid(offer.rows) ||
+      if (offers && (!offer || typeof offer !== "object" || Array.isArray(offer) ||
+          !grid(offer.rows) || !offer.rows.length ||
           Object.keys(offer).sort().join() !== "boost_until,claim_by,rows,weekly_reset" ||
           ![offer.weekly_reset, offer.boost_until, offer.claim_by].every(v =>
             printable(v, true)))) return null;
