@@ -120,7 +120,7 @@ impl Options {
         let root = self
             .root
             .canonicalize()
-            .with_context(|| format!("invalid repair root {:?}", self.root))?;
+            .with_context(|| format!("invalid repair root {:?}; restore the directory or correct --root", self.root))?;
         ensure!(
             root.is_dir(),
             "repair root {:?} is not a directory",

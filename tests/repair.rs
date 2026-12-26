@@ -1267,7 +1267,11 @@ fn missing_repair_root_is_named_before_checking() {
         2,
     );
     let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("missing root"), "{error}");
+    assert!(
+        error.contains("missing root")
+            && error.contains("restore the directory or correct --root"),
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
