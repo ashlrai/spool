@@ -128,6 +128,8 @@ try:
             chunk = b""
         if chunk:
             actual.extend(chunk)
+        if os.fstat(fd).st_size != len(expected):
+            raise SystemExit(1)
     finally:
         os.close(fd)
 except OSError as error:
