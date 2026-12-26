@@ -869,6 +869,44 @@ class StorageTests(unittest.TestCase):
         self.assertNotIn(str(foreign), report["refused"])
         self.assertTrue(foreign.exists())
 
+    def test_a_leftover_that_cannot_be_read_hides_no_other(self):
+        denied = self.file(self.temp / "denied.iso", BLOCK * 6)
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        scandir = os.scandir
+
+        class Entry:
+            def __init__(self, item):
+                self._item, self.name, self.path = item, item.name, item.path
+
+            def is_dir(self, *args, **more):
+                return self._item.is_dir(*args, **more)
+
+            def is_symlink(self):
+                return self._item.is_symlink()
+
+            def stat(self, *args, **more):
+                if self.path == str(denied):
+                    raise PermissionError(13, "Permission denied")
+                return self._item.stat(*args, **more)
+
+        def entries(path):
+            if path != str(self.temp):
+                return scandir(path)
+
+            def reading():
+                with scandir(path) as items:
+                    for item in items:
+                        yield Entry(item)
+            return contextlib.closing(reading())
+
+        with patch.object(storage.os, "scandir", entries):
+            report = self.sweep()
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["kinds"]["leftovers"]["items"], 1)
+        self.assertGreater(report["kinds"]["leftovers"]["removable"], 0)
+        self.assertIn("cannot be read (Permission denied)", report["refused"][str(denied)])
+        self.assertTrue(image.exists())
+
     def test_only_the_temp_folder_of_the_system_has_leftovers(self):
         kept = [self.file(folder / "film", BLOCK * 6) for folder in (self.home / "Movies", self.work)]
         for place in (self.home, self.root):

@@ -698,14 +698,24 @@ class Storage:
             return  # That would be somebody's home.
         if not WINDOWS and not any((base + "/").startswith(os.path.realpath(temp) + "/") for temp in TEMPS):
             return
+        rows = []
         try:
             with os.scandir(base) as items:
-                rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
-                        if owned(item)
-                        and not item.is_symlink()
-                        and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
-                        and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
-                                 and empty(item.path))]
+                for item in items:
+                    try:
+                        own = owned(item)
+                    except OSError as error:
+                        self.complete = False
+                        self.refused[item.path] = (
+                            f"cannot be read ({error.strerror}), "
+                            "check that it is yours and can be read")
+                        continue
+                    if (own
+                            and not item.is_symlink()
+                            and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
+                            and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
+                                     and empty(item.path))):
+                        rows.append(Row("leftovers", item.path, quiet=12 * HOUR))
         except OSError as error:
             # What went before this still has to be reported.
             self.refused[base] = f"cannot be read ({error.strerror}), check that this temp folder exists and is yours"
