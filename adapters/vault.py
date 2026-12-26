@@ -72,9 +72,10 @@ def forms(secret):
     upper, lower = pct("%%%02X"), pct("%%%02x")
     encoded = base64.urlsafe_b64encode(secret)
     standard = base64.b64encode(secret)
+    hexed = secret.hex()
     text = secret.decode()
     latin1 = text.encode("latin-1") if all(ord(c) <= 255 for c in text) else secret
-    found = {secret, latin1, secret.hex().encode(), secret.hex().upper().encode(),
+    found = {secret, latin1, hexed.encode(), hexed.upper().encode(),
              standard, standard.rstrip(b"="),
              encoded, encoded.rstrip(b"="),
              upper, lower,

@@ -1086,6 +1086,20 @@ class VaultTests(unittest.TestCase):
                      b"sk+real%2F0123", b"sk+real%2f0123"):
             self.assertIn(form, forms)
 
+    def test_hex_encoding_is_built_once_per_key(self):
+        class Secret(bytes):
+            calls = 0
+
+            def hex(self):
+                self.calls += 1
+                return super().hex()
+
+        secret = Secret(b"sk-real")
+        forms = vault.forms(secret)
+        self.assertEqual(secret.calls, 1)
+        self.assertIn(b"736b2d7265616c", forms)
+        self.assertIn(b"736B2D7265616C", forms)
+
     def test_standard_base64_encoding_is_built_once_per_key(self):
         real = base64.b64encode
         with patch.object(vault.base64, "b64encode", wraps=real) as encode:
