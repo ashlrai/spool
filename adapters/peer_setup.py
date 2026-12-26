@@ -90,7 +90,12 @@ def read(folder, name):
         if error.errno != errno.ELOOP:
             raise
         raise Changed() from error
-    with os.fdopen(fd, "rb") as source:
+    try:
+        source = os.fdopen(fd, "rb")
+    except IsADirectoryError as error:
+        os.close(fd)
+        raise Changed() from error
+    with source:
         def check(info):
             unchanged(info is not None and stamp(info) == seen
                       and info.st_ctime_ns == before.st_ctime_ns)

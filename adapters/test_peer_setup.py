@@ -108,6 +108,21 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(self.backup.read_bytes(), OLD)
 
+    def test_a_worker_replaced_by_a_folder_during_open_is_changed(self):
+        self.prior()
+        original = os.open
+
+        def race(path, flags, mode=0o777, *, dir_fd=None):
+            if path == peer.WORKER and dir_fd is not None:
+                self.worker.unlink()
+                self.worker.mkdir()
+            return original(path, flags, mode, dir_fd=dir_fd)
+
+        with patch.object(os, "open", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertTrue(self.worker.is_dir())
+        self.assertFalse(self.backup.exists())
+
     def test_read_only_checks_and_exact_upgrade(self):
         self.call("missing")
         self.call("changed", BEFORE, PAYLOAD)
