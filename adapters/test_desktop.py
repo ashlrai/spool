@@ -1015,6 +1015,40 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
         self.assertEqual(appended, [1] * len(payload))
 
+    def test_fragmented_stdin_looks_up_read_once(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        lookups = []
+
+        class FragmentedInput:
+            @property
+            def buffer(self):
+                return self
+
+            @property
+            def read(self):
+                lookups.append(True)
+                return self.chunk
+
+            def __init__(self):
+                self.chunks = iter(bytes([value]) for value in payload)
+
+            def chunk(self, _limit):
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertEqual(len(lookups), 1)
+
     def test_fragmented_stdin_rejects_trailing_data(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))

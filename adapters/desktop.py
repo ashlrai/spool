@@ -308,12 +308,13 @@ def main(argv):
                     stream = sys.stdin.buffer
                     # A timed-out reader must not hold stdin's buffered shutdown lock.
                     stream = getattr(stream, "raw", stream)
+                    read = stream.read
                     error = [None]
 
                     def read_stdin():
                         try:
                             while len(raw) <= MAX_BYTES:
-                                chunk = stream.read(MAX_BYTES + 1 - len(raw))
+                                chunk = read(MAX_BYTES + 1 - len(raw))
                                 if chunk is None:
                                     raise OSError("Standard input would block")
                                 if not chunk:
