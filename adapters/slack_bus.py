@@ -289,7 +289,7 @@ def _scoped_row(packet, row):
 
 def proof(packet, row, reply=False, senders=None, escaped=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
-    check(isinstance(row, dict) and (reply or not row.get("edited"))
+    check(isinstance(row, dict) and (reply or row.get("edited") is None)
           and (row.get("hidden") is None or row.get("hidden") is False)
           and _scoped_row(packet, row)
           and row.get("type") in (None, "message")
@@ -433,7 +433,7 @@ def receive(local, token, msg, after=None, replay=False):
         check(isinstance(row, dict))
         if row.get("ts") == thread:
             # Only our own post must stay unedited. Another author may edit theirs.
-            check(index == 0 and not (thread == root and row.get("edited"))
+            check(index == 0 and (thread != root or row.get("edited") is None)
                   and row.get("type") in (None, "message")
                   and row.get("subtype") in (None, "bot_message")
                   and (row.get("hidden") is None or row.get("hidden") is False)

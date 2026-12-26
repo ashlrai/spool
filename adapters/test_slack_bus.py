@@ -827,6 +827,32 @@ class SlackTests(unittest.TestCase):
                 bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual(calls, ["thread"])
 
+    def test_falsey_edit_markers_hold_the_whole_receipt(self):
+        packet = dict(ROUTE, text=BODY)
+        row = dict(ts="1700000000.000001", text=BODY)
+        for marker in (dict(edited={}), dict(edited=False)):
+            with self.subTest(marker=marker), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.proof(packet, dict(row, **marker))
+
+        root, answer = (f"1700000000.00000{n}" for n in "12")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        rows = [dict(ts=root, text=BODY, edited={}),
+                dict(ts=answer, thread_ts=root, text="answer")]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER):
+            with patch.object(bus, "api", return_value={"messages": rows}):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(pages, [])
+
     def test_hidden_replies_never_enter_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text="answer")
