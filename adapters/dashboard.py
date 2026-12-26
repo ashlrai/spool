@@ -542,7 +542,7 @@ def main():
             "--grant is required for anthropic and not allowed for other sources"
         )
     for value, compact, message in (
-        (args.account, True, "--account must be 1-128 printable characters with single spaces"),
+        (args.account, True, "--account must be 1-128 printable characters with single spaces and no leading or trailing spaces"),
         (args.grant, False, "--grant must be 1-128 printable characters"),
     ):
         if value is not None:

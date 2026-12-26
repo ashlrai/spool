@@ -1291,6 +1291,24 @@ class Dashboard(unittest.TestCase):
             self.assertIn("Close unused files or programs, then run again", raised.exception.code)
             self.assertNotIn("visible.py could not be loaded", raised.exception.code)
 
+    def test_account_error_explains_unwanted_spaces(self):
+        for account in (" Example", "Example ", "Example  Team"):
+            argv = [
+                "dashboard.py", "openai", "--browser", "safari",
+                "--timezone", "America/New_York", "--map", "credit=grant",
+                "--account", account,
+            ]
+            capture = mock.Mock()
+            with self.subTest(account=account), \
+                    mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(D["InvalidCommand"]) as raised:
+                D["main"]()
+            self.assertIn(
+                "single spaces and no leading or trailing spaces", str(raised.exception)
+            )
+            capture.assert_not_called()
+
     def test_malformed_account_or_grant_never_reaches_page_capture(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
