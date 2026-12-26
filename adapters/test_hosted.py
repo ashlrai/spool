@@ -611,6 +611,30 @@ class CodexTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "symbolic link"):
             hosted.codex_look(None, self.job)
 
+    def test_codex_rejects_a_symlinked_log_folder(self):
+        path = hosted.codex_log(self.job)
+        other = self.root / "other-folder"
+        other.mkdir()
+        path.parent.symlink_to(other, target_is_directory=True)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", side_effect=start) as opened, \
+                self.assertRaisesRegex(hosted.Refused, "log folder is a symbolic link"):
+            hosted.codex_start(args, self.job)
+        opened.assert_not_called()
+        self.assertFalse((other / path.name).exists())
+        with self.assertRaisesRegex(OSError, "log folder is a symbolic link"):
+            hosted.codex_look(None, self.job)
+
     def test_codex_read_checks_file_metadata_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

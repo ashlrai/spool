@@ -78,6 +78,14 @@ def codex_stat(path):
     return checked
 
 
+def codex_check_folder(folder):
+    checked = folder.lstat()
+    if stat.S_ISLNK(checked.st_mode):
+        raise OSError("The log folder is a symbolic link.")
+    if not stat.S_ISDIR(checked.st_mode):
+        raise OSError("The log folder is not a directory.")
+
+
 def codex_read(path, checked=None):
     if checked is None:
         checked = codex_stat(path)
@@ -156,6 +164,10 @@ def codex_start(args, job):
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as failed:
         raise Refused(f"The Codex log folder could not be created: {failed.strerror or failed}.") from None
+    try:
+        codex_check_folder(path.parent)
+    except OSError as failed:
+        raise Refused(f"The Codex log folder is not usable: {failed}") from None
     argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
@@ -261,6 +273,7 @@ def codex_look(args, job):
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
     try:
+        codex_check_folder(path.parent)
         checked = codex_stat(path)
         size = checked.st_size
     except FileNotFoundError:
