@@ -292,6 +292,11 @@ class CodexTests(unittest.TestCase):
         (self.root / "codex").unlink()
         self.env["PATH"] = str(self.root)
         self.assertEqual(self.say("starts", *codex, "--probe")["evidence"], "cli_missing")
+        said = self.say("starts", *codex, "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("not found on PATH", said["why"])
+        self.assertIn("Install it", said["why"])
+        self.assertIn("docs/hosted.md", said["why"])
         self.assertEqual(self.called(), [])
 
     def test_codex_rejects_non_positive_seconds(self):
