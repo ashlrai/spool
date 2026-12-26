@@ -954,6 +954,29 @@ class PacketTests(unittest.TestCase):
             self.assertIn("do not retry the same message", result["next"])
             self.assertNotIn("PRIVATE", stdout.getvalue())
 
+    def test_uncertain_recovery_names_bus_status_command(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+
+            def claim_timeout(args, action, reviewed=None):
+                if action == "claim":
+                    raise subprocess.TimeoutExpired(["spool"], 10)
+                return self.row
+
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus, "packet", side_effect=claim_timeout):
+                _, claim_result = bus.bridge(self.args)
+        self.assertIn("SPOOL --pool POOL bus status", claim_result["next"])
+
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        stdout = io.StringIO()
+        with patch.object(bus, "bridge", side_effect=RuntimeError("PRIVATE")), redirect_stdout(stdout):
+            self.assertEqual(bus.main(cmd), 2)
+        self.assertIn("SPOOL --pool POOL bus status", json.loads(stdout.getvalue())["next"])
+
 
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")
 class BridgeTests(unittest.TestCase):
