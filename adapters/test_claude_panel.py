@@ -1332,6 +1332,7 @@ let crowded = node("AXGroup",[:],[node("AXGroup",[:],[card(week[0],week[1],"")])
                                   node("AXLevelIndicator"),node("AXStaticText",["AXValue":week[2]])])
 precondition(rows([],[crowded]) == nil)
 precondition(rows([week,[credit[0],"Unlimited",credit[2]]]) == [week,[credit[0],"",credit[2]]])
+precondition(rows([week,[day[0],"Unlimited",day[2]]]) == nil)
 for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week","",week[2]]] {
     precondition(rows([bad,credit,day]) == nil)
 }

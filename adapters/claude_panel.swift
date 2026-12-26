@@ -223,7 +223,7 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
         if !resets.isEmpty {reset=try only(resets)}
     }
     // offers.py accepts a blank only for Duet, which is separate from the week.
-    try check(readable && !reset.isEmpty || ["Claude Duet credit","24-hour limit"].contains(label))
+    try check(readable && (!reset.isEmpty || label == "24-hour limit") || label == "Claude Duet credit")
     return [label,readable ? value : "",reset]
 }
 struct View {
