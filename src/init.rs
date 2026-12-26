@@ -1324,7 +1324,10 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("kit");
         let connect = |tracked: &str, workers: &str| {
-            cli_init(&dir, &["--all-in", "--track", tracked, "--connect", workers])
+            cli_init(
+                &dir,
+                &["--all-in", "--track", tracked, "--connect", workers],
+            )
         };
         assert!(connect("codex", "agy").is_err());
         assert!(connect("agy", "agy,agy").is_err());
