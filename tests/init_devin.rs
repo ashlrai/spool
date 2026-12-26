@@ -1291,9 +1291,24 @@ fn peer_aliases_need_no_lowercase_copies() {
         .map(|n| format!("host-{n}=reader"))
         .collect::<Vec<_>>()
         .join(",");
-    let kit = invoke(tmp.path(), &["init", "kit", "--model", "writer", "--peer", &peers], 0);
+    let kit = invoke(
+        tmp.path(),
+        &["init", "kit", "--model", "writer", "--peer", &peers],
+        0,
+    );
     assert_eq!(kit["peers"].as_array().unwrap().len(), 16);
-    let err = invoke(tmp.path(), &["init", "other", "--model", "writer", "--peer", "Mini=reader,mini=reader"], 2);
+    let err = invoke(
+        tmp.path(),
+        &[
+            "init",
+            "other",
+            "--model",
+            "writer",
+            "--peer",
+            "Mini=reader,mini=reader",
+        ],
+        2,
+    );
     assert!(err.as_str().unwrap().contains("duplicate SSH alias mini"));
 }
 
