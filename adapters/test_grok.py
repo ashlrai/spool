@@ -601,6 +601,15 @@ print(commands[tuple(sys.argv[2:])])
         split.feed(b"n\n")
         self.assertTrue(split.done())
 
+    def test_rejected_usage_lines_are_skipped_without_plan_scans(self):
+        copies = 2048
+        noise = b"  usage    Show the limit\n" * copies
+        scan = grok.UsageScan()
+        with patch("grok.PLAN_WORD", wraps=grok.PLAN_WORD) as word:
+            scan.feed(noise + b"  usage    Show the plan\n")
+        self.assertTrue(scan.done())
+        self.assertLess(word.call_count * 10, copies)
+
     def test_embedded_plan_at_the_chunk_tail_is_not_a_word(self):
         scan = grok.UsageScan()
         scan.feed(b"  usage    " + b"x" * 64 + b"plan ")
