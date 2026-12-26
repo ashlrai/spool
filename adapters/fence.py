@@ -220,8 +220,13 @@ def on_linux(folders, program, local=False):
     if not bwrap:
         raise OSError("no bwrap on PATH outside the folders to write in; install bubblewrap or add its folder outside those folders to PATH")
     status, ours = os.pipe()
-    os.set_inheritable(ours, True)
-    aside(wait_for_the_rest, status, ours)
+    try:
+        os.set_inheritable(ours, True)
+        aside(wait_for_the_rest, status, ours)
+    except OSError:
+        os.close(status)
+        os.close(ours)
+        raise
     # Sockets of other programs are mostly in these two.
     places = "/tmp", "/run" if local else "/run/user"
     hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]

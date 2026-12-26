@@ -242,6 +242,16 @@ class CommandTests(unittest.TestCase):
                     f" --unshare-ipc --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
                 self.assertEqual([os.get_inheritable(one) for one in held], [True, True])
 
+    def test_a_failed_linux_watcher_closes_its_status_pipe(self):
+        pipe = os.pipe()
+        with patch.dict(os.environ, PATH="/tools"), patch("shutil.which", return_value="/tools/bwrap"), \
+                patch("os.pipe", return_value=pipe), patch("fence.aside", side_effect=OSError("the watcher did not start")), \
+                self.assertRaises(OSError):
+            fence.on_linux({}, ["true"])
+        for end in pipe:
+            with self.assertRaises(OSError):
+                os.fstat(end)
+
     def test_a_folder_is_held_open_when_the_network_is_allowed(self):
         held = os.open(os.path.dirname(__file__), os.O_RDONLY)
         self.addCleanup(os.close, held)
