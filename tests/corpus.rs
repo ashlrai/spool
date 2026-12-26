@@ -574,6 +574,66 @@ fn cleanup_timeout_says_cleanup_hung_and_what_to_do() {
 }
 
 #[test]
+fn cleanup_timeout_after_preparation_panic_says_cleanup_hung() {
+    use std::{
+        sync::{Arc, Condvar, Mutex, mpsc},
+        time::Duration,
+    };
+    struct Example;
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            panic!("bad example");
+        }
+    }
+    struct Guard(Arc<(Mutex<bool>, Condvar)>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let (lock, wake) = &*self.0;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+        }
+    }
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let guard = Guard(gate.clone());
+    let check = move || {
+        odd::each_within(
+            vec![Example],
+            move |_| {
+                let _ = &guard;
+                true
+            },
+            Duration::from_millis(200),
+        );
+    };
+    let (done, end) = mpsc::channel();
+    std::thread::spawn(move || {
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
+            .expect_err("a reader that hung during cleanup was accepted");
+        let message = error
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| error.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap();
+        let _ = done.send(message);
+    });
+    let message = end.recv_timeout(Duration::from_secs(5)).unwrap();
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    assert!(
+        message.contains("reader did not finish cleaning up"),
+        "{message}"
+    );
+    assert!(
+        message.contains("the first input while preparing examples"),
+        "{message}"
+    );
+    assert!(message.contains("within 200ms"), "{message}");
+    assert!(message.contains("make reader cleanup return"), "{message}");
+}
+
+#[test]
 fn subsecond_timeout_reports_the_actual_limit_instead_of_zero_seconds() {
     use std::{
         sync::{Arc, Condvar, Mutex},

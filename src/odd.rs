@@ -325,15 +325,15 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     } else {
                         format!("{patience:?}")
                     };
-                    if now.0 == 0 {
-                        panic!(
-                            "example preparation did not finish within {limit}; check how each example supplies its bytes"
-                        );
-                    }
                     if now.2 {
                         panic!(
                             "reader did not finish cleaning up within {limit} after {}; make reader cleanup return",
                             last()
+                        );
+                    }
+                    if now.0 == 0 {
+                        panic!(
+                            "example preparation did not finish within {limit}; check how each example supplies its bytes"
                         );
                     }
                     panic!(
