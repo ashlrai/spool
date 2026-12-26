@@ -394,8 +394,8 @@ impl Challenge {
             Tie => format!(
                 "A costs less than B (a < b). Both must be able to afford the same whole number of calls \
                  individually (floor(c/a) = floor(s/b)). B has an extra credit expiring at the \
-                 common deadline so B goes first. If this credit expires one second later, A \
-                 goes first. B must lose exactly {n} {calls} in the second scenario."
+                 common deadline so B goes first. This credit does not add to the shared balance. \
+                 If it expires one second later, A goes first. B must lose exactly {n} {calls} in the second scenario."
             ),
             Weekly => format!(
                 "A costs more than B (a > b). Choose an even s. Access ends in two hours, so the hourly \

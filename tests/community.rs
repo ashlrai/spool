@@ -1117,6 +1117,17 @@ fn deadline_tie_prompts_state_the_cost_inequality() {
 }
 
 #[test]
+fn deadline_tie_credit_does_not_add_to_the_shared_balance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "tie-1"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("This credit does not add to the shared balance."),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn weekly_prompts_state_the_cost_inequality() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "weekly-1"], 0);
