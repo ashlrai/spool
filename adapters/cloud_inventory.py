@@ -426,10 +426,16 @@ def write_report(data):
         if (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        if devnull != sys.stdout.fileno():
-            os.close(devnull)
+        try:
+            fd = sys.stdout.fileno()
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, fd)
+            finally:
+                if devnull != fd:
+                    os.close(devnull)
+        except OSError:
+            pass
         sys.exit("cloud inventory could not write its report; run it again with an open stdout")
 
 
