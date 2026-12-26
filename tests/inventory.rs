@@ -2393,7 +2393,7 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     assert_eq!(held["scan_failed"], true);
     assert_eq!(held["fresh"], false);
     assert_eq!(held["providers"]["devin"]["state"], "signed_in");
-    for damaged in ["", "true"] {
+    for damaged in ["", "true", "\u{a0}0"] {
         write(&marker, damaged);
         let held = &p.ok(&["access"])["machines"]["local"];
         assert_eq!(held["scan_failed"], true);
