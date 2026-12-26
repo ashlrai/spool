@@ -378,7 +378,6 @@ def _read(browser, script, url, limit, *extra):
                     pass
 
             def drain():
-                nonlocal data
                 try:
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                         data.extend(chunk)
