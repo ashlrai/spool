@@ -111,6 +111,13 @@ def tagged(tag):
     return rows[-1].split()[0] if rows else None
 
 
+def remote_tags(prefix):
+    """Tag names on GitHub that start with this prefix."""
+    rows = run("git", "ls-remote", "origin", f"refs/tags/{prefix}*").splitlines()
+    return {row.split("\t", 1)[1].removeprefix("refs/tags/").removesuffix("^{}")
+            for row in rows if "\trefs/tags/" in row}
+
+
 def wait(what, look, minutes):
     """Look until there is an answer. Only a run that ended well is one."""
     say(f"Waiting for {what}")
@@ -587,7 +594,9 @@ def publish(given, every=0, at_once=False):
     elif (release and not (ready or active)) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
-        while "v" + new in known or tagged("v" + new):
+        major, minor, _ = new.split(".")
+        taken = set(known) | remote_tags(f"v{major}.{minor}.")
+        while "v" + new in taken:
             new = successor(new)
         tag, release, at, begun, active = "v" + new, None, None, None, False
     if not ready:

@@ -151,7 +151,11 @@ class PublishTests(unittest.TestCase):
             if argv[1] == "diff":
                 return "" if self.tags.get(argv[3]) == self.head else self.since
             if argv[1] == "ls-remote":
-                tag = argv[3].rsplit("/", 1)[1]
+                ref = argv[3]
+                if ref.endswith("*"):
+                    prefix = ref.rsplit("/", 1)[1][:-1]
+                    return "\n".join(f"{sha}\trefs/tags/{tag}" for tag, sha in self.tags.items() if tag.startswith(prefix))
+                tag = ref.rsplit("/", 1)[1]
                 return f"{self.tags[tag]}\trefs/tags/{tag}" if tag in self.tags else ""
             if argv[:3] == ("gh", "workflow", "run"):
                 tag, sha = (arg.split("=")[1] for arg in argv[-3::2])
@@ -380,6 +384,18 @@ class PublishTests(unittest.TestCase):
         done = self.run_all()
         self.assertEqual(done[3], f"v{publish.successor(self.now)}")
         self.assertTrue(any(d.startswith("git push --quiet origin HEAD:main") for d in self.did))
+
+    def test_skipping_many_taken_tags_queries_the_remote_once(self):
+        tag = f"v{self.now}"
+        self.rows, self.tags = [self.draft(tag, False)], {tag: OLD}
+        free = self.now
+        for _ in range(20):
+            free = publish.successor(free)
+            self.tags[f"v{free}"] = OLD
+        free = publish.successor(free)
+        self.assertEqual(self.run_all()[3], f"v{free}")
+        lookups = [d for d in self.did if d.startswith("git ls-remote")]
+        self.assertLessEqual(len(lookups), 3, lookups)
 
     def test_a_draft_without_a_tag_is_not_used_for_the_next_version(self):
         tag = f"v{self.now}"
