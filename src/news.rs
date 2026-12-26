@@ -737,7 +737,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         .copied()
         .collect();
     let choices = if ready.is_empty() {
-        String::new()
+        ". Enable a worker with a solo action in pool.json".to_owned()
     } else {
         format!(", choose from {}", ready.join(", "))
     };
