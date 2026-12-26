@@ -103,9 +103,13 @@ def refuse(status):
 def fetch(connections=None, *, key=None):
     if key is None:
         key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
-    if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
+    if not key:
         raise QuotaError(
-            "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
+            "ZAI_CODING_PLAN_KEY is not set. Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
+        )
+    if not (len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
+        raise QuotaError(
+            "ZAI_CODING_PLAN_KEY is not valid. Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
         )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
