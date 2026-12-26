@@ -388,6 +388,7 @@ def _read(browser, script, url, limit, *extra):
                             stop()
                 except OSError as error:
                     errors.append(error)
+                    stop()
 
             deadline = time.monotonic() + 5
             reader = threading.Thread(target=drain, daemon=True)

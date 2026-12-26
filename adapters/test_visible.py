@@ -1637,6 +1637,20 @@ class VisibleTests(unittest.TestCase):
                             "Open the exact page given by --url in the front tab, keep that tab "
                             "focused, check the exact label given by --label, and retry.\n"))
 
+    def test_pipe_read_failure_stops_the_browser_process(self):
+        stopped = threading.Event()
+        self.read.side_effect = OSError("closed pipe")
+        self.child.kill.side_effect = stopped.set
+
+        def wait(timeout):
+            if not stopped.wait(0.2):
+                raise subprocess.TimeoutExpired("osascript", timeout)
+            return 1
+
+        self.child.wait.side_effect = wait
+        self.observe(error=READ_FAILED)
+        self.child.kill.assert_called_once()
+
     def test_osascript_launch_error_reports_browser_read_failure(self):
         self.spawn.side_effect = OSError("missing")
         self.observe(error=READ_FAILED)
