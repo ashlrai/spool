@@ -99,7 +99,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
     var todo = try children(root)
     for item in todo {knownParents[item]=root}
     var out = [AXUIElement]()
-    for _ in 0..<1800 {
+    for visited in 0..<1800 {
         guard let n = todo.popLast() else { return out }
         let r = role(n)
         let kind = r == "AXGroup" ? subrole(n) : r
@@ -119,6 +119,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
         }
         if (["AXGroup","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || (r == "AXList" && !findDialogs)) || frame || dialog {
             let items=try children(n)
+            try check(visited + 1 + todo.count + items.count <= 1800)
             for item in items {knownParents[item]=n}
             todo.append(contentsOf:items)
         }

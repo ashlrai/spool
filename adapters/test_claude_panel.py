@@ -1251,6 +1251,17 @@ let boundary = node("AXGroup",[:],(0..<4).map { _ in
     node("AXGroup",[:],(0..<449).map { _ in node("AXStaticText") })
 })
 precondition((try? descendants(boundary).count) == 1800)
+// Stop as soon as the pending nodes cannot fit in the remaining budget.
+var oversized = [AXUIElement]()
+for _ in 0..<4 {
+    let leaves = (0..<450).map { _ in node("AXStaticText") }
+    oversized = [node("AXGroup",[:],leaves + oversized)]
+}
+let oversizedRoot = node("AXGroup",[:],oversized)
+clearSnapshot()
+reads = [:]
+precondition((try? descendants(oversizedRoot)) == nil)
+precondition(reads.values.reduce(0,+) == 4)
 // Never enumerate chats, forms, input fields or nested web areas on Claude.
 let chat = node("AXStaticText",["AXValue":"Secret chat"])
 let chatList = node("AXList",[:],[chat])
