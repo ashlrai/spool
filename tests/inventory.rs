@@ -2245,7 +2245,10 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
         assert_eq!(held["providers"]["devin"]["state"], "signed_in");
         let error = held["scan_error"].as_str().unwrap();
         assert!(error.contains("invalid sign-in marker"), "{error}");
-        assert!(error.contains("run access --host local --refresh"), "{error}");
+        assert!(
+            error.contains("run access --host local --refresh"),
+            "{error}"
+        );
     }
 }
 
