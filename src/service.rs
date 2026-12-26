@@ -305,10 +305,12 @@ impl Kept {
         }
         if self.status(alive) == "failed" {
             lines.push(format!("To try now: {}", self.retry(name)));
-            lines.push(format!(
-                "Run in: {}",
-                quote(&self.order.folder.to_string_lossy())
-            ));
+            if !self.order.folder.as_os_str().is_empty() {
+                lines.push(format!(
+                    "Run in: {}",
+                    quote(&self.order.folder.to_string_lossy())
+                ));
+            }
         }
         if let Some(error) = self.failure() {
             let before = self
@@ -630,16 +632,19 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
                 "Nothing is kept going. To begin: spool {pool}service start queue work --all-in --live --learn"
             ),
             None => "Nothing starts again.".into(),
-            Some((name, kept)) if !known => format!(
-                "The system does not know about this. To set it up again, run in {}: {}",
-                quote(&kept.order.folder.to_string_lossy()),
-                kept.retry(name)
-            ),
-            Some((name, kept)) if !alive => format!(
-                "It starts when you sign in. To start now, run in {}: {}",
-                quote(&kept.order.folder.to_string_lossy()),
-                kept.retry(name)
-            ),
+            Some((name, kept)) if !known || !alive => {
+                let lead = if known {
+                    "It starts when you sign in. To start now"
+                } else {
+                    "The system does not know about this. To set it up again"
+                };
+                let place = if kept.order.folder.as_os_str().is_empty() {
+                    String::new()
+                } else {
+                    format!(" in {}", quote(&kept.order.folder.to_string_lossy()))
+                };
+                format!("{lead}, run{place}: {}", kept.retry(name))
+            }
             Some(_) => "It also starts when you sign in.".into(),
         }
     };
@@ -1385,10 +1390,12 @@ fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
 }
 
 fn pool_flag(pool: &Path, folder: Option<&Path>) -> String {
+    if pool.as_os_str().is_empty() {
+        return String::new();
+    }
     let pool = match folder.and_then(|folder| pool.strip_prefix(folder).ok()) {
         Some(rel) if rel == Path::new("pool.json") => None,
         Some(rel) => Some(rel),
-        None if pool.as_os_str().is_empty() => None,
         None => Some(pool),
     };
     pool.map_or_else(String::new, |path| {

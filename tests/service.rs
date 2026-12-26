@@ -2523,3 +2523,33 @@ fn a_failed_command_without_an_end_time_does_not_invent_its_age() {
     );
     assert!(!says(&status, "summary", "ago"), "{status}");
 }
+
+#[test]
+fn status_omits_missing_folder_and_pool_in_retry_hints() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "improve":{"args":["improve","run","missing.json"],"error":"cannot find missing.json"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let off = place.status();
+    let expected =
+        "To set it up again, run: spool service start --name improve improve run missing.json";
+    assert!(says(&off, "summary", expected), "{off}");
+    assert!(!says(&off, "summary", "''"), "{off}");
+
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let failed = place.status();
+    assert!(
+        says(
+            &failed,
+            "summary",
+            "To try now: spool service start --name improve improve run missing.json"
+        ),
+        "{failed}"
+    );
+    assert!(!says(&failed, "summary", "Run in:"), "{failed}");
+    assert!(!says(&failed, "summary", "''"), "{failed}");
+}
