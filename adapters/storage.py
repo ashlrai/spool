@@ -367,6 +367,8 @@ class Models:
                 if model["name"] not in named:
                     named[model["name"]] = self.add(
                         (port, model["name"]), model["name"], "Ollama", model["size"], "Ollama")
+            if not named:
+                continue
             for model in ask(port, "ps"):
                 if model["name"] in named:
                     named[model["name"]].update(memory_bytes=model["size"], used_at=int(time.time()))

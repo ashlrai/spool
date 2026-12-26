@@ -1252,6 +1252,12 @@ class StorageTests(unittest.TestCase):
         self.assertEqual((models["Chat-4bit"]["keeper"], models["org/name"]["keeper"]), ("LM Studio", "Hugging Face"))
         self.assertGreaterEqual(models["org/name"]["bytes"], len(BLOCK))
 
+    def test_an_empty_ollama_store_only_asks_for_tags(self):
+        self.given["OLLAMA"] = [[11435, str(self.root / "models")]]
+        with patch.object(storage, "ask", return_value=[]) as asked:
+            self.assertEqual(self.models(), {})
+        asked.assert_called_once_with(11435, "tags")
+
     def test_an_ollama_store_beside_home_keeps_its_full_folder_path(self):
         beside = self.root / "home2/models"
         self.given["OLLAMA"] = [[11435, str(beside)]]
