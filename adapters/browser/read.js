@@ -291,6 +291,7 @@ function readDashboard(source, account, labels, offers) {
     if (index !== null && index !== "1") return null;
     if (!matchesAccount(table) || table.closest('[aria-busy="true"]') ||
         table.querySelector(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]')) return null;
+    if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
     const rows = [];
     const seen = new Set();
     const deadlines = new Set();

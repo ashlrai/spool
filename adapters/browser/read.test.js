@@ -251,6 +251,21 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
 });
 
+test("oversized grant tables are rejected before measuring rows", () => {
+  const rows = Array.from({ length: 33 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  let checks = 0;
+  for (const tr of t.tBodies[0].rows) {
+    const measure = tr.getBoundingClientRect;
+    tr.getBoundingClientRect = function () {
+      checks++;
+      return measure.call(this);
+    };
+  }
+  assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
+  assert.equal(checks, 0);
+});
+
 test("grant duplicate checks do not compare every earlier row", () => {
   const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
   let checks = 0;
