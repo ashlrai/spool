@@ -1967,6 +1967,20 @@ class ComputeTests(unittest.TestCase):
         for bad in ("MacBook\x7fPro", "MacBook\x9b31mPro", "MacBook\u202ePro"):
             self.assertIsNone(m.label(bad))
 
+    def test_linux_stalls_does_not_split_unused_pressure_fields(self):
+        fields = []
+
+        class Line(str):
+            def split(self, *args):
+                parts = super().split(*args)
+                fields.append(len(parts))
+                return parts
+
+        raw = [Line("some avg10=2.50 avg60=1.00 avg300=0.50 total=3000000\n"),
+               Line("full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")]
+        self.assertEqual(m.linux_stalls(raw), "elevated")
+        self.assertEqual(fields, [3, 3])
+
     def test_linux_stalls_skips_malformed_lines_and_keeps_valid_readings(self):
         raw = "some avg10=bad avg60=0.00\nfull avg10=2.50 avg60=0.00\n"
         self.assertEqual(m.linux_stalls(raw), "critical")
