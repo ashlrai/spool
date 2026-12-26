@@ -705,6 +705,15 @@ class StorageTests(unittest.TestCase):
         self.precious.chmod(0o600)
 
     @unittest.skipUnless(POSIX, "links")
+    def test_clear_never_empties_a_folder_behind_a_link(self):
+        outside = self.file(self.root / "outside/kept").parent
+        linked = self.root / "linked"
+        linked.symlink_to(outside, target_is_directory=True)
+        storage.clear(str(linked))
+        self.assertTrue((outside / "kept").exists())
+        self.assertFalse(linked.exists())
+
+    @unittest.skipUnless(POSIX, "links")
     def test_clear_does_not_chmod_files_behind_a_link(self):
         folder = self.target()
         (folder / "debug/deps/link").symlink_to(self.precious)
