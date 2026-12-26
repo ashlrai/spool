@@ -879,21 +879,16 @@ def main(argv=()):
         print(payload)
         sys.stdout.flush()
     except (OSError, ValueError) as error:
-        if isinstance(error, BrokenPipeError):
-            reason = ("the reader closed the pipe. Try again with a reader that stays open "
-                      "until the report is written")
-        elif getattr(error, "errno", None) == errno.EFBIG:
-            reason = "the output file reached its size limit. Choose another output file or raise the file size limit and try again"
-        elif getattr(error, "errno", None) == errno.ENOSPC:
-            reason = "the output device is full. Free space on that device and try again"
-        elif getattr(error, "errno", None) == getattr(errno, "EDQUOT", -1):
-            reason = "the output quota is exhausted. Free space within your quota or choose another output destination and try again"
-        elif getattr(error, "errno", None) == errno.EROFS:
-            reason = "the output filesystem is read-only. Choose an output destination on a writable filesystem and try again"
-        elif getattr(error, "errno", None) in (errno.EACCES, errno.EPERM):
-            reason = "permission to write the output was denied. Choose a writable output destination and try again"
-        else:
-            reason = "the output is not writable. Choose a writable output destination and try again"
+        denied = "permission to write the output was denied. Choose a writable output destination and try again"
+        reason = ("the reader closed the pipe. Try again with a reader that stays open until the report is written"
+                  if isinstance(error, BrokenPipeError) else {
+                      errno.EFBIG: "the output file reached its size limit. Choose another output file or raise the file size limit and try again",
+                      errno.ENOSPC: "the output device is full. Free space on that device and try again",
+                      getattr(errno, "EDQUOT", -1): "the output quota is exhausted. Free space within your quota or choose another output destination and try again",
+                      errno.EROFS: "the output filesystem is read-only. Choose an output destination on a writable filesystem and try again",
+                      errno.EACCES: denied, errno.EPERM: denied,
+                  }.get(getattr(error, "errno", None),
+                        "the output is not writable. Choose a writable output destination and try again"))
         optional(lambda: print(f"Compute sampling could not write its report because {reason}.",
                                file=sys.stderr))
         optional(lambda: sys.stdout.close())
