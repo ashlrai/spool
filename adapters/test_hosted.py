@@ -229,7 +229,9 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(sum(read), path.stat().st_size)
         with path.open("ab") as log:
             log.write(b'leted"}\n')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        with patch.object(hosted, "codex_read", wraps=hosted.codex_read) as opened:
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(sum(call.args == (path,) for call in opened.call_args_list), 1)
 
     def test_codex_look_reads_an_unfinished_line_again_only_when_it_ends(self):
         path = hosted.codex_log(self.job)

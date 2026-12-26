@@ -236,17 +236,17 @@ def codex_look(args, job):
         return dict(state="working")
     if seen is None or seen > size or size - at > (1 << 16):
         at = seen = max(0, size - (1 << 16))
-    fresh = b""
+    fresh = data = b""
     if seen < size:
         with codex_read(path) as log:
             log.seek(seen)
             fresh = log.read()
-    if fresh and fresh.splitlines() != [fresh]:
-        data = fresh
-        if at < seen:
-            with codex_read(path) as log:
-                log.seek(at)
-                data = log.read(seen - at) + fresh
+            if fresh and fresh.splitlines() != [fresh]:
+                data = fresh
+                if at < seen:
+                    log.seek(at)
+                    data = log.read(seen - at) + fresh
+    if data:
         lines = data.splitlines(True)
         if lines and not lines[-1].endswith((b"\n", b"\r")):
             data = data[:-len(lines.pop())]
