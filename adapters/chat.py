@@ -861,9 +861,9 @@ def serve(setup):
         for line in sys.stdin:
             try:
                 row = json.loads(line)
-            except ValueError:
-                # The engine died while writing this. Read on to the end, or
-                # this would keep polling with nobody left to hear it.
+            except (ValueError, RecursionError):
+                # Read on after a line that cannot be parsed, so EOF still
+                # stops polling.
                 continue
             if not isinstance(row, dict):
                 continue

@@ -1424,8 +1424,18 @@ class ChatTests(unittest.TestCase):
                 self.sent.append(text)
 
         link, left = Fake(), chat.threading.Event()
-        lines = b'{"service": "fake"}\n[]\nnull\n{"chat": "1", "text": "hi"}\n'
-        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+        deep = "[" * 10000 + "]" * 10000 + "\n"
+        lines = (b'{"service": "fake"}\n[]\nnull\n' + deep.encode("ascii")
+                 + b'{"chat": "1", "text": "hi"}\n')
+        loads = json.loads
+
+        def decode(line):
+            if line == deep:
+                raise RecursionError
+            return loads(line)
+
+        with patch.object(chat.json, "loads", side_effect=decode), \
+             patch.dict(chat.SERVICES, fake=lambda _setup: link), \
              patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
              patch.object(chat.os, "_exit", lambda _code: left.set()), \
              patch.object(chat, "say"):
