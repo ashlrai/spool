@@ -886,6 +886,16 @@ class IssueTests(unittest.TestCase):
             message = newcomer.main(["report", room])
         self.assertIn("Cannot reach GitHub:", message)
 
+    def test_report_explains_when_github_returns_malformed_rows(self):
+        for row in (None, [], {"number": 3, "body": None}):
+            with self.subTest(row=row), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    patch.object(newcomer, "github", return_value=json.dumps(row) + "\n"):
+                message = newcomer.main(["report", room])
+            self.assertIn("Cannot reach GitHub:", message)
+            self.assertIn("without a text body", message)
+            self.assertIn("then run report again with the same result directory", message)
+
     def test_report_includes_gh_stderr_when_github_call_fails(self):
         error = newcomer.subprocess.CalledProcessError(1, ["gh", "api"], stderr="gh: HTTP 403: rate limit exceeded\n")
         with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \

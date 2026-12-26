@@ -374,7 +374,10 @@ def written(route, paginate=True):
     options = ("--paginate",) if paginate else ()
     text = github(f"{route}per_page=100", *options, "--jq", AUTHORED)
     # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
-    return [json.loads(row) for row in text.split("\n") if row]
+    rows = [json.loads(row) for row in text.split("\n") if row]
+    if any(not isinstance(row, dict) or not isinstance(row.get("body"), str) for row in rows):
+        raise ValueError("GitHub returned an issue or comment without a text body")
+    return rows
 
 
 def thread(row):
