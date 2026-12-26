@@ -404,7 +404,7 @@ def exchange(path):
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
-                codes = {401: "unauthorized", 403: "forbidden", 408: "timeout", 429: "rate_limited"}
+                codes = {401: "unauthorized", 403: "forbidden", 408: "timeout", 429: "rate_limited", 504: "timeout"}
                 raise Problem(codes.get(response.status, "failed"))
             content_encoding = response.getheader("Content-Encoding", "identity")
             require(content_encoding.strip().lower() == "identity")

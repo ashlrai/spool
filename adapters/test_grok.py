@@ -595,6 +595,7 @@ print(commands[tuple(sys.argv[2:])])
             (408, "timeout"),
             (429, "rate_limited"),
             (500, "failed"),
+            (504, "timeout"),
         ]:
             client = self.reply(status)
             self.assertEqual(self.invoke(["cloud"])["state"], expected)
