@@ -307,9 +307,12 @@ def api(host, name, method, path, body=None, headers=None):
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
     try:
-        return json.loads(raw.strip() or b"{}")
+        data = json.loads(raw.strip() or b"{}")
     except (ValueError, TypeError):
         raise InvalidReply(f"{host} returned invalid JSON.") from None
+    if not isinstance(data, dict):
+        raise InvalidReply(f"{host} returned invalid JSON.")
+    return data
 
 
 def pull_request(items, field, remote):

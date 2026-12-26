@@ -1152,6 +1152,15 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(said["state"], "refused")
         self.assertIn("status 403", said["why"])
 
+    def test_a_non_object_json_start_reply_says_the_json_was_invalid(self):
+        for raw in (b"null", b"[]", b'"ok"', b"123"):
+            with self.subTest(raw):
+                self.replies = [(200, raw)]
+                said = self.say(*self.DEVIN, "start")
+                self.assertEqual(said["state"], "unclear")
+                self.assertIn("returned invalid JSON", said["why"])
+                self.assertIn(hosted.PAGES["devin"], said["why"])
+
     def test_a_malformed_look_or_stop_remains_unconfirmed(self):
         self.replies = [(200, b"not json"), (200, b"not json")]
         self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
