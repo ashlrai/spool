@@ -435,8 +435,7 @@ def server(child, found):
             return frame["result"]
         raise ValueError()
 
-    client = dict(name="spool", title="Spool", version="1")
-    request("initialize", {"clientInfo": client})
+    request("initialize", {"clientInfo": dict(name="spool", title="Spool", version="1")})
     send("initialized")
     # Request only installed snapshots. The marketplace listing command can
     # scan remote catalogs even without its option to display available entries.
