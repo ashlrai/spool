@@ -1524,6 +1524,13 @@ class VisibleTests(unittest.TestCase):
             self.read.return_value = (text + "\n").encode()
             self.observe(mode, expected)
 
+    def test_percentage_direction_mismatch_says_what_to_check(self):
+        for shown, selected in (("remaining", "used"), ("used", "remaining")):
+            self.read.return_value = ("30% " + shown + "\n").encode()
+            self.observe(["--percent-" + selected], error=(
+                f"The visible percentage says {shown}, but --percent-{selected} "
+                "was selected. Check --label and the percentage direction, then retry.\n"))
+
     def test_balance_above_grant_says_to_check_the_limit(self):
         self.read.return_value = b"$500.01\n"
         self.observe(error="The visible balance exceeds --limit-cents. Check the original grant "
@@ -1571,7 +1578,7 @@ class VisibleTests(unittest.TestCase):
                        b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
-        for result in (b"101%\n", b"$45\n", b"30% remaining\n", b"-0.5%\n"):
+        for result in (b"101%\n", b"$45\n", b"-0.5%\n"):
             self.read.return_value = result
             self.observe(["--percent-used"])
 

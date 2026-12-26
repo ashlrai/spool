@@ -490,7 +490,11 @@ def remaining(value, args):
                            "and --limit-cents, then retry.")
         return cents * 10000 // args.limit_cents
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
-    require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
+    require(match)
+    direction = "used" if args.percent_used else "remaining"
+    if match[3] not in (None, direction):
+        raise _Problem(f"The visible percentage says {match[3]}, but --percent-{direction} "
+                       "was selected. Check --label and the percentage direction, then retry.")
     percent = Fraction(match[1] + (match[2] or ""))
     require(percent <= 100)
     return int((100 - percent if args.percent_used else percent) * 100)
