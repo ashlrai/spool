@@ -141,7 +141,7 @@ def passes(entries):
     """The two searches over a chunk, however many forms. A reply used to go over each
     chunk once per form, and compare its ending with the start of every form."""
     whole = Whole(entries)
-    prefixes = dict.fromkeys(form[:n] for form, _ in entries for n in range(len(form) - 1, 0, -1))
+    prefixes = dict.fromkeys(form[:n] for form in dict.fromkeys(form for form, _ in entries) for n in range(len(form) - 1, 0, -1))
     part = re.compile(b"(?:" + b"|".join(map(re.escape, prefixes)) + b")\\Z")
     # A form that two keys share keeps the name of the first, as before.
     return whole, part, dict(reversed(entries))

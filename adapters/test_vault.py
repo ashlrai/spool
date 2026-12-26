@@ -418,6 +418,23 @@ class VaultTests(unittest.TestCase):
         prefixes = {form[:n] for form, _ in entries for n in range(len(form) - 1, 0, -1)}
         self.assertEqual(scrub.part.pattern.count(b"|") + 1, len(prefixes))
 
+    def test_duplicate_forms_build_their_prefixes_once(self):
+        class Form(bytes):
+            slices = 0
+
+            def __getitem__(self, index):
+                if isinstance(index, slice):
+                    type(self).slices += 1
+                return super().__getitem__(index)
+
+        form = Form(b"ab")
+        entries = tuple((form, f"[K{i}]".encode()) for i in range(20))
+        vault.passes.cache_clear()
+        whole, part, names = vault.passes(entries)
+        self.assertEqual(Form.slices, 1)
+        self.assertEqual(whole.sub(names.__getitem__, b"ab"), b"[K0]")
+        self.assertIsNotNone(part.search(b"a"))
+
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
         self.assertEqual(self.service.seen["x-api-key"], SECRET)
