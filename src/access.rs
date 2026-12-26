@@ -268,6 +268,13 @@ fn scan_with_hash(
         .then_some(pool_sha256)
         .flatten()
         .map(|sha| fleet::ensure_dir(&Access::place(state, sha, LOCAL)));
+    let distinct;
+    let hosts = if wanted.len() == hosts.len() {
+        hosts
+    } else {
+        distinct = wanted.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        &distinct
+    };
     fleet::parallel(hosts, |host| {
         let path = match pool_sha256 {
             Some(sha) => {

@@ -1197,6 +1197,21 @@ fn a_sign_in_scan_checks_enabled_hosts_once_for_the_fleet() {
 }
 
 #[test]
+fn a_repeated_host_gets_one_sign_in_refresh() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pool = spec::Pool::default();
+    let hosts = vec!["local".to_owned(); 32];
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, dir.path(), &hosts, true);
+    assert_eq!(view.len(), 1);
+    assert_eq!(view["local"]["scan_failed"], true);
+    let error = view["local"]["scan_error"].as_str().unwrap();
+    assert!(error.contains("sign-in scan failed: offline"), "{error}");
+    assert_eq!(fleet::READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_failed_sign_in_refresh_reads_each_saved_report_once() {
     let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pool = spec::Pool::default();
