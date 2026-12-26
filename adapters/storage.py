@@ -143,8 +143,7 @@ def noted(path):
 
 def tagged(path):
     # Some tools tag a virtual environment as well.
-    environment = os.path.lexists(os.path.join(path, "pyvenv.cfg"))
-    return start(os.path.join(path, TAG), len(SIGNATURE)) == SIGNATURE and not environment
+    return not os.path.lexists(os.path.join(path, "pyvenv.cfg")) and start(os.path.join(path, TAG), len(SIGNATURE)) == SIGNATURE
 
 
 def gone(path, name):
