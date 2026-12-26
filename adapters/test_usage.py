@@ -946,6 +946,12 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.reject(data, *CODEX, "--limit-id", "first")
         self.check(data, *CODEX, "--limit-id", "second", short=9900)
 
+    def test_blocked_codex_window_needs_an_explicit_zero_balance(self):
+        window = {"usedPercent": 99.999, "resetsAt": RESET, "ordinaryUsageAllowed": False}
+        self.reject({"rateLimits": {"primary": window}}, *CODEX)
+        window["usedPercent"] = 100
+        self.check({"rateLimits": {"primary": window}}, *CODEX, short=0)
+
     def test_a_used_up_codex_plan_shows_nothing_left_and_when_it_returns(self):
         used = {"windowDurationMins": 10080, "usedPercent": 100, "resetsAt": RESET}
         limit = {"limitId": "codex", "primary": used, "secondary": None, "rateLimitReachedType": "rate_limit_reached"}
