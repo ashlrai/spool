@@ -1354,7 +1354,14 @@ fn missing_peer_assignment_names_the_bad_entry() {
     let root = tmp.path();
     let err = invoke(
         root,
-        &["init", "kit", "--model", "writer", "--peer", "cedar=reader,mini"],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar=reader,mini",
+        ],
         2,
     );
     let text = err.as_str().unwrap();
