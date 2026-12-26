@@ -494,6 +494,8 @@ if __name__ == "__main__":
         checks = ", ".join(tool + " " + " ".join(args) for tool, (args, _) in COMMANDS.items())
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
                  "It prints the sign-in status of each as JSON. "
+                 "A missing state means the program was not found on PATH. "
+                 "Install its CLI or add it to PATH, then run access.py again. "
                  "An unknown state means sign-in could not be verified. "
                  "Run the program's own sign-in status command to diagnose it. "
                  f"The commands are: {checks}.")

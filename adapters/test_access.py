@@ -1567,6 +1567,8 @@ class Readiness(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, b"")
             self.assertIn(b"takes names of programs", proc.stdout)
+            self.assertIn(b"A missing state means the program was not found on PATH.", proc.stdout)
+            self.assertIn(b"Install its CLI or add it to PATH, then run access.py again.", proc.stdout)
             self.assertIn(b"An unknown state means sign-in could not be verified.", proc.stdout)
             self.assertIn(b"Run the program's own sign-in status command to diagnose it.", proc.stdout)
             for tool, args in STATUS.items():
