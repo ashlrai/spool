@@ -832,6 +832,19 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(KEY, out.getvalue())
         return json.loads(out.getvalue())
 
+    def test_unsupported_actions_say_where_to_handle_the_session(self):
+        for maker, action, state, next_step in (
+            ("claude", "look", "unknown", "check"),
+            ("claude", "stop", "by_hand", "stop"),
+            ("codex", "stop", "by_hand", "stop"),
+        ):
+            with self.subTest(maker=maker, action=action):
+                said = self.say(maker, action)
+                self.assertEqual(said["state"], state)
+                self.assertIn(f"Spool cannot {action} a {maker} session", said["why"])
+                self.assertIn(f"Open {hosted.PAGES[maker]} to {next_step} it", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_malformed_job_is_answered_in_json(self):
         out = io.StringIO()
         with patch.object(sys, "argv", ["hosted.py", "grok", "start"]), redirect_stdout(out), \

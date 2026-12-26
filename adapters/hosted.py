@@ -475,6 +475,10 @@ def answer(args):
             return dict(state="refused", why=why)
         return dict(state="unknown" if args.action == "look" else "by_hand", why=why)
     act = ACTIONS[args.maker].get(args.action)
+    if not act:
+        return dict(state="unknown" if args.action == "look" else "by_hand",
+                    why=f"Spool cannot {args.action} a {args.maker} session. "
+                        f"Open {PAGES[args.maker]} to { 'check' if args.action == 'look' else 'stop'} it.")
     if args.action == "start":
         try:
             missing = lacks(args)
