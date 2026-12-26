@@ -105,9 +105,17 @@ impl Odd {
     }
 
     fn change<S: AsRef<[u8]>>(&mut self, text: &mut Vec<u8>, other: &S) {
+        self.change_with(text, other, word);
+    }
+
+    pub(crate) fn change_with<S: AsRef<[u8]>>(
+        &mut self,
+        text: &mut Vec<u8>,
+        other: &S,
+        mut find_word: impl FnMut(&[u8], usize) -> Range<usize>,
+    ) {
         let at = self.below(text.len() + 1);
         let end = (at + self.below(24)).min(text.len());
-        let word = word(text, at);
         match self.below(10) {
             0 if at < end => text[at] = self.below(256) as u8,
             1 => text.truncate(at),
@@ -124,14 +132,19 @@ impl Odd {
                 }
             }
             4 => drop(text.splice(at..at, self.pick(&PIECES).bytes())),
-            5 => drop(text.splice(word, self.pick(&PIECES).bytes())),
-            _ if text[word.clone()].iter().any(u8::is_ascii_digit) => {
-                text.splice(word, self.pick(&NUMBERS).bytes());
+            5 => {
+                let word = find_word(text, at);
+                text.splice(word, self.pick(&PIECES).bytes());
             }
             _ => {
-                let other = (*other).as_ref();
-                let from = self::word(other, self.below(other.len() + 1));
-                text.splice(word, other[from].iter().copied());
+                let word = find_word(text, at);
+                if text[word.clone()].iter().any(u8::is_ascii_digit) {
+                    text.splice(word, self.pick(&NUMBERS).bytes());
+                } else {
+                    let other = (*other).as_ref();
+                    let from = find_word(other, self.below(other.len() + 1));
+                    text.splice(word, other[from].iter().copied());
+                }
             }
         }
     }

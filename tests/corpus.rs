@@ -209,6 +209,29 @@ fn word_does_not_scan_the_rest_of_the_text_for_quotes() {
 }
 
 #[test]
+fn odd_change_scans_for_a_word_only_when_replacing_one() {
+    let mut scanned = 0usize;
+    let mut skipped = 0usize;
+    let other = b"delta epsilon";
+    for seed in 0..64u64 {
+        let mut rng = odd::Odd::new(seed);
+        let mut text = b"alpha beta gamma".to_vec();
+        let before = scanned;
+        rng.change_with(&mut text, other, |bytes, at| {
+            scanned += 1;
+            odd::word(bytes, at)
+        });
+        if scanned == before {
+            skipped += 1;
+        }
+    }
+    assert!(
+        skipped > 0 && skipped < 64,
+        "skipped word scan on {skipped} of 64 changes"
+    );
+}
+
+#[test]
 fn quoted_text_is_one_word() {
     let text = br#"xx "a b" yy"#;
     assert_eq!(odd::word(text, 4), 3..8);
