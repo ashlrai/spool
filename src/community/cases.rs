@@ -659,6 +659,7 @@ impl Challenge {
             return (self.rule.covers(values) && check(values)).then_some(values);
         }
         if self.rule == Turn {
+            let n = u64::from(u8::try_from(self.n).ok()?);
             for c in 1..=8_u8 {
                 for d in 1..=8_u8 {
                     let [cu, du] = [c, d].map(u64::from);
@@ -667,9 +668,9 @@ impl Challenge {
                     let Some(diff) = q.checked_sub(p).filter(|&diff| diff > 0) else {
                         continue;
                     };
-                    let b = (p * self.n) / diff + 1;
-                    if diff * b < p * (self.n + 1)
-                        && let Some(a) = b.checked_add(self.n)
+                    let b = (p * n) / diff + 1;
+                    if diff * b < p * (n + 1)
+                        && let Some(a) = b.checked_add(n)
                         && let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b))
                     {
                         let values = [a, b, c, d];
@@ -1239,5 +1240,15 @@ mod tests {
             assert_eq!(rule.outcome(values), None);
             assert_eq!(rule.expected(values), None);
         }
+    }
+
+    #[test]
+    fn turn_search_rejects_oversized_n_without_overflow() {
+        let c = Challenge {
+            rule: Turn,
+            n: u64::MAX,
+        };
+        assert_eq!(c.search(|_| true), None);
+        assert!(c.example().is_err());
     }
 }

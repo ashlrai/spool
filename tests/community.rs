@@ -2805,3 +2805,20 @@ fn outcome_rejects_out_of_range_and_zero_inputs() {
         .0;
     assert!(outcome.contains("if !self.covers(values)"), "{outcome}");
 }
+
+#[test]
+fn slower_worker_search_rejects_oversized_n_before_multiplying() {
+    let source = include_str!("../src/community/cases.rs");
+    let turn = source
+        .split_once("if self.rule == Turn {")
+        .unwrap()
+        .1
+        .split_once("\n        None")
+        .unwrap()
+        .0;
+    let guard = turn
+        .find("u8::try_from(self.n)")
+        .expect("Turn search must bound self.n before multiplying");
+    let loop_start = turn.find("for c in 1..=8_u8").unwrap();
+    assert!(guard < loop_start, "{turn}");
+}
