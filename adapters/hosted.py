@@ -93,10 +93,25 @@ def codex_note_thread(path, event):
     return thread
 
 
+def codex_escaped(line, need):
+    at = 0
+    while True:
+        at = line.find(b"\\u", at)
+        if at < 0:
+            return False
+        try:
+            escaped = int(line[at + 2:at + 6], 16)
+        except ValueError:
+            escaped = -1
+        at += 2
+        if 0 <= escaped < 128 and any(escaped in part for part in need):
+            return True
+
+
 def codex_events(lines, *kinds):
     need = tuple(kind.encode() for kind in kinds)
     for line in lines:
-        if need and b"\\u" not in line and not any(part in line for part in need):
+        if need and not any(part in line for part in need) and not codex_escaped(line, need):
             continue
         for part in line.decode("utf-8", "replace").splitlines():
             try:

@@ -562,6 +562,15 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertEqual(loads.call_count, 1)
 
+    def test_codex_skips_unrelated_lines_with_unicode_escapes(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        noise = (json.dumps(dict(type="item.completed", text="café")) + "\n") * 200
+        path.write_text(noise + json.dumps(dict(type="turn.completed")) + "\n")
+        with patch.object(hosted.json, "loads", wraps=hosted.json.loads) as loads:
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(loads.call_count, 1)
+
     def test_codex_skips_unrelated_lines_with_common_json_escapes(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
