@@ -952,6 +952,17 @@ class IncludedTests(unittest.TestCase):
             desktop.unique(pairs())
         self.assertEqual(seen, 2)
 
+    def test_unique_hashes_each_new_key_once(self):
+        hashes = []
+
+        class Key:
+            def __hash__(self):
+                hashes.append(True)
+                return 1
+
+        desktop.unique([(Key(), 1)])
+        self.assertEqual(len(hashes), 1)
+
     def test_duplicate_input_key_is_named(self):
         message = (
             "No reading. The input contains a duplicate key. "

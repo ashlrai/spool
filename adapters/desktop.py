@@ -193,12 +193,13 @@ def report(rows, now, plan=None):
 def unique(pairs):
     obj = {}
     for key, value in pairs:
-        if key in obj:
+        size = len(obj)
+        obj.setdefault(key, value)
+        if len(obj) == size:
             raise Failure(
                 "No reading. The input contains a duplicate key. "
                 "Remove it and send the included balance shown in --demo."
             )
-        obj[key] = value
     return obj
 
 
