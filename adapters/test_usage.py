@@ -1479,6 +1479,21 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.assertEqual(usage.codex_limits(data, None), (limit, None))
         self.assertEqual(reads, list(flags) * 64)
 
+    def test_codex_reason_reads_unwrapped_plan_flags_once(self):
+        reads = []
+
+        class Record(dict):
+            def get(self, key, default=None):
+                if key == "ordinaryUsageAllowed":
+                    reads.append(key)
+                return super().get(key, default)
+
+        limit = {"limitId": "codex", "primary": {"usedPercent": 0, "resetsAt": RESET}}
+        for _ in range(64):
+            data = Record(ordinaryUsageAllowed=True, rateLimits=limit)
+            usage.require_codex_reason(data, (limit, None), ("primary",))
+        self.assertEqual(reads, ["ordinaryUsageAllowed"] * 64)
+
     def test_codex_outer_access_blocks_never_authorize_work(self):
         limit = {"limitId": "codex", "primary": {"usedPercent": 0, "resetsAt": RESET}}
         data = {"result": {"rateLimits": limit}}
