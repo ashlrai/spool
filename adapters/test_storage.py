@@ -628,11 +628,19 @@ class StorageTests(unittest.TestCase):
         self.checks.symlink_to(self.root / "moved", target_is_directory=True)
         report = self.sweep("--free", "all")
         self.assertEqual(report["refused"], {
-            str(self.work / "link"): f"is a link to {elsewhere}", str(self.root / "nothing"): "is not there",
+            str(self.work / "link"): f"is a link to {elsewhere}", str(self.root / "nothing"): "is not there, create it or list an existing folder instead",
             "~/away": f"is a link to {elsewhere}", str(self.root): "holds a whole home folder, list a smaller folder instead",
             str(self.checks): f"is a link to {self.root / 'moved'}"})
         self.assertEqual(report["kinds"], {})
         self.assertTrue((elsewhere / "cache/big").exists() and (self.root / "moved" / lost.name).exists())
+
+    def test_a_missing_cache_root_says_how_to_continue(self):
+        missing = self.work / "missing"
+        self.given["CACHES"] = [str(missing)]
+        self.assertEqual(self.sweep()["refused"], {
+            str(missing): "is not there, create it or list an existing folder instead"})
+        missing.mkdir()
+        self.assertEqual(self.sweep()["refused"], {})
 
     def test_a_relative_cache_root_says_to_list_its_full_path(self):
         self.given["CACHES"] = ["."]

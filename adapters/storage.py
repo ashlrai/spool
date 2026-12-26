@@ -577,7 +577,7 @@ class Storage:
                 continue
             seen.add(marker)
             if not os.path.isdir(root):
-                why = "is not there"
+                why = "is not there, create it or list an existing folder instead"
             elif os.path.realpath(root) != root:
                 why = ("is a link to " + os.path.realpath(root) if os.path.isabs(root)
                        else "is not an absolute path, list its full path instead")
