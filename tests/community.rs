@@ -762,12 +762,20 @@ fn prepare_keeps_the_mission_directory_private() {
     let root = tmp.path();
     let out = Command::new("sh")
         .current_dir(root)
-        .args(["-c", "umask 022; exec \"$@\"", "sh", env!("CARGO_BIN_EXE_spool")])
+        .args([
+            "-c",
+            "umask 022; exec \"$@\"",
+            "sh",
+            env!("CARGO_BIN_EXE_spool"),
+        ])
         .args(["community", "prepare", "alias-1", "work", "--practice"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    let mode = fs::metadata(root.join("work")).unwrap().permissions().mode();
+    let mode = fs::metadata(root.join("work"))
+        .unwrap()
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o700);
 }
 
