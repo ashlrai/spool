@@ -90,7 +90,7 @@ def codex_note_thread(path, event):
 def codex_events(lines, *kinds):
     need = tuple(kind.encode() for kind in kinds)
     for line in lines:
-        if need and b"\\" not in line and not any(part in line for part in need):
+        if need and b"\\u" not in line and not any(part in line for part in need):
             continue
         for part in line.decode("utf-8", "replace").splitlines():
             try:
