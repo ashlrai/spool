@@ -429,7 +429,8 @@ pub(in crate::queue) fn run(
             e.identity == campaign.snapshot(0)?.identity,
             "discovery receipt changed"
         );
-        let grant = Grant::load(&q.path(&job).join("grant.json"), &e)?;
+        let grant = Grant::load(&q.path(&job).join("grant.json"), &e)
+            .with_context(|| format!("cannot read grant.json for repair job {job}"))?;
         let owned = grant.id == id;
         ensure!(
             !owned || (grant.pin == campaign.pin && grant.units == mission.budget),
