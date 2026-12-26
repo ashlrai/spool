@@ -1264,6 +1264,19 @@ class VaultTests(unittest.TestCase):
         with self.assertRaises(http.client.IncompleteRead):
             reply.read()
 
+    def test_a_cut_short_answer_to_an_http_1_0_program_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"GET /{self.host}/short HTTP/1.0\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
     def test_an_answer_that_switches_protocols_is_refused(self):
         reply = self.ask(f"/{self.host}/upgrade", Authorization=TICKET)
         self.assertEqual((reply.status, b"protocol" in reply.read()), (502, True))

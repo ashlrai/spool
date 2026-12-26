@@ -574,6 +574,10 @@ class Door(BaseHTTPRequestHandler):
             cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
         else:
             cleaned = [part.decode("latin-1") for part in scrub.feed(boundary.join(raw), True).split(boundary)]
+        # HTTP/1.0 hears the end as a close, so a cut answer would look whole. Read it first.
+        whole = None
+        if not stream and not empty and answer.length is not None:
+            whole = scrub.feed(answer.read(), True)
         self.started = True
         self.send_response_only(answer.status, cleaned[0])
         for _, name, value in zip(kept, cleaned[1::2], cleaned[2::2]):
@@ -582,11 +586,16 @@ class Door(BaseHTTPRequestHandler):
             self.send_header("Transfer-Encoding", "chunked")
         elif empty and lengths and answer.status != 204:
             self.send_header("Content-Length", lengths[0])
+        elif whole is not None:
+            self.send_header("Content-Length", str(len(whole)))
         elif not empty:
             self.close_connection = True
         self.end_headers()
         if empty:
             answer.read()
+            return
+        if whole is not None:
+            self.wfile.write(whole)
             return
         while True:
             data = answer.read1(CHUNK)
