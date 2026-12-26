@@ -1165,6 +1165,19 @@ class Import(unittest.TestCase):
                         with self.assertRaisesRegex(converter.Refused, "source_changed"):
                             self.convert(*args)
 
+    def test_source_disappearing_before_inspection_reports_source_changed(self):
+        args = self.args("markdown", self.note)
+        real = converter.resolve_exact
+
+        def disappearing(path, reason):
+            real(path, reason)
+            path.unlink()
+
+        with mock.patch.object(converter, "resolve_exact", side_effect=disappearing):
+            with self.assertRaisesRegex(converter.Refused, "^source_changed$"):
+                self.convert(*args)
+        self.assertFalse(self.output.exists())
+
     def test_source_disappearing_before_open_reports_source_changed(self):
         args = self.args("markdown", self.note)
         with mock.patch.object(converter.os, "open", side_effect=FileNotFoundError) as opening:

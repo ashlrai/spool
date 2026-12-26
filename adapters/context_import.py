@@ -138,7 +138,10 @@ def resolve_exact(path, reason):
 
 def open_source(path, limit):
     resolve_exact(path, "source_path")
-    info = path.lstat()
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        raise Refused("source_changed")
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
     require(info.st_size > 0, "select_nonempty_note")
     require(info.st_size <= limit, "source_size_select_smaller_file")
