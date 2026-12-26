@@ -234,7 +234,10 @@ impl Packet {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            ensure!(meta.nlink() == 1, "expected a regular case file");
+            ensure!(
+                meta.nlink() == 1,
+                "case file has multiple hard links. Make a separate copy and check that copy."
+            );
         }
         let mut input = Vec::new();
         fs::File::open(file)

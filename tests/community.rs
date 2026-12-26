@@ -229,8 +229,10 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
         fs::hard_link(root.join("input"), root.join("PRIVATE hardlink")).unwrap();
         assert_eq!(
             refusal(root, &["community", "check", "PRIVATE hardlink"]),
-            "expected a regular case file"
+            "case file has multiple hard links. Make a separate copy and check that copy."
         );
+        fs::copy(root.join("PRIVATE hardlink"), root.join("copy.json")).unwrap();
+        assert_eq!(cli(root, &["community", "check", "copy.json"]), record);
     }
 }
 
