@@ -163,7 +163,7 @@ def system_root():
 
 
 def environment(folder):
-    return environment_for(folder, SEARCH, WINDOWS, os.environ.get("SystemRoot", ""))
+    return environment_for(folder, SEARCH, WINDOWS, os.environ.get("SystemRoot", "")).copy()
 
 
 @lru_cache(maxsize=8)

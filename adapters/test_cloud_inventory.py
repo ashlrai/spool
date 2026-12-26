@@ -421,6 +421,14 @@ class InventoryTests(unittest.TestCase):
                     cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5,
                               profile=self.root / ".claude")
 
+    def test_changed_child_environment_does_not_affect_later_starts(self):
+        env = cloud.environment(self.root)
+        env["OPENAI_API_KEY"] = "PRIVATE_key"
+        env["CLAUDE_CONFIG_DIR"] = "PRIVATE_dir"
+        clean = cloud.environment(self.root)
+        self.assertNotIn("OPENAI_API_KEY", clean)
+        self.assertEqual(clean["CLAUDE_CONFIG_DIR"], str(self.root))
+
     def test_environment_resolves_the_home_folder_once(self):
         reads = []
         home = self.root / "home"
