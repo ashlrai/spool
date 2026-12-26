@@ -1018,6 +1018,18 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(model.exists())
         self.assertFalse(image.exists())
 
+    def test_leftovers_do_not_each_walk_the_parents_of_every_model(self):
+        hub = self.temp / "hub"
+        model = hub / "models--org--name"
+        self.file(model / "snapshots/1/model.safetensors")
+        for n in range(10):
+            self.file(self.temp / f"note{n}", b"x")
+        with patch.dict(os.environ, {"HF_HUB_CACHE": str(hub)}), \
+                patch.object(storage.os.path, "dirname", wraps=os.path.dirname) as parent:
+            report = self.sweep()
+        self.assertEqual(report["kinds"]["leftovers"]["items"], 10)
+        self.assertEqual(parent.call_args_list.count(((str(model),), {})), 1)
+
     def test_recently_read_leftovers_stay_until_they_are_idle(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         download = self.file(self.temp / "download/image.iso", BLOCK * 6)
