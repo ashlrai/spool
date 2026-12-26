@@ -300,6 +300,9 @@ def inventory(included_only=False):
     with Storage(scratch) as tmp:
 
         def call(*args, stderr=False):
+            def failed(what):
+                return FailedCommand(f"`devin {' '.join(args[:2])}` {what}")
+
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(TIMEOUT_MESSAGE)
@@ -327,14 +330,14 @@ def inventory(included_only=False):
                         "check that it is installed and executable and try again"
                     ) from None
                 # An old version can end its help with an error. That is no reason to stop.
-                if result.returncode < 0 or (result.returncode != 0 and args != ("--help",)):
-                    if result.returncode < 0:
-                        raise FailedCommand(
-                            f"`devin {' '.join(args[:2])}` was stopped by signal {-result.returncode}; "
-                            "check why the Devin CLI was stopped and try again"
-                        )
-                    raise FailedCommand(
-                        f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
+                if result.returncode < 0:
+                    raise failed(
+                        f"was stopped by signal {-result.returncode}; "
+                        "check why the Devin CLI was stopped and try again"
+                    )
+                if result.returncode and args != ("--help",):
+                    raise failed(
+                        f"failed with exit status {result.returncode}; "
                         "run `devin auth status` to check sign-in, check the connection and try again"
                     )
                 try:
@@ -348,10 +351,7 @@ def inventory(included_only=False):
                 if not (0 < len(raw) <= LIMIT):
                     require(stderr or bool(raw))
                     reason = "produced no output" if not raw else "produced too much output"
-                    raise FailedCommand(
-                        f"`devin {' '.join(args[:2])}` {reason}; "
-                        "check the Devin CLI installation and try again"
-                    )
+                    raise failed(f"{reason}; check the Devin CLI installation and try again")
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 
         modern = re.search(
