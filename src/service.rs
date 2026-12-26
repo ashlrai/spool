@@ -626,9 +626,9 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
         bail!("{name} is not kept going. {names}");
     }
     let (mut stopped, mut finishing, mut already) = (vec![], vec![], vec![]);
-    for (id, kept) in &mut book.commands {
+    book.commands.retain(|id, kept| {
         if name.is_some_and(|name| name != id) {
-            continue;
+            return true;
         }
         if !kept.stopped {
             kept.stopped = true;
@@ -636,14 +636,11 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
         } else {
             already.push(id.clone());
         }
-        if kept.stopped && alive && (kept.since.is_some() || kept.after) {
+        if alive && (kept.since.is_some() || kept.after) {
             finishing.push(id.clone());
         }
-    }
-    if !alive {
-        book.commands
-            .retain(|id, kept| !kept.stopped || name.is_some_and(|name| name != id));
-    }
+        alive
+    });
     let left = book.wanted().next().is_some();
     if left || alive {
         // The supervisor drops what has finished, and the record at the end.
