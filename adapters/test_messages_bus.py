@@ -1265,6 +1265,19 @@ class PacketTests(unittest.TestCase):
         self.assertIn("Check the local receipt", errors.getvalue())
         self.assertNotIn("PRIVATE", errors.getvalue())
 
+    def test_interrupted_recovery_output_still_returns_an_exit_status(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr), \
+                patch.object(bus, "bridge", return_value=(0, {"state": "submitted"})), \
+                patch.object(bus, "print", side_effect=[OSError(), KeyboardInterrupt()],
+                             create=True) as output:
+            self.assertEqual(bus.main(cmd), 2)
+        self.assertEqual(output.call_count, 2)
+        self.assertTrue(stdout.closed)
+        self.assertTrue(stderr.closed)
+
     def test_closed_output_pipe_still_reports_the_outcome(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]
