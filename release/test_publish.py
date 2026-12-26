@@ -1690,6 +1690,20 @@ class PublishTests(unittest.TestCase):
         self.assertEqual([change["title"] for change in sent], ["New"])
         self.assertEqual(len(read), 1)
 
+    def test_shared_commit_dates_are_parsed_once(self):
+        fields = "\0".join(
+            "\0".join((f"{number:040x}", f"{number - 1:040x}", "a",
+                        f"Change {number}", "", "2026-12-01T00:00:00+00:00"))
+            for number in range(100, 0, -1)) + "\0"
+        with patch.object(publish, "run", side_effect=[fields, "[]"]) as read, \
+                patch.object(publish, "datetime", wraps=datetime) as dates:
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(dates.fromisoformat.call_count, 1)
+        self.assertEqual(own, [])
+        self.assertEqual([row["title"] for row in sent],
+                         [f"Change {number}" for number in range(100, 0, -1)])
+        self.assertIn("merged:>=2026-12-01", read.call_args[0])
+
     def test_loop_changes_do_not_read_pull_requests(self):
         fields = "\0".join(
             "\0".join((f"{number:040x}", f"{number - 1:040x}", "Spool",

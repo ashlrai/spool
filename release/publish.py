@@ -366,7 +366,7 @@ def merged(since):
     told = {}
     if any(row[2] != "Spool" and not VERSION_COMMIT.fullmatch(row[3]) for row in commits):
         # Nothing in this range was merged before its oldest commit was made.
-        day = min(datetime.fromisoformat(row[5]) for row in commits).astimezone(timezone.utc).date()
+        day = min(map(datetime.fromisoformat, {row[5] for row in commits})).astimezone(timezone.utc).date()
         try:
             rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
                                   "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository"))
