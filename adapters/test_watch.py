@@ -1635,6 +1635,20 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(parse.call_count, 1)
         self.assertEqual(mission.sources, [self.source] * 100)
 
+    def test_duplicate_mission_paths_are_encoded_once(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(
+            json.dumps(dict(spec, files=["a b"] * 100, verify_files=["guard.py"] * 100))
+        )
+        with patch.object(watch.os, "fsencode", wraps=os.fsencode) as encode:
+            mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(
+            [call.args[0] for call in encode.call_args_list],
+            ["src", "a b", "guard.py"],
+        )
+        self.assertEqual(mission.sources, [self.source] * 100)
+        self.assertIn(self.guard, mission.pin_keys)
+
     def test_duplicate_sources_construct_the_path_once(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, files=["a b"] * 100)))

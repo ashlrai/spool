@@ -274,7 +274,7 @@ class Mission:
             files, checks = spec["files"], spec.get("verify_files", [])
             require(isinstance(files, list) and isinstance(checks, list) and 1 <= len(files) <= 512)
             paths = [spec["root"], *files, *checks]
-            for p in paths:
+            for p in dict.fromkeys(paths):
                 require(isinstance(p, str) and "\x00" not in p)
                 os.fsencode(p)
         except (ValueError, KeyError, TypeError):
