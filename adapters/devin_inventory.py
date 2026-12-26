@@ -293,6 +293,11 @@ def inventory(included_only=False):
                     ) from err
                 # An old version can end its help with an error. That is no reason to stop.
                 if result.returncode != 0 and args != ("--help",):
+                    if result.returncode < 0:
+                        raise FailedCommand(
+                            f"`devin {' '.join(args[:2])}` was stopped by signal {-result.returncode}; "
+                            "check why the Devin CLI was stopped and try again"
+                        )
                     raise FailedCommand(
                         f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
                         "check the sign-in and connection and try again"

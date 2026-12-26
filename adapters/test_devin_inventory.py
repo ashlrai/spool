@@ -1319,6 +1319,30 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(self.args[-1][:3], ["models", "list", "--format"])
             self.assertNotIn(PRIVATE, str(stopped.exception.code))
 
+    def test_signaled_command_is_named_with_its_signal(self):
+        real = self.command
+
+        def cli(argv, **options):
+            if argv[1:3] == ["auth", "status"]:
+                self.args.append(argv[1:])
+                return subprocess.CompletedProcess(argv, -signal.SIGTERM)
+            return real(argv, **options)
+
+        with (
+            patch("subprocess.run", side_effect=cli),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(
+            str(stopped.exception),
+            f"`devin auth status` was stopped by signal {signal.SIGTERM.value}; "
+            "check why the Devin CLI was stopped and try again",
+        )
+        self.assertEqual(
+            self.args,
+            [["--help"], ["auth", "status", "--process-model", "in-process"]],
+        )
+
     def test_failed_command_is_named_with_its_exit_status(self):
         real = self.command
         for failing in ("auth status", "models list"):
