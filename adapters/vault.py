@@ -167,23 +167,20 @@ class Scrub:
 
     def feed(self, data, last=False):
         data = self.rest + data
-        stop = len(data)
-        if self.keys:
-            spans = self.whole.spans(data)
-            if not last:
-                found = self.part.search(data, max(0, stop - self.cut))
-                if found:
-                    start = found.start()
-                    for _, begin, end, _ in reversed(spans):
-                        if begin < start < end:
-                            start = begin
-                    stop = start
-        self.rest = data[stop:]
-        data = data[:stop]
-        if self.keys:
-            spans = [span for span in spans if span[2] <= stop]
-            data = self.whole.sub(lambda form: self.names[form], data, spans)
-        return data
+        self.rest = b""
+        if not self.keys:
+            return data
+        spans = self.whole.spans(data)
+        if not last:
+            found = self.part.search(data, max(0, len(data) - self.cut))
+            if found:
+                stop = found.start()
+                for _, begin, end, _ in reversed(spans):
+                    if begin < stop < end:
+                        stop = begin
+                self.rest, data = data[stop:], data[:stop]
+                spans = [span for span in spans if span[2] <= stop]
+        return self.whole.sub(self.names.__getitem__, data, spans)
 
 
 @functools.lru_cache(maxsize=128)

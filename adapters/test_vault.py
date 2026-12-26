@@ -455,6 +455,16 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(sort.call_count, 0)
         self.assertEqual(scrub.feed(data, True), b"[KEY] " * 20)
 
+    def test_a_complete_chunk_reuses_its_match_list(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
+        data = b"secret " * 20
+        spans = scrub.whole.spans(data)
+        self.assertEqual(len(spans), 20)
+        with patch.object(scrub.whole, "spans", return_value=spans), \
+             patch.object(scrub.whole, "sub", wraps=scrub.whole.sub) as sub:
+            self.assertEqual(scrub.feed(data, True), b"[KEY] " * 20)
+        self.assertIs(sub.call_args.args[2], spans)
+
     def test_separate_key_matches_need_no_sorting(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
         with patch("builtins.sorted", wraps=sorted) as sort:
