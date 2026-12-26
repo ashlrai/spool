@@ -226,6 +226,10 @@ precondition(missingGrok.contains("https://grok.com/dashboard/usage"))
 precondition(missingGrok.contains("insert `--open` immediately before `--reload`"))
 precondition(missingGrok.contains("add `--open-usage` to the same `--refresh` command"))
 precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))
+for provider in ["openai", "anthropic"] {
+    let message = panelFailure(["--grant",provider,"--reload"], PanelError.unavailable)
+    precondition(message.contains("Two credits that end at the same time") && message.contains("dashboard.py --help") && message.contains("spool observe"))
+}
 // Refresh and open polling compile the tab-lookup AppleScript once per session.
 func descriptor(_ items: [NSAppleEventDescriptor]) -> NSAppleEventDescriptor {
     let list = NSAppleEventDescriptor.list()
