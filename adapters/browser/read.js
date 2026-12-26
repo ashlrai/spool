@@ -298,6 +298,12 @@ function readDashboard(source, account, labels, offers) {
     let positive = false;
     const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
     for (const body of table.tBodies) {
+      const controls = new Map();
+      for (const control of body.querySelectorAll('button,[role="button"],a[href],[role="link"]')) {
+        const cell = control.closest("td,th");
+        if (!controls.has(cell)) controls.set(cell, []);
+        controls.get(cell).push(control);
+      }
       for (const tr of body.rows) {
         const cells = [...tr.cells];
         const index = tr.getAttribute("aria-rowindex");
@@ -305,7 +311,7 @@ function readDashboard(source, account, labels, offers) {
         if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
             !cells.every(c => rendered(c) && c.colSpan === 1 && c.rowSpan === 1)) return null;
         const row = cells.map(text);
-        if (cells.some((cell, i) => [...cell.querySelectorAll('button,[role="button"],a[href],[role="link"]')]
+        if (cells.some((cell, i) => (controls.get(cell) || [])
           .some(control => rendered(control) && text(control) && row[i].includes(text(control))))) return null;
         const key = JSON.stringify(row);
         if (!row.every(valid) || row.some(v => /^(?:loading(?:\.\.\.|…)?|\.\.\.|…)$/i.test(v)) ||

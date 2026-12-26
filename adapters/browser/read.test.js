@@ -285,6 +285,31 @@ test("grant duplicate checks do not compare every earlier row", () => {
     { labels: [] }), null);
 });
 
+test("grant cells share one control search per table body", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  const body = t.tBodies[0];
+  const selector = 'button,[role="button"],a[href],[role="link"]';
+  let bodySearches = 0, cellSearches = 0, inBody = false;
+  const queryBody = body.querySelectorAll;
+  body.querySelectorAll = function (s) {
+    if (s !== selector) return queryBody.call(this, s);
+    bodySearches++;
+    inBody = true;
+    try { return queryBody.call(this, s); } finally { inBody = false; }
+  };
+  for (const tr of body.rows) for (const cell of tr.cells) {
+    const queryCell = cell.querySelectorAll;
+    cell.querySelectorAll = function (s) {
+      if (s === selector && !inBody) cellSearches++;
+      return queryCell.call(this, s);
+    };
+  }
+  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
+  assert.equal(bodySearches, 1);
+  assert.equal(cellSearches, 0);
+});
+
 test("grant cells cannot carry text from embedded controls", () => {
   for (const control of [button("private note"), element("a", { href: "#note" }, [], "private note")]) {
     const t = table([["Sample grant private note", ...promo.slice(1)]], true);
