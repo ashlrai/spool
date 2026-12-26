@@ -902,6 +902,32 @@ class Readiness(unittest.TestCase):
         self.assertEqual(len(checked), len(set(checked)))
         self.assertEqual(list(dict.fromkeys(path.parent for path in checked)), folders)
 
+    def test_cached_directory_checks_take_the_listing_lock_once(self):
+        acquired = []
+
+        class CountingLock:
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def __enter__(self):
+                self.lock.acquire()
+                acquired.append(self)
+                return self
+
+            def __exit__(self, *exc):
+                self.lock.release()
+
+        with patch.object(access, "Lock", CountingLock), \
+                patch.object(access.os, "listdir", return_value=["Other"]):
+            entries = access.path_listings()
+            listed = entries(self.root)
+            acquired.clear()
+            for _ in range(40):
+                self.assertNotIn("codex", listed)
+            self.assertEqual(len(acquired), 1)
+            self.assertIn("other", listed)
+            self.assertEqual(len(acquired), 1)
+
     def test_path_listings_casefold_only_entries_of_matching_length(self):
         folded = []
 

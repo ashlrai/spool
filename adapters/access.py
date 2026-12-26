@@ -75,6 +75,9 @@ def path_listings():
         def __contains__(self, name):
             if name in self.ascii_by_length.get(len(name), ()):
                 return True
+            folded = self.folded_by_length.get(len(name))
+            if folded is not None and self.folded_other is not None:
+                return name in folded or name in self.folded_other
             with self.lock:
                 folded = self.folded_by_length.get(len(name))
                 if folded is None:
