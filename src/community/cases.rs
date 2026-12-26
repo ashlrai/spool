@@ -293,6 +293,7 @@ impl<'de> Deserialize<'de> for Evidence {
 
             fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Evidence, M::Error> {
                 Evidence::deserialize(MapAccessDeserializer::new(map))
+                    .map_err(|_| serde::de::Error::custom("invalid evidence object"))
             }
         }
         from.deserialize_map(Object)

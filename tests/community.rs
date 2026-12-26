@@ -273,6 +273,25 @@ fn incomplete_case_claims_explain_which_fields_belong_together() {
 }
 
 #[test]
+fn evidence_errors_do_not_repeat_private_field_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut record = cli(root, &["community", "demo", "alias-1"]);
+    record["evidence"]["PRIVATE field"] = json!(1);
+    fs::write(root.join("input"), record.to_string()).unwrap();
+    refusal(root, &["community", "check", "input"]);
+    let source = include_str!("../src/community/cases.rs");
+    let reader = source
+        .split_once("Evidence::deserialize(MapAccessDeserializer::new(map))")
+        .unwrap()
+        .1
+        .split_once("from.deserialize_map(Object)")
+        .unwrap()
+        .0;
+    assert!(reader.contains(".map_err(|_|"), "{reader}");
+}
+
+#[test]
 fn a_null_claim_in_the_evidence_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
