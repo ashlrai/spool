@@ -538,15 +538,18 @@ def agy_models(binary, cwd, env, timeout=10):
         stop(child)
     models = {}
     start = 0
-    while start < len(said):
-        end = said.find(b"\n", start)
+    while True:
+        hit = said.find(b"gemini-", start)
+        if hit < 0:
+            break
+        nl = said.rfind(b"\n", start, hit)
+        line_start = start if nl < 0 else nl + 1
+        end = said.find(b"\n", hit)
         if end < 0:
             end = len(said)
-        line = said[start:end]
+        line = said[line_start:end]
         start = end + 1
-        if b"gemini-" not in line:
-            continue
-        match = next(_AGY_MODEL.finditer(line.decode(errors="replace")), None)
+        match = _AGY_MODEL.match(line.decode(errors="replace"))
         if match is None:
             continue
         name = match.group(1)

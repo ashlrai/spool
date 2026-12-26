@@ -1872,6 +1872,26 @@ print(json.dumps(%r))
         self.assertEqual(models, {"gemini-neon": {"model": "gemini-neon", "place": 0}})
         self.assertEqual(len(decoded), 1)
 
+    def test_agy_models_skips_non_gemini_rows_without_slicing_them(self):
+        slices = 0
+
+        class Rows(bytes):
+            def __getitem__(self, key):
+                nonlocal slices
+                if isinstance(key, slice):
+                    slices += 1
+                part = super().__getitem__(key)
+                return type(self)(part) if isinstance(key, slice) else part
+
+        rows = Rows(b"other-model\tLabel\n" * 64 + b"gemini-neon\tLabel\n")
+        child = Mock(stdout=Mock(read=Mock(return_value=rows)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(models, {"gemini-neon": {"model": "gemini-neon", "place": 0}})
+        self.assertEqual(slices, 1)
+
     def test_agy_models_joins_timer_before_reaping_child(self):
         events = []
         child = Mock(
