@@ -540,9 +540,10 @@ class Door(BaseHTTPRequestHandler):
                 raise Refused(502, "the service sent an invalid header name")
             if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in value):
                 raise Refused(502, "the service sent a header value with control characters or line breaks")
-            if name.lower() in drop:
+            lower = name.lower()
+            if lower in drop:
                 continue
-            if name.lower() in ("link", "location"):
+            if lower in ("link", "location"):
                 # Stay on this path while the service moves or continues a page.
                 if there is None:
                     here = f"http://{self.headers['Host']}/{host}"

@@ -1025,6 +1025,29 @@ class VaultTests(unittest.TestCase):
         for i, call in enumerate(handler.send_header.call_args_list):
             self.assertEqual(call.args, ("Link", f'<http://localhost:1234/{self.host}/page-{i}>; rel="next"'))
 
+    def test_each_answer_header_name_is_lowered_once(self):
+        class Name(str):
+            calls = 0
+
+            def lower(self):
+                type(self).calls += 1
+                return super().lower()
+
+        handler = self.door.RequestHandlerClass.__new__(self.door.RequestHandlerClass)
+        handler.command, handler.request_version = "HEAD", "HTTP/1.1"
+        handler.send_response_only = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        answer = MagicMock()
+        answer.status, answer.reason = 200, "OK"
+        answer.headers.get_all.return_value = ()
+        answer.getheader.side_effect = lambda name, default=None: default
+        headers = [(Name(f"X-Note-{i}"), str(i)) for i in range(20)]
+        answer.getheaders.return_value = headers
+        handler.back(answer, self.host)
+        self.assertEqual(Name.calls, 20)
+        self.assertEqual([call.args for call in handler.send_header.call_args_list], headers)
+
     def test_many_page_links_share_one_search(self):
         with patch.object(vault.re, "sub", wraps=vault.re.sub) as sub:
             reply = self.ask(f"/{self.host}/many-links", Authorization=TICKET)
