@@ -2266,7 +2266,10 @@ fn peer_errors_do_not_include_control_characters() {
             2,
         );
         let text = err.as_str().unwrap();
-        assert!(text.contains("--peer cannot contain control characters"), "{text}");
+        assert!(
+            text.contains("--peer cannot contain control characters"),
+            "{text}"
+        );
         assert!(!text.contains("forged"), "{text}");
         assert!(!tmp.path().join("kit").exists());
     }
