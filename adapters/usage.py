@@ -145,11 +145,9 @@ def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
     require(isinstance(record, dict) and "error" not in record)
     for flag in ("spendControlReached", "disabled", "permissionDenied"):
-        value = record.get(flag, False)
-        require(value is False)
+        require(record.get(flag, False) is False)
     for flag in ("hasPermission", "enabled"):
-        value = record.get(flag, True)
-        require(value is True)
+        require(record.get(flag, True) is True)
 
 
 def codex_out(record):
