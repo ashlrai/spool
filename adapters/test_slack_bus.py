@@ -310,6 +310,16 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(result["after"], rows[-1]["ts"])
         self.assertTrue(pages[0]["more"])
 
+        packet["after"] = rows[1]["ts"]
+        rows[1:] = rows[2:] + [dict(ts="1700000000.000016", thread_ts=root, text="row-16")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}) as api:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(api.call_args.args[2]["oldest"], packet["after"])
+        self.assertEqual((result["imported"], result["more"]), (14, True))
+        self.assertEqual(result["after"], rows[-1]["ts"])
+        self.assertTrue(pages[1]["more"])
+
     def test_replies_also_sent_to_the_channel_are_received_and_do_not_block_the_thread(self):
         root = "1700000000.000001"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
