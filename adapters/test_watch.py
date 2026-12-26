@@ -2168,6 +2168,21 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_unicode_spelling_of_spool_metadata_is_refused(self):
+        spec = json.loads(self.mission.read_text())
+        # APFS folds the long s to s, so this spelling opens .spool there.
+        folder = ".\u017fpool/other"
+        name = folder + "/a b"
+        (self.root / folder).mkdir(parents=True)
+        (self.root / name).write_text("PRIVATE")
+        for patch_spec in (dict(root=folder), dict(root=".", files=[name])):
+            with self.subTest(patch_spec=patch_spec):
+                self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(refusal["reason"], "invalid")
+                self.assertEqual(refusal["component"], "mission")
+        self.assertFalse(self.calls.exists())
+
     def test_symlinked_git_metadata_cannot_be_a_source_root(self):
         spec = json.loads(self.mission.read_text())
         gitdir = self.root / "gitdir"

@@ -75,7 +75,7 @@ def contained(parent, name, kind, cache):
     if any(part.lower() == ".git" for path in (candidate, resolved) for part in path.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .git, then restart watch")
-    if any(part.lower() == ".spool" for path in (candidate, resolved) for part in path.parts):
+    if any(part.casefold() == ".spool" for path in (candidate, resolved) for part in path.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .spool, then restart watch")
     cache[key] = resolved
@@ -315,7 +315,7 @@ class Mission:
         for name in dict.fromkeys(files):
             windows = PureWindowsPath(name)
             if "\\" in name or ":" in name or windows.is_absolute() or windows.drive or not all(
-                p.lower() not in ("", ".", "..", ".git", ".spool") for p in name.split("/")
+                p.casefold() not in ("", ".", "..", ".git", ".spool") for p in name.split("/")
             ):
                 raise Refused("invalid", "mission")
             path = paths[name]
