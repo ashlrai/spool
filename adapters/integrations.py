@@ -459,7 +459,12 @@ def server(child, found):
         if cursor is None:
             found["codex_mcp"] = finish(known, other)
             return
-        require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
+        require(
+            isinstance(cursor, str)
+            and 0 < len(cursor) <= 4096
+            and all("!" <= character <= "~" for character in cursor)
+            and cursor not in seen
+        )
         seen.add(cursor)
         params["cursor"] = cursor
     raise ValueError()
