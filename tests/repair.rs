@@ -2881,6 +2881,8 @@ char *realpath(const char *path, char *resolved) {
             "counted-arg-link.txt",
             "counted-arg-missing-1",
             "counted-arg-missing-2",
+            "counted-arg-missing-1",
+            "counted-arg-missing-2",
         ]);
         let preload = if cfg!(target_os = "macos") {
             "DYLD_INSERT_LIBRARIES"

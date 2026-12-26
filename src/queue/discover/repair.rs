@@ -597,8 +597,13 @@ impl Options {
             }
         }
         let mut unpinned = BTreeSet::new();
+        let mut missing = BTreeSet::new();
         for arg in &mut self.verify[1..] {
+            if missing.contains(arg) {
+                continue;
+            }
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
+                missing.insert(arg.clone());
                 continue;
             };
             if let Some(pin) = pins.iter().find(|p| same_file(p, &path)) {
