@@ -115,10 +115,9 @@ def fetch(connections=None, *, key=None):
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
     # An inherited HTTP debug level would print the Authorization header.
     connection.set_debuglevel(0)
-    if connections is not None:
-        connections.append(connection)
     try:
         if connections is not None:
+            connections.append(connection)
             connection.connect()
             if not connection.auto_open:
                 raise TimeoutError()  # The caller gave up while this was connecting.
@@ -334,6 +333,7 @@ mode.add_argument("--summary", action="store_true", help="show both periods and 
 Arguments = namedtuple("Arguments", "fetch map summary")
 
 
+@lru_cache(maxsize=8)
 def parse_arguments(argv):
     args = PARSER.parse_args(argv)
     args = Arguments(args.fetch, tuple(args.map), args.summary)
@@ -354,9 +354,6 @@ def parse_arguments(argv):
             )
         mappings[period] = target
     return args, MappingProxyType(mappings)
-
-
-parse_arguments = lru_cache(maxsize=8)(parse_arguments)
 
 
 def observe(argv):
