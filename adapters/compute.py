@@ -383,8 +383,7 @@ def linux_cpu(raw, selected=None):
         numbers = list(map(int, parts[1:9]))
         if len(numbers) < 4 or min(numbers) < 0:
             return None
-        wait = numbers[4] if len(numbers) > 4 else 0
-        idle += numbers[3] + wait
+        idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
         wanted.remove(parts[0])
         if not wanted:
