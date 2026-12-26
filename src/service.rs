@@ -332,7 +332,10 @@ impl Book {
 /// An empty one if there is none.
 fn load(state: &Path) -> Result<Book> {
     let path = state.join(RECORD);
-    if !path.try_exists()? {
+    if !path
+        .try_exists()
+        .with_context(|| format!("cannot check {}", path.display()))?
+    {
         return Ok(Book::default());
     }
     let book: Book = read(&path)?;

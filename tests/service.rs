@@ -1661,6 +1661,17 @@ fn a_supervisor_does_not_reread_its_own_record_writes() {
 }
 
 #[test]
+fn status_names_the_record_when_a_link_points_to_itself() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    symlink("service.json", place.at(".spool/service.json")).unwrap();
+
+    let status = place.status();
+    assert!(says(&status, "error", "service.json"), "{status}");
+    assert!(says(&status, "summary", "service.json"), "{status}");
+}
+
+#[test]
 fn status_says_why_an_unreadable_record_could_not_be_read() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
