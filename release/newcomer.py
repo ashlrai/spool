@@ -70,7 +70,7 @@ import hashlib, json, os, stat, sys
 path = os.path.expandvars(os.path.expanduser(sys.argv[1]))
 try:
     meta = os.stat(path)
-except OSError:
+except (FileNotFoundError, NotADirectoryError):
     meta = None
 if meta is not None and stat.S_ISREG(meta.st_mode):
     digest = hashlib.sha256()

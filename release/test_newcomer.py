@@ -1345,6 +1345,15 @@ class PersonTests(unittest.TestCase):
 
 
 class LookTests(unittest.TestCase):
+    def test_denied_metadata_access_is_not_reported_as_a_missing_file(self):
+        out = io.StringIO()
+        with patch.object(os, "stat", side_effect=PermissionError("Permission denied")), \
+                patch.object(sys, "argv", ["look", "/spool"]), \
+                contextlib.redirect_stdout(out):
+            with self.assertRaisesRegex(PermissionError, "Permission denied"):
+                exec(newcomer.LOOK, {})
+        self.assertEqual(out.getvalue(), "")
+
     def test_each_inspection_reads_file_metadata_once(self):
         with tempfile.TemporaryDirectory() as room:
             program = Path(room) / "spool"
