@@ -109,14 +109,12 @@ function readDashboard(source, account, labels, offers) {
       const under = new Set();
       const blocked = new Map([[d, false]]);
       for (const u of nodes) {
-        if (u.matches(unsafe)) {
+        if (u.matches(unsafe) || u.matches(dialog)) {
           blocked.set(u, true);
           for (let p = u; p && p !== d; p = p.parentElement) {
             if (under.has(p)) break;
             under.add(p);
           }
-        } else if (u.matches(dialog)) {
-          blocked.set(u, true);
         }
       }
       return { d, nodes, under, blocked };

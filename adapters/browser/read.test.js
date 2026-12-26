@@ -707,6 +707,15 @@ test("Claude usage counts only nearby ancestors of a deep meter card", () => {
   assert.equal(looks, 7);
 });
 
+test("Claude usage rejects a reset supplied by a nested dialog", () => {
+  const p = panel();
+  const card = p.children[1];
+  const nested = element("div", { role: "dialog" }, [], week[2]);
+  nested.parentElement = card;
+  card.children.push(nested);
+  assert.equal(run("claude", [p]), null);
+});
+
 test("Claude usage stops at containers shared with a deeper meter card", () => {
   const shallow = element("div", { role: "meter", "aria-valuetext": daily[1] });
   const unrequested = element("div", {}, [shallow], [daily[0], daily[2]].join("\n"));
