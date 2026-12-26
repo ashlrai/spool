@@ -319,6 +319,7 @@ class Call:
                 null = os.open(os.devnull, os.O_RDONLY)
                 for stream, file in enumerate((null, theirs, theirs)):
                     os.dup2(file, stream)
+                    os.set_inheritable(stream, True)
                 if null > 2:
                     with suppress(OSError):
                         os.close(null)

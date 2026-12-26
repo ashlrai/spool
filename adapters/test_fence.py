@@ -524,6 +524,15 @@ class CommandTests(unittest.TestCase):
             fence.main()
         self.assertFalse(os.get_inheritable(held))
 
+    def test_a_command_preserves_streams_that_reuse_standard_descriptors(self):
+        with patch("os.pipe", return_value=(0, 1)), patch("os.fork", return_value=0), \
+                patch("os.open", return_value=0), patch("os.dup2"), patch("os.chdir"), patch("os.close"), \
+                patch("os.set_inheritable") as inherit, patch("fence.enter"), \
+                patch("os._exit", side_effect=SystemExit(69)):
+            with self.assertRaises(SystemExit):
+                fence.Call(1, {}, ".", "true", 1)
+        self.assertEqual([call.args for call in inherit.call_args_list], [(0, True), (1, True), (2, True)])
+
     def test_a_command_started_without_stderr_keeps_its_error_pipe(self):
         with patch("os.pipe", return_value=(2, 3)), patch("os.fork", return_value=0), \
                 patch("os.open", return_value=2), patch("os.dup2"), patch("os.chdir"), patch("os.close") as close, \
