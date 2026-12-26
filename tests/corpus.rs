@@ -701,6 +701,81 @@ fn cleanup_timeout_after_refusal_reports_both_problems() {
 }
 
 #[test]
+fn cleanup_timeout_after_panic_reports_both_problems() {
+    use std::{
+        sync::{Arc, Condvar, Mutex},
+        time::Duration,
+    };
+    struct Guard(Arc<(Mutex<bool>, Condvar)>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let (lock, wake) = &*self.0;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+        }
+    }
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let guard = Guard(gate.clone());
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_within(
+            vec!["[1]".to_string()],
+            move |_| {
+                let _ = &guard;
+                panic!("broke");
+            },
+            Duration::from_millis(200),
+        );
+    }))
+    .expect_err("a reader that panicked and hung was accepted");
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("reader did not finish cleaning up"),
+        "{message}"
+    );
+    assert!(message.contains("the reader panicked"), "{message}");
+    assert!(message.contains("fix the reader and run again"), "{message}");
+
+    struct Example;
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            panic!("bad example");
+        }
+    }
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let guard = Guard(gate.clone());
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_within(
+            vec![Example],
+            move |_| {
+                let _ = &guard;
+                true
+            },
+            Duration::from_millis(200),
+        );
+    }))
+    .expect_err("a preparation panic followed by hung cleanup was accepted");
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("reader did not finish cleaning up"),
+        "{message}"
+    );
+    assert!(
+        message.contains("panic while preparing examples"),
+        "{message}"
+    );
+    assert!(
+        message.contains("check how each example supplies its bytes and run again"),
+        "{message}"
+    );
+}
+
+#[test]
 fn cleanup_timeout_after_preparation_panic_says_cleanup_hung() {
     use std::{
         sync::{Arc, Condvar, Mutex, mpsc},

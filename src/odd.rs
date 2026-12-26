@@ -326,6 +326,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let preparing = prepared.clone();
     let refused = Arc::new(AtomicBool::new(false));
     let reader_refused = refused.clone();
+    let panicked = Arc::new(AtomicBool::new(false));
+    let reader_panicked = panicked.clone();
     std::thread::spawn(move || {
         let reading = hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -372,6 +374,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             .count())
         }));
         reader_refused.store(matches!(&result, Ok(Err(_))), Ordering::Release);
+        reader_panicked.store(result.is_err(), Ordering::Release);
         now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -436,13 +439,19 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                         format!("{patience:?}")
                     };
                     if now.2 {
-                        let refusal = if refused.load(Ordering::Acquire) {
+                        let reason = if refused.load(Ordering::Acquire) {
                             "; an example is no longer valid; broaden the reader or correct the example"
+                        } else if panicked.load(Ordering::Acquire) {
+                            if now.0 == 0 {
+                                "; panic while preparing examples; check how each example supplies its bytes and run again"
+                            } else {
+                                "; the reader panicked; fix the reader and run again"
+                            }
                         } else {
                             ""
                         };
                         panic!(
-                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return{refusal}",
+                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return{reason}",
                             last()
                         );
                     }
