@@ -294,6 +294,8 @@ class Discord:
             if isinstance(cursor, bool):
                 raise ValueError("boolean cursor")
             self.after = int(recent if cursor is None else cursor)
+            if self.after < 0:
+                raise ValueError("negative cursor")
         except (TypeError, ValueError, OverflowError):
             self.after = recent
 
@@ -383,6 +385,8 @@ class Slack:
             ts = float(cursor)
             if ts != ts or abs(ts) == float("inf"):
                 raise ValueError("non-finite")
+            if ts < 0:
+                raise ValueError("negative cursor")
             self.after = str(cursor)
         except (TypeError, ValueError, OverflowError):
             self.after = recent
@@ -554,8 +558,10 @@ class Email:
             try:
                 self.validity, self.after = (int(first) if sep else None,
                                             int(uid if sep else first))
+                if self.after < 0 or (self.validity is not None and self.validity <= 0):
+                    raise ValueError("bad cursor")
             except (ValueError, OverflowError):
-                pass
+                self.validity, self.after = None, 0
         self.subjects = {}
 
     def inbox(self):

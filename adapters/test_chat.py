@@ -2095,7 +2095,7 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(bot.after, "1699999400.000000")
 
     def test_a_malformed_cursor_falls_back_to_a_fresh_start(self):
-        for bad in ("bad", "nan", "inf", []):
+        for bad in ("bad", "nan", "inf", [], -1, "-1"):
             self.assertEqual(chat.Telegram(dict(TELEGRAM, cursor=bad)).after, 0)
             discord = chat.Discord(dict(DISCORD, cursor=bad))
             self.assertIsInstance(discord.after, int)
@@ -2105,9 +2105,10 @@ class ChatTests(unittest.TestCase):
             mail = chat.Email(dict(EMAIL, cursor=bad))
             self.assertIsNone(mail.validity)
             self.assertEqual(mail.after, 0)
-        mail = chat.Email(dict(EMAIL, cursor="8:bad"))
-        self.assertIsNone(mail.validity)
-        self.assertEqual(mail.after, 0)
+        for bad in ("8:bad", "-8:4", "8:-4", "0:4"):
+            mail = chat.Email(dict(EMAIL, cursor=bad))
+            self.assertIsNone(mail.validity)
+            self.assertEqual(mail.after, 0)
 
 
 if __name__ == "__main__":
