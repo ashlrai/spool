@@ -589,6 +589,22 @@ class VaultTests(unittest.TestCase):
             self.assertEqual((reply.status, b"chunked" in reply.read()), (400, True))
         self.assertTrue(self.mark.exists())
 
+    def test_transfer_encoding_headers_are_read_once_per_request(self):
+        calls = 0
+
+        class Headers(http.client.HTTPMessage):
+            def get_all(self, name, failobj=None):
+                nonlocal calls
+                if name.lower() == "transfer-encoding":
+                    calls += 1
+                return super().get_all(name, failobj)
+
+        self.door.RequestHandlerClass.MessageClass = Headers
+        reply = self.ask(method="POST", body=iter([b"ab"]), Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["body"], "ab")
+        self.assertEqual(calls, 1)
+
     def test_chunked_uploads_with_multiple_transfer_encoding_headers_work(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (

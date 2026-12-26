@@ -390,16 +390,17 @@ class Door(BaseHTTPRequestHandler):
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
+        transfer_encodings = self.headers.get_all("Transfer-Encoding", ())
         codings = [
             n.strip().lower()
-            for v in self.headers.get_all("Transfer-Encoding", ())
+            for v in transfer_encodings
             for n in v.split(",")
             if n.strip()
         ]
         if (
             any(n not in ("identity", "chunked") for n in codings)
             or codings.count("chunked") > 1
-            or (self.headers.get_all("Transfer-Encoding", ()) and (not codings or codings[-1] != "chunked"))
+            or (transfer_encodings and (not codings or codings[-1] != "chunked"))
         ):
             raise Refused(400, "the Transfer-Encoding header is not valid")
         chunked = "chunked" in codings
