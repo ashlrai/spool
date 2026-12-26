@@ -125,6 +125,28 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
         self.assertEqual(rows.visits, len(rows))
 
+    def test_chatgpt_reads_each_active_node_once(self):
+        class Nodes(dict):
+            reads = 0
+
+            def __contains__(self, key):
+                self.reads += 1
+                return super().__contains__(key)
+
+            def __getitem__(self, key):
+                self.reads += 1
+                return super().__getitem__(key)
+
+        args = converter.parse(self.args("chatgpt", self.chat, *SCOPE))
+        for size in (20, 200):
+            keys = [*(f"ancestor-{i}" for i in range(size - 1)), MESSAGE]
+            nodes = Nodes((key, node(key, keys[i - 1] if i else None, "assistant", ANS))
+                          for i, key in enumerate(keys))
+            row = dict(conversation(), mapping=nodes)
+            with self.subTest(size=size), mock.patch.object(converter, "decode", return_value=[row]):
+                self.assertEqual(converter.chatgpt(b"[]", args), ("chatgpt-assistant", ANS))
+                self.assertEqual(nodes.reads, size)
+
     def test_chatgpt_retains_only_two_ambiguous_matches(self):
         rows = [conversation()] * 8192
         args = self.args("chatgpt", self.chat, *SCOPE)
