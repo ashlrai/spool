@@ -46,6 +46,7 @@ PATIENCE = 8
 # So many hours a change from outside is on main before it goes to anybody. Whoever looks
 # at main meanwhile can still take it back.
 OUTSIDE = 6
+VERSION_COMMIT = re.compile(r"Spool v\d+\.\d+\.\d+(?: on the website| in Homebrew)?")
 SYSTEMS = {
     "aarch64-apple-darwin": ("Mac, Apple chip", "Spool.app"),
     "x86_64-apple-darwin": ("Mac, Intel", "Spool.app"),
@@ -328,7 +329,7 @@ def merged(since):
     if not commits:
         return [], []
     told = {}
-    if any(row[2] != "Spool" and not row[3].startswith("Spool v") for row in commits):
+    if any(row[2] != "Spool" and not VERSION_COMMIT.fullmatch(row[3]) for row in commits):
         # Nothing in this range was merged before its oldest commit was made.
         day = min(datetime.fromisoformat(row[5]) for row in commits).astimezone(timezone.utc).date()
         try:
@@ -363,7 +364,7 @@ def merged(since):
             stack.extend(by_sha[node][1].split())
     buckets = {sha: [] for sha in chain}
     for row in commits:
-        if " " not in row[1] and not row[3].startswith("Spool v"):
+        if " " not in row[1] and not VERSION_COMMIT.fullmatch(row[3]):
             buckets[owner[row[0]]].append(row)
     sent, own = [], []
     for sha in chain:

@@ -1411,6 +1411,17 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(read.call_count, 1)
         self.assertEqual(read.call_args[0][0], "git")
 
+    def test_a_change_that_only_begins_like_a_version_commit_is_listed(self):
+        fields = "\0".join((NEW, OLD, "a", "Spool validates worker files", "",
+                            "2026-12-01T00:00:00+00:00", ""))
+        pulls = [dict(mergeCommit=dict(oid=NEW), title="Spool validates worker files",
+                      body="Validation is covered.", isCrossRepository=False)]
+        with patch.object(publish, "run", side_effect=[fields, json.dumps(pulls)]):
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(sent, [dict(commit=NEW[:8], title="Spool validates worker files",
+                                     text="Validation is covered.")])
+        self.assertEqual(own, [])
+
     def test_a_merge_commit_by_a_person_reads_pull_requests(self):
         merge = f"{20:040x}"
         records = (
