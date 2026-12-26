@@ -538,7 +538,7 @@ class Door(BaseHTTPRequestHandler):
         for name, value in answer.getheaders():
             if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
                 raise Refused(502, "the service sent an invalid header name")
-            if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in value):
+            if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", value):
                 raise Refused(502, "the service sent a header value with control characters or line breaks")
             lower = name.lower()
             if lower in drop:

@@ -1039,6 +1039,23 @@ class VaultTests(unittest.TestCase):
         for i, call in enumerate(handler.send_header.call_args_list):
             self.assertEqual(call.args, ("Link", f'<http://localhost:1234/{self.host}/page-{i}>; rel="next"'))
 
+    def test_answer_header_values_need_no_python_character_calls(self):
+        handler = self.door.RequestHandlerClass.__new__(self.door.RequestHandlerClass)
+        handler.command, handler.request_version = "HEAD", "HTTP/1.1"
+        handler.send_response_only = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        answer = MagicMock()
+        answer.status, answer.reason = 200, "OK"
+        answer.headers.get_all.return_value = ()
+        answer.getheader.side_effect = lambda name, default=None: default
+        headers = [(f"X-Note-{i}", "plain text") for i in range(20)]
+        answer.getheaders.return_value = headers
+        with patch.object(vault, "ord", wraps=ord, create=True) as character:
+            handler.back(answer, self.host)
+        self.assertEqual(character.call_count, 4)
+        self.assertEqual([call.args for call in handler.send_header.call_args_list], headers)
+
     def test_each_answer_header_name_is_lowered_once(self):
         class Name(str):
             calls = 0
