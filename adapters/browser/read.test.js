@@ -293,6 +293,25 @@ test("reads the banked weekly item and boost once, and only on an opted-in usage
   assert.equal(run("claude", [p], opts), null);
 });
 
+test("Claude usage skips offer controls when offers are off", () => {
+  const p = panel();
+  let checks = 0;
+  const controls = Array.from({ length: 20 }, () => {
+    const b = button("Details");
+    const matches = b.matches;
+    b.matches = function (selector) {
+      if (selector === 'div[role="meter"]') checks++;
+      return matches.call(this, selector);
+    };
+    return b;
+  });
+  const group = element("div", { role: "group" }, controls);
+  group.parentElement = p;
+  p.children.push(group);
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(checks, 0);
+});
+
 test("offer capture scans usage dialog nodes once for both group titles", () => {
   const extra = Array.from({ length: 20 }, (_, i) => ["Other " + i, "10% used", week[2]]);
   const p = panel([week, ...extra]);

@@ -103,7 +103,8 @@ function readDashboard(source, account, labels, offers) {
     // Never examine chat text, including on /new. Start only at an open dialog.
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
-    const pass = [heading, busy, meter, unsafe, dialog, group, "button"].join(",");
+    const pass = [heading, busy, meter, unsafe, dialog].join(",") +
+      (offers ? "," + group + ",button" : "");
     const matches = [];
     for (const d of document.querySelectorAll(dialog)) {
       if (!rendered(d) || d.closest(unsafe)) continue;
