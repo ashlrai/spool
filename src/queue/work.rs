@@ -970,24 +970,24 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let profiles = opts.profiles()?;
     fs::create_dir_all(&queue.dir)?;
     let primary = queue.dir.join("primary.lock");
-    let _preference = if opts.coordinator == Some(Coordinator::Primary) {
-        let _edit = queue.edit()?;
-        let preference = lock(&primary)?;
-        save(
-            &queue.dir.join("primary-mode.json"),
-            &mode(&opts.permissions, opts.learn),
-        )?;
-        Some(preference)
+    let preference = if opts.coordinator == Some(Coordinator::Primary) {
+        Some(claim_primary(
+            queue,
+            &primary,
+            &opts.permissions,
+            opts.learn,
+        )?)
     } else {
         None
     };
+    let generation = preference.as_ref().map(|(_, generation)| *generation);
     let source = opts
         .coordinator
         .is_none()
         .then(|| Source::new(pool_path, opts, pool))
         .transpose()?;
     let (consumer, stops) = {
-        let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary)? else {
+        let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary, generation)? else {
             return stopped();
         };
         queue.init_active()?;
@@ -1128,10 +1128,28 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     Ok(summary)
 }
 
+fn claim_primary(
+    queue: &Queue,
+    primary: &Path,
+    permissions: &Permissions,
+    learn: bool,
+) -> Result<(File, u64)> {
+    let _edit = queue.edit()?;
+    let preference = lock(primary)?;
+    // The visible claim and its stop generation belong to the same edit.
+    let generation = queue.stop_generation()?;
+    save(
+        &queue.dir.join("primary-mode.json"),
+        &mode(permissions, learn),
+    )?;
+    Ok((preference, generation))
+}
+
 fn admit(
     queue: &Queue,
     coordinator: Option<Coordinator>,
     primary: &Path,
+    mut generation: Option<u64>,
 ) -> Result<Option<(File, File)>> {
     let worker = queue.dir.join("worker.lock");
     // Clearing a past stop and taking ownership are ordered with queue stop.
@@ -1139,7 +1157,7 @@ fn admit(
         let edit = queue.edit()?;
         return Ok(Some((edit, lock(&worker)?)));
     }
-    let mut generation = None;
+    let mut waiting = false;
     loop {
         {
             let edit = queue.edit()?;
@@ -1157,8 +1175,9 @@ fn admit(
                     Err(error) => return Err(error.into()),
                 }
             }
-            if generation.is_none() {
+            if !waiting {
                 eprintln!("{WAITING}");
+                waiting = true;
             }
             generation = Some(current);
         }
@@ -1995,6 +2014,60 @@ fn consume(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_after_the_primary_claim_prevents_admission() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let queue = Queue::new(dir.path());
+        fs::create_dir_all(&queue.dir)?;
+        let primary = queue.dir.join("primary.lock");
+        let standby = lock(&queue.dir.join("worker.lock"))?;
+        let (preference, before) = claim_primary(&queue, &primary, &Permissions::default(), false)?;
+        let after = before + 1;
+        {
+            let _edit = queue.edit()?;
+            save(&queue.dir.join("stop-generation.json"), &after)?;
+            assert_eq!(queue.drain(false, false)?, (true, false));
+        }
+        drop(standby);
+        let stop = queue.stop_request()?.expect("operator stop");
+        let rejected = admit(&queue, Some(Coordinator::Primary), &primary, Some(before))?;
+        assert!(rejected.is_none());
+        assert_eq!(queue.stop_generation()?, after);
+        assert_eq!(queue.stop_request()?, Some(stop));
+        assert!(!queue.consumer_active()?);
+        drop(preference);
+
+        // A person may still explicitly start a new shift after that stop.
+        let (_preference, generation) =
+            claim_primary(&queue, &primary, &Permissions::default(), false)?;
+        assert_eq!(generation, after);
+        let admitted = admit(
+            &queue,
+            Some(Coordinator::Primary),
+            &primary,
+            Some(generation),
+        )?;
+        assert!(admitted.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_primary_claim_with_an_unchanged_generation_can_be_admitted() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let queue = Queue::new(dir.path());
+        let primary = queue.dir.join("primary.lock");
+        let (_preference, generation) =
+            claim_primary(&queue, &primary, &Permissions::default(), false)?;
+        let admitted = admit(
+            &queue,
+            Some(Coordinator::Primary),
+            &primary,
+            Some(generation),
+        )?;
+        assert!(admitted.is_some());
+        Ok(())
+    }
 
     #[test]
     fn idle_requires_an_eligible_worker_and_counts_places_once() -> Result<()> {
