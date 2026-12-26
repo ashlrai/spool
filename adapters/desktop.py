@@ -172,6 +172,11 @@ def read_rows():
             except (ProcessLookupError, PermissionError):
                 pass
             raise
+        if code < 0:
+            raise Failure(
+                "No display reading. The macOS reader was terminated by a signal. "
+                "Try again or use an offline mode listed in --help."
+            )
         if code != 0 and not TOOLS_READY:
             subprocess.run(
                 ["/usr/bin/xcode-select", "--print-path"],

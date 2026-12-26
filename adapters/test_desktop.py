@@ -158,6 +158,22 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(call.kwargs["cwd"], "/")
         self.child.wait.assert_called_with(timeout=15)
 
+    def test_reader_terminated_by_signal_is_named(self):
+        for code in (-signal.SIGTERM, -signal.SIGKILL):
+            with self.subTest(code=code):
+                self.child.wait.return_value = code
+                self.read.side_effect = [b""]
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No display reading. The macOS reader was terminated by a signal. "
+                    "Try again or use an offline mode listed in --help.\n",
+                )
+        self.tools.assert_not_called()
+
     def test_repeated_panel_reads_check_developer_tools_once(self):
         self.child.wait.return_value = 1
         self.display([WEEK])
