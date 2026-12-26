@@ -276,6 +276,32 @@ class Integrations(unittest.TestCase):
             self.assertEqual(check.call_args.args, (marker.path,))
             self.assertEqual(check.call_args.kwargs, {"follow_symlinks": False})
 
+    def test_python_sdks_check_windows_entry_types_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            checked = []
+
+            def is_dir(**kwargs):
+                checked.append(1)
+                return True
+
+            marker = SimpleNamespace(
+                name="openai-1.dist-info",
+                path=os.path.join(temp, "openai-1.dist-info"),
+                is_dir=is_dir,
+            )
+            directory = SimpleNamespace(st_mode=scan.stat.S_IFDIR)
+            with (
+                patch("integrations.WINDOWS", True),
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.os.scandir") as entries,
+                patch("integrations.os.stat", return_value=directory),
+            ):
+                entries.return_value.__iter__.return_value = iter([marker])
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(checked, [])
+
     def test_python_sdks_reject_windows_junction_roots(self):
         with tempfile.TemporaryDirectory() as temp:
             junction = SimpleNamespace(
