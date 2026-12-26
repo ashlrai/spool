@@ -91,6 +91,21 @@ class DevinCatalogTests(unittest.TestCase):
                     uid = f"{alias}{separator}{level}"
                     self.assertFalse(devin.preview_uid(uid), uid)
 
+    def test_preview_skips_name_regex_for_oversize_model_ids(self):
+        calls = 0
+        real = devin.NAME
+
+        def fullmatch(uid):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(uid)
+
+        with patch.object(devin, "NAME", SimpleNamespace(fullmatch=fullmatch)):
+            for i in range(100):
+                self.assertFalse(devin.preview_uid("a" * 128 + str(i)))
+            self.assertTrue(devin.preview_uid("a" * 127))
+        self.assertEqual(calls, 1)
+
     def test_plan_requires_one_recognized_line_and_discards_identity(self):
         self.assertEqual(devin.parse_plan("Logged in\n  Plan:              Max\n"), "max")
         self.assertEqual(devin.parse_plan("\x1b[32m✓\x1b[0m Logged in\nPlan: Pro\n"), "pro")

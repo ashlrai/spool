@@ -181,7 +181,8 @@ def project(raw, plan):
 def preview_uid(uid):
     # Moving aliases and special SWE variants do not belong in this opt-in.
     return bool(
-        NAME.fullmatch(uid)
+        len(uid) <= 127
+        and NAME.fullmatch(uid)
         and not re.match(r"swe(?:$|[._-])", uid)
         and not re.search(
             r"(?:^|[._-])(?:default|auto|latest)(?:[._-](?:low|medium|high|xhigh|max))?$", uid
