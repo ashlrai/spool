@@ -232,7 +232,9 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
             continue;
         }
         if let Err(error) = validate_model(model, port) {
-            let message = error.to_string().replace("with --port", &format!("with --peer {alias}=MODEL"));
+            let message = error
+                .to_string()
+                .replace("with --port", &format!("with --peer {alias}=MODEL"));
             errors.push(format!("--peer {host}: {message}"));
             continue;
         }

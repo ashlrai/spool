@@ -1709,7 +1709,14 @@ fn invalid_peer_model_preserves_the_peer_port() {
     let root = tmp.path();
     let err = invoke(
         root,
-        &["init", "kit", "--model", "writer", "--peer", "cedar@8000=bad!"],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar@8000=bad!",
+        ],
         2,
     );
     let text = err.as_str().unwrap();
