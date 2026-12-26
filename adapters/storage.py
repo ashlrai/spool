@@ -410,10 +410,11 @@ class Models:
                 with contextlib.suppress(sqlite3.Error):
                     with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
                         last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
-        prefixes = {}
+        prefixes, ancestors = {}, set()
         for place, (other, row) in enumerate(self.found.items()):
-            prefixes.setdefault(str(other) + os.sep, (place, row))
-        keys = sorted(prefixes)
+            other_path = str(other) + os.sep
+            prefixes.setdefault(other_path, (place, row))
+            ancestors.update(other_path[:end + 1] for end, char in enumerate(other_path) if char == os.sep)
         for root in dict.fromkeys(settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]):
             try:
                 names = sorted(os.listdir(root)) if os.path.isdir(root) else []
@@ -429,13 +430,11 @@ class Models:
                 row = hit[1] if hit else None
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
-                elif os.path.isdir(path):
-                    at = bisect.bisect_left(keys, path)
-                    if at == len(keys) or not keys[at].startswith(path):
-                        row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
-                        if self.found.get(path[:-1]) is row:
-                            bisect.insort(keys, path)
-                            prefixes.setdefault(path, (len(self.found), row))
+                elif os.path.isdir(path) and path not in ancestors:
+                    row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
+                    if self.found.get(path[:-1]) is row:
+                        prefixes.setdefault(path, (len(self.found), row))
+                        ancestors.update(path[:end + 1] for end, char in enumerate(path) if char == os.sep)
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")

@@ -1710,6 +1710,29 @@ class StorageTests(unittest.TestCase):
         models.omlx(str(base))
         self.assertLessEqual(known.rows, 12)
 
+    def test_omlx_adds_models_without_shifting_known_paths(self):
+        base = self.home / ".omlx"
+        dirs = []
+        for n in range(40, 0, -1):
+            root = base / f"dir-{n:02d}"
+            self.file(root / f"m{n:02d}/model.safetensors")
+            dirs.append(str(root))
+        self.file(base / "settings.json", json.dumps({"model": {"model_dirs": dirs}}).encode())
+        shifted = []
+
+        class Counting(list):
+            def insert(self, index, value):
+                shifted.append(len(self) - index)
+                return super().insert(index, value)
+
+        def counting(*args, **kwargs):
+            return Counting(sorted(*args, **kwargs))
+
+        with patch.object(storage, "sorted", counting, create=True):
+            models = storage.Models(str(self.home))
+        self.assertEqual(len(models.found), 40)
+        self.assertEqual(sum(shifted), 0)
+
     def test_a_usage_list_that_cannot_be_read_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         # Made and never filled, and interrupted while it was made.
