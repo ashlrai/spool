@@ -288,8 +288,14 @@ def inventory(included_only=False):
                         f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
                         "check the sign-in and connection and try again"
                     )
-                f.seek(0)
-                raw = f.read(LIMIT + 1)
+                try:
+                    f.seek(0)
+                    raw = f.read(LIMIT + 1)
+                except OSError as err:
+                    raise FailedCommand(
+                        "Could not read temporary storage for Devin output; "
+                        "check the temporary directory and free disk space and try again"
+                    ) from err
                 if not (0 < len(raw) <= LIMIT):
                     require(stderr)
                     reason = "produced no output" if not raw else "produced too much output"

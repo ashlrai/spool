@@ -1298,6 +1298,36 @@ class DevinCommandTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, str(stopped.exception))
         self.assertEqual(self.args, [])
 
+    def test_unreadable_temporary_file_is_reported_apart_from_other_failures(self):
+        message = (
+            "Could not read temporary storage for Devin output; "
+            "check the temporary directory and free disk space and try again"
+        )
+
+        class BrokenFile:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def write(self, data):
+                return len(data)
+
+            def seek(self, offset):
+                return 0
+
+            def read(self, size=-1):
+                raise OSError(PRIVATE)
+
+        with (
+            patch.object(devin.tempfile, "TemporaryFile", return_value=BrokenFile()),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(str(stopped.exception), message)
+        self.assertNotIn(PRIVATE, str(stopped.exception))
+
     def test_missing_or_relative_home_is_reported_apart_from_other_failures(self):
         var = "USERPROFILE" if os.name == "nt" else "HOME"
         message = f"{var} must be set to an absolute path; set {var} and try again"
