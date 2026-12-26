@@ -126,6 +126,22 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(opened.call_count, 1)
         self.assertFalse(hosted.codex_thread(path).exists())
 
+    def test_codex_recovery_checks_log_metadata_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"thread.started","thread_id":"0199-synthetic"}\n')
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        checked, real = [], Path.lstat
+
+        def counted(target):
+            if target == path:
+                checked.append(target)
+            return real(target)
+
+        with patch.object(Path, "lstat", counted):
+            self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
+        self.assertEqual(checked, [path])
+
     def test_a_second_codex_start_reads_no_log_bytes(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
