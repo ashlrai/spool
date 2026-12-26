@@ -639,6 +639,39 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(other.read_text(), "keep this")
         self.assertTrue(json.loads(hosted.codex_mark(path).read_text())["end"])
 
+    def test_codex_write_json_keeps_the_last_good_note_after_a_failed_write(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        mark = hosted.codex_mark(path)
+        hosted.codex_write_json(mark, dict(at=1, end=False, seen=1))
+        before = mark.read_text()
+        real = Path.open
+
+        class Partial:
+            def __init__(self, file):
+                self.file = file
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.file.close()
+
+            def write(self, data):
+                self.file.write(data[:5])
+                raise OSError(28, "No space left on device")
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target.parent == mark.parent and target.name.startswith(mark.name):
+                return Partial(file)
+            return file
+
+        with patch.object(Path, "open", opened):
+            hosted.codex_write_json(mark, dict(at=2, end=True, seen=2))
+        self.assertEqual(mark.read_text(), before)
+        self.assertEqual([item.name for item in mark.parent.iterdir()], [mark.name])
+
     def test_a_second_codex_start_does_not_read_a_symlinked_log(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
