@@ -156,6 +156,7 @@ def unique(pairs):
     return obj
 
 
+@lru_cache(maxsize=128)
 def integer(text):
     if len(text) > 64:
         raise ValueError()

@@ -721,6 +721,20 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(info.hits, 99)
         self.assertEqual(info.maxsize, 8)
 
+    def test_repeated_integers_are_converted_once_for_fresh_readings(self):
+        glm_usage.integer.cache_clear()
+        self.addCleanup(glm_usage.integer.cache_clear)
+        raw = json.dumps(envelope(dict(SHORT, percentage=0))).encode()
+        for offset in range(100):
+            windows = glm_usage.readings(glm_usage.limits(raw), NOW + offset)
+            self.assertEqual(
+                windows, {"5h": {"remaining_bps": 10000, "reset_at": NOW + 600}}
+            )
+        info = glm_usage.integer.cache_info()
+        self.assertEqual(info.misses, 5)
+        self.assertEqual(info.hits, 495)
+        self.assertEqual(info.maxsize, 128)
+
     def test_unused_floats_do_not_build_decimals(self):
         details = [{"modelCode": "search", "usage": count + 0.5} for count in range(100)]
         raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
