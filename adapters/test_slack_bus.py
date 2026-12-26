@@ -747,6 +747,30 @@ class SlackTests(unittest.TestCase):
             with self.subTest(thread=thread), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.proof(packet, row)
 
+    def test_hidden_thread_parents_hold_the_whole_reply_page(self):
+        parent, posted, answer = (f"1700000000.00000{n}" for n in "123")
+        for thread in (None, parent):
+            root = parent if thread is None else posted
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root,
+                          thread=thread, text=BODY, page_sha256="1" * 64,
+                          after=None, expect="2" * 64)
+            calls = []
+
+            def call(action, msg, digest=None, data=None):
+                calls.append(action)
+                if action == "thread":
+                    return packet
+                return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+            rows = [dict(ts=parent, text=BODY, hidden=True),
+                    dict(ts=answer, thread_ts=parent, text="answer")]
+            with self.subTest(thread=thread), \
+                    patch.object(bus, "connected", return_value=USER), \
+                    patch.object(bus, "api", return_value={"messages": rows}):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+            self.assertEqual(calls, ["thread"])
+
     def test_hidden_replies_never_enter_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text="answer")
