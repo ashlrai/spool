@@ -421,9 +421,10 @@ def observe(names=COMMANDS):
 
 
 if __name__ == "__main__":
-    def closed_pipe(kind):
+    def closed_pipe(kind, why="standard output is closed"):
         with suppress(OSError):
-            print(f"access.py could not write its {kind}: standard output is closed.", file=sys.stderr)
+            print(f"access.py could not write its {kind}: {why}. Run it again with a writable output.",
+                  file=sys.stderr)
         with suppress(OSError):
             sys.stdout.close()
         raise SystemExit(1)
@@ -448,3 +449,5 @@ if __name__ == "__main__":
         print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
     except BrokenPipeError:
         closed_pipe("report")
+    except OSError as error:
+        closed_pipe("report", error.strerror)
