@@ -1567,6 +1567,27 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row["name"] for row in report["models"]], ["own"])
         self.assertEqual(report["refused"], {})
 
+    def test_an_unreadable_omlx_folder_hides_no_other_models(self):
+        base = self.home / ".omlx"
+        closed, kept = base / "closed", base / "models"
+        closed.mkdir(parents=True)
+        self.file(kept / "own/model.safetensors")
+        self.file(base / "settings.json", json.dumps({
+            "model": {"model_dirs": [str(closed), str(kept)]}
+        }).encode())
+        listdir = os.listdir
+
+        def denied(path):
+            if path == str(closed):
+                raise PermissionError(13, "Permission denied")
+            return listdir(path)
+
+        with patch.object(storage.os, "listdir", denied):
+            report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["own"])
+        self.assertEqual(report["refused"], {
+            str(closed): "cannot be read (Permission denied), check that this model folder is yours and can be read"})
+
     def test_omlx_lists_a_repeated_model_folder_once(self):
         base = self.home / ".omlx"
         root = base / "models"

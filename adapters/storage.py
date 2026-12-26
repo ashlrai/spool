@@ -413,6 +413,9 @@ class Models:
                 names = sorted(os.listdir(root)) if os.path.isdir(root) else []
             except (FileNotFoundError, NotADirectoryError):
                 continue  # The folder went away after it was checked.
+            except OSError as error:
+                self.refused[root] = f"cannot be read ({error.strerror}), check that this model folder is yours and can be read"
+                continue
             for name in names:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
                 hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
