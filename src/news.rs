@@ -865,7 +865,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
     let mut news = News::load(state)?;
     let at = now();
-    let found = picked.len();
+    let mut found = 0usize;
     for p in picked {
         let Some(e) = news.entries.get(&ids[p.change]) else {
             continue;
@@ -889,6 +889,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             dismissed: false,
             job: None,
         });
+        found += 1;
     }
     for id in &ids {
         if let Some(e) = news.entries.get_mut(id) {

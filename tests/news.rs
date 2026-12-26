@@ -1851,3 +1851,21 @@ fn an_unknown_source_names_what_was_rejected_and_what_to_choose() {
     assert!(err.contains("choose from"), "{err}");
     assert!(err.contains("ollama"), "{err}");
 }
+
+#[test]
+fn duplicate_findings_in_a_reading_are_counted_once() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v0.40", "Structured output can now stream.")]);
+    let item = json!({
+        "change": 0,
+        "kind": "feature",
+        "summary": "Structured output streams.",
+        "advice": "Use it to show progress.",
+        "spool": true
+    });
+    f.answer(json!([item.clone(), item]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["status"], "read");
+    assert_eq!(read["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(read["read"]["found"], 1);
+}
