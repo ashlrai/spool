@@ -1047,6 +1047,14 @@ class Import(unittest.TestCase):
             self.convert(*note_args)
         self.assertEqual(self.run_adapter(note_args, ok=False)["reason"], "unsupported_format")
 
+    def test_overflowing_json_number_reports_unsupported_format(self):
+        exported = self.chat.read_bytes()
+        self.chat.write_bytes(exported[:2] + b'"padding":1e999,' + exported[2:])
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_oversized_json_integer_reports_unsupported_format(self):
         self.chat.write_bytes(b"[" + b"9" * 5000 + b"]")
         args = self.args("chatgpt", self.chat, *SCOPE)

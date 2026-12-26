@@ -8,6 +8,7 @@ See docs/team.md for the supported export subset and review steps.
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -91,9 +92,14 @@ def decode(raw):
         require(len(result) == len(items), "duplicate_fields")
         return result
 
+    def finite(value):
+        number = float(value)
+        require(math.isfinite(number))
+        return number
+
     try:
         return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique,
-                          parse_constant=lambda _: require(False))
+                          parse_float=finite, parse_constant=lambda _: require(False))
     except (UnicodeDecodeError, ValueError):
         raise Refused("unsupported_format")
 
