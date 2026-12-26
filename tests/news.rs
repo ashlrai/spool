@@ -1894,7 +1894,12 @@ fn a_future_read_time_does_not_hide_new_entries() {
     serve_changelog(f.root(), &changelog(&[("a", "v1")]));
     assert_eq!(check_news(&f)["unread"], 1);
     let after = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-    assert!(saved_news(&f)["sources"]["ollama"]["read_at"].as_u64().unwrap() <= after);
+    assert!(
+        saved_news(&f)["sources"]["ollama"]["read_at"]
+            .as_u64()
+            .unwrap()
+            <= after
+    );
 }
 
 #[cfg(unix)]
