@@ -888,7 +888,11 @@ fn an_explicit_check_ignores_unrequested_pages() {
         .args(["news", "check", "--source", "codex"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let view: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(view["unread"], 0);
     let news = saved_news(&f);
