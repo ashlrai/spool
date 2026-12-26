@@ -788,6 +788,13 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(fresh("stop\r\n\r\nSent from my iPhone"), "stop")
         self.assertEqual(fresh("On Friday we ship.\nReady?"), "On Friday we ship.\nReady?")
 
+    def test_indented_signature_separators_end_new_mail(self):
+        box = chat.Email(EMAIL)
+        for separator in ("  -- ", "\t-- "):
+            text = "status\n\n" + separator + "\nMy signature"
+            self.assertEqual(chat.Email.fresh(text), "status")
+            self.assertEqual(box.parse(self.letter(box, body=text))["text"], "status")
+
     def test_indented_quotes_and_phone_signatures_end_new_mail(self):
         box = chat.Email(EMAIL)
         for ending in ("  > stop", "\t> stop", "  Sent from my iPhone"):
