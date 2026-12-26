@@ -118,6 +118,11 @@ try:
         if not stat.S_ISREG(info.st_mode) or info.st_size != len(expected):
             raise SystemExit(1)
         actual = os.read(fd, len(expected) + 1)
+        while len(actual) < len(expected):
+            chunk = os.read(fd, len(expected) + 1 - len(actual))
+            if not chunk:
+                break
+            actual += chunk
     finally:
         os.close(fd)
 except OSError as error:
