@@ -1397,7 +1397,9 @@ class DevinCommandTests(unittest.TestCase):
             )
 
     def test_sign_in_question_never_fetches_the_model_catalog(self):
-        for status in ("Signed in?", "Status: Logged in ?"):
+        for status in (
+            "Signed in?", "Status: Logged in ?", "Signed in: ?", "Status: Logged in : ?"
+        ):
             self.account = f"{status}\nPlan: Max\n"
             self.args.clear()
             with self.subTest(status=status), self.assertRaises(ValueError):
