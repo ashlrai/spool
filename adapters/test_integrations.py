@@ -1259,6 +1259,22 @@ class Integrations(unittest.TestCase):
             self.assertEqual(cli.call_args[0][2]["HOME"], home)
 
     @unittest.skipIf(os.name == "nt", "pwd is Unix only")
+    def test_refresh_recovers_when_home_expansion_fails(self):
+        home = os.path.abspath(os.sep)
+        with (
+            patch.dict(os.environ),
+            patch("integrations.os.path.expanduser", side_effect=OSError(PRIVATE)),
+            patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=home)),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            os.environ.pop("HOME", None)
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_count, 1)
+        self.assertEqual(cli.call_args[0][2]["HOME"], home)
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
+    @unittest.skipIf(os.name == "nt", "pwd is Unix only")
     def test_refresh_with_empty_home_uses_the_account_home(self):
         with (
             patch.dict(os.environ, {"HOME": ""}),
