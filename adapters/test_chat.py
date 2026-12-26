@@ -2355,6 +2355,18 @@ class ChatTests(unittest.TestCase):
         with patch.object(bot, "api", return_value=dict(messages=[dict(rows[1], ts="1003.000001")])):
             self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="1003.000001")])
 
+    def test_slack_skips_text_an_app_posted_as_the_owner(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        rows = [dict(ts="1001.000001", user=SLACK["person"], text="status"),
+                dict(ts="1002.000001", user=SLACK["person"], app_id="A00000001",
+                     text="stop")]
+        with patch.object(bot, "api", return_value=dict(messages=rows)):
+            got = list(bot.read())
+        self.assertEqual([m["text"] for m in got], ["status"])
+        self.assertEqual(got[0]["cursor"], "1002.000001")
+        self.assertEqual(bot.after, "1002.000001")
+
     def test_slack_reads_the_words_on_a_file_the_owner_sends(self):
         bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
         bot.room = "D1"
