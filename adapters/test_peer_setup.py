@@ -1001,6 +1001,17 @@ class PeerSetupTests(unittest.TestCase):
         own = opened["/proc/2/cmdline"]
         self.assertEqual((foreign.reads, own.reads), (0, 1))
 
+    def test_ps_distinguishes_worker_paths_from_similar_names(self):
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run") as run:
+            for args, busy in ((b"python spool-home/worker.py.bak\n", False),
+                               (b"python /home/me/other-spool-home/worker.py\n", False),
+                               (b"python spool-home/worker.py\n", True),
+                               (b"python /home/me/spool-home/worker.py --once\n", True)):
+                with self.subTest(args=args):
+                    run.return_value = subprocess.CompletedProcess([], 0, args)
+                    self.assertEqual(self.works(), busy)
+
     def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
         line = b"python " + b"x" * 200 + b" spool-home/worker.py\n"
 

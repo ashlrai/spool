@@ -169,8 +169,9 @@ def works():
     name = os.fsencode(f"{FOLDER}/{WORKER}")
     try:
         if sys.platform != "linux":
-            return name in subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
-                                          capture_output=True, env={}, timeout=20, check=True).stdout
+            args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
+                                  capture_output=True, env={}, timeout=20, check=True).stdout
+            return re.search(rb"(?:^|[\s/])" + re.escape(name) + rb"(?=\s|$)", args) is not None
         # A small Linux has no ps.
         uid = os.geteuid()
         suffix = b"/" + name
