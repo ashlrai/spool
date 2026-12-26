@@ -256,7 +256,10 @@ def sdks(labels):
 
 def real_directory(path):
     try:
-        return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
+        info = os.stat(path, follow_symlinks=False)
+        return stat.S_ISDIR(info.st_mode) and not (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
     except (FileNotFoundError, NotADirectoryError):
         return False
 

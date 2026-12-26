@@ -1469,6 +1469,15 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(result["sources"]["node_sdks"], scan.source("failed"))
                 self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_node_sdks_reject_directory_junctions(self):
+        junction = SimpleNamespace(
+            st_mode=scan.stat.S_IFDIR,
+            st_file_attributes=scan.stat.FILE_ATTRIBUTE_REPARSE_POINT,
+        )
+        with patch("integrations.os.stat", return_value=junction) as check:
+            self.assertFalse(scan.real_directory("node_modules"))
+        check.assert_called_once_with("node_modules", follow_symlinks=False)
+
     def test_node_sdks_check_shared_scope_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
