@@ -42,6 +42,7 @@ MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
+DEVICE_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", re.IGNORECASE)
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
 RETRY_FETCH = "Pipe in the original JSON response or try again with --fetch."
@@ -330,12 +331,13 @@ def parse_arguments(argv):
             period not in DURATIONS
             or period in mappings
             or not WINDOW_NAME.fullmatch(target)
-            or target in mappings.values()
+            or target.casefold() in {name.casefold() for name in mappings.values()}
+            or DEVICE_NAME.fullmatch(target)
         ):
             raise QuotaError(
                 "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
                 "with each period and window once. Name windows with 1 to 96 letters, digits, "
-                "underscores or hyphens, not starting with a hyphen."
+                "underscores or hyphens, not starting with a hyphen or naming a Windows device."
             )
         mappings[period] = target
     return args, MappingProxyType(mappings)

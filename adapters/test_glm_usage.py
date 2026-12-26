@@ -1343,6 +1343,24 @@ class GlmTests(unittest.TestCase):
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
+    def test_map_rejects_window_names_that_collide_or_name_devices(self):
+        for first, second in (
+            ("5h=Plan", "weekly=plan"),
+            ("5h=NUL", "weekly=week"),
+            ("5h=short", "weekly=con"),
+        ):
+            with self.subTest(first=first, second=second):
+                self.invoke(
+                    envelope(SHORT, WEEK),
+                    "--map",
+                    first,
+                    "--map",
+                    second,
+                    reason="--map 5h=WINDOW",
+                )
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
+
     def test_unexpected_read_failure_says_what_happened_and_how_to_recover(self):
         self.response.read.side_effect = ValueError(PRIVATE)
         for text in ("failed unexpectedly", "fresh response", "repair glm_usage.py"):
