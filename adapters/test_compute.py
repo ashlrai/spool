@@ -182,6 +182,22 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.optional(m.mac_available, "/Users/example"))
         lib.CFRelease.assert_called_once_with(22)
 
+    def test_mac_available_releases_the_number_when_conversion_fails(self):
+        def property_value(_url, _key, number, _error):
+            number._obj.value = 33
+            return True
+
+        lib = Mock()
+        lib.CFURLCreateFromFileSystemRepresentation.return_value = 22
+        lib.CFURLCopyResourcePropertyForKey.side_effect = property_value
+        lib.CFNumberGetValue.side_effect = OSError("conversion failed")
+        with patch.object(m.c, "CDLL", return_value=lib), \
+                patch.object(m.c.c_void_p, "in_dll", return_value=c.c_void_p(11)):
+            self.assertIsNone(m.optional(m.mac_available, "/Users/example"))
+        self.assertEqual(lib.CFRelease.call_count, 2)
+        self.assertEqual(lib.CFRelease.call_args_list[0].args[0].value, 33)
+        self.assertEqual(lib.CFRelease.call_args_list[1].args, (22,))
+
     def test_mac_available_stops_if_corefoundation_returns_no_url(self):
         class CoreFoundation:
             @staticmethod
