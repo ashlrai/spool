@@ -1111,7 +1111,7 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .pageMissing:
         return "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized, or pass `--open` (`--open-usage` in `spool browser`).\n"
     case .accountInput:
-        return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`.\n"
+        return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`. Use 1 to 128 UTF-8 bytes with no control characters or leading, trailing or repeated spaces.\n"
     case .accountMismatch:
         return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button letter by letter, and that only one matching account button is shown; then try again.\n"
     case .partialGrants:

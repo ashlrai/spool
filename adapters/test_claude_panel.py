@@ -525,6 +525,14 @@ let label = try readPanelAccount()
 precondition(label == "Example Plan")
 func account(_ text: String) -> String? { try? panelAccount(Data(text.utf8)) }
 precondition(account(#"{"account":"Example Plan"}"#) == label)
+do {
+    _ = try panelAccount(Data(#"{"account":"Example  Plan"}"#.utf8))
+    preconditionFailure("Expected account input error for repeated spaces")
+} catch let error as PanelError {
+    precondition(error == .accountInput)
+    let message = panelFailure(["--grok","--reload"], error)
+    precondition(message.contains("128 UTF-8 bytes") && message.contains("repeated spaces"))
+}
 precondition(account(#" { "account" : "Demo \"α\"" } "#) == "Demo \"α\"")
 for invalid in [
     "", "{}", #"{"account":""}"#, #"{"account":"  "}"#, #"{"account":"bad  label"}"#,
