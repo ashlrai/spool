@@ -2731,3 +2731,32 @@ exec "$here/real" "$@"
     assert!(checks <= 2, "stop_checks={checks}: {finished}");
     place.end();
 }
+
+#[test]
+fn repeated_stops_do_not_call_the_system_when_no_entry_exists() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let tool = place.0.path().join("bin/launchctl");
+    let script = fs::read_to_string(&tool).unwrap();
+    let logged = script.replace(
+        "tool, args = Path(sys.argv[0]).name, sys.argv[1:]",
+        "tool, args = Path(sys.argv[0]).name, sys.argv[1:]\nwith (root / \"system_calls\").open(\"a\") as log:\n    print(tool, *args, file=log)",
+    );
+    assert_ne!(logged, script);
+    executable(&tool, &logged);
+
+    for _ in 0..20 {
+        place.json(&["service", "stop"]);
+    }
+    let calls = fs::read_to_string(place.0.path().join("system_calls"))
+        .unwrap_or_default()
+        .lines()
+        .count();
+    let expected = if cfg!(target_os = "macos") { 1 } else { 2 };
+    assert_eq!(calls, expected);
+    assert!(place.entries().is_empty());
+}

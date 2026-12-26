@@ -725,11 +725,8 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
     {
         return Err(err).context("cannot remove service.json, so nothing was stopped");
     }
-    if !left {
-        entry.remove()?;
-        if !alive {
-            entry.unload();
-        }
+    if !left && entry.remove()? && !alive {
+        entry.unload();
     }
     let said = |what, names: &[String]| {
         (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))

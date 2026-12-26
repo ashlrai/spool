@@ -139,21 +139,25 @@ impl Entry {
     }
 
     /// Nothing starts any more when the person signs in. What runs goes on.
-    pub(super) fn remove(&self) -> Result<()> {
+    pub(super) fn remove(&self) -> Result<bool> {
         if cfg!(windows) {
             if self.known() {
                 tool("reg", &["delete", RUN_KEY, "/v", &self.name, "/f"])?;
+                return Ok(true);
             }
-            return Ok(());
+            return Ok(false);
         }
+        let mut removed = false;
         for path in [self.link(), self.file.clone()] {
-            if let Err(err) = fs::remove_file(&path)
-                && err.kind() != io::ErrorKind::NotFound
-            {
-                return Err(err).with_context(|| format!("cannot remove {}", path.display()));
+            match fs::remove_file(&path) {
+                Ok(()) => removed = true,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err).with_context(|| format!("cannot remove {}", path.display()));
+                }
             }
         }
-        Ok(())
+        Ok(removed)
     }
 
     /// The system lets go of it. This ends the supervisor if it still runs.
