@@ -448,8 +448,9 @@ struct Step<'a> {
 pub(crate) fn cd(root: &Path) -> String {
     let here = std::env::current_dir().and_then(|dir| dir.canonicalize());
     let near = here.ok().and_then(|here| root.strip_prefix(here).ok());
-    // Quotes do not stop a shell from reading a leading dash as options.
+    // CDPATH can redirect a relative name, and quotes do not protect a leading dash.
     let near = near
+        .filter(|_| !cfg!(unix) || std::env::var_os("CDPATH").is_none())
         .filter(|path| !path.to_string_lossy().starts_with('-'))
         .unwrap_or(root);
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"._-/".contains(&b);

@@ -544,6 +544,41 @@ fn a_write_that_cannot_finish_leaves_no_partial_kit() {
 
 #[cfg(unix)]
 #[test]
+fn printed_cd_ignores_a_competing_kit_in_cdpath() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let other = home.join("other");
+    fs::create_dir_all(other.join("kit")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["init", "kit"])
+        .current_dir(&home)
+        .env("CDPATH", &other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let kit: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let cd = kit["summary"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("cd "))
+        .unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", &format!("{cd} && pwd -P")])
+        .current_dir(&home)
+        .env("CDPATH", &other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cd}: {out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        home.join("kit").to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
