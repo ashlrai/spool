@@ -239,7 +239,7 @@ def inventory(included_only=False):
     entries = [
         entry
         for entry in dict.fromkeys(os.getenv("PATH", os.defpath).split(os.pathsep))
-        if entry and Path(entry).is_absolute()
+        if entry and "\x00" not in entry and Path(entry).is_absolute()
     ]
     env = {"HOME": home, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":

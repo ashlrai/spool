@@ -2053,6 +2053,27 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(report["plan"], "max")
         self.assertEqual(sum(call.args == (entry,) for call in path_check.call_args_list), 1)
 
+    def test_inventory_drops_path_entries_containing_nul(self):
+        getenv = os.getenv
+        dirty = os.pathsep.join((str(self.home), str(self.scratch) + "\x00"))
+        original = self.command
+
+        def environment(name, default=None):
+            return dirty if name == "PATH" else getenv(name, default)
+
+        def capture(argv, **options):
+            self.assertNotIn("\x00", options["env"]["PATH"])
+            self.assertIn(str(self.home), options["env"]["PATH"].split(os.pathsep))
+            return original(argv, **options)
+
+        with (
+            patch.object(devin.os, "getenv", side_effect=environment),
+            patch("subprocess.run", side_effect=capture),
+        ):
+            report, _ = devin.inventory()
+        self.assertEqual(report["plan"], "max")
+        self.assertEqual(len(self.args), 3)
+
     def test_inventory_drops_relative_path_entries(self):
         seen = []
         original = self.command
