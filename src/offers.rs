@@ -732,7 +732,7 @@ fn reserve_with(
             dir.display()
         );
     } else {
-        fs::create_dir_all(dir).with_context(|| {
+        fs::create_dir(dir).with_context(|| {
             format!(
                 "could not create offer receipt directory {}; check the state directory and retry",
                 dir.display()

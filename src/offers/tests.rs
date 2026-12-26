@@ -3018,6 +3018,31 @@ fn offer_checks_do_not_write_through_a_symlinked_state_directory() {
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn reserve_does_not_write_through_a_receipt_directory_swapped_in_during_creation() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let dir = d.path().join("offers");
+
+    let result = reserve_with(&l, d.path(), &view, &mut e, 131, |target| {
+        if target == dir.as_path() {
+            std::os::unix::fs::symlink(outside.path(), &dir).unwrap();
+            Ok(None)
+        } else {
+            meta(target)
+        }
+    });
+    assert!(result.is_err());
+    assert!(e.claim.is_none());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn reserve_explains_when_the_receipt_path_cannot_be_checked() {
     let (p, mut l, mut view) = fixture();
