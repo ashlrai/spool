@@ -1,5 +1,45 @@
 use super::*;
 
+#[test]
+fn machine_history_retries_a_failed_path_check() {
+    use std::io::{Error, ErrorKind};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path();
+    let mut calls = 0;
+    let found = owned_with(path, false, "fixture", |checked| {
+        assert_eq!(checked, path);
+        calls += 1;
+        if calls == 1 {
+            Err(Error::from(ErrorKind::Interrupted))
+        } else {
+            fs::symlink_metadata(checked)
+        }
+    })
+    .unwrap();
+    assert!(found.unwrap().is_file());
+    assert_eq!(calls, 2);
+
+    calls = 0;
+    let absent = owned_with(path, false, "fixture", |_| {
+        calls += 1;
+        Err(Error::from(ErrorKind::NotFound))
+    })
+    .unwrap();
+    assert!(absent.is_none());
+    assert_eq!(calls, 1);
+
+    calls = 0;
+    assert!(
+        owned_with(path, false, "fixture", |_| {
+            calls += 1;
+            Err(Error::from(ErrorKind::Interrupted))
+        })
+        .is_err()
+    );
+    assert_eq!(calls, 2);
+}
+
 fn reading(at: u64, cpu: u16) -> Sample {
     serde_json::from_value(json!({"version":1,"platform":"linux","observed_at":at,"sample_ms":225,
         "cpu_threads":8,"cpu_busy_bps":cpu,"ram_total_bytes":1<<20,"ram_available_bytes":1<<19,

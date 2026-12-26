@@ -3649,14 +3649,6 @@ fn routing_cache_keeps_only_routing_hints_for_crowded_machines() {
 }
 
 #[test]
-fn machine_history_retries_a_failed_path_check() {
-    let source = include_str!("../src/compute.rs");
-    let owned = source.split_once("fn owned(").unwrap().1;
-    let owned = owned.split_once("\nfn owned_dir(").unwrap().0;
-    assert_eq!(owned.matches("fs::symlink_metadata(path)").count(), 2);
-}
-
-#[test]
 fn invalid_machine_history_path_errors_omit_parent_directories() {
     let p = Pool::new();
     let home = p.root().file_name().unwrap().to_str().unwrap();

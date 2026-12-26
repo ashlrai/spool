@@ -776,6 +776,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 let prev = prev.clone();
                 let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
                 if !observed.duet
+                    // A rejected reading can still contribute to the usage history.
+                    && ledger.heard.is_empty()
                     && observed == prev
                     && (!tracks_duet(pool)
                         || same_missed(

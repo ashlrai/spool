@@ -317,8 +317,8 @@ def main(argv):
                     "Restore the original file there or use an offline mode listed in --help."
                     if status is None
                     else "No display reading. desktop.swift beside this adapter is a link, is not "
-                    "readable, or others can write or replace it. Restore the original file "
-                    "and run chmod u+r,go-w on it and chmod go-w on its folder."
+                    "readable, or the helper, its folder or an ancestor directory is not trusted. "
+                    "Restore the original helper in a trusted private location, or use an offline mode listed in --help."
                 )
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             try:

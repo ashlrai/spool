@@ -1945,3 +1945,93 @@ fn repeated_unchanged_captures_do_not_rewrite_the_ledger() {
     assert_eq!(report["state"], "unmatched");
     assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 3);
 }
+
+#[test]
+fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.get_mut("duet-day").unwrap().reset_at = at + 9_000;
+    view.duet.get_mut("duet-week").unwrap().reset_at = at + 14_000;
+    store::change(dir.path(), |ledger| {
+        ledger
+            .usage
+            .observe(&p, WEEK, view.remaining_bps, view.reset_at, at, at)?;
+        Ok(())
+    })
+    .unwrap();
+    let capture_view = |panel: &Panel| {
+        let payload = serde_json::to_vec(panel).unwrap();
+        run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some(key.clone()),
+                all_in: false,
+            },
+            payload.as_slice(),
+        )
+        .unwrap()
+    };
+
+    let mut incomplete = view.clone();
+    incomplete.duet.remove("duet-week");
+    let initial = capture_view(&incomplete);
+    assert_eq!(initial["offer"]["matched"], true);
+    assert_eq!(initial["offer"]["duet"], false);
+    let why = Ledger::load(dir.path()).unwrap().claude_page.unwrap().why;
+    assert!(why.contains("do not fit the last ones"), "{why}");
+    store::change(dir.path(), |ledger| {
+        ledger.block_window(
+            "duet-day",
+            crate::store::MeterFailure {
+                at,
+                passive: true,
+                disabled: false,
+            },
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    let before = crate::leftover::load(dir.path());
+    for id in ["duet-day", "duet-week"] {
+        assert!(!before.contains_key(id));
+    }
+    LEDGER_CHANGES.with(|count| count.set(0));
+    let unchanged = capture_view(&incomplete);
+    assert_eq!(unchanged["offer"], initial["offer"]);
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 0);
+
+    let rejected = capture_view(&view);
+    assert_eq!(rejected["offer"], initial["offer"]);
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+    let saved = Ledger::load(dir.path()).unwrap();
+    assert_eq!(saved.claude_page.unwrap().why, why);
+    assert!(saved.unavailable.contains("duet-day"));
+    assert_eq!(saved.failures["duet-day"].at, at);
+    assert!(saved.failures["duet-day"].passive);
+    let history = crate::leftover::load(dir.path());
+    for id in ["duet-day", "duet-week"] {
+        assert_eq!(saved.usage.observed_at(id), None);
+        let reading = &view.duet[id];
+        assert_eq!(
+            history[id],
+            vec![crate::leftover::Level::new(
+                at,
+                reading.remaining_bps.into(),
+                reading.reset_at
+            )]
+        );
+    }
+}
