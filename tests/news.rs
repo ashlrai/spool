@@ -2287,6 +2287,28 @@ fn a_failed_software_check_reports_why_it_failed() {
 
 #[test]
 #[cfg(unix)]
+fn an_empty_deepwiki_answer_says_what_to_try_next() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Factory::new();
+    let shim = f.root().join("python3");
+    let page = json!({"answer":" \n "});
+    fs::write(&shim, format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{page}'\n")).unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["wiki", "owner/repo", "Why?"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("DeepWiki returned an empty answer"), "{err}");
+    assert!(err.contains("try a narrower question"), "{err}");
+}
+
+#[test]
+#[cfg(unix)]
 fn a_deepwiki_error_is_cleaned_and_cut_before_it_is_shown() {
     use std::os::unix::fs::PermissionsExt;
 
