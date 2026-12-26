@@ -399,9 +399,7 @@ def path_key(value, platform_name=None):
     value = os.path.normcase(os.path.normpath(value))
     if platform_name is None:
         platform_name = PLATFORM
-    if platform_name != "macos":
-        return value
-    return macos_key(value)
+    return macos_key(value) if platform_name == "macos" else value
 
 
 def young_process(age):
