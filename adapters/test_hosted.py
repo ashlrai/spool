@@ -657,6 +657,23 @@ class CodexTests(unittest.TestCase):
         opened.assert_not_called()
         self.assertEqual(other.read_text(), "keep this")
 
+    def test_codex_does_not_read_a_hard_linked_log(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        other = self.root / "other-job"
+        content = ('{"type":"thread.started","thread_id":"other-thread"}\n'
+                   '{"type":"turn.completed"}\n')
+        other.write_text(content)
+        os.link(other, path)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with patch.object(hosted, "codex_read", wraps=hosted.codex_read) as opened:
+            with self.assertRaisesRegex(OSError, "hard link"):
+                hosted.codex_start(args, self.job)
+            with self.assertRaisesRegex(OSError, "hard link"):
+                hosted.codex_look(None, self.job)
+        self.assertFalse(any(call.args[0] == path for call in opened.call_args_list))
+        self.assertEqual(other.read_text(), content)
+
     def test_codex_look_does_not_follow_a_symlinked_log(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

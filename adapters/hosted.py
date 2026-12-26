@@ -83,6 +83,8 @@ def codex_stat(path):
         raise OSError("The file is a symbolic link.")
     if not stat.S_ISREG(checked.st_mode):
         raise OSError("The file is not a regular file.")
+    if checked.st_nlink != 1:
+        raise OSError("The file has another hard link.")
     return checked
 
 
