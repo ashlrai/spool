@@ -186,9 +186,7 @@ def limits(raw):
         raise QuotaError("The quota service reported an error. Try again later.")
     require(data.get("success", True) is True)
     section = data.get("data")
-    if not isinstance(section, dict):
-        raise QuotaError(NO_READING)
-    rows = section.get("limits")
+    rows = section.get("limits") if isinstance(section, dict) else None
     if not isinstance(rows, list):
         raise QuotaError(NO_READING)
     require(len(rows) <= 32)
