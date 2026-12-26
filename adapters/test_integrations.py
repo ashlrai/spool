@@ -119,6 +119,24 @@ class Integrations(unittest.TestCase):
             self.assertEqual(result["sources"][name], scan.source("missing"))
         self.assertTrue(result["refresh"])
 
+    def test_cli_lookup_failure_preserves_other_inventory_sources(self):
+        def lookup(name, path=None):
+            if name == "codex":
+                raise OSError(PRIVATE)
+            return None
+
+        with (
+            patch("integrations.executable", side_effect=lookup),
+            patch("integrations.python_sdks", return_value=scan.sdks(["openai"])),
+        ):
+            result = scan.inventory(True)
+        self.assertNotIn(PRIVATE, json.dumps(result))
+        for key in ("codex_apps", "codex_plugins", "codex_mcp"):
+            self.assertEqual(result["sources"][key], scan.source("failed"))
+        self.assertEqual(result["sources"]["claude_plugins"], scan.source("missing"))
+        self.assertEqual(result["sources"]["node_sdks"], scan.source("missing"))
+        self.assertEqual(result["sources"]["python_sdks"], scan.sdks(["openai"]))
+
     def test_sdk_presence_never_imports_a_package_or_reads_project_metadata(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

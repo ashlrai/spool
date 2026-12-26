@@ -556,7 +556,12 @@ def inventory(refresh):
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        binary = executable(cli, path)
+        try:
+            binary = executable(cli, path)
+        except Exception:
+            for key in keys:
+                sources[key] = source("failed")
+            continue
         if refresh and binary:
             jobs[keys] = background(scan, cli, binary, keys, deadline, path)
         else:
