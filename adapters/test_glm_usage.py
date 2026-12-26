@@ -699,6 +699,25 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--fetch", reason="timed out")
         self.connection.close.assert_called_once_with()
 
+    def test_windows_timeout_survives_connection_close_http_error(self):
+        class Pending:
+            def result(self, timeout):
+                raise glm_usage.FutureTimeout(PRIVATE)
+
+        def fetching(connections=None, *, key=None):
+            connections.append(self.connection)
+
+        def start(work):
+            work()
+            return Pending()
+
+        self.connection.close.side_effect = glm_usage.http.client.HTTPException(PRIVATE)
+        with patch.object(glm_usage, "WINDOWS", True), patch.object(
+            glm_usage, "fetch", fetching
+        ), patch.object(glm_usage, "background", start):
+            self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        self.connection.close.assert_called_once_with()
+
     def test_reject_redirect_http_error_partial_oversize_timeout(self):
         for status in (302, 307, 400, 401, 500):
             self.response.status = status

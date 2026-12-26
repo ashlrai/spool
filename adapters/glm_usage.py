@@ -80,7 +80,7 @@ def windows_fetch(timeout):
         for connection in connections:
             try:
                 connection.close()
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 pass  # Cleanup must not hide the timeout.
         raise
 
