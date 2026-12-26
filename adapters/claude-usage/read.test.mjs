@@ -2061,3 +2061,25 @@ test("reject non-string resolved models before they reach the model list", async
   }
   assert.equal(called, false);
 });
+
+test("match a repeated rejected model target only once", async () => {
+  const rows = Array.from({ length: 256 }, () => ({
+    value: "claude-opus-5-6",
+    resolvedModel: "claude-opus-latest",
+  }));
+  const original = RegExp.prototype.exec;
+  let matches = 0;
+  RegExp.prototype.exec = function (text) {
+    if (this.source.includes("claude-")) matches++;
+    return original.call(this, text);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    RegExp.prototype.exec = original;
+  }
+  assert.equal(matches, 2);
+  assert.ok(!("models" in sample));
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+});

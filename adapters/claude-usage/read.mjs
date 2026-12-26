@@ -160,6 +160,7 @@ function inventory(rows) {
   const groups = new Map();
   const seen = new Map();
   const invalid = new Set();
+  const unmatched = new Set();
   const matches = Object.create(null);
   for (const row of rows) {
     const { value } = row;
@@ -175,10 +176,14 @@ function inventory(rows) {
     const resolved = row.resolvedModel;
     check(resolved == null || typeof resolved === "string");
     const id = resolved == null ? key : stripContext(resolved);
+    if (id !== key && unmatched.has(id)) continue;
     const prev = seen.get(key);
     if (prev === id) continue;
     const match = id.length <= 128 && (id === key ? keyMatch : EXACT_MODEL.exec(id));
-    if (!match) continue;
+    if (!match) {
+      if (id !== key) unmatched.add(id);
+      continue;
+    }
     check(key === "default" || key === id || key === match[1]);
     check(!prev);
     let group = groups.get(id);
