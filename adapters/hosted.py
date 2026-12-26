@@ -530,6 +530,10 @@ def answer(args):
             return act(args, job)
         except Refused as no:
             return dict(state="refused", why=str(no))
+        except TimeoutError:
+            return dict(state="unclear", why=f"{args.maker} did not say within {args.seconds} seconds that it "
+                                             f"started a session. The session may still start. Look for one at "
+                                             f"{PAGES[args.maker]} before trying again.")
         except Exception as failed:
             detail = f"{failed} " if isinstance(failed, InvalidReply) else ""
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "

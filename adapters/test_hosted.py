@@ -782,6 +782,29 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(programs, [str(self.root / "codex")])
         self.assertEqual(which.call_count, 1)
 
+    def test_a_codex_start_timeout_says_what_to_do_next(self):
+        args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+        now = [0.0]
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def wait(_):
+            now[0] = 11.0
+
+        with patch.object(hosted.subprocess, "Popen", return_value=FakeRun()), \
+                patch.object(hosted.shutil, "which", return_value=str(self.root / "codex")), \
+                patch.object(hosted.time, "sleep", wait), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+            said = hosted.answer(args)
+        self.assertEqual(said["state"], "unclear")
+        self.assertIn("did not say within 10 seconds", said["why"])
+        self.assertIn("may still start", said["why"])
+        self.assertIn(hosted.PAGES["codex"], said["why"])
+
     def test_codex_only_parses_log_lines_for_needed_events(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
