@@ -314,7 +314,7 @@ impl Challenge {
         const TEXT: [(&str, &str); 8] = [
             ("Shared limit · A gets ", ""),
             ("Busy slot · ", "-unit gap"),
-            ("Changed file · ", " checks run"),
+            ("Changed file · ", " checks run for file c alone"),
             ("Expiring credit · B loses ", ""),
             (
                 "Paused account · A waits ",

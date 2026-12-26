@@ -1242,6 +1242,10 @@ fn changed_file_fixtures_import_only_files_that_exist() {
 fn changed_file_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    let list = cli(root, &["community", "list"]);
+    let rows = list["challenges"].as_array().unwrap();
+    let row = rows.iter().find(|c| c["id"] == "checks-4").unwrap();
+    assert_eq!(row["title"], "Changed file · 4 checks run for file c alone");
     let record = cli(root, &["community", "demo", "checks-4"]);
     assert_eq!(record["values"], json!([12, 2, 7, 8]));
     assert_eq!(record["evidence"]["before"], json!([4, 8]));
