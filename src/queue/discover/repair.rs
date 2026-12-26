@@ -375,6 +375,8 @@ impl Options {
                     .is_some_and(|(id, _)| id.trim().is_empty())
                 {
                     "<blank ID>".to_owned()
+                } else if !hint.contains('=') {
+                    "<missing =>".to_owned()
                 } else {
                     hint.clone()
                 }

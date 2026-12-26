@@ -1717,8 +1717,9 @@ fn one_refusal_names_all_malformed_repair_hints() {
     let refused = r.repair(&args, 2);
     let error = refused["error"].as_str().unwrap();
     assert!(error.contains("expected --hint ID=TEXT"), "{error}");
+    assert_eq!(error.matches("<missing =>").count(), 1, "{error}");
     for hint in &hints {
-        assert_eq!(error.matches(hint.as_str()).count(), 1, "{error}");
+        assert!(!error.contains(hint.as_str()), "{error}");
     }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
@@ -1732,6 +1733,8 @@ fn blank_or_malformed_repair_hint_is_refused_before_checking() {
         let error = refused["error"].as_str().unwrap();
         let shown = if hint.starts_with('=') || hint.starts_with(' ') {
             "<blank ID>"
+        } else if !hint.contains('=') {
+            "<missing =>"
         } else {
             hint
         };
@@ -1747,10 +1750,12 @@ fn blank_or_malformed_repair_hint_is_refused_before_checking() {
 #[test]
 fn malformed_hint_text_is_not_reported() {
     let r = Repo::new();
-    let refused = r.repair(&["--hint", "=PRIVATE_SECRET"], 2);
-    let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("expected --hint ID=TEXT"), "{error}");
-    assert!(!error.contains("PRIVATE_SECRET"));
+    for hint in ["=PRIVATE_SECRET", "PRIVATE_SECRET"] {
+        let refused = r.repair(&["--hint", hint], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("expected --hint ID=TEXT"), "{error}");
+        assert!(!error.contains("PRIVATE_SECRET"));
+    }
     assert!(!r.root().join("count").exists());
 }
 
