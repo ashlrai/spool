@@ -298,6 +298,20 @@ fn a_change_in_holiday_scope_starts_reset_confirmation_over() {
 }
 
 #[test]
+fn a_delayed_reading_before_the_final_hour_cannot_start_confirmation() {
+    let (p, mut l, mut view) = fixture();
+    view.weekly_expires_at = Some(100 + FINAL_WINDOW + 1);
+    let e = decide(&p, &mut l, &view, 130, true).unwrap();
+    assert_eq!(e.ready_since, None);
+    l.claude_offer = Some(e);
+
+    view.observed_at = 130;
+    let next = decide(&p, &mut l, &view, 130, true).unwrap();
+    assert_eq!(next.ready_since, Some(130));
+    assert_eq!(next.state(130), "confirming");
+}
+
+#[test]
 fn a_lower_second_reading_starts_reset_confirmation_over() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());

@@ -393,7 +393,13 @@ fn decide(
         c.status = "observed".into()
     }
     let ready_since =
-        if native && coupled && p.due(at) && idle(l) && meter::collected_by(pool, "claude", WEEK) {
+        if native
+            && coupled
+            && p.due(at)
+            && p.due(p.observed_at)
+            && idle(l)
+            && meter::collected_by(pool, "claude", WEEK)
+        {
             Some(
                 old.filter(|e| {
                     e.fresh(at)
@@ -405,6 +411,7 @@ fn decide(
                         && e.remaining_bps == p.remaining_bps
                 })
                 .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
+                .filter(|&t| t <= p.observed_at && p.due(t))
                 .unwrap_or(p.observed_at),
             )
         } else {
