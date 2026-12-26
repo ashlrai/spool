@@ -880,6 +880,26 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
 
 #[cfg(unix)]
 #[test]
+fn a_failed_changelog_fetch_says_how_to_retry() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Factory::new();
+    let shim = f.root().join("python3");
+    fs::write(&shim, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("changelogs could not be read"), "{err}");
+    assert!(err.contains("spool news check"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_repeated_source_is_requested_once_per_check() {
     let f = Factory::new();
     let page = changelog(&[]);

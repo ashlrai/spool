@@ -606,7 +606,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         transport::isolated_python(&script).context("Python 3.9 or later is required")?;
     child.args(&ids);
     let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
-    ensure!(out.success, "the changelogs could not be read");
+    ensure!(out.success, "the changelogs could not be read; run `spool news check` to try again");
     let mut fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
     if chosen {
