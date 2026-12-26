@@ -352,6 +352,22 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
         self.assertEqual(len(scans), 1)
 
+    def test_grok_repeated_status_stops_after_two_claims(self):
+        real = access.re.finditer
+        for claim in ("You are not authenticated.", "You are using XAI_API_KEY.",
+                      "You are logged in with PRIVATE."):
+            matches = []
+
+            def finditer(pattern, string, flags=0):
+                for found in real(pattern, string, flags=flags):
+                    matches.append(found)
+                    yield found
+
+            with patch.object(access.re, "finditer", side_effect=finditer):
+                with self.assertRaises(access.Unavailable):
+                    access.classify("grok", 0, "\n".join([claim] * 40))
+            self.assertEqual(len(matches), 2)
+
     def test_grok_sign_out_with_an_access_error_is_unknown(self):
         for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable"):
             with self.assertRaises(access.Unavailable):
