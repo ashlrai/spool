@@ -227,6 +227,7 @@ def report(rows, now, plan=None):
             "No display reading. The visible quota rows do not match the selected --plan. "
             "Check --plan or run without it."
         )
+    windows = {key: windows[key] for key in sorted(windows)}
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 
 

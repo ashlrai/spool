@@ -174,6 +174,17 @@ class DesktopTests(unittest.TestCase):
                 )
         self.tools.assert_not_called()
 
+    def test_panel_row_order_does_not_reach_report_bytes(self):
+        outputs = []
+        for rows in ([DAY, WEEK], [WEEK, DAY]):
+            self.read.side_effect = [json.dumps(rows).encode(), b""]
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 0)
+            self.assertEqual(err.getvalue(), "")
+            outputs.append(out.getvalue())
+        self.assertEqual(outputs[0], outputs[1])
+
     def test_repeated_panel_reads_check_developer_tools_once(self):
         self.child.wait.return_value = 1
         self.display([WEEK])
