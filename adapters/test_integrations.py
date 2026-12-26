@@ -777,6 +777,22 @@ class Integrations(unittest.TestCase):
         requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
         self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
 
+    def test_mcp_listing_stops_parsing_at_the_first_excess_label(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, SERVER, dict(SERVER, name="github"), dict(SERVER, name="canva")),
+        )
+        found = {}
+        with (
+            patch("integrations.MAX_ITEMS", 1),
+            patch("integrations.mcp", wraps=scan.mcp) as project,
+        ):
+            with self.assertRaises(ValueError):
+                scan.server(child, found)
+        self.assertEqual(project.call_count, 2)
+        self.assertNotIn("codex_mcp", found)
+
     def test_mcp_listing_stops_once_rows_exceed_the_limit(self):
         full = [SERVER] * 160
         pages = [page(i + 4, *full, cursor=str(i)) for i in range(8)]
