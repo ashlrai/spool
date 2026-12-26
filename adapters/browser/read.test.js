@@ -485,6 +485,23 @@ test("offer capture stops checking reset buttons after a second match", () => {
   assert.equal(checks, 2);
 });
 
+test("offer capture skips reset text without exactly one usable button", () => {
+  for (const count of [0, 1, 2]) {
+    const p = panel();
+    const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+      Array.from({ length: count }, () => button("Reset for free")));
+    let reads = 0;
+    Object.defineProperty(reset, "innerText", {
+      get() { reads++; return "Expires Dec 25, 2:59 AM EST"; },
+    });
+    reset.parentElement = p;
+    p.children.push(reset);
+    const result = run("claude", [p], { offers: true });
+    assert.equal(result.offer.weekly_reset, count === 1 ? "Dec 25, 2:59 AM EST" : "");
+    assert.equal(reads, count === 1 ? 1 : 0);
+  }
+});
+
 test("offer capture ignores reset buttons inside nested dialogs", () => {
   for (const nested of [false, true]) {
     const p = panel([week]);

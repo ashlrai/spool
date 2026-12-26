@@ -95,8 +95,8 @@ function readDashboard(source, account, labels, offers) {
           if (controls.push(b) > 1) break;
         }
       }
-      const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
-        /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s));
+      const matches = controls.length === 1 ? item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
+        /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s)) : [];
       if (controls.length === 1 && matches.length === 1) weekly_reset = matches[0].slice(8);
     }
     if (promos.length) {
