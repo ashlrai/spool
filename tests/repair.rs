@@ -1696,7 +1696,9 @@ fn non_directory_root_and_directory_repair_paths_are_refused_before_checking() {
         let refused = r.repair(&[flag, "src"], 2);
         let error = refused["error"].as_str().unwrap();
         assert!(
-            error.contains("not a file") && error.contains("\"src\""),
+            error.contains("not a file")
+                && error.contains("\"src\"")
+                && error.contains("choose a file instead"),
             "{flag}: {error}"
         );
     }

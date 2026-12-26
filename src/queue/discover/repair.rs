@@ -113,7 +113,7 @@ impl Options {
                 !state.is_some_and(|dir| path.starts_with(dir)),
                 "keep {group} outside the queue directory: {name:?}"
             );
-            ensure!(path.is_file(), "{kind} {name:?} is not a file");
+            ensure!(path.is_file(), "{kind} {name:?} is not a file; choose a file instead");
             ensure!(
                 !pool_file.is_some_and(|pool_file| same_file(&path, pool_file)),
                 "keep {group} separate from the pool file: {name:?}"
