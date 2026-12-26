@@ -381,10 +381,10 @@ def linux_cpu(raw, selected=None):
     for line in text_lines(raw):
         if not line.lstrip().startswith("cpu"):
             break
-        parts = line.split()
+        parts = line.split(None, 1)
         if not parts or parts[0] not in wanted:
             continue
-        numbers = list(map(int, parts[1:9]))
+        numbers = list(map(int, parts[1].split()[:8])) if len(parts) > 1 else []
         if len(numbers) < 4 or min(numbers) < 0:
             return None
         idle += sum(numbers[3:5])

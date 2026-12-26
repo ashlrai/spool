@@ -767,6 +767,20 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_cpu(raw, selected), expected)
             self.assertEqual(m.linux_cpu(iter(raw.splitlines()), selected), expected)
 
+    def test_linux_cpu_does_not_split_unused_counter_fields(self):
+        fields = []
+
+        class Line(str):
+            def split(self, *args):
+                parts = super().split(*args)
+                fields.append(len(parts))
+                return parts
+
+        raw = [Line(f"cpu{n} 1 2 3 4 5 6 7 8 9 10\n") for n in range(100)]
+        raw.append("cpu100 1 2 3 4 5 6 7 8 9 10\n")
+        self.assertEqual(m.linux_cpu(raw, {100}), (27, 9))
+        self.assertEqual(sum(fields), 200)
+
     def test_linux_cpu_does_not_scan_stat_for_an_empty_selection(self):
         visited = []
 
