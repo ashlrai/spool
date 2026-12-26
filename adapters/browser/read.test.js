@@ -361,6 +361,26 @@ test("offer capture takes reset buttons from the single dialog pass", () => {
   assert.equal(scans, 0);
 });
 
+test("Grok stops measuring weekly regions and meters after a second visible match", () => {
+  const label = "Weekly included usage";
+  for (const role of ["region", "meter"]) {
+    let checks = 0;
+    const nodes = Array.from({ length: 32 }, () => {
+      const node = element("div", { role, "aria-label": label });
+      const measure = node.getBoundingClientRect;
+      node.getBoundingClientRect = function () {
+        checks++;
+        return measure.call(this);
+      };
+      return node;
+    });
+    const regions = role === "region" ? nodes :
+      [element("div", { role: "region", "aria-label": label }, nodes)];
+    assert.equal(run("grok", [button(), ...regions], { labels: ["weekly"] }), null);
+    assert.equal(checks, 2);
+  }
+});
+
 test("Grok reads a single matching weekly meter and ignores plan and API values", () => {
   const label = "Weekly included usage";
   const reset = "Resets Mar 4, 2031 (UTC)";

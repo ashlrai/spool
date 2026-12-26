@@ -215,20 +215,29 @@ function readDashboard(source, account, labels, offers) {
     return count === 1;
   }
 
+  function singleRendered(nodes, label) {
+    let found = null;
+    for (const node of nodes) {
+      if (label && node.getAttribute("aria-label") !== label) continue;
+      if (!rendered(node)) continue;
+      if (found) return null;
+      found = node;
+    }
+    return found;
+  }
+
   function weekly() {
     if (labels.length !== 1 || labels[0] !== "weekly" || !matchesAccount(null)) return null;
     const label = "Weekly included usage";
-    const sections = [...document.querySelectorAll('div[role="region"]')].filter(el =>
-      el.getAttribute("aria-label") === label && rendered(el));
-    if (sections.length !== 1) return null;
-    const section = sections[0];
+    const section = singleRendered(document.querySelectorAll('div[role="region"]'), label);
+    if (!section) return null;
     if (section.closest(unsafe + ',[aria-busy="true"]') ||
         section.querySelector(unsafe + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
-    const bars = [...section.querySelectorAll('[role="meter"]')].filter(rendered);
-    if (bars.length !== 1 || bars[0].getAttribute("aria-label") !== label ||
-        bars[0].getAttribute("aria-valuemin") !== "0" || bars[0].getAttribute("aria-valuemax") !== "100") return null;
-    const amount = bars[0].getAttribute("aria-valuenow");
-    const value = bars[0].getAttribute("aria-valuetext");
+    const bar = singleRendered(section.querySelectorAll('[role="meter"]'));
+    if (!bar || bar.getAttribute("aria-label") !== label ||
+        bar.getAttribute("aria-valuemin") !== "0" || bar.getAttribute("aria-valuemax") !== "100") return null;
+    const amount = bar.getAttribute("aria-valuenow");
+    const value = bar.getAttribute("aria-valuetext");
     if (!/^(?:0|[1-9]\d?|100)$/.test(amount) || value !== amount + "% used") return null;
     const resets = section.innerText.split(/\r?\n/).map(clean).filter(line => /^Resets\b/.test(line));
     if (resets.length !== 1 || !/^Resets [A-Z][a-z]{2} \d{1,2}, \d{4} \(UTC\)$/.test(resets[0])) return null;
