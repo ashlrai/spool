@@ -1253,6 +1253,20 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(stdout.closed)
             self.assertTrue(stderr.closed)
 
+    def test_closed_error_stream_still_returns_an_exit_status(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        read, write = os.pipe()
+        os.close(read)
+        stderr = io.StringIO()
+        stderr.close()
+        with os.fdopen(write, "w") as stdout, redirect_stdout(stdout), \
+                redirect_stderr(stderr), \
+                patch.object(bus, "bridge", return_value=(0, {"state": "submitted"})):
+            self.assertEqual(bus.main(cmd), 2)
+            self.assertTrue(stdout.closed)
+            self.assertTrue(stderr.closed)
+
     def test_closed_block_buffered_error_pipe_is_closed_before_exit(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]

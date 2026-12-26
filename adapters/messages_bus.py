@@ -251,7 +251,7 @@ def main(argv=None):
             print("The result could not be written (state: %s). "
                   "Check the local receipt with SPOOL --pool POOL bus status before retrying."
                   % result["state"], file=sys.stderr, flush=True)
-        except OSError:
+        except (OSError, ValueError):
             try:
                 sys.stderr.close()
             except OSError:
