@@ -1380,6 +1380,29 @@ test("a person reads why their plan has no reading and what to do", async () => 
   assert.match(await why(plan(week), { fable: true }), /without fable\./);
 });
 
+test("name both plan mismatches before asking to start over", async () => {
+  for (const [limits, options, expected] of [
+    [
+      [week, short],
+      { fable: true },
+      "Your plan also has a limit for a few hours and has no limit of its own for Fable. " +
+        "Start over in a new folder with claude-cli-dual in place of claude-cli and without fable.",
+    ],
+    [
+      [week],
+      { dual: true, fable: true },
+      "Your plan has no limit for a few hours and has no limit of its own for Fable. " +
+        "Start over in a new folder with claude-cli in place of claude-cli-dual and without fable.",
+    ],
+  ]) {
+    const data = events();
+    data[1].usage_report.rate_limits.limits = limits;
+    const end = await collect(mock([builtin], data, {}), options, {}).catch((e) => e);
+    assert.deepEqual([end.constructor.name, end.exitCode], ["Told", undefined], String(end));
+    assert.equal(end.message, expected);
+  }
+});
+
 test("check the result before blaming a missing plan on an answer without a report", async () => {
   for (const edit of [
     (e) => {

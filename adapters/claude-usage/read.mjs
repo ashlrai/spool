@@ -114,18 +114,21 @@ export function observation(report, options, now) {
     windows[id] = reading(row, now);
   }
   check(windows["claude-week"]);
+  const why = [];
+  const change = [];
   if (!options.dual && windows["claude-short"]) {
-    throw told(
-      `Your plan also has a limit for a few hours. ${AGAIN} with claude-cli-dual in place of claude-cli.`,
-    );
-  }
-  if (options.dual && !windows["claude-short"]) {
-    throw told(
-      `Your plan has no limit for a few hours. ${AGAIN} with claude-cli in place of claude-cli-dual.`,
-    );
+    why.push("also has a limit for a few hours");
+    change.push("with claude-cli-dual in place of claude-cli");
+  } else if (options.dual && !windows["claude-short"]) {
+    why.push("has no limit for a few hours");
+    change.push("with claude-cli in place of claude-cli-dual");
   }
   if (options.fable && !windows.fable) {
-    throw told(`Your plan has no limit of its own for Fable. ${AGAIN} without fable.`);
+    why.push("has no limit of its own for Fable");
+    change.push("without fable");
+  }
+  if (why.length) {
+    throw told(`Your plan ${why.join(" and ")}. ${AGAIN} ${change.join(" and ")}.`);
   }
   if (!options.fable) delete windows.fable;
   return { version: 1, observed_at: now, windows };
