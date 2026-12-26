@@ -223,7 +223,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
     def use(hit, n):
         key = standins[hit[0]]
         if id(key) not in checked:
-            if host not in key["hosts"]:
+            if host not in key["hosts"] and host.lower() not in (h.lower() for h in key["hosts"]):
                 allowed = ", ".join(sorted(key["hosts"]))
                 why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
                 raise Refused(403, why)
@@ -267,7 +267,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
             value = f"{scheme} {value}"
         out.append((name, value))
     if not used:
-        names = ", ".join(sorted({k["name"] for k in keys if host in k["hosts"]}))
+        names = ", ".join(sorted({k["name"] for k in keys if host.lower() in (h.lower() for h in k["hosts"])}))
         why = (
             f"send the stand-in for {names} from the environment where the key belongs"
             if names
@@ -622,7 +622,7 @@ class Server(socketserver.ThreadingTCPServer):
 
 def serve(keys):
     keys = tuple(keys)
-    hosts = frozenset(h for k in keys for h in k["hosts"])
+    hosts = frozenset(h.lower() for k in keys for h in k["hosts"])
     door = type("Keys", (Door,), {"keys": keys, "hosts": hosts, "prepared": prepare(keys)})
     return Server(("127.0.0.1", 0), door)
 

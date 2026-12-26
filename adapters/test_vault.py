@@ -1578,6 +1578,30 @@ class VaultTests(unittest.TestCase):
         self.assertIn("KEY", error)
         self.assertNotIn("OTHER", error)
 
+    def test_allowed_hosts_match_regardless_of_letter_case(self):
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
+               "hosts": ["Api.Other.Dev"], "mark": str(self.mark)}
+        door = vault.serve([key])
+        threading.Thread(target=door.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(door.server_close)
+        self.addCleanup(door.shutdown)
+        there = lambda _: http.client.HTTPConnection(self.host, timeout=10)
+        with patch.object(vault, "connect", there):
+            for path in ("/Api.Other.Dev/v1/x?q=1", "/api.other.dev/v1/x?q=1"):
+                with self.subTest(path=path):
+                    conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+                    self.addCleanup(conn.close)
+                    conn.request("GET", path, headers={"Authorization": TICKET})
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.status, 200)
+                    self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+        conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api.other.dev/v1/x?q=1")
+        reply = conn.getresponse()
+        self.assertEqual(reply.status, 401)
+        self.assertIn("KEY", json.loads(reply.read())["error"])
+
     def test_an_unexpected_host_header_names_the_expected_values(self):
         port = self.door.server_address[1]
         reply = self.ask(Host="evil.example", Authorization=TICKET)
