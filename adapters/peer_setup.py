@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -176,21 +177,31 @@ def works():
                        for arg in map(os.path.normpath, (arg for arg in args.split() if basename in arg)))
         # A small Linux has no ps.
         uid = os.geteuid()
-        deadline = time.monotonic() + 20
-        cached = (None, None)
-        for number in filter(str.isdecimal, os.listdir("/proc")):
+        def expired(signum, frame):
+            raise ValueError()
+
+        with ExitStack() as handles:
+            # Interrupt blocked process-table reads as well as a long scan.
+            require(signal.getitimer(signal.ITIMER_REAL) == (0, 0))
+            previous = signal.signal(signal.SIGALRM, expired)
+            handles.callback(signal.signal, signal.SIGALRM, previous)
+            handles.callback(signal.setitimer, signal.ITIMER_REAL, 0)
+            deadline = time.monotonic() + 20
+            signal.setitimer(signal.ITIMER_REAL, 20)
+            cached = (None, None)
+            for number in filter(str.isdecimal, os.listdir("/proc")):
+                require(time.monotonic() < deadline)
+                with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
+                    if os.fstat(called.fileno()).st_uid == uid:
+                        for arg in called.read().split(b"\0"):
+                            if basename not in arg:
+                                continue
+                            if arg != cached[0]:
+                                cached = arg, os.path.normpath(arg)
+                            arg = cached[1]
+                            if arg == name or arg.endswith(suffix):
+                                return True
             require(time.monotonic() < deadline)
-            with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
-                if os.fstat(called.fileno()).st_uid == uid:
-                    for arg in called.read().split(b"\0"):
-                        if basename not in arg:
-                            continue
-                        if arg != cached[0]:
-                            cached = arg, os.path.normpath(arg)
-                        arg = cached[1]
-                        if arg == name or arg.endswith(suffix):
-                            return True
-        require(time.monotonic() < deadline)
     except FileNotFoundError:
         raise ValueError()
     return False

@@ -1294,6 +1294,43 @@ class PeerSetupTests(unittest.TestCase):
             self.assertFalse(self.works())
         self.assertEqual(geteuid.call_count, 1)
 
+    def test_linux_process_scan_interrupts_blocked_operations(self):
+        import signal
+
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+            def read(self):
+                time.sleep(1)
+                return super().read()
+
+        def listing(path):
+            time.sleep(1)
+            return ["123"]
+
+        original = signal.setitimer
+        handler = signal.getsignal(signal.SIGALRM)
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+
+        def timer(which, seconds):
+            self.assertIn(seconds, (0, 20))
+            return original(which, 0.02 if seconds else 0)
+
+        for blocked_listing in (True, False):
+            with self.subTest(listing=blocked_listing), \
+                    patch.object(peer.sys, "platform", "linux"), \
+                    patch.object(peer.os, "listdir", side_effect=listing if blocked_listing else lambda path: ["123"]), \
+                    patch.object(peer.os, "fstat", return_value=info), \
+                    patch("builtins.open", return_value=Cmdline(b"spool-home/worker.py\0")), \
+                    patch.object(signal, "setitimer", side_effect=timer):
+                started = time.monotonic()
+                with self.assertRaises(ValueError):
+                    self.works()
+                self.assertLess(time.monotonic() - started, 0.8)
+            self.assertEqual(signal.getsignal(signal.SIGALRM), handler)
+            self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
     def test_linux_process_scan_stops_after_twenty_seconds(self):
         class Cmdline(io.BytesIO):
             def fileno(self):
