@@ -2588,3 +2588,24 @@ fn deadline_tie_requires_b_to_lose_at_least_one_call() {
         .0;
     assert!(expected.contains("Tie => (y - q, y > q),"), "{expected}");
 }
+
+#[test]
+fn weekly_plan_requires_b_to_get_at_least_one_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let case = json!({"version":1,"challenge":"weekly-1","values":[4,2,4,10]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    invoke(root, &["community", "check", "case.json"], 2);
+    let source = include_str!("../src/community/cases.rs");
+    let expected = source
+        .split_once("fn expected(self, values: Numbers)")
+        .unwrap()
+        .1
+        .split_once("\n    /// Run both sides")
+        .unwrap()
+        .0;
+    assert!(
+        expected.contains("Weekly => (y, y > 0 && p == x && q == y + 1),"),
+        "{expected}"
+    );
+}

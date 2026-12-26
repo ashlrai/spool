@@ -586,7 +586,7 @@ impl Rule {
             Tie => (y - q, y > q),
             Turn => (a - b, [x, p] == [1, 0]),
             // Reject the boundary if the extra unit goes to A instead.
-            Weekly => (y, p == x && q == y + 1),
+            Weekly => (y, y > 0 && p == x && q == y + 1),
         };
         meets.then_some((n, both))
     }
@@ -1205,5 +1205,11 @@ mod tests {
     fn deadline_tie_rejects_inputs_where_b_loses_no_calls() {
         assert_eq!(Tie.outcome([1, 3, 1, 5]), Some([[1, 1], [1, 1]]));
         assert_eq!(Tie.expected([1, 3, 1, 5]), None);
+    }
+
+    #[test]
+    fn weekly_plan_rejects_inputs_where_b_gets_no_calls() {
+        assert_eq!(Weekly.outcome([4, 2, 4, 10]), Some([[1, 0], [1, 1]]));
+        assert_eq!(Weekly.expected([4, 2, 4, 10]), None);
     }
 }
