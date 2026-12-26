@@ -370,8 +370,7 @@ def main(argv):
                     # A timed-out reader must not hold stdin's buffered shutdown lock.
                     stream = getattr(stream, "raw", stream)
                     read = stream.read
-                    error = [None]
-                    finished = []
+                    outcome = []
                     stopped = threading.Event()
                     is_stopped = stopped.is_set
 
@@ -386,10 +385,10 @@ def main(argv):
                                 if chunk:
                                     extend(chunk)
                                 if not chunk or len(raw) > MAX_BYTES:
-                                    finished.append(True)
+                                    outcome.append(None)
                                     break
                         except BaseException as exc:
-                            error[0] = exc
+                            outcome.append(exc)
 
                     reader = threading.Thread(target=read_stdin, daemon=True)
                     reader.start()
@@ -398,8 +397,8 @@ def main(argv):
                     finally:
                         stopped.set()
                     # A stopped reader also exits, so only its own record shows complete input.
-                    timed_out = reader.is_alive() or not (finished or error[0])
-                    if not timed_out and error[0] is not None:
+                    timed_out = reader.is_alive() or not outcome
+                    if not timed_out and outcome[0] is not None:
                         raise OSError("Standard input could not be read") from None
                 except (AttributeError, OSError, ValueError, RuntimeError):
                     raise Failure(
