@@ -746,6 +746,17 @@ class GlmTests(unittest.TestCase):
         )
         self.assertEqual(self.connection.close.call_count, 3)
 
+    def test_http_cleanup_error_preserves_the_quota_result(self):
+        self.connection.close.side_effect = glm_usage.http.client.HTTPException(PRIVATE)
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.response.status = 401
+        self.invoke(envelope(SHORT), "--fetch", reason="Set ZAI_CODING_PLAN_KEY")
+        self.assertEqual(self.connection.close.call_count, 2)
+
     def test_interrupted_request_write_names_the_interruption(self):
         self.connection.request.side_effect = InterruptedError(PRIVATE)
         for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):

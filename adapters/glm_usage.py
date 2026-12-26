@@ -148,7 +148,7 @@ def fetch(connections=None, *, key=None):
     finally:
         try:
             connection.close()
-        except OSError:
+        except (OSError, http.client.HTTPException):
             pass  # Cleanup must not hide the quota result.
 
 
