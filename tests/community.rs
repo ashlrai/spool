@@ -2645,6 +2645,36 @@ fn non_object_evidence_errors_do_not_repeat_private_values() {
 }
 
 #[test]
+fn search_rejects_wrong_files_before_building_the_goal() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(tmp.path())
+        .args(["community", "search", "alias-1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", json!({
+        "version": 1, "role": "writer", "goal": "wrong",
+        "writable": ["wrong"], "files": {}
+    })).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(reply["error"], "expected a fresh community mission");
+    let source = include_str!("../src/community.rs");
+    let search = source.split_once("fn search(c: Challenge, probe: bool)").unwrap().1
+        .split_once("\nstruct Prepared").unwrap().0;
+    assert_eq!(search.matches("c.goal()").count(), 1);
+    assert!(search.find("req[\"writable\"]").unwrap() < search.find("c.goal()").unwrap());
+    assert!(search.find("req[\"files\"]").unwrap() < search.find("c.goal()").unwrap());
+}
+
+#[test]
 fn oversized_search_request_is_refused_before_parsing_truncated_json() {
     use std::io::Write;
     use std::process::Stdio;

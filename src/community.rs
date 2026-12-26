@@ -458,9 +458,9 @@ fn search(c: Challenge, probe: bool) -> Result<Value> {
     ensure!(
         req["version"] == 1
             && req["role"] == "writer"
-            && req["goal"] == c.goal()
             && req["writable"] == json!([name])
-            && req["files"] == json!({&name:"[]\n"}),
+            && req["files"] == json!({&name:"[]\n"})
+            && req["goal"] == c.goal(),
         "expected a fresh community mission"
     );
     Ok(json!({"brief":"Found a numerical example.",
