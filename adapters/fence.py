@@ -189,7 +189,8 @@ def wait_for_the_rest(status, ours):
             first = json.loads(said.readline() or "{}").get("child-pid")
         except (AttributeError, ValueError):
             first = None
-        said.read()
+        while said.read(1 << 16):
+            pass
     if type(first) is not int or first < 1:
         return
     pidfd = None

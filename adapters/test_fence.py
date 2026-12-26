@@ -1071,6 +1071,14 @@ class CommandTests(unittest.TestCase):
         opened.assert_called_once_with(7)
         waiting.assert_called_once_with([pidfd], [], [])
 
+    def test_waiting_for_the_last_process_drains_status_in_bounded_reads(self):
+        status = io.StringIO("{}\n" + "x" * (100 << 16))
+        with patch("builtins.open", return_value=status), patch("os.close"), \
+                patch.object(status, "read", wraps=status.read) as read:
+            fence.wait_for_the_rest(10, 11)
+        self.assertEqual(read.call_count, 101)
+        self.assertTrue(all(call.args == (1 << 16,) for call in read.call_args_list))
+
     def test_waiting_for_the_last_process_ignores_broken_status_json(self):
         for broken in b"{\n", b"[]\n":
             status, ours = os.pipe()
