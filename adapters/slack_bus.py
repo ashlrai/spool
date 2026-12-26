@@ -123,6 +123,9 @@ def api(token, method, params):
         raise Hold("missing_oauth", variable="SPOOL_SLACK_TOKEN",
                    next="set_token", cause=cause)
     global _CONNECTION
+    if method == "chat.postMessage" and _CONNECTION is not None:
+        # A post never retries, so do not risk it on a connection that went stale.
+        _drop(_CONNECTION)
     reused = _CONNECTION is not None
     if _CONNECTION is None:
         try:

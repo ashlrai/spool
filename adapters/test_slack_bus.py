@@ -549,6 +549,24 @@ class SlackTests(unittest.TestCase):
             first.close.assert_called_once()
             second.request.assert_called_once()
 
+    def test_posts_never_use_a_connection_that_went_stale_after_the_checks(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            first = Mock(name="first")
+            second = Mock(name="second")
+            http.side_effect = [first, second]
+            for conn in (first, second):
+                response = conn.getresponse.return_value
+                response.status = 200
+                response.read.return_value = b'{"ok":true}'
+            params = {"channel": ROUTE["target"]}
+            self.assertTrue(bus.api(TOKEN, "conversations.info", params)["ok"])
+            first.request.side_effect = ConnectionResetError()
+            self.assertTrue(bus.api(TOKEN, "chat.postMessage", params)["ok"])
+            self.assertEqual(http.call_count, 2)
+            first.request.assert_called_once()
+            first.close.assert_called_once()
+            second.request.assert_called_once()
+
     def test_broken_connections_hold_as_service_unavailable(self):
         for method, failure in [
             ("request", TimeoutError()),
