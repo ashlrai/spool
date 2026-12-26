@@ -582,10 +582,15 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
             let why: String = page
                 .why
                 .as_deref()
-                .unwrap_or("no answer")
+                .unwrap_or("")
                 .chars()
                 .filter(|c| !hidden(*c))
                 .collect();
+            let why = if why.trim().is_empty() {
+                "no answer"
+            } else {
+                why.as_str()
+            };
             let site = fixed_host(id);
             let url = safe_link(page.url.clone(), site.as_deref());
             Some(json!({"name":name,"why":why,"url":url}))
