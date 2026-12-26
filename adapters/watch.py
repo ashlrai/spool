@@ -222,9 +222,9 @@ class Mission:
             require(len(raw) <= MAX)
             spec = decode(raw)
             files, checks = spec["files"], spec.get("verify_files", [])
-            require(isinstance(spec["root"], str) and "\x00" not in spec["root"] and isinstance(files, list))
-            require(isinstance(checks, list) and 1 <= len(files) <= 512)
-            require(all(isinstance(p, str) and "\x00" not in p for p in files + checks))
+            require(isinstance(files, list) and isinstance(checks, list) and 1 <= len(files) <= 512)
+            paths = [spec["root"], *files, *checks]
+            require(all(isinstance(p, str) and "\x00" not in p for p in paths))
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root", pins.contained)
@@ -239,24 +239,16 @@ class Mission:
             check_path, target = contained(self.path.parent, check, "verify_file", pins.contained)
             pins.pin(check_path, "verify_file", target)
             self.pin_keys.add(check_path)
-        self.sources = []
+        self.sources = [self.root / name for name in files]
         self.dirs = []
         seen_dirs = {self.root}
-        seen_sources = set()
-        validated = set()
-        for name in files:
-            if name not in validated:
-                windows = PureWindowsPath(name)
-                if "\\" in name or windows.is_absolute() or windows.drive or not all(
-                    p.lower() not in ("", ".", "..", ".git") for p in name.split("/")
-                ):
-                    raise Refused("invalid", "mission")
-                validated.add(name)
+        for name in dict.fromkeys(files):
+            windows = PureWindowsPath(name)
+            if "\\" in name or windows.is_absolute() or windows.drive or not all(
+                p.lower() not in ("", ".", "..", ".git") for p in name.split("/")
+            ):
+                raise Refused("invalid", "mission")
             path = self.root / name
-            self.sources.append(path)
-            if path in seen_sources:
-                continue
-            seen_sources.add(path)
             chain = []
             for parent in path.parents:
                 if parent in seen_dirs:
