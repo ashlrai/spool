@@ -1194,7 +1194,9 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
         Ledger::load(dir.path()).unwrap().claude_page.unwrap().why,
         "Claude reader could not confirm one complete usage panel."
     );
+    WEEK_REPORTS.with(|count| count.set(0));
     assert!(capture_view(&view).is_none());
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
 
     WEEK_REPORTS.with(|count| count.set(0));
     let missed = capture_view(&without_duet).unwrap();
