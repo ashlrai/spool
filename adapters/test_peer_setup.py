@@ -1031,6 +1031,8 @@ class PeerSetupTests(unittest.TestCase):
             for args, busy in ((b"python spool-home/worker.py.bak\n", False),
                                (b"python /home/me/other-spool-home/worker.py\n", False),
                                (b"python spool-home/worker.py\n", True),
+                               (b"python spool-home//worker.py\n", True),
+                               (b"python /home/me/spool-home/./worker.py --once\n", True),
                                (b"python /home/me/spool-home/worker.py --once\n", True)):
                 with self.subTest(args=args):
                     run.return_value = subprocess.CompletedProcess([], 0, args)

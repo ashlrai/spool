@@ -170,7 +170,8 @@ def works():
         if sys.platform != "linux":
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
                                   capture_output=True, env={}, timeout=20, check=True).stdout
-            return re.search(rb"(?:^|[\s/])" + re.escape(name) + rb"(?=\s|$)", args) is not None
+            return any(arg == name or arg.endswith(b"/" + name)
+                       for arg in map(os.path.normpath, args.split()))
         # A small Linux has no ps.
         uid = os.geteuid()
         suffix = b"/" + name
