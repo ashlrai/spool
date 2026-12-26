@@ -986,6 +986,35 @@ class ChatTests(unittest.TestCase):
             self.trouble("offline", chat.Email(dict(EMAIL, person="me@icloud.com")).outgoing)
         self.assertEqual(plain.closed, 1)
 
+    def test_utf8_input_is_read_when_stdin_uses_another_encoding(self):
+        class Fake:
+            pause = 0.01
+
+            def __init__(self):
+                self.sent = []
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                return []
+
+            def send(self, _chat, text, _reply):
+                self.sent.append(text)
+
+        link, left = Fake(), chat.threading.Event()
+        text = "prüf pause"
+        lines = (b'{"service": "fake"}\n' + json.dumps(
+            dict(chat="1", text=text), ensure_ascii=False).encode("utf-8") + b"\n")
+        stream = io.TextIOWrapper(io.BytesIO(lines), "ascii")
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", stream), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(5))
+        self.assertEqual(link.sent, [text])
+
     def test_a_line_cut_short_by_the_engine_does_not_keep_the_adapter_alive(self):
         class Fake:
             pause, reads = 0.01, 0
