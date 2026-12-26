@@ -542,10 +542,21 @@ class Integrations(unittest.TestCase):
             ],
         )
         self.assertEqual(set(requests[0]["params"]), {"clientInfo"})
-        self.assertEqual(requests[2]["params"], {"forceRefresh": True})
+        self.assertEqual(requests[2]["params"], {"forceRefresh": False})
         self.assertEqual(requests[3]["params"], {})
         self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 160})
         self.assertEqual(requests[5]["params"], dict(requests[4]["params"], cursor=PRIVATE))
+
+    def test_installed_apps_request_does_not_force_a_refresh(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4),
+        )
+        found = {}
+        scan.server(child, found)
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        self.assertEqual(requests[2]["params"], {"forceRefresh": False})
 
     def test_oversized_labels_skip_ascii_inspection(self):
         inspected = []

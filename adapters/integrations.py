@@ -430,7 +430,7 @@ def server(child, found):
     # Request only installed snapshots. The marketplace listing command can
     # scan remote catalogs even without its option to display available entries.
     for key, method, params, project in (
-        ("codex_apps", "app/installed", {"forceRefresh": True}, lambda r: collect(r["apps"], app)),
+        ("codex_apps", "app/installed", {"forceRefresh": False}, lambda r: collect(r["apps"], app)),
         ("codex_plugins", "plugin/installed", {}, codex_plugins),
     ):
         try:
