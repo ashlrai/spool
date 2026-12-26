@@ -1136,6 +1136,25 @@ test("a client that closes after answering is late, which is no bad report", asy
   }
 });
 
+test("a connection that fails after answering is late, not a bad report", async () => {
+  const [init, usage] = events();
+  function* data() {
+    yield init;
+    yield usage;
+    throw new Error("PRIVATE");
+  }
+  const state = {};
+  const reading = collect(mock([builtin], data(), state), {}, {});
+  const end = await reading.catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.match(
+    end.message,
+    /^Claude Code lost the connection before it finished \/usage\./,
+  );
+  assert.ok(!end.message.includes("PRIVATE"));
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("a client that fails as it closes still returns the reading", async () => {
   const state = {};
   const query = mock([builtin], events(), state);

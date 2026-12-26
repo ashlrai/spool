@@ -303,7 +303,17 @@ export async function collect(query, options, config) {
     let report;
     let observed;
     let skipped = 0;
-    for await (const event of stream) {
+    const events = (async function* () {
+      try {
+        yield* stream;
+      } catch {
+        const what = answered ? "finished" : "answered";
+        throw late(
+          `Claude Code lost the connection before it ${what} /usage. ` + RETRY,
+        );
+      }
+    })();
+    for await (const event of events) {
       if (showsOnly(event)) {
         for (const field of REPORT_FIELDS) check(!Object.hasOwn(event, field));
         check(++skipped <= 256);
