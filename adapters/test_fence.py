@@ -972,6 +972,19 @@ class CommandTests(unittest.TestCase):
         running.read.assert_called_once_with()
         running.result.assert_called_once_with()
 
+    def test_a_reset_reply_connection_stops_a_running_call(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="sleep 60")))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, dict(id=2, method="ping")))
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""))
+        said = Mock()
+        said.write.side_effect = ConnectionResetError(104, "Connection reset by peer")
+        with patch("fence.Call", return_value=running), patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+        running.read.assert_called_once_with()
+        running.result.assert_called_once_with()
+
     def test_ending_the_server_closes_and_reaps_running_calls(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="sleep 60")))
         line = json.dumps(call).encode() + b"\n"

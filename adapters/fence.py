@@ -366,7 +366,7 @@ def serve(folders, room):
             return
         say(frame["id"], result=result)
 
-    with suppress(BrokenPipeError, KeyboardInterrupt):  # The agent is gone.
+    with suppress(BrokenPipeError, ConnectionResetError, KeyboardInterrupt):  # The agent is gone.
         while True:
             if not calls:
                 deadlines.clear()
