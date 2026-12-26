@@ -382,7 +382,6 @@ def serve(folders, room):
         elif method == "tools/list":
             result = {"tools": [RUN]}
         elif method == "tools/call":
-            key = frozen(frame["id"])
             words = given.get("arguments")
             words = words if isinstance(words, dict) else {}  # Or the agent would wait for an answer to this call.
             command, seconds = words.get("command"), words.get("seconds", 120)
@@ -392,6 +391,7 @@ def serve(folders, room):
                 text = f'Unknown tool {name!r}. Call "run" instead.'
             elif name == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
+                    key = frozen(frame["id"])
                     call = Call(frame["id"], folders, room, command, seconds, calls)
                     calls.add(call)
                     reference = weakref.ref(call)

@@ -705,6 +705,25 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((failed["id"], failed["error"]["code"]), (None, -32700))
         self.assertEqual(pong, {"jsonrpc": "2.0", "id": 2, "result": {}})
 
+    def test_invalid_calls_do_not_scan_their_request_ids(self):
+        scans = 0
+
+        class Counted(dict):
+            def items(self):
+                nonlocal scans
+                scans += 1
+                return super().items()
+
+        frame = dict(id=Counted(id=1), method="tools/call", params=dict(name="run", arguments=dict(command=7)))
+        said = io.StringIO()
+        with patch("json.loads", return_value=frame), patch("json.dumps", return_value="{}"), \
+                patch("fence.Call") as start, patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[b"request\n" * 100, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(scans, 0)
+        start.assert_not_called()
+        self.assertEqual(len(said.getvalue().splitlines()), 100)
+
     def test_a_request_id_is_frozen_once_for_a_call(self):
         scans = 0
 
