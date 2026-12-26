@@ -1008,6 +1008,10 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         (source, None)
     } else {
         let (source, current) = Source::refresh(pool_path, opts)?;
+        let _edit = queue.edit()?;
+        if queue.stop_generation()? != stops || queue.stopping()? {
+            return Ok(json!({"version":1,"status":"stopped","finished":0}));
+        }
         (source, Some(current))
     };
     let pool = refreshed.as_ref().unwrap_or(pool);
