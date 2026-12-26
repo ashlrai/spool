@@ -756,6 +756,7 @@ test("unsupported, custom and shadowed names close input without submitting a pr
     [],
     [{ name: "usage" }],
     [{ __proto__: { builtin: true }, name: "usage" }],
+    [{ __proto__: { name: "usage" }, builtin: true }],
     [{ ...builtin, builtin: false }],
     [builtin, { name: "other", aliases: ["usage"] }],
   ]) {

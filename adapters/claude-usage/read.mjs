@@ -265,6 +265,7 @@ export async function collect(query, options, config) {
     check(Array.isArray(commands));
     let usage;
     for (const item of commands) {
+      check(Object.hasOwn(item, "name"));
       const name = item.name;
       const list = item.aliases ?? [];
       check(Array.isArray(list));
