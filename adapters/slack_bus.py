@@ -338,8 +338,8 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
               and tuple(map(int, stamp.split("."))) > tuple(map(int, thread.split("."))))
     item = {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
             "external_id": stamp, "thread": thread, "text": message}
-    if row.get("user") is not None:
-        user = row["user"]
+    user = row.get("user")
+    if user is not None:
         key = senders.get(user) if senders is not None and isinstance(user, str) else None
         if key is None:
             key = sender_key(packet, user)

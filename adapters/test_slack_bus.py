@@ -279,6 +279,28 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(packet, dict(ts=root, text=BODY, edited={"ts": answer}))
 
+    def test_receipt_senders_are_read_once_per_row(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                if key == "user":
+                    reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                if key == "user":
+                    reads.append(key)
+                return super().__getitem__(key)
+
+        root = "1700000000.000001"
+        packet = dict(ROUTE, external_id=root, thread=None, text=BODY)
+        row = Row(ts="1700000000.000002", thread_ts=root, text="answer", user=USER)
+        key = "1" * 64
+        for _ in range(15):
+            self.assertEqual(bus.proof(packet, row, True, {USER: key})["sender_sha256"], key)
+        self.assertEqual(len(reads), 15)
+
     def test_repeated_reply_senders_are_keyed_once_per_page(self):
         root = "1700000000.000001"
         first, second, third = (f"1700000000.00000{n}" for n in "234")
