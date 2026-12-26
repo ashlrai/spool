@@ -1024,6 +1024,25 @@ fn one_refusal_names_all_unknown_repair_resources() {
 }
 
 #[test]
+fn disabled_resource_before_unknown_resources_still_reports_unknown_resources() {
+    let r = Repo::new();
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    let mut off = pool["resources"]["rule"].clone();
+    off["disabled"] = json!(true);
+    pool["resources"]["alpha"] = off;
+    r.write("pool.json", &pool.to_string());
+    let refused = r.repair(&["--resource", "alpha,ghost-b,ghost-a"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("unknown repair resources"), "{error}");
+    for id in ["ghost-a", "ghost-b"] {
+        assert_eq!(error.matches(id).count(), 1, "{error}");
+    }
+    assert!(error.contains("choose an enabled resource: rule"), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn one_refusal_names_all_disabled_repair_resources() {
     let r = Repo::new();
     let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();

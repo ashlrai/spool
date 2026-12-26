@@ -251,51 +251,53 @@ impl Options {
         enabled.sort();
         let mut resources = BTreeSet::new();
         let mut duplicate_resources = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
+        let mut disabled = BTreeSet::new();
         for key in &self.resource {
             if !resources.insert(key) {
                 duplicate_resources.insert(key);
                 continue;
             }
-            let Some(r) = pool.resources.get(key) else {
-                let unknown: BTreeSet<_> = self
-                    .resource
-                    .iter()
-                    .filter(|id| !pool.resources.contains_key(*id))
-                    .collect();
-                let problem = if unknown.len() > 1 {
-                    format!("unknown repair resources {unknown:?}")
-                } else {
-                    format!("unknown repair resource {key:?}")
-                };
-                if enabled.is_empty() {
-                    anyhow::bail!("{problem}; no enabled resources in the pool");
+            match pool.resources.get(key) {
+                None => {
+                    unknown.insert(key);
                 }
-                anyhow::bail!(
-                    "{problem}; choose an enabled resource: {}",
-                    enabled.join(", ")
-                );
-            };
-            if r.disabled {
-                let disabled: BTreeSet<_> = self
-                    .resource
-                    .iter()
-                    .filter(|id| pool.resources.get(*id).is_some_and(|r| r.disabled))
-                    .collect();
-                let (problem, target) = if disabled.len() > 1 {
-                    (format!("disabled repair resources {disabled:?}"), "them")
-                } else {
-                    (format!("disabled repair resource {key:?}"), "it")
-                };
-                if enabled.is_empty() {
-                    anyhow::bail!(
-                        "{problem}; enable {target} in the pool or add an enabled resource"
-                    );
+                Some(r) if r.disabled => {
+                    disabled.insert(key);
                 }
-                anyhow::bail!(
-                    "{problem}; enable {target} in the pool or choose: {}",
-                    enabled.join(", ")
-                );
+                Some(_) => {}
             }
+        }
+        if !unknown.is_empty() {
+            let problem = if unknown.len() > 1 {
+                format!("unknown repair resources {unknown:?}")
+            } else {
+                format!("unknown repair resource {:?}", unknown.first().unwrap())
+            };
+            if enabled.is_empty() {
+                anyhow::bail!("{problem}; no enabled resources in the pool");
+            }
+            anyhow::bail!(
+                "{problem}; choose an enabled resource: {}",
+                enabled.join(", ")
+            );
+        }
+        if !disabled.is_empty() {
+            let (problem, target) = if disabled.len() > 1 {
+                (format!("disabled repair resources {disabled:?}"), "them")
+            } else {
+                (
+                    format!("disabled repair resource {:?}", disabled.first().unwrap()),
+                    "it",
+                )
+            };
+            if enabled.is_empty() {
+                anyhow::bail!("{problem}; enable {target} in the pool or add an enabled resource");
+            }
+            anyhow::bail!(
+                "{problem}; enable {target} in the pool or choose: {}",
+                enabled.join(", ")
+            );
         }
         if duplicate_resources.len() == 1 {
             anyhow::bail!(
