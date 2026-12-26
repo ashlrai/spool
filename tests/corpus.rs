@@ -1161,7 +1161,11 @@ fn a_refused_example_is_named_only_once() {
     });
     let error = failed.expect_err("a refused example was accepted");
     let error = error.downcast_ref::<String>().unwrap();
-    assert_eq!(error.matches("example 3 in the supplied list").count(), 1, "{error}");
+    assert_eq!(
+        error.matches("example 3 in the supplied list").count(),
+        1,
+        "{error}"
+    );
 }
 
 #[test]
