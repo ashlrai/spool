@@ -397,7 +397,7 @@ class Models:
         for place, (other, row) in enumerate(self.found.items()):
             prefixes.setdefault(str(other) + os.sep, (place, row))
         keys = sorted(prefixes)
-        for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
+        for root in dict.fromkeys(settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]):
             for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
                 hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)

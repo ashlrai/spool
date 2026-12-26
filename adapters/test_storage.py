@@ -1375,6 +1375,19 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(rows), 8)
         self.assertEqual(calls, 0)
 
+    def test_omlx_lists_a_repeated_model_folder_once(self):
+        base = self.home / ".omlx"
+        root = base / "models"
+        self.file(root / "own/model.safetensors")
+        self.file(base / "settings.json", json.dumps({
+            "model": {"model_dirs": [str(root)] * 12}
+        }).encode())
+        with patch.object(storage.os, "listdir", wraps=os.listdir) as listed:
+            models = storage.Models(str(self.home))
+        self.assertEqual(listed.call_count, 1)
+        listed.assert_called_once_with(str(root))
+        self.assertEqual(models.found[str(root / "own")]["ids"], [("oMLX", "own")])
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
