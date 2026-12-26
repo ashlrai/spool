@@ -2917,6 +2917,11 @@ char *realpath(const char *path, char *resolved) {
         .unwrap();
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let error: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert!(error["error"].as_str().unwrap().contains("counted-arg-missing-1"));
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("counted-arg-missing-1")
+    );
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
 }
