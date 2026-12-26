@@ -654,8 +654,7 @@ def main(args):
         )
         return 2
     try:
-        print(json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True))
-        return 0
+        report = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
     except Exception:
         hint = (
             "Run python3 -I -S integrations.py to check local SDKs only."
@@ -664,6 +663,20 @@ def main(args):
         )
         print("Integration inventory unavailable. " + hint, file=sys.stderr)
         return 1
+    try:
+        # A buffered write can fail as late as exit, so flush while it can be reported.
+        print(report, flush=True)
+    except OSError:
+        # Closing drops the unsent text, so exit does not try to write it again.
+        with suppress(OSError):
+            sys.stdout.close()
+        print(
+            "Integration inventory was not written. Check the output pipe or disk, "
+            "then run integrations.py again.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -1348,6 +1348,25 @@ class Integrations(unittest.TestCase):
                  for key in keys},
             )
 
+    def test_unwritable_inventory_is_reported_instead_of_succeeding(self):
+        class Closed(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError(PRIVATE)
+
+        out, err = Closed(), io.StringIO()
+        with (
+            patch("integrations.inventory", return_value={}),
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(scan.main([]), 1)
+        self.assertTrue(out.closed)
+        self.assertEqual(
+            err.getvalue(),
+            "Integration inventory was not written. Check the output pipe or disk, "
+            "then run integrations.py again.\n",
+        )
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Run python3 -I -S integrations.py to check local SDKs only."),
