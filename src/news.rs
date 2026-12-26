@@ -619,7 +619,10 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
             .filter(|id| seen.insert(id.clone()))
             .collect()
     };
-    ensure!(!ids.is_empty(), "no followed tools, use --all or --source");
+    ensure!(
+        !ids.is_empty(),
+        "no followed tools; use `spool news check --all` or choose an ID from `spool news status` with `spool news check --source ID`"
+    );
     let script = transport::with_runtime(SCRIPT);
     let mut child =
         transport::isolated_python(&script).context("Python 3.9 or later is required")?;

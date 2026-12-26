@@ -2393,6 +2393,21 @@ fn a_fetched_link_with_a_malformed_host_or_port_is_dropped() {
 }
 
 #[test]
+fn a_pool_without_followed_tools_says_how_to_choose_sources() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("\"ollama\"", "\"openai-compatible\"")).unwrap();
+    let out = f.run(&["news", "check"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no followed tools"), "{err}");
+    assert!(err.contains("spool news check --all"), "{err}");
+    assert!(err.contains("spool news status"), "{err}");
+    assert!(err.contains("spool news check --source ID"), "{err}");
+}
+
+#[test]
 fn an_unknown_source_names_what_was_rejected_and_what_to_choose() {
     let f = Factory::new();
     let out = f.run(&["news", "check", "--source", "ollama,elsewhere"]);
