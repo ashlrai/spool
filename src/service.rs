@@ -1460,8 +1460,7 @@ fn pool_flag(pool: &Path, folder: Option<&Path>) -> String {
     }
     let pool = match folder.and_then(|folder| pool.strip_prefix(folder).ok()) {
         Some(rel) if rel == Path::new("pool.json") => None,
-        Some(rel) => Some(rel),
-        None => Some(pool),
+        rel => Some(rel.unwrap_or(pool)),
     };
     pool.map_or_else(String::new, |path| {
         let path = path.to_string_lossy();
