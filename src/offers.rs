@@ -552,7 +552,7 @@ fn panel(options: &Options) -> Result<Panel> {
     transport::object(&result.stdout).context("invalid offer reading")
 }
 fn capture(input: impl Read) -> Result<Panel> {
-    let mut bytes = vec![];
+    let mut bytes = Vec::with_capacity(8193);
     input
         .take(8193)
         .read_to_end(&mut bytes)

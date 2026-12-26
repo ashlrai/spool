@@ -565,6 +565,30 @@ fn an_expired_value_in_a_reading_asks_for_a_new_one() {
 }
 
 #[test]
+fn a_full_browser_reading_needs_only_two_reads() {
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        calls: &'a std::cell::Cell<usize>,
+    }
+    impl std::io::Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.calls.set(self.calls.get() + 1);
+            let len = buf.len().min(self.bytes.len());
+            buf[..len].copy_from_slice(&self.bytes[..len]);
+            self.bytes = &self.bytes[len..];
+            Ok(len)
+        }
+    }
+    let (_, _, view) = fixture();
+    let mut bytes = serde_json::to_vec(&view).unwrap();
+    bytes.resize(8192, b' ');
+    let calls = std::cell::Cell::new(0);
+    let reading = capture(Counted { bytes: &bytes, calls: &calls }).unwrap();
+    assert_eq!(reading.observed_at, view.observed_at);
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
 fn an_unreadable_browser_reading_says_it_could_not_be_read() {
     struct Broken;
     impl std::io::Read for Broken {
