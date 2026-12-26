@@ -1301,6 +1301,36 @@ fn starter_check_requires_the_original_final_newline() {
 }
 
 #[test]
+fn starter_check_explains_a_wrong_repair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let mut wrong = fs::read(&path).unwrap();
+    wrong[0] = b'x';
+    fs::write(path, wrong).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args(verify[1..].iter().map(|arg| arg.as_str().unwrap()))
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("slots.py does not match the requested repair"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("change total + busy to total - busy"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn starter_check_explains_a_missing_slots_file() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
