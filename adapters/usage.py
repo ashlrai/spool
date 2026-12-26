@@ -389,6 +389,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         elif provider == "codex":
             remaining, reset, _ = codex_reading(limits, alias, source, now)
         elif provider == "muse":
+            require("error" not in window)
             require(type(window["usedPercent"]) is int and type(window["resetsAtMs"]) is int)
             remaining = remaining_bps(min(window["usedPercent"], 100))  # It counts on beyond the plan.
             reset = window["resetsAtMs"] // 1000
