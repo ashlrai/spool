@@ -64,7 +64,13 @@ def codex_thread(path):
 def codex_read(path):
     if path.is_symlink():
         raise OSError("The file is a symbolic link.")
-    return path.open("rb")
+    checked = path.lstat()
+    file = path.open("rb")
+    opened = os.fstat(file.fileno())
+    if (checked.st_dev, checked.st_ino) != (opened.st_dev, opened.st_ino):
+        file.close()
+        raise OSError("The file changed while it was opened.")
+    return file
 
 
 def codex_read_text(path):

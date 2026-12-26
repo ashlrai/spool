@@ -442,6 +442,26 @@ class CodexTests(unittest.TestCase):
         with self.assertRaises(OSError):
             hosted.codex_start(args, self.job)
 
+    def test_codex_read_rejects_a_log_swapped_before_open(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text("this job")
+        other = self.root / "other-job"
+        other.write_text("keep this private")
+        real, files = Path.open, []
+
+        def swapped(target, *args, **options):
+            target.unlink()
+            target.symlink_to(other)
+            file = real(target, *args, **options)
+            files.append(file)
+            return file
+
+        with patch.object(Path, "open", swapped), self.assertRaises(OSError):
+            hosted.codex_read_text(path)
+        self.assertTrue(files[0].closed)
+        self.assertEqual(other.read_text(), "keep this private")
+
     def test_codex_rejects_a_job_id_that_escapes_its_folder(self):
         (self.root / "cloud").mkdir()
         (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')
