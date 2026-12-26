@@ -608,7 +608,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual((site["version"], site["date"], site["notarized"]),
                          (new, self.rows[0]["published_at"][:10], False))
         self.assertEqual({target: app["url"] for target, app in site["apps"].items()},
-                         {target: f"https://example.com/v{new}/{publish.app_name(f'v{new}', target)}"
+                         {target: f"https://github.com/{publish.REPO}/releases/download/v{new}/{publish.app_name(f'v{new}', target)}"
                           for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
         self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
@@ -670,10 +670,20 @@ class PublishTests(unittest.TestCase):
             endings = {target: ending for target, (_, ending) in publish.PLATFORMS.items()}
             endings |= dict.fromkeys(with_image, ".dmg")
             self.assertEqual({target: app["url"] for target, app in self.site()["apps"].items()},
-                             {target: f"https://example.com/v9.8.7/Spool-v9.8.7-{target}{ending}"
+                             {target: f"https://github.com/{publish.REPO}/releases/download/v9.8.7/Spool-v9.8.7-{target}{ending}"
                               for target, ending in endings.items()})
             for mac in macs:
                 self.assertEqual(self.site()["apps"][mac]["size"] == 7, mac in with_image)
+
+    def test_the_website_does_not_use_an_asset_download_url(self):
+        release = self.draft("v9.8.7", False)
+        for asset in release["assets"]:
+            asset["browser_download_url"] = "https://outside.example/file"
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
+            publish.website(release)
+        for target, app in self.site()["apps"].items():
+            name = publish.app_name("v9.8.7", target)
+            self.assertEqual(app["url"], f"https://github.com/{publish.REPO}/releases/download/v9.8.7/{name}")
 
     def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
         before = self.site()
