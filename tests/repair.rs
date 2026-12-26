@@ -255,6 +255,35 @@ fn normal_exit_one_must_have_the_complete_approved_line_on_both_runs() {
 }
 
 #[test]
+fn unusable_repair_check_explains_how_to_recover() {
+    let r = Repo::new();
+    r.write(
+        "check script.py",
+        r#"
+import pathlib, sys
+if (pathlib.Path(__file__).parent / "broken").exists():
+    sys.exit(2)
+print("PRIVATE_FAILURE")
+sys.exit(1)
+"#,
+    );
+    let plan = r.repair(&[], 0);
+    assert_eq!(plan["state"], "finding");
+    assert!(plan.get("next").is_none());
+    let job = plan["job"].as_str().unwrap();
+    r.write("broken", "");
+    for more in [vec![], vec!["--submit", job]] {
+        let report = r.repair(&more, 0);
+        assert_eq!(report["state"], "check_error");
+        assert_eq!(report["granted_units"], 0);
+        let next = report["next"].as_str().unwrap();
+        for word in ["--context", "--failure-line", "exit 1", "--hint"] {
+            assert!(next.contains(word), "{word}: {next}");
+        }
+    }
+}
+
+#[test]
 fn pristine_json_verifier_uses_approved_feedback_and_stale_sources_are_held() {
     let r = Repo::new();
     let original = r.root().join("src/quota.py");

@@ -878,6 +878,11 @@ pub(in crate::queue) fn run(
         }
     };
     report["state"] = item["state"].clone();
+    if item["state"] == "check_error" {
+        report["next"] = json!(
+            "the check neither passed nor reported an approved failure consistently; it runs in a temporary directory with only the --write and --context files, so list the files it needs there, then make it print the exact --failure-line and exit 1, or report a --hint ID"
+        );
+    }
     for key in ["job", "diagnostics", "status", "campaign"] {
         if let Some(value) = item.get(key) {
             report[key] = value.clone();
