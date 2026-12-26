@@ -86,7 +86,9 @@ class DevinCatalogTests(unittest.TestCase):
         for level in ("low", "medium", "high", "xhigh", "max"):
             self.assertTrue(devin.preview_uid(f"{uid}-{level}"))
             for alias in ("glm-latest", "glm-default", "auto"):
-                self.assertFalse(devin.preview_uid(f"{alias}-{level}"), (alias, level))
+                for separator in ("-", ".", "_"):
+                    uid = f"{alias}{separator}{level}"
+                    self.assertFalse(devin.preview_uid(uid), uid)
 
     def test_plan_requires_one_recognized_line_and_discards_identity(self):
         self.assertEqual(devin.parse_plan("Logged in\n  Plan:              Max\n"), "max")

@@ -186,7 +186,7 @@ def preview_uid(uid):
         NAME.fullmatch(uid)
         and not re.match(r"swe(?:$|[._-])", uid)
         and not re.search(
-            r"(?:^|[._-])(?:default|auto|latest)(?:-(?:low|medium|high|xhigh|max))?$", uid
+            r"(?:^|[._-])(?:default|auto|latest)(?:[._-](?:low|medium|high|xhigh|max))?$", uid
         )
     )
 
