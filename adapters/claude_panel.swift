@@ -1157,7 +1157,7 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .accountInput:
         return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`. Use 1 to 128 UTF-8 bytes with no control characters or leading, trailing or repeated spaces.\n"
     case .accountMismatch:
-        return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button letter by letter, and that only one matching account button is shown; then try again.\n"
+        return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button exactly, including its Unicode form, and that only one matching account button is shown; copy the button text into `browser.json` and try again.\n"
     case .partialGrants:
         return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again.\n"
     case .unavailable:

@@ -742,6 +742,7 @@ do {
     precondition(error == .accountMismatch)
     let message = panelFailure(["--grok","--reload"], error)
     precondition(message.contains("exactly one account button") && message.contains("browser.json") && message.contains(url) && !message.contains("Other"))
+    precondition(message.contains("Unicode form") && message.contains("copy the button text"))
 } catch {
     preconditionFailure("Unexpected error")
 }
