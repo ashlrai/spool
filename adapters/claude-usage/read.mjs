@@ -217,6 +217,10 @@ const CHECKED_EVENTS = new Set([
   "stream_event",
 ]);
 
+const REPORT_FIELDS = [
+  "usage_report", "message", "result", "total_cost_usd", "duration_api_ms", "usage", "modelUsage",
+];
+
 function showsOnly(event) {
   const { type } = event;
   if (type === "system") {
@@ -298,15 +302,7 @@ export async function collect(query, options, config) {
     let skipped = 0;
     for await (const event of stream) {
       if (showsOnly(event)) {
-        check(
-          !Object.hasOwn(event, "usage_report") &&
-            !Object.hasOwn(event, "message") &&
-            !Object.hasOwn(event, "result") &&
-            !Object.hasOwn(event, "total_cost_usd") &&
-            !Object.hasOwn(event, "duration_api_ms") &&
-            !Object.hasOwn(event, "usage") &&
-            !Object.hasOwn(event, "modelUsage"),
-        );
+        for (const field of REPORT_FIELDS) check(!Object.hasOwn(event, field));
         check(++skipped <= 256);
         continue;
       }
