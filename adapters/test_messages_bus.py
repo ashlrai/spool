@@ -933,6 +933,17 @@ class PacketTests(unittest.TestCase):
         self.assertIn("Check the local receipt", errors.getvalue())
         self.assertNotIn("PRIVATE", errors.getvalue())
 
+    def test_closed_output_pipe_names_receipt_command_before_retrying(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        read, write = os.pipe()
+        os.close(read)
+        with os.fdopen(write, "w") as stdout, redirect_stdout(stdout), \
+                redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(0, {"state": "preview"})):
+            self.assertEqual(bus.main(cmd), 2)
+        self.assertIn("SPOOL --pool POOL bus status before retrying", errors.getvalue())
+
     def test_closed_output_and_error_pipes_still_return_an_exit_status(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]
