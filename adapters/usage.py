@@ -85,6 +85,12 @@ def integer(text):
     return int(text)
 
 
+def decimal(text):
+    # Bound exact conversion work for provider-supplied decimal balances.
+    require(len(text) <= 256)
+    return Decimal(text)
+
+
 def decode(raw):
     return decode_object(
         raw,
@@ -92,7 +98,7 @@ def decode(raw):
         lambda: require(False),
         empty=True,
         parse_int=integer,
-        parse_float=Decimal,
+        parse_float=decimal,
         object_only=False,
     )
 

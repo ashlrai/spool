@@ -885,6 +885,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     usage.fetch("codex", 1)
             self.assertEqual(str(stopped.exception), message)
 
+    def test_oversized_decimal_tokens_are_rejected_before_conversion(self):
+        raw = b'{"used_percentage":0.' + b'1' * 10000 + b'}'
+        with _DIRECT, patch.object(usage, "Decimal", wraps=usage.Decimal) as convert:
+            with self.assertRaises(ValueError):
+                usage.decode(raw)
+        convert.assert_not_called()
+        self.assertEqual(usage.decode(b'{"value":32.001}')["value"],
+                         usage.Decimal("32.001"))
+
     def test_integer_balances_need_no_fraction_objects(self):
         with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as exact:
             readings = [usage.remaining_bps(i) for i in range(64)]
