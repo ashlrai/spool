@@ -388,7 +388,7 @@ def linux_cpu(raw, selected=None):
         parts = line.split(None, 1)
         if not parts or parts[0] not in wanted:
             continue
-        numbers = list(map(int, parts[1].split()[:8])) if len(parts) > 1 else []
+        numbers = list(map(int, parts[1].split(None, 8)[:8])) if len(parts) > 1 else []
         if len(numbers) < 4 or min(numbers) < 0:
             return None
         idle += sum(numbers[3:5])
