@@ -272,7 +272,7 @@ def help_fields(text, usage):
             heading = line.strip().lower()
             section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
                        or (usage == "devin" and heading == "sessions:"))
-        if section:
+        if section and line and line[0].isspace():
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
