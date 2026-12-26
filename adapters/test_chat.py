@@ -1009,6 +1009,18 @@ class ChatTests(unittest.TestCase):
             chat.deliver(fake, row, Never())
             self.assertEqual(fake.tries, tries, states)
 
+    def test_an_empty_reply_is_reported_instead_of_disappearing(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        wire, on = through((200, dict(ok=True, result={})))
+        bot = chat.Telegram(TELEGRAM)
+        with on, patch.object(chat, "say") as said:
+            chat.deliver(bot, dict(chat="70", text="   "), Never())
+        said.assert_called_once_with(event="trouble", state="unexpected_reply")
+        self.assertEqual(wire.sent, [])
+
     def test_an_infinite_recipient_does_not_stop_later_replies(self):
         ended = chat.threading.Event()
         bot = chat.Telegram(TELEGRAM)

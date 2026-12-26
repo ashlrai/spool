@@ -165,6 +165,8 @@ def pieces(text, size):
 def post_pieces(text, size, post):
     """Post each piece. A failure carries the text that was not sent yet."""
     rest = text.strip()
+    if not rest:
+        raise ValueError("empty reply")
     for part, start in piece_spans(rest, size):
         try:
             post(part)
