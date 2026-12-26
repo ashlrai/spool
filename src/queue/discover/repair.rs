@@ -374,7 +374,7 @@ impl Options {
             use std::os::unix::fs::MetadataExt;
             ensure!(
                 root.join(name).metadata()?.nlink() == 1,
-                "repair writable file {name:?} has multiple hard links"
+                "repair writable file {name:?} has multiple hard links; replace it with an independent copy before retrying"
             );
         }
         let mut unpinned = BTreeSet::new();

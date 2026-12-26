@@ -820,7 +820,9 @@ fn writable_file_with_another_hard_link_is_refused_before_checking() {
     let refused = r.repair(&[], 2);
     let error = refused["error"].as_str().unwrap();
     assert!(
-        error.contains("src/quota.py") && error.contains("hard links"),
+        error.contains("src/quota.py")
+            && error.contains("hard links")
+            && error.contains("replace it with an independent copy"),
         "{error}"
     );
     assert!(!r.root().join("count").exists());
