@@ -521,6 +521,9 @@ class Storage:
             self.measure(row, row.path, self.open)
         except TimeoutError:
             self.complete = False
+            self.refused[row.path] = (
+                "was still being measured when time ran out, so it was left alone, "
+                "clean again with more seconds")
             return None
         except PermissionError:
             self.complete = False

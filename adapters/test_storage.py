@@ -1252,6 +1252,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), {"caches"})
         self.assertFalse(folder.exists())
 
+    def test_a_folder_that_is_not_measured_in_time_says_to_clean_again(self):
+        folder = self.made()
+        told = storage.Storage(0)
+        row = storage.Row("work", str(folder), storage.noted)
+        self.assertIsNone(told.look(row))
+        self.assertFalse(told.complete)
+        self.assertEqual(told.refused, {str(folder): "was still being measured when time ran out, so it was left alone, "
+                                       "clean again with more seconds"})
+
     def test_a_folder_that_was_not_measured_says_what_to_check(self):
         folder = self.target()
         told = storage.Storage(60)
