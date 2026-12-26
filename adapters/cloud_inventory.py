@@ -332,6 +332,8 @@ def inspect(tool, exe, folder, deadline):
         flags, commands = help_for()
     except (Invalid, UnicodeError):
         return {**empty("unrecognized"), "cli_version": version}
+    except (OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+        return {**empty("failed"), "cli_version": version}
 
     answered = set()
 

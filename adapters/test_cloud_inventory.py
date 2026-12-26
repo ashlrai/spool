@@ -278,6 +278,11 @@ class InventoryTests(unittest.TestCase):
         row = self.inspect("codex", "", additional={("--help",): "Usage: other\n  --cloud"})
         self.assertEqual(row, {**cloud.empty("unrecognized"), "cli_version": "0.179.0"})
 
+    def test_failed_help_keeps_the_validated_cli_version(self):
+        row = self.inspect("codex", "", additional={("--help",): OSError("PRIVATE_details")})
+        self.assertEqual(row, {**cloud.empty("failed"), "cli_version": "0.179.0"})
+        self.assertEqual(self.calls, [("--version",), ("--help",)])
+
     def test_unstarted_probe_does_not_lose_the_report(self):
         def backgrounded(function, tool, deadline):
             if tool == "codex":
