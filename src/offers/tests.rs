@@ -1299,7 +1299,7 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
     record_missed(dir.path(), at, claude_read_failure(Some(43), None).into()).unwrap();
     WEEK_REPORTS.with(|count| count.set(0));
     assert_eq!(capture_view(&view).unwrap().why, missed.why);
-    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 0);
 
     store::change(dir.path(), |ledger| {
         ledger
@@ -1385,6 +1385,21 @@ fn pool_pin_requires_a_browser_capture() {
 }
 
 #[test]
+fn missing_weekly_observations_skip_usage_reports() {
+    let (p, _, view) = fixture();
+    let mut l = Ledger::default();
+    WEEK_REPORTS.with(|count| count.set(0));
+    for _ in 0..20 {
+        let e = decide(&p, &mut l, &view, 100, false).unwrap();
+        assert!(!e.matched);
+    }
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 0);
+    l.usage.observe(&p, WEEK, 2000, 12000, 100, 100).unwrap();
+    assert!(decide(&p, &mut l, &view, 100, false).unwrap().matched);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
+}
+
+#[test]
 fn unmatched_captures_report_the_claude_week_only_once() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();
@@ -1416,7 +1431,7 @@ fn unmatched_captures_report_the_claude_week_only_once() {
         .unwrap();
         assert_eq!(report["state"], "unmatched");
     }
-    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 5);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 0);
     let missed = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
     assert!(
         missed.why.contains("Claude Code did not say"),
