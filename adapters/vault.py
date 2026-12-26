@@ -323,6 +323,9 @@ class Door(BaseHTTPRequestHandler):
                 raise Refused(400, "the chunked body is not valid")
             if line == b"\r\n":
                 break
+            name, separator, _ = line.partition(b":")
+            if not separator or not re.fullmatch(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
+                raise Refused(400, "the chunked body is not valid")
 
     def say(self, status, why):
         data = Scrub(self.keys).feed(json.dumps({"error": f"Spool vault: {why}"}).encode(), True)
