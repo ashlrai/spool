@@ -1097,6 +1097,21 @@ class SlackTests(unittest.TestCase):
                     bus.reconcile(local, TOKEN, "issue", packet["expect"], f"{seconds}.999999", USER)
             self.assertEqual(api.call_count, 0)
 
+    def test_reconcile_keys_the_sender_only_once(self):
+        base = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                    submitted=1700000000, service_time=1700000000, thread=None)
+        expected_key = bus.sender_key(base, USER)
+        packet = dict(base, sender_sha256=expected_key)
+        sent = dict(ts="1700000001.000000", user=USER, text=BODY)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None:
+                                data if action == "deliver" else packet)
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": [sent]}), \
+                patch.object(bus, "sender_key", wraps=bus.sender_key) as keys:
+            receipt = bus.reconcile(local, TOKEN, "issue", packet["expect"], sent["ts"], USER)
+        self.assertEqual(receipt["sender_sha256"], expected_key)
+        self.assertEqual(keys.call_count, 1)
+
     def test_malformed_sender_holds_before_calling_slack(self):
         stamp = "1700000001.000000"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,

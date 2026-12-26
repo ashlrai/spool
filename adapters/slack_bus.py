@@ -386,7 +386,8 @@ def reconcile(local, token, msg, digest, stamp, sender):
           and all(isinstance(row, dict) for row in rows))
     rows = [row for row in rows if row.get("ts") != root]
     check(len(rows) == 1 and rows[0].get("ts") == stamp and rows[0].get("user") == user)
-    return local.call("deliver", msg, digest, proof(packet, rows[0]))
+    return local.call("deliver", msg, digest,
+                      proof(packet, rows[0], senders={user: packet.get("sender_sha256")}))
 
 
 def stamp(value):
