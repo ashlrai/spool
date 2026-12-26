@@ -67,12 +67,13 @@ def version(root):
 
 def bump(root, new):
     """Write one version everywhere it is stated, and nowhere else."""
-    old = version(root)
+    first = (root / "Cargo.toml").read_text(encoding="utf-8")
+    old = re.search(r'^version = "([0-9.]+)"$', first, re.M)[1]
     saved = []
     try:
         for name in VERSIONED:
             path = root / name
-            text = path.read_text(encoding="utf-8")
+            text = first if name == "Cargo.toml" else path.read_text(encoding="utf-8")
             saved.append((path, text))
             if name.endswith("lock"):
                 text = re.sub(rf'(name = "(?:ashlr-spool|spool-desktop)"\nversion = ")[0-9.]+"', rf'\g<1>{new}"', text)

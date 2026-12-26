@@ -93,6 +93,21 @@ class PublishTests(unittest.TestCase):
         page = (self.root / "docs/releases.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
+    def test_bumping_reads_the_root_version_file_once(self):
+        path = self.root / "Cargo.toml"
+        reads = []
+        real = Path.read_text
+
+        def read(target, *args, **kwargs):
+            if target == path:
+                reads.append(target)
+            return real(target, *args, **kwargs)
+
+        with patch.object(Path, "read_text", read), patch.object(publish, "check_versions"):
+            publish.bump(self.root, "9.8.7")
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(publish.version(self.root), "9.8.7")
+
     def test_bumping_a_version_does_not_change_a_longer_version_in_docs(self):
         publish.bump(self.root, "0.1.2")
         page = self.root / "docs/releases.md"
