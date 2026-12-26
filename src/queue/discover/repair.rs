@@ -443,10 +443,6 @@ impl Options {
         } else if let Some(path) = on_path(exe_arg) {
             #[cfg(unix)]
             {
-                ensure!(
-                    !has_file(&files, &path),
-                    "repair verifier executable cannot be a worker file: {exe_arg:?}"
-                );
                 Some(path.canonicalize()?)
             }
             #[cfg(not(unix))]
