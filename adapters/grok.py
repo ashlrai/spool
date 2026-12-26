@@ -341,12 +341,11 @@ def inventory(usage):
             if not usage:
                 return info
             homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
-            absolute = (
-                path
-                for path in homes
+            home = next((
+                path for path in homes
                 if path and os.path.isabs(path) and os.pardir not in Path(path).parts
-            )
-            home = next(filter(os.path.isdir, absolute), None)
+                and os.path.isdir(path)
+            ), None)
             if not home:
                 info["usage"] = "missing_home"
                 return info
