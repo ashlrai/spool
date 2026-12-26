@@ -270,6 +270,21 @@ test("reject grant names supplied by a custom text box", () => {
   assert.equal(run("anthropic", [button(), t]), null);
 });
 
+test("reject grant names supplied by a combo or search box", () => {
+  for (const role of ["combobox", "searchbox"]) {
+    const t = table([promo], true);
+    const name = t.tBodies[0].rows[0].cells[0];
+    const control = element("div", { role }, [], name.innerText);
+    control.parentElement = name;
+    name.children.push(control);
+    assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
+
+    const direct = table([promo], true);
+    direct.attrs.role = role;
+    assert.equal(run("anthropic", [button(), direct], { labels: [] }), null);
+  }
+});
+
 test("reject grant scopes outside the fixed API names", () => {
   for (const scope of ["API, private note", "private note", "API access"]) {
     const row = [promo[0], promo[1], scope, promo[3], promo[4]];
