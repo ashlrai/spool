@@ -262,6 +262,7 @@ class Local:
 def proof(packet, row, reply=False, senders=None, escaped=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or not row.get("edited"))
+          and (row.get("hidden") is None or row.get("hidden") is False)
           and row.get("team", packet["workspace"]) == packet["workspace"]
           and row.get("source_team") in (None, packet["workspace"])
           and row.get("user_team") in (None, packet["workspace"])

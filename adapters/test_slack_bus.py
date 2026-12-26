@@ -621,6 +621,14 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_hidden_replies_never_enter_local_mail(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text="answer")
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(packet, dict(row, hidden=True), True)
+        for visible in (row, dict(row, hidden=False)):
+            self.assertEqual(bus.proof(packet, visible, True)["text"], "answer")
+
     def test_replies_never_carry_terminal_or_format_controls_into_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
