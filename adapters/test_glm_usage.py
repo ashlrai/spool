@@ -413,6 +413,28 @@ class GlmTests(unittest.TestCase):
                 self.invoke(bad, "--summary", reason="not valid JSON")
                 self.invoke(bad, "--fetch", reason="not valid JSON")
 
+    def test_duplicate_json_fields_stop_visiting_remaining_pairs(self):
+        class CountingPairs(list):
+            reads = 0
+
+            def __iter__(self):
+                for pair in super().__iter__():
+                    self.reads += 1
+                    yield pair
+
+        pairs = CountingPairs([("code", 200), ("code", 0)] + [
+            ("field" + str(index), index) for index in range(98)
+        ])
+        with self.assertRaises(glm_usage.QuotaError) as failure:
+            glm_usage.unique(pairs)
+        self.assertEqual(
+            str(failure.exception),
+            "The quota response has duplicate JSON fields. " + glm_usage.RETRY_FETCH,
+        )
+        self.assertEqual(pairs.reads, 2)
+        self.assertEqual(glm_usage.unique([("code", 200), ("success", True)]),
+                         {"code": 200, "success": True})
+
     def test_duplicate_json_fields_explain_why_the_response_is_rejected(self):
         raw = json.dumps(envelope(SHORT)).encode()
         for bad in (

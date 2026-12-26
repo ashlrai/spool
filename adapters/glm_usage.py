@@ -155,9 +155,11 @@ def fetch(connections=None, *, key=None):
 
 
 def unique(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise QuotaError("The quota response has duplicate JSON fields. " + RETRY_FETCH)
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise QuotaError("The quota response has duplicate JSON fields. " + RETRY_FETCH)
+        obj[key] = value
     return obj
 
 
