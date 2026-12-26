@@ -2582,6 +2582,34 @@ print(json.dumps(%r))
         })
         self.assertLess(sum(decoded), 4096)
 
+    def test_agy_models_does_not_decode_indentation_for_unicode_labels(self):
+        decoded = []
+
+        class Rows(bytes):
+            def decode(self, errors="strict"):
+                decoded.append(len(self))
+                return super().decode(errors=errors)
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return type(self)(part) if isinstance(key, slice) else part
+
+        rows = Rows(b"".join(
+            b" " * 4096 + f"gemini-neon-{i}\t\u00e9Label\n".encode()
+            for i in range(64)
+        ) + b"gemini-space\t\xc2\xa0label\n")
+        child = Mock(stdout=Mock(read=Mock(return_value=rows)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(models, {
+            f"gemini-neon-{i}": {"model": f"gemini-neon-{i}", "place": i}
+            for i in range(64)
+        })
+        self.assertEqual(len(decoded), 65)
+        self.assertLess(sum(decoded), 2048)
+
     def test_agy_models_skips_text_matching_for_ascii_labels(self):
         rows = b"".join(
             f"gemini-neon-{i}\tLabel\n".encode() for i in range(64)

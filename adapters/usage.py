@@ -604,7 +604,7 @@ def agy_models(binary, cwd, env, timeout=10):
             name = said[prefix.start(1):prefix.end(1)].decode()
         else:
             # Include a whole UTF-8 character so text whitespace rules still apply.
-            line = said[line_start:min(end, prefix.end() + 3)]
+            line = said[prefix.start(1):min(end, prefix.end() + 3)]
             match = _AGY_MODEL.match(line.decode(errors="replace"))
             if match is None:
                 continue
