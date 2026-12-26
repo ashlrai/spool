@@ -211,26 +211,15 @@ impl Options {
                     .iter()
                     .filter(|id| !pool.resources.contains_key(*id))
                     .collect();
-                if unknown.len() > 1 {
-                    if enabled.is_empty() {
-                        anyhow::bail!(
-                            "unknown repair resources {unknown:?}; no enabled resources in the pool"
-                        );
-                    }
-                    anyhow::bail!(
-                        "unknown repair resources {unknown:?}; choose an enabled resource: {}",
-                        enabled.join(", ")
-                    );
-                }
+                let problem = if unknown.len() > 1 {
+                    format!("unknown repair resources {unknown:?}")
+                } else {
+                    format!("unknown repair resource {key:?}")
+                };
                 if enabled.is_empty() {
-                    anyhow::bail!(
-                        "unknown repair resource {key:?}; no enabled resources in the pool"
-                    );
+                    anyhow::bail!("{problem}; no enabled resources in the pool");
                 }
-                anyhow::bail!(
-                    "unknown repair resource {key:?}; choose an enabled resource: {}",
-                    enabled.join(", ")
-                );
+                anyhow::bail!("{problem}; choose an enabled resource: {}", enabled.join(", "));
             };
             if r.disabled {
                 if enabled.is_empty() {
