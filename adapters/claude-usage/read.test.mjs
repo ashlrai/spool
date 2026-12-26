@@ -1652,6 +1652,22 @@ test("read the extra usage switch once before trusting it", () => {
   assert.equal(reads, 1);
 });
 
+test("a changing limit list cannot hide a session window", () => {
+  const data = report();
+  let reads = 0;
+  Object.defineProperty(data.rate_limits, "limits", {
+    get() {
+      reads++;
+      return reads === 1 ? [week, short] : [week];
+    },
+  });
+  assert.throws(
+    () => observation(data, {}, 1),
+    (err) => err.constructor.name === "Told" && /claude-cli-dual/.test(err.message),
+  );
+  assert.equal(reads, 1);
+});
+
 test("an unexpected session window blocks the weekly profile, dual requires both", () => {
   assert.deepEqual(Object.keys(observation(report(), {}, 1).windows), ["claude-week"]);
   const two = report([week, short]);

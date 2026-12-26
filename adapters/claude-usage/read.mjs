@@ -87,12 +87,13 @@ export function observation(report, options, now) {
   }
   check(extraEnabled === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
-  if (rates.limits === null) {
+  const limits = rates.limits;
+  if (limits === null) {
     throw late("Claude Code could not fetch your limits just now. " + RETRY);
   }
-  check(Array.isArray(rates.limits) && rates.limits.length <= 32);
+  check(Array.isArray(limits) && limits.length <= 32);
   const windows = {};
-  for (const row of rates.limits) {
+  for (const row of limits) {
     const scope = row.scope;
     let id;
     if (row.kind === "weekly_all" && scope == null) {
