@@ -200,6 +200,28 @@ class IssueTests(unittest.TestCase):
             (folder / "spool-demo.json").write_text(json.dumps(stray), encoding="utf-8")
             self.assertEqual(list(newcomer.received(room)), [row])
 
+    def test_each_result_path_gets_one_check_before_resolution(self):
+        with tempfile.TemporaryDirectory() as room:
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            row = {"system": FEDORA, "failed": {}}
+            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            checks = []
+            real_lstat, real_exists = Path.lstat, Path.exists
+
+            def lstat(path):
+                checks.append(path)
+                return real_lstat(path)
+
+            def exists(path):
+                checks.append(path)
+                return real_exists(path)
+
+            with patch.object(Path, "lstat", lstat), patch.object(Path, "exists", exists):
+                self.assertEqual(list(newcomer.received(room)), [row])
+            self.assertEqual([path for path in checks if path.name == "result.json"],
+                             [Path(room) / system / "result.json" for system in newcomer.SYSTEMS])
+
     def test_a_result_cannot_speak_for_another_system(self):
         row = {"system": FEDORA, "failed": {}}
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
@@ -305,14 +327,14 @@ class IssueTests(unittest.TestCase):
                 folder = Path(room) / row["system"]
                 folder.mkdir()
                 (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
-            real_is_symlink = Path.is_symlink
+            real_lstat = Path.lstat
 
-            def is_symlink(path):
+            def lstat(path):
                 if path == blocked:
                     raise PermissionError(13, "Permission denied", str(path))
-                return real_is_symlink(path)
+                return real_lstat(path)
 
-            with patch.object(Path, "is_symlink", is_symlink):
+            with patch.object(Path, "lstat", lstat):
                 newcomer.main(["report", room])
             ((route, issue),) = calls
             self.assertEqual(route, "issues")

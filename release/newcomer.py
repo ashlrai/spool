@@ -345,7 +345,9 @@ def received(folder):
     for system in SYSTEMS:
         path = Path(folder) / system / "result.json"
         try:
-            if not path.is_symlink() and not path.exists():
+            try:
+                path.lstat()
+            except (FileNotFoundError, NotADirectoryError):
                 continue
             if not path.resolve().is_relative_to(root / system):
                 raise ValueError("outside system folder")
