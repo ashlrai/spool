@@ -6,7 +6,7 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, join, sep } from "node:path";
+import path, { delimiter, join, sep } from "node:path";
 import { collect, executable, observation } from "./read.mjs";
 
 const reset = "2099-04-13T09:00:00+00:00";
@@ -430,6 +430,25 @@ test("probe each Windows shim candidate only once", (t) => {
   assert.equal(end.status, 1);
   assert.match(JSON.parse(end.stdout).reason, /Could not start claude/);
   assert.equal(end.stderr, "2");
+});
+
+test("join a repeated PATH folder only once", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-join-dedup-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const original = path.join;
+  let joins = 0;
+  path.join = (...args) => {
+    if (args[0] === root && args[1] === "claude") joins++;
+    return original(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(executable(Array(100).fill(root), false), undefined);
+    assert.equal(joins, 1);
+  } finally {
+    path.join = original;
+    syncBuiltinESMExports();
+  }
 });
 
 test("probe and pass each repeated PATH directory only once", (t) => {

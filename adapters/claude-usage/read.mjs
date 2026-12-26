@@ -415,8 +415,10 @@ export function executable(directories, windows) {
   // Never select a .cmd or .bat shim for direct native execution. Check
   // the final target as well as the name supplied by the PATH directory.
   const seen = new Set();
+  const checked = new Set();
   for (const dir of directories) {
-    if (!isAbsolute(dir)) continue;
+    if (!isAbsolute(dir) || checked.has(dir)) continue;
+    checked.add(dir);
     const candidate = join(dir, windows ? "claude.exe" : "claude");
     if (seen.has(candidate)) continue;
     seen.add(candidate);
