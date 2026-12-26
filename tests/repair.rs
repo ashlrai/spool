@@ -1602,6 +1602,24 @@ fn non_directory_root_and_directory_repair_paths_are_refused_before_checking() {
 }
 
 #[test]
+fn one_refusal_names_all_malformed_repair_hints() {
+    let r = Repo::new();
+    let hints: Vec<_> = (0..12).map(|i| format!("malformed-{i:02}")).collect();
+    let mut args = Vec::new();
+    for hint in &hints {
+        args.extend(["--hint", hint.as_str()]);
+    }
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("expected --hint ID=TEXT"), "{error}");
+    for hint in &hints {
+        assert_eq!(error.matches(hint.as_str()).count(), 1, "{error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn blank_or_malformed_repair_hint_is_refused_before_checking() {
     let r = Repo::new();
     for hint in ["missing-equals", "=missing-id", "missing-text=", "  =  "] {

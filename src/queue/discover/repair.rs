@@ -328,6 +328,22 @@ impl Options {
                 "no complete action uses only the listed --resource workers; include every reader and writer of an action"
             ),
         }
+        let malformed: BTreeSet<_> = self
+            .hint
+            .iter()
+            .filter(|hint| {
+                !hint.split_once('=').is_some_and(|(id, text)| {
+                    !id.trim().is_empty() && !text.trim().is_empty()
+                })
+            })
+            .collect();
+        if malformed.len() == 1 {
+            anyhow::bail!("expected --hint ID=TEXT: {:?}", malformed.first().unwrap());
+        }
+        ensure!(
+            malformed.is_empty(),
+            "expected --hint ID=TEXT for each hint: {malformed:?}"
+        );
         let mut hints = Map::new();
         let mut duplicate_hints = BTreeSet::new();
         for hint in &self.hint {
