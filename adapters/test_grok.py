@@ -1283,6 +1283,20 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((dry["cli"], dry["usage"]), ("unsupported", "offline"))
         self.assertEqual((full["cli"], full["usage"]), ("unsupported", "unsupported"))
 
+    def test_a_windows_cli_resolving_outside_exe_is_unsupported(self):
+        os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.os.path.realpath", return_value=str(self.root / "grok.cmd")),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            dry = self.invoke(["inventory"])
+            full = self.invoke(["inventory", "--usage"])
+        self.assertEqual((dry["cli"], dry["usage"]), ("unsupported", "offline"))
+        self.assertEqual((full["cli"], full["usage"]), ("unsupported", "unsupported"))
+        run.assert_not_called()
+
     def test_a_cli_that_disappears_during_usage_clears_cli_version(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)

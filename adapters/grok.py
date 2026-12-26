@@ -376,7 +376,7 @@ def inventory(usage):
         if reason == "missing" or (reason == "timeout" and info["cli"] != "ok"):
             return unavailable(reason)
         if info["cli"] != "ok":
-            if reason in ("failed", "oversized"):
+            if reason in ("failed", "oversized", "invalid_response"):
                 return unavailable("unsupported")
         elif reason == "timeout":
             info["usage"] = "timeout"
