@@ -385,6 +385,31 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(sum(call.args == (os.path.join(tools, "bwrap"),) for call in resolve.call_args_list), 1)
         which.assert_called_once_with("bwrap", path=tools)
 
+    def test_bubblewrap_search_converts_writable_paths_once(self):
+        constructions = 0
+        relative = Path.is_relative_to
+
+        def make_path(value):
+            nonlocal constructions
+            constructions += 1
+            return Path(value)
+
+        def is_relative_to(path, other):
+            nonlocal constructions
+            constructions += not isinstance(other, Path)
+            return relative(path, other)
+
+        folders = {f"/writable/{number}": number for number in range(100)}
+        places = [f"/tools/{number}" for number in range(100)]
+        with patch.dict(os.environ, PATH=os.pathsep.join(places)), \
+                patch("os.path.realpath", side_effect=lambda value: value), \
+                patch("fence.Path", side_effect=make_path), \
+                patch.object(Path, "is_relative_to", is_relative_to), \
+                patch("shutil.which", return_value=None) as which, self.assertRaises(OSError):
+            fence.on_linux(folders, ["true"])
+        self.assertEqual(which.call_count, 100)
+        self.assertEqual(constructions, 200)
+
     def test_bubblewrap_search_stops_after_finding_it(self):
         places = [f"/tools/{number}" for number in range(100)]
         realpath = os.path.realpath

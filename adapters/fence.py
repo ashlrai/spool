@@ -222,6 +222,7 @@ def wait_for_the_rest(status, ours):
 def on_linux(folders, program, local=False):
     # An earlier command could have left a bwrap of its own where PATH looks.
     bwrap, seen = None, set()
+    writable = tuple(map(Path, folders))
     for place in dict.fromkeys(os.environ.get("PATH", os.defpath).split(os.pathsep)):
         if not place:
             continue
@@ -230,12 +231,12 @@ def on_linux(folders, program, local=False):
             continue
         seen.add(place)
         resolved = Path(place)
-        if any(resolved.is_relative_to(folder) for folder in folders):
+        if any(resolved.is_relative_to(folder) for folder in writable):
             continue
         found = shutil.which("bwrap", path=place)
         if found:
             target = Path(os.path.realpath(os.path.join(place, "bwrap")))
-            if not any(target.is_relative_to(folder) for folder in folders):
+            if not any(target.is_relative_to(folder) for folder in writable):
                 bwrap = found
                 break
     if not bwrap:
