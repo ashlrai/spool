@@ -119,6 +119,20 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(len(reads), 1)
         self.assertEqual(publish.version(self.root), "9.8.7")
 
+    def test_bumping_to_the_current_version_does_not_rewrite_files(self):
+        writes = []
+        real = Path.write_text
+
+        def write(path, text, *args, **kwargs):
+            writes.append(path)
+            return real(path, text, *args, **kwargs)
+
+        with patch.object(Path, "write_text", write):
+            for _ in range(3):
+                publish.bump(self.root, self.now)
+        self.assertEqual(writes, [])
+        self.assertEqual(publish.version(self.root), self.now)
+
     def test_bumping_a_version_does_not_change_a_longer_version_in_docs(self):
         publish.bump(self.root, "0.1.2")
         page = self.root / "docs/releases.md"

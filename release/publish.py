@@ -88,7 +88,8 @@ def bump(root, new):
             else:
                 # Its own version comes first, and in the lock file twice.
                 text = text.replace(f'"version": "{old}"', f'"version": "{new}"', 2 if "lock" in name else 1)
-            path.write_text(text, encoding="utf-8")
+            if text != saved[-1][1]:
+                path.write_text(text, encoding="utf-8")
         check_versions("v" + new, root)
     except BaseException:
         # write_text clears the file on open. Put back what was there, also after Ctrl-C.
