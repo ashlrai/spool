@@ -651,6 +651,40 @@ fn reader_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn a_panic_in_a_readers_own_thread_does_not_print_the_input() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "reader_thread_panic_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-thread-text"));
+    assert!(log.contains("its message is hidden"), "{log}");
+}
+
+#[test]
+#[ignore]
+fn reader_thread_panic_in_a_process_of_its_own() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["private-thread-text".to_string()], |text| {
+            let text = text.to_vec();
+            std::thread::spawn(move || {
+                panic!("invalid input: {}", String::from_utf8_lossy(&text));
+            })
+            .join()
+            .unwrap();
+            true
+        });
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn copying_an_example_does_not_print_its_private_text() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
