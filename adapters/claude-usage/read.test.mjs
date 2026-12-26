@@ -1155,11 +1155,15 @@ test("read the percent and reset of a usage limit only once", () => {
   assert.deepEqual(reads, { percent: 1, resets_at: 1 });
 });
 
-test("every exact hundredth of a percent leaves the expected whole basis points", () => {
+test("every exact hundredth of a percent leaves the expected whole basis points", (t) => {
+  const conversions = t.mock.method(globalThis, "BigInt");
   for (let used = 0; used <= 10000; used++) {
     const percent = used / 100;
     assert.equal(weeklyReading({ percent }).remaining_bps, 10000 - used, String(percent));
   }
+  assert.equal(conversions.mock.callCount(), 0);
+  assert.equal(weeklyReading({ percent: 60.019 }).remaining_bps, 3998);
+  assert.equal(conversions.mock.callCount(), 2);
 });
 
 test("round down even at the smallest decimal and exponent boundaries", () => {

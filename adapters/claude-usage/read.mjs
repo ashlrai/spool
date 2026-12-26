@@ -34,6 +34,8 @@ const none = (v) => Array.isArray(v) && !v.length;
 
 function remainingBps(percent) {
   check(Number.isFinite(percent) && percent >= 0 && percent <= 100);
+  const bps = Math.round(percent * 100);
+  if (bps / 100 === percent) return 10000 - bps;
   // The SDK supplies a Number. Use its shortest round-trip decimal and
   // floor only after exact subtraction, even for a tiny exponent like 1e-15.
   const [coefficient, exponent = "0"] = String(percent).split("e");
