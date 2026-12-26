@@ -681,6 +681,26 @@ print(json.dumps(%r))
         self.env["PATH"] = ":".join((".", "", "bin", str(home)))
         self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
+    def test_fetch_never_searches_relative_path_entries(self):
+        searched = []
+        sep = usage.os.path.pathsep
+        absolute = str(FILTER.resolve().parent)
+        env = dict(HOME="home", PATH=sep.join((".", "bin", absolute)))
+
+        def which(binary, path=None):
+            searched.append(path)
+            return None
+
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=False,
+            os=Mock(environ=env, path=usage.os.path),
+            shutil=Mock(which=which),
+        ):
+            with self.assertRaises(usage.Reason):
+                usage.fetch("codex", 1)
+        self.assertEqual(searched, [absolute])
+
     def test_invalid_replies_fail_without_logging(self):
         for frame in (
             {"id": 1, "error": {"message": PRIVATE}},

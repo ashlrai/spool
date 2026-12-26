@@ -654,6 +654,8 @@ def fetch(provider, timeout, *, want_models=True):
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
     if not env["PATH"]:
         not_started(provider)
+    # A relative entry can resolve into an untrusted folder during the lookup or later.
+    env["PATH"] = os.path.pathsep.join(filter(os.path.isabs, env["PATH"].split(os.path.pathsep)))
     # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.
     binary = shutil.which(command[0] + (".exe" if WINDOWS else ""), path=env["PATH"])
     if binary is None:
@@ -662,8 +664,6 @@ def fetch(provider, timeout, *, want_models=True):
     if not os.path.isabs(binary) or (WINDOWS and not binary.lower().endswith(".exe")):
         raise Reason("The CLI path is not trusted. Put its installed executable on an absolute PATH entry.")
     command[0] = binary
-    # The CLI and its helpers may change folders, where a relative entry finds anything.
-    env["PATH"] = os.path.pathsep.join(filter(os.path.isabs, env["PATH"].split(os.path.pathsep)))
     if WINDOWS:
         env["HOME"] = env["HOME"] or os.environ.get("USERPROFILE")
         env.update(SYSTEMROOT=os.environ.get("SYSTEMROOT"), USERPROFILE=env["HOME"])
