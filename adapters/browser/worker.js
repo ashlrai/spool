@@ -111,6 +111,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   lease.id = tab.id;
   const state = { id: tab.id, windowId: tab.windowId, source, url };
   owned.set(tab.id, state);
+  let sampledPage;
   try {
     if (!inspect(state, tab)) return null;
     let previous, documentId, documentPage, waits = 0;
@@ -186,6 +187,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
       if (previous === snapshot && Date.now() < deadline) {
+        sampledPage = page;
         return { rows, offer, observed_at };
       }
       previous = snapshot;
@@ -197,7 +199,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
       state.closing = true;
       await chrome.tabs.remove(tab.id);
-      if (owned.get(tab.id) !== state) throw new Error();
+      if (owned.get(tab.id) !== state || (sampledPage && (!state.loaded || state.url !== sampledPage))) throw new Error();
     } finally {
       owned.delete(tab.id);
     }

@@ -469,6 +469,24 @@ test("activation during the last ownership check invalidates even two matching r
   assert.equal(w.session["paused.claude"], true);
 });
 
+test("a Claude redirect during the final ownership check invalidates matching readings", async () => {
+  for (const pending of [false, true]) {
+    const w = worker({ get(tab) {
+      if (w.reads.length !== 2) return;
+      if (w.finalCheck) {
+        if (pending) Object.assign(tab, { pendingUrl: redirect, status: "loading" });
+        else tab.url = redirect;
+      }
+      w.finalCheck = true;
+    } });
+    await w.click();
+    assert.equal(w.reads.length, 2);
+    assert.deepEqual(w.closed, [1]);
+    assert.equal(w.sent[0].payload.rows, null);
+    assert.deepEqual(w.session, {});
+  }
+});
+
 test("activation while the owned tab closes invalidates matching readings", async () => {
   const w = worker();
   const close = w.chrome.tabs.remove;
