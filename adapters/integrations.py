@@ -629,10 +629,9 @@ def inventory(refresh):
     for keys, job in jobs.items():
         try:
             sources.update(job.result(timeout=0))
-        except FutureTimeout:
-            sources.update({key: source("timed_out") for key in keys})
-        except Exception:
-            sources.update({key: source("failed") for key in keys})
+        except Exception as error:
+            state = "timed_out" if isinstance(error, FutureTimeout) else "failed"
+            sources.update({key: source(state) for key in keys})
     return dict(version=1, observed_at=int(time.time()), refresh=refresh, sources=sources)
 
 
