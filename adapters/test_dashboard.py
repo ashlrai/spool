@@ -664,6 +664,17 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observe(bad)
 
+    def test_unselected_anthropic_grants_require_valid_scopes(self):
+        active = ["Promo", "$40 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"]
+        other = ["Elsewhere", *active[1:]]
+        self.assertEqual(
+            D["grants"]("anthropic", [other, active], ZONE, NOW, "Promo")[0], 4000
+        )
+        for scope in ("API, API", "API,", ", API"):
+            other[2] = scope
+            with self.subTest(scope=scope), self.assertRaises(ValueError):
+                D["grants"]("anthropic", [other, active], ZONE, NOW, "Promo")
+
     def test_inactive_grants_have_no_authority(self):
         inactive = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
