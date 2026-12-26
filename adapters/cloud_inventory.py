@@ -270,7 +270,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
 def usage_pattern(usage, windows):
     tool, *rest = usage.split(" ", 1)
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if windows else "")
-    tail = re.escape(" " + rest[0]) if rest else ""
+    tail = re.escape(" " + rest[0]).replace(r"\ ", r"[ \t]+") if rest else ""
     return re.compile(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)")
 
 

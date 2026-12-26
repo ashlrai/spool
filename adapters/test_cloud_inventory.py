@@ -88,6 +88,13 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue(row["local"])
         self.assertFalse(row["cloud"])
 
+    def test_tab_separated_usage_still_proves_local_execution(self):
+        row = self.inspect("codex", "Commands:\n  exec   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex\texec [OPTIONS]\n      --json",
+        })
+        self.assertTrue(row["local"])
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+
     def test_flagless_codex_exec_help_still_proves_local_execution(self):
         row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
             ("exec", "--help"): "Usage: codex exec <prompt>\n",
