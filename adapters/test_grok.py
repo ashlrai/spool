@@ -1245,6 +1245,31 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((dry["cli"], dry["usage"]), ("timeout", "offline"))
         self.assertEqual((full["cli"], full["usage"]), ("timeout", "timeout"))
 
+    def test_a_broken_cli_output_pipe_is_reported_as_unsupported(self):
+        class Pipe(io.BytesIO):
+            def read(self, size=-1):
+                raise OSError("broken output pipe")
+
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = Pipe()
+            return child
+
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child") as stop,
+        ):
+            dry = self.invoke(["inventory"])
+            full = self.invoke(["inventory", "--usage"])
+        self.assertEqual((dry["cli"], dry["usage"]), ("unsupported", "offline"))
+        self.assertEqual((full["cli"], full["usage"]), ("unsupported", "unsupported"))
+        self.assertEqual(stop.call_count, 2)
+
     def test_a_cli_with_a_bad_executable_format_is_unsupported(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)

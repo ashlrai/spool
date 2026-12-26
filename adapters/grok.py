@@ -233,6 +233,8 @@ def local_process(binary, args, cwd, env, deadline, consume):
         return bounded(read, deadline - time.monotonic())
     except (concurrent.futures.TimeoutError, TimeoutError, subprocess.TimeoutExpired):
         raise Problem("timeout") from None
+    except OSError:
+        raise Problem("failed") from None
     finally:
         stop_child(child)
 
