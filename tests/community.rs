@@ -249,14 +249,14 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 }
 
 #[test]
-fn empty_case_files_report_a_clear_error() {
+fn empty_case_files_explain_how_to_fill_the_case() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     for data in ["", "\u{feff} \t\r\n"] {
         fs::write(root.join("PRIVATE input"), data).unwrap();
         assert_eq!(
             refusal(root, &["community", "check", "PRIVATE input"]),
-            "community case file is empty"
+            "community case file is empty. Run `spool community list` to choose an ID, then `spool community prompt ID`; fill its JSON template, save it in the file, and retry."
         );
     }
 }

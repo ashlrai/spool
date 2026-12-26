@@ -252,7 +252,7 @@ impl Packet {
         let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
         ensure!(
             !body.iter().all(u8::is_ascii_whitespace),
-            "community case file is empty"
+            "community case file is empty. Run `spool community list` to choose an ID, then `spool community prompt ID`; fill its JSON template, save it in the file, and retry."
         );
         let claims: Value = object(body).context("expected a community case object")?;
         ensure!(
