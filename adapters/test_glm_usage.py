@@ -816,6 +816,18 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(make_real.call_count, 1)
         self.assertEqual(glm_usage.real.cache_info().maxsize, 8)
 
+    def test_cached_float_cannot_change_a_later_quota_reading(self):
+        glm_usage.real.cache_clear()
+        self.addCleanup(glm_usage.real.cache_clear)
+        raw = json.dumps(envelope(SHORT)).encode()
+        token = glm_usage.limits(raw)[0]["percentage"]
+        with self.assertRaises(AttributeError):
+            token.text = "0"
+        self.assertEqual(
+            glm_usage.readings(glm_usage.limits(raw), NOW),
+            {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+
     def test_unused_floats_do_not_build_decimals(self):
         details = [{"modelCode": "search", "usage": count + 0.5} for count in range(100)]
         raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()

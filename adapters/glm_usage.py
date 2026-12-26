@@ -14,6 +14,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 """
 
 import argparse
+from collections import namedtuple
 from concurrent.futures import TimeoutError as FutureTimeout
 from decimal import Decimal, InvalidOperation
 # Fractional quota percentages are calculated with integer ratios.
@@ -169,11 +170,7 @@ def integer(text):
     return int(text)
 
 
-class Real:
-    __slots__ = ("text",)
-
-    def __init__(self, text):
-        self.text = text
+Real = namedtuple("Real", "text")
 
 
 @lru_cache(maxsize=8)
