@@ -763,6 +763,21 @@ fn prune(dir: &Path, at: u64) {
 }
 
 fn create_state(state: &Path) -> Result<()> {
+    if let Some(m) = meta(state).with_context(|| {
+        format!(
+            "could not check state directory {}; check the state path and retry",
+            state.display()
+        )
+    })? {
+        ensure!(
+            !m.file_type().is_symlink(),
+            "state path {} is a symbolic link; remove or replace it and retry",
+            state.display()
+        );
+        if m.is_dir() {
+            return Ok(());
+        }
+    }
     fs::create_dir_all(state).with_context(|| {
         format!(
             "could not create state directory {}; check the state path and retry",

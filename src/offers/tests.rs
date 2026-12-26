@@ -2760,3 +2760,60 @@ fn reserve_explains_when_the_receipt_directory_cannot_be_created() {
     );
     assert!(e.claim.is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn offer_checks_do_not_write_through_a_symlinked_state_directory() {
+    let (p, _, mut view) = fixture();
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    std::os::unix::fs::symlink(outside.path(), &state).unwrap();
+    let expected = format!(
+        "state path {} is a symbolic link; remove or replace it and retry",
+        state.display()
+    );
+
+    let error = run(
+        &p,
+        &state,
+        Options {
+            refresh: true,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+    let error = run_with(
+        &p,
+        &state,
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(key),
+            all_in: false,
+        },
+        payload.as_slice(),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
