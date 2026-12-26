@@ -370,7 +370,8 @@ class Readiness(unittest.TestCase):
             self.assertEqual(len(matches), 2)
 
     def test_grok_sign_out_with_an_access_error_is_unknown(self):
-        for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable"):
+        for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable",
+                      "Request timed out"):
             with self.assertRaises(access.Unavailable):
                 access.classify("grok", 0, f"{error}\nYou are not authenticated.")
 
