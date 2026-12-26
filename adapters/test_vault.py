@@ -720,6 +720,15 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(self.mark.exists())
         self.assertFalse(hasattr(self.service, "seen"))
 
+    def test_control_bytes_in_request_headers_go_no_further(self):
+        for control in ("\x00", "\x01", "\x0b", "\x0c", "\x1f", "\x7f"):
+            with self.subTest(control=control):
+                reply = self.ask(Authorization=TICKET, X_Note="one" + control + "two")
+                self.assertEqual(reply.status, 400)
+                self.assertIn(b"control characters", reply.read())
+                self.assertFalse(self.mark.exists())
+                self.assertFalse(hasattr(self.service, "seen"))
+
     def test_a_request_with_multiple_host_headers_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (
