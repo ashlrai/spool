@@ -261,8 +261,7 @@ def codex_start(args, job):
                 signed_out = signed_out or any(b"Not logged in" in line for line in lines)
                 for line in reversed(lines):
                     if line.strip():
-                        last = line.decode("utf-8", "replace").strip()
-                        last = "".join(ch for ch in last if ch.isprintable())
+                        last = "".join(ch for ch in line.decode("utf-8", "replace").strip() if ch.isprintable())
                         break
                 for event in codex_events(lines, "thread.started"):
                     return started("codex", codex_note_thread(path, event))
