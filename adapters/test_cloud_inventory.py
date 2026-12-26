@@ -1098,6 +1098,37 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
         self.assertIn(("exec", "--help"), self.calls)
 
+    def test_long_command_headings_split_only_the_last_word(self):
+        words = []
+        heading = "Available " * 32 + "Commands:"
+
+        class Heading(str):
+            def strip(self):
+                return self
+
+            def lower(self):
+                return Heading(super().lower())
+
+            def split(self, *args):
+                result = super().split(*args)
+                words.append(len(result))
+                return result
+
+            def rsplit(self, *args):
+                result = super().rsplit(*args)
+                words.append(len(result))
+                return result
+
+        class Text(str):
+            def splitlines(self):
+                return [Heading(line) if line == heading else line
+                        for line in super().splitlines()]
+
+        _, commands = cloud.help_fields(
+            Text("Usage: codex\n" + heading + "\n  exec  Run\n"), "codex")
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(words, [2])
+
     def test_qualified_commands_headings_are_command_tables(self):
         for heading in ("Available Commands:", "Additional Commands:", "Available\tCommands:"):
             _, commands = cloud.help_fields(f"Usage:\n  codex [command]\n\n{heading}\n  exec   Run\n", "codex")
