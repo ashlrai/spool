@@ -206,7 +206,14 @@ fn four_alternating_examples_reuse_fingerprints() {
 fn five_alternating_examples_reuse_fingerprints() {
     use std::cell::Cell;
     let calls = Cell::new(0);
-    let examples = [&b"alpha"[..], &b"beta"[..], &b"gamma"[..], &b"delta"[..], &b"epsilon"[..]].repeat(500);
+    let examples = [
+        &b"alpha"[..],
+        &b"beta"[..],
+        &b"gamma"[..],
+        &b"delta"[..],
+        &b"epsilon"[..],
+    ]
+    .repeat(500);
     let (bytes, ranges, runs) = odd::pack_with(examples, |text| {
         calls.set(calls.get() + 1);
         [text[0] as u64, 0]
@@ -216,7 +223,13 @@ fn five_alternating_examples_reuse_fingerprints() {
     for (i, range) in ranges.iter().enumerate() {
         assert_eq!(
             &bytes[range.clone()],
-            [&b"alpha"[..], &b"beta"[..], &b"gamma"[..], &b"delta"[..], &b"epsilon"[..]][i % 5]
+            [
+                &b"alpha"[..],
+                &b"beta"[..],
+                &b"gamma"[..],
+                &b"delta"[..],
+                &b"epsilon"[..]
+            ][i % 5]
         );
     }
 }
