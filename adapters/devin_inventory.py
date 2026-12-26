@@ -94,7 +94,7 @@ def parse_plan(text):
             continue
         match = re.match(
             r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))|"
-            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in(?=[ \t:]|$)(?![ \t]*:?[ \t]*\?))",
+            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in(?=[ \t:]|$)(?![ \t]*:?[ \t]*\?)(?![ \t]*:[ \t]*$))",
             line,
             re.I,
         )
