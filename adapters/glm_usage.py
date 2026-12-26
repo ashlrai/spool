@@ -241,6 +241,12 @@ def summary_state(row, used, reset, now, period):
     return "reset_invalid"
 
 
+@lru_cache(maxsize=8)
+def remaining_bps(used):
+    numerator, denominator = used.as_integer_ratio()
+    return (100 * denominator - numerator) * 100 // denominator
+
+
 def readings(rows, now, *, summary=False):
     windows = {}
     for row in rows:
@@ -272,8 +278,7 @@ def readings(rows, now, *, summary=False):
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        numerator, denominator = used.as_integer_ratio()
-        remaining = (100 * denominator - numerator) * 100 // denominator
+        remaining = remaining_bps(used)
         reset = reset_time(row.get("nextResetTime"), now, period)
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
