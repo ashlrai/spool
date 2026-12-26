@@ -792,7 +792,13 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let room = (limit.unwrap_or(0) / 2).saturating_sub(4_000).min(BATCH);
     ensure!(
         room >= 2_000,
-        "these readers accept too little text; choose readers with at least 12,000 bytes of input context"
+        "these readers accept too little text ({}). Choose readers with at least 12,000 bytes of input context",
+        active
+            .iter()
+            .filter(|id| pool.resources[*id].input_limit() < 12_000)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     let batch = news.batch(room);
     if batch.is_empty() {
