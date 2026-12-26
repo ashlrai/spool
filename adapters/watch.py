@@ -301,7 +301,7 @@ class Mission:
     def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
         try:
-            checked = False
+            self.check_dirs(seen)
             marks = []
             updates = {}
             remaining = MAX
@@ -311,9 +311,6 @@ class Mission:
                     mark = stamp(path)
                     require(mark[2] <= remaining and mark[5] == 1)
                     if (entry := self.cache.get(path)) is None or entry[0] != mark:
-                        if not checked:
-                            self.check_dirs(seen)
-                            checked = True
                         entry = fingerprint(path, None, mark)
                         updates[path] = entry
                     else:
