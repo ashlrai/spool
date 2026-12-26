@@ -1286,6 +1286,35 @@ fn every_hourly_kind_has_a_direct_example() {
 }
 
 #[test]
+fn direct_examples_do_not_claim_local_enumeration() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let task = cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let request = json!({
+        "version":1,"role":"writer","goal":task["goal"],
+        "writable":["case-alias-1.json"],"files":{"case-alias-1.json":"[]\n"}
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["community", "search", "alias-1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["brief"], "Found a numerical example.");
+}
+
+#[test]
 fn hourly_demos_return_the_direct_examples() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -433,7 +433,7 @@ fn search(c: Challenge, probe: bool) -> Result<Value> {
         "expected a fresh community mission"
     );
     Ok(
-        json!({"brief":"Found a numerical example by local enumeration.",
+        json!({"brief":"Found a numerical example.",
         "edits":{name:format!("{:?}\n",c.example()?)}}),
     )
 }
