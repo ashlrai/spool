@@ -80,6 +80,15 @@ fn future(end: u64, at: u64, days: u64) -> bool {
     end > at && end - at <= days * 86400u64
 }
 
+fn duet_reading_valid(k: &str, r: &Reading, at: u64) -> bool {
+    r.remaining_bps <= 10_000
+        && match k {
+            "duet-week" => future(r.reset_at, at, 7),
+            "duet-day" => future(r.reset_at, at, 1),
+            _ => false,
+        }
+}
+
 impl Panel {
     fn valid(&self, at: u64) -> bool {
         self.version == 1
@@ -97,14 +106,7 @@ impl Panel {
     }
     fn duet_valid(&self, at: u64) -> bool {
         self.duet.len() == 2
-            && self.duet.iter().all(|(k, r)| {
-                r.remaining_bps <= 10_000
-                    && match k.as_str() {
-                        "duet-week" => future(r.reset_at, at, 7),
-                        "duet-day" => future(r.reset_at, at, 1),
-                        _ => false,
-                    }
-            })
+            && self.duet.iter().all(|(k, r)| duet_reading_valid(k, r, at))
     }
     fn due(&self, at: u64) -> bool {
         self.weekly_expires_at.is_some_and(|end| {
@@ -638,17 +640,7 @@ fn unread(p: &Panel, e: &Evidence, at: u64, current: bool) -> &'static str {
         }
     } else if p.duet.is_empty() {
         "Claude's usage page shows no numbers for Duet."
-    } else if (p.duet.len() == 2
-        || p.duet.iter().any(|(k, r)| {
-            r.remaining_bps > 10_000
-                || match k.as_str() {
-                    "duet-day" => !future(r.reset_at, at, 1),
-                    "duet-week" => !future(r.reset_at, at, 7),
-                    _ => true,
-                }
-        }))
-        && !p.duet_valid(at)
-    {
+    } else if p.duet.iter().any(|(k, r)| !duet_reading_valid(k, r, at)) {
         "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
     } else if p.duet.len() != 2 {
         "Claude's usage page shows incomplete numbers for Duet. Spool looks again."
