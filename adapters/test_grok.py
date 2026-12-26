@@ -612,6 +612,14 @@ print(commands[tuple(sys.argv[2:])])
             with self.assertRaises(grok.Problem):
                 grok.decode(raw)
 
+    def test_complete_plan_word_survives_a_later_split_prefix(self):
+        for scanner, word in ((grok.UsageScan, b"usage"), (grok.JsonScan, b"--json")):
+            scan = scanner()
+            scan.feed(b"  " + word + b"    plan plan")
+            scan.feed(b"ning\n")
+            self.assertTrue(scan.done())
+            self.assertTrue(scan.end())
+
     def test_plan_prefix_does_not_launch_usage(self):
         split = grok.UsageScan()
         split.feed(b"  usage    plan")

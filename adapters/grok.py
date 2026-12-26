@@ -84,7 +84,7 @@ class UsageScan:
     # One help line: indented WORD, a column gap, then text that contains "plan" as a word.
     # A column gap is a tab or two spaces. One space is prose, not a command.
     WORD = b"usage"
-    LINE = re.compile(rb"^[ \t]+usage(?:\t|[ \t]{2})[^\n]*\b(?i:plan)\b", re.MULTILINE).search
+    LINE = re.compile(rb"^[ \t]+usage(?:\t|[ \t]{2})[^\n]*?\b(?i:plan)\b", re.MULTILINE).search
 
     def __init__(self):
         self.reset()
@@ -201,7 +201,7 @@ class UsageScan:
 # The --json flag's help line has the same shape.
 class JsonScan(UsageScan):
     WORD = b"--json"
-    LINE = re.compile(rb"^[ \t]+--json(?:\t|[ \t]{2})[^\n]*\b(?i:plan)\b", re.MULTILINE).search
+    LINE = re.compile(rb"^[ \t]+--json(?:\t|[ \t]{2})[^\n]*?\b(?i:plan)\b", re.MULTILINE).search
 
 
 def local_process(binary, args, cwd, env, deadline, consume):
