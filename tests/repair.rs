@@ -805,6 +805,36 @@ fn conflicting_repair_pin_is_named_before_checking() {
 }
 
 #[test]
+fn one_refusal_names_all_conflicting_repair_pins() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("conflict-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        r.write(file, "data\n");
+        let flag = if index % 2 == 0 {
+            "--write"
+        } else {
+            "--context"
+        };
+        args.extend([flag, file.as_str(), "--pin", file.as_str()]);
+    }
+    args.extend(["--pin", files[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("keep checker pins separate from worker files"),
+        "{error}"
+    );
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn worker_file_linked_to_a_pin_is_refused_before_checking() {
     use std::os::unix::fs::symlink;

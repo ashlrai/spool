@@ -408,6 +408,7 @@ impl Options {
             "missing repair pins {missing_pins:?}; restore the files or correct --pin"
         );
         let mut pins = BTreeSet::<PathBuf>::new();
+        let mut conflicts = BTreeSet::new();
         let mut duplicates = BTreeSet::new();
         for (name, result) in resolved_pins {
             let path = result.with_context(|| format!("invalid repair pin {name:?}"))?;
@@ -420,10 +421,10 @@ impl Options {
                 "repair pin",
                 "checker pins",
             )?;
-            ensure!(
-                !has_file(&files, &file),
-                "keep checker pins separate from worker files: {name:?}"
-            );
+            if has_file(&files, &file) {
+                conflicts.insert(name);
+                continue;
+            }
             if pins.iter().any(|other| same_file(other, &file)) {
                 duplicates.insert(name);
                 continue;
@@ -441,6 +442,16 @@ impl Options {
             }
             pins.insert(file);
         }
+        if conflicts.len() == 1 {
+            anyhow::bail!(
+                "keep checker pins separate from worker files: {:?}",
+                conflicts.first().unwrap()
+            );
+        }
+        ensure!(
+            conflicts.is_empty(),
+            "keep checker pins separate from worker files: {conflicts:?}"
+        );
         if duplicates.len() == 1 {
             anyhow::bail!("duplicate repair pin {:?}", duplicates.first().unwrap());
         }
