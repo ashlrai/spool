@@ -690,6 +690,7 @@ fn stop_lets_the_work_finish_and_answers_at_once() {
     assert_eq!(place.until_status("remote", "running")["starts"], 1);
     let error = place.error(&["service", "stop", "queue"]);
     assert!(error.contains("This is: remote"), "{error}");
+    assert!(error.contains("To see their status: spool service status"), "{error}");
 
     // The last one takes the entry along at once. Until the supervisor is
     // gone, a new command finds it at work.

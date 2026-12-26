@@ -672,7 +672,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
             none if none.is_empty() => "Nothing is".into(),
             names => format!("This is: {names}"),
         };
-        bail!("{name} is not kept going. {names}");
+        bail!("{name} is not kept going. {names}. To see their status: spool {pool}service status");
     }
     let (mut stopped, mut finishing, mut already) = (vec![], vec![], vec![]);
     book.commands.retain(|id, kept| {
