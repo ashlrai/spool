@@ -873,6 +873,8 @@ def main(argv=()):
         if isinstance(error, BrokenPipeError):
             reason = ("the reader closed the pipe. Try again with a reader that stays open "
                       "until the report is written")
+        elif getattr(error, "errno", None) == errno.EFBIG:
+            reason = "the output file reached its size limit. Choose another output file or raise the file size limit and try again"
         elif getattr(error, "errno", None) == errno.ENOSPC:
             reason = "the output device is full. Free space on that device and try again"
         elif getattr(error, "errno", None) == getattr(errno, "EDQUOT", -1):

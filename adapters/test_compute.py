@@ -1593,6 +1593,19 @@ class ComputeTests(unittest.TestCase):
                                          "Choose a writable output destination and try again.\n")
         output.close.assert_called_once_with()
 
+    def test_output_file_size_limit_explains_how_to_retry(self):
+        output = Mock()
+        output.write.side_effect = OSError(errno.EFBIG, "private output path")
+        err = io.StringIO()
+        with patch.object(m.sys, "stdout", output), \
+                contextlib.redirect_stderr(err), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                         "because the output file reached its size limit. "
+                                         "Choose another output file or raise the file size limit and try again.\n")
+        output.close.assert_called_once_with()
+
     def test_denied_output_explains_how_to_retry(self):
         for code in (errno.EACCES, errno.EPERM):
             output = Mock()
