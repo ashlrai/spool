@@ -1405,7 +1405,11 @@ fn default_demo_stops_at_the_first_open_challenge() {
         .split_once("\nfn check_out(")
         .unwrap()
         .0;
-    assert_eq!(demo.matches(".find(|(_, values)| values.is_none())").count(), 1);
+    assert_eq!(
+        demo.matches(".find(|(_, values)| values.is_none())")
+            .count(),
+        1
+    );
     assert_eq!(demo.matches(".min_by_key(").count(), 0);
 }
 
