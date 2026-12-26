@@ -567,6 +567,22 @@ class SlackTests(unittest.TestCase):
                 patch.object(bus, "api", return_value=response):
             self.assertEqual(bus.publish(local, TOKEN, "issue", preview["expect"], USER)["text"], body)
 
+    def test_plain_text_lengths_do_not_copy_utf8_bytes(self):
+        copied = []
+
+        class Text(str):
+            def encode(self, *args, **kwargs):
+                data = super().encode(*args, **kwargs)
+                copied.append(len(data))
+                return data
+
+        text = Text("x" * 4096)
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text=text)
+        for _ in range(15):
+            self.assertEqual(bus.proof(packet, row, True)["text"], text)
+        self.assertEqual(copied, [])
+
     def test_blank_or_whitespace_tokens_hold_as_missing_oauth_before_connecting(self):
         for token in (None, "", "   ", "xoxb-token ", " xoxb-token", "xoxb token", "xoxb\ntoken"):
             with self.subTest(token=token), patch.object(bus.http.client, "HTTPSConnection") as http:

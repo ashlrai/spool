@@ -51,6 +51,14 @@ def decode(body):
         raise Hold("invalid_receipt")
 
 
+def _within_text_limit(text):
+    length = len(text)
+    if length > 4096:
+        return False
+    return (length <= 4096 // 4 or text.isascii()
+            or len(text.encode("utf8")) <= 4096)
+
+
 def service_time(header):
     """One canonical HTTP Date from the fixed HTTPS origin. Never use a body field."""
     if isinstance(header, str) and len(header) == 29:
@@ -281,7 +289,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
         message = packet["text"]
     check(isinstance(message, str) and message.strip()
           and (message.isprintable() or message.replace("\n", "").replace("\t", "").isprintable())
-          and len(message.encode("utf8")) <= 4096)
+          and _within_text_limit(message))
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     thread = packet.get("thread")
@@ -313,7 +321,7 @@ def publish(local, token, msg, digest, sender):
     text = preview.get("text")
     check(isinstance(text, str) and text.strip()
           and (text.isprintable() or text.replace("\n", "").replace("\t", "").isprintable())
-          and len(text.encode("utf8")) <= 4096)
+          and _within_text_limit(text))
     text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
     thread = preview.get("thread")
