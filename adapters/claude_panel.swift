@@ -7,7 +7,7 @@ import Carbon
 import Foundation
 
 enum PanelError: Error, Equatable {
-    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
+    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeCopies, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
 }
 func check(_ value: Bool, _ error: PanelError = .unavailable) throws {
     if !value { throw error }
@@ -49,6 +49,11 @@ func only<T>(_ items: [T]) throws -> T {
     guard items.count == 1, let first = items.first else { throw PanelError.unavailable }
     return first
 }
+func oneChrome<T>(_ apps: [T]) throws -> T {
+    try check(!apps.isEmpty, .chromeNotRunning)
+    try check(apps.count == 1, .chromeCopies)
+    return apps[0]
+}
 func matches(_ value: String, _ pattern: String) -> Bool { value.range(of:pattern,options:.regularExpression) != nil }
 func children(_ n: AXUIElement) throws -> [AXUIElement] {
     let nodes = attr(n, "AXChildren") as? [AXUIElement] ?? []
@@ -76,8 +81,7 @@ func permitted(_ n: AXUIElement, site: UsageSite = .claude) -> Bool {
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     try check(AXIsProcessTrusted(), .accessibility)
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier:"com.google.Chrome")
-    try check(!apps.isEmpty, .chromeNotRunning)
-    let app = try only(apps)
+    let app = try oneChrome(apps)
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.45)
     var todo = attr(root, "AXWindows") as? [AXUIElement] ?? []
@@ -668,8 +672,7 @@ final class ChromeUsage {
         self.allowOpen = allowOpen
         try check(AXIsProcessTrusted(), .accessibility)
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
-        try check(!apps.isEmpty, .chromeNotRunning)
-        let chrome = try only(apps)
+        let chrome = try oneChrome(apps)
         app = chrome
         let target = NSAppleEventDescriptor(processIdentifier: chrome.processIdentifier)
         // A refresh may run unattended. Never prompt for a new permission.
@@ -1112,6 +1115,8 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
         return "macOS Automation permission for Google Chrome is not granted for this program. Copy the Pool sha256 from `spool pool`, then replace POOL_SHA256 in `spool browser access --request automation --expect-pool POOL_SHA256` and run it.\n"
     case .chromeNotRunning:
         return "Google Chrome is not running. Open Chrome and leave one signed-in copy of \(page) alone in a normal window that is not minimized; then try again.\n"
+    case .chromeCopies:
+        return "More than one Google Chrome is running, so Spool cannot tell which one to read for \(page). Quit the extra one, such as a copy started by automation or with another profile folder, then try again.\n"
     case .chromeActive:
         return "Skipped background refresh because Google Chrome is active. Switch away from Chrome or run without `--behind`.\n"
     case .pageMissing:
@@ -1141,7 +1146,7 @@ func claudeReadExitCode(_ arguments: [String], _ error: Error) -> Int32 {
     case .chromeNotRunning: return 43
     case .chromeActive: return 44
     case .pageMissing: return 45
-    case .unavailable: return 46
+    case .unavailable, .chromeCopies: return 46
     case .arguments, .accountInput, .accountMismatch, .partialGrants: return 1
     }
 }

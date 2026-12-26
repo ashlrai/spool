@@ -148,7 +148,7 @@ precondition(recovered == fresh.data)
 let readErrors: [(PanelError, Int32)] = [
     (.accessibility,41), (.automation,42), (.chromeNotRunning,43),
     (.chromeActive,44), (.pageMissing,45), (.unavailable,46),
-    (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1)
+    (.chromeCopies,46), (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1)
 ]
 for flags in [["--reload"],["--open","--reload"],["--behind","--reload"]] {
     for (error, code) in readErrors {
@@ -209,6 +209,16 @@ precondition(panelFailure(["--redeem-free","15","5"], PanelError.unavailable).co
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
+precondition((try? oneChrome([7])) == 7)
+do {
+    _ = try oneChrome([7,8])
+    preconditionFailure("Expected a second Chrome to be refused")
+} catch let error as PanelError {
+    precondition(error == .chromeCopies)
+    precondition(panelFailure(["--reload"], error).contains("Quit the extra one"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 precondition(panelFailure(["--grok","--reload"], PanelError.pageMissing).contains("https://grok.com/dashboard/usage"))
 precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))
 // Refresh and open polling compile the tab-lookup AppleScript once per session.
