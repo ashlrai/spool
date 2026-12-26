@@ -155,8 +155,7 @@ def computer_use():
 @lru_cache(maxsize=1)
 def validated_system_root(value):
     root = Path(value)
-    return root if (local_path(root) and re.fullmatch(r"[A-Za-z]:", root.drive)
-                    and ".." not in root.parts) else None
+    return root if local_path(root) and re.fullmatch(r"[A-Za-z]:", root.drive) else None
 
 
 def system_root():
