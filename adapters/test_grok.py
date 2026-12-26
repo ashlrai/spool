@@ -778,6 +778,23 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(scan.done())
         self.assertLess(word.call_count * 10, copies)
 
+    def test_help_tail_matches_are_not_scanned_again(self):
+        for scanner, word in ((grok.UsageScan, b"usage"), (grok.JsonScan, b"--json")):
+            scan = scanner()
+            with (
+                patch("grok.PLAN_WORD", wraps=grok.PLAN_WORD) as match,
+                patch("grok.plan_step", wraps=grok.plan_step) as step,
+            ):
+                scan.feed(b"  " + word + b"    " + b"text " * 1024 + b"plan")
+            self.assertTrue(scan.end())
+            self.assertFalse(scan.done())
+            match.assert_not_called()
+            step.assert_not_called()
+            scan.feed(b"ning\n")
+            self.assertFalse(scan.end())
+            scan.feed(b"  " + word + b"    plan\n")
+            self.assertTrue(scan.done())
+
     def test_embedded_plan_at_the_chunk_tail_is_not_a_word(self):
         scan = grok.UsageScan()
         scan.feed(b"  usage    " + b"x" * 64 + b"plan ")

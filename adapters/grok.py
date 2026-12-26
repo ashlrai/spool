@@ -104,6 +104,9 @@ class UsageScan:
                 if match is not None and match.end() < len(chunk):
                     self.found = True
                     return
+                if match is not None:
+                    self.state = self.plan = 4
+                    return
                 last_nl = chunk.rfind(10, pos)
                 if last_nl >= 0:
                     pos = last_nl + 1
