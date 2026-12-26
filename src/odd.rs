@@ -590,7 +590,11 @@ fn pack_until<S: AsRef<[u8]>>(
         if let Some(&id) = packed.get(&key) {
             if let Some(id) = (&bytes[unique[id].0.clone()] == text)
                 .then_some(id)
-                .or_else(|| unique.iter().position(|(range, _)| &bytes[range.clone()] == text))
+                .or_else(|| {
+                    unique
+                        .iter()
+                        .position(|(range, _)| &bytes[range.clone()] == text)
+                })
             {
                 runs.push((id, position));
                 continue;
