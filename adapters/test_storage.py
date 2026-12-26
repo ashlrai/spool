@@ -961,6 +961,15 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(list(folder.parent.iterdir()), [folder])
             shutil.rmtree(folder)
 
+    def test_a_build_whose_list_was_deleted_since_the_look_stays(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        build = self.cache(self.root / "clones/app") / "built/unit/0"
+        listed = build.with_suffix(".json")
+        told, row = self.seen(build, "checks", build=True)
+        listed.unlink()
+        self.assertEqual(told.remove(row), 0)
+        self.assertTrue((build / "target/debug/spool").exists())
+
     def test_a_build_whose_list_is_written_in_the_middle_stays(self):
         (self.root / "clones/app").mkdir(parents=True)
         build = self.cache(self.root / "clones/app") / "built/unit/0"

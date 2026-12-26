@@ -454,6 +454,7 @@ class Storage:
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
         if row.build and not moved:
+            row.listed = os.path.lexists(path + ".json")
             row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):
@@ -700,7 +701,7 @@ class Storage:
             if row.build:
                 with contextlib.suppress(OSError):
                     listed = os.lstat(name + ".json")
-                if (listed.st_mtime if listed else laid(name)) > was[1]:
+                if (listed is not None) != row.listed or (listed.st_mtime if listed else laid(name)) > was[1]:
                     return 0
             patiently(os.rename, name, aside)
             try:
