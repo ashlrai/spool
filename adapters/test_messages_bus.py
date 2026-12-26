@@ -165,6 +165,27 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(counted.call_count, 0)
 
+    def test_body_without_tabs_or_line_breaks_skips_translation(self):
+        translated = []
+
+        class Counted(str):
+            def translate(self, table):
+                translated.append(len(self))
+                return super().translate(table)
+
+        for suffix, held in [("\u00a0", False), ("\u200b", True)]:
+            text = Counted("a" * 4000 + suffix * 40)
+            row = dict(self.row, text=text)
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+            with patch.object(bus.subprocess, "run", return_value=output), \
+                    patch.object(bus.json, "loads", return_value=row):
+                if held:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                        bus.packet(self.args, "preview")
+                else:
+                    self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(sum(translated), 0)
+
     def test_mixed_body_looks_up_each_distinct_non_ascii_character_once(self):
         for text, held in [("a" * 4000 + "\u00a0" * 40, False), ("a" * 4000 + "\u200b" * 3, True)]:
             data = json.dumps(dict(self.row, text=text)).encode()
