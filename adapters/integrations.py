@@ -553,7 +553,7 @@ def scan(cli, binary, keys, deadline, path=None):
     except Exception:
         # Never send a provider's error, stderr or paths across this boundary.
         pass
-    return {key: found.get(key, source(fallback)) for key in keys}
+    return {key: found[key] if key in found else source(fallback) for key in keys}
 
 
 def inventory(refresh):

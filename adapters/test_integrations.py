@@ -986,6 +986,30 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["claude_plugins"], scan.source("failed"))
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_successful_sources_do_not_allocate_unused_fallbacks(self):
+        keys = ("codex_apps", "codex_plugins", "codex_mcp")
+        for count in (3, 2):
+            found_sources = {key: scan.sdks(()) for key in keys[:count]}
+
+            def fake_run(command, cwd, env, deadline, found=None):
+                if command[1:] == ["--help"]:
+                    return b"  app-server   Run app server\n"
+                self.assertEqual(command[1:], ["app-server"])
+                found.update(found_sources)
+
+            with (
+                patch("integrations.run_cli", side_effect=fake_run),
+                patch("integrations.source", wraps=scan.source) as fallback,
+            ):
+                result = scan.scan("codex", "/binary", keys, 1)
+            self.assertEqual(fallback.call_count, len(keys) - count)
+            self.assertEqual(
+                result,
+                {key: found_sources[key] if key in found_sources else scan.source("failed")
+                 for key in keys},
+            )
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Retry without --refresh"),
