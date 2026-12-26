@@ -208,6 +208,7 @@ function readDashboard(source, account, labels, offers) {
     const paging = '[aria-label*="pagination" i],a[rel]';
     const controls = new Set(document.querySelectorAll(table ? control + "," + paging : control));
     const inTable = new Set();
+    const containers = new Map();
     let controlCount = 0;
     let count = 0;
     const owners = new Map();
@@ -219,7 +220,10 @@ function readDashboard(source, account, labels, offers) {
           (b.matches('[aria-label*="pagination" i]') || pageLink(b))) return null;
       if (!isControl) continue;
       const container = b.closest("form,table");
-      if (table && container && table.contains(container)) inTable.add(b);
+      if (table && container) {
+        if (!containers.has(container)) containers.set(container, table.contains(container));
+        if (containers.get(container)) inTable.add(b);
+      }
       if (!container) {
         if (!rendered(b)) continue;
         const label = text(b);

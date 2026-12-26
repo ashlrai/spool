@@ -938,6 +938,24 @@ test("unrelated table controls are not inspected for pagination", () => {
   assert.equal(run("openai", [button(), table(), inForm]), null);
 });
 
+test("billing checks table containment once for controls sharing a container", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  for (const tr of t.tBodies[0].rows) {
+    const details = button("Details");
+    details.parentElement = tr.cells[0];
+    tr.cells[0].children.push(details);
+  }
+  let checks = 0;
+  const contains = t.contains;
+  t.contains = function (node) {
+    checks++;
+    return contains.call(this, node);
+  };
+  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
+  assert.equal(checks, 1);
+});
+
 test("billing checks shared table ancestry once however many row buttons it has", () => {
   const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
   const t = table(rows, true);
