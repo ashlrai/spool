@@ -807,6 +807,14 @@ class DesktopTests(unittest.TestCase):
             desktop.report([DAY, WEEK], NOW)
         self.assertEqual(calls, [])
 
+    def test_error_map_reuses_cached_mapping(self):
+        with patch.dict(desktop.ERROR_MAPS, {}, clear=True):
+            maps = [desktop.error_map() for _ in range(10)]
+        self.assertEqual(len({id(mapping) for mapping in maps}), 1)
+        self.assertEqual(maps[0][FileNotFoundError], desktop.TOOLS_ERROR)
+        self.assertEqual(maps[0][subprocess.CalledProcessError], desktop.TOOLS_ERROR)
+        self.assertIn("timed out", maps[0][subprocess.TimeoutExpired])
+
     def test_help_flags_print_usage_without_launching(self):
         for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
             out, err = io.StringIO(), io.StringIO()

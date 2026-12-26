@@ -53,17 +53,22 @@ TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
 TOOLS_READY = False
+ERROR_MAPS = {}
+
 
 def error_map():
     process = sys.modules.get("subprocess")
-    # Missing or unconfigured Apple developer tools are named after a shim failure.
-    mapping = {FileNotFoundError: TOOLS_ERROR}
-    if process is not None:
-        mapping[process.CalledProcessError] = TOOLS_ERROR
-        # The tools check or Swift helper never finished, so the panel may be fine.
-        mapping[process.TimeoutExpired] = (
-            "No display reading. The macOS reader timed out. Try again."
-        )
+    mapping = ERROR_MAPS.get(process)
+    if mapping is None:
+        # Missing or unconfigured Apple developer tools are named after a shim failure.
+        mapping = {FileNotFoundError: TOOLS_ERROR}
+        if process is not None:
+            mapping[process.CalledProcessError] = TOOLS_ERROR
+            # The tools check or Swift helper never finished, so the panel may be fine.
+            mapping[process.TimeoutExpired] = (
+                "No display reading. The macOS reader timed out. Try again."
+            )
+        ERROR_MAPS[process] = mapping
     return mapping
 
 
