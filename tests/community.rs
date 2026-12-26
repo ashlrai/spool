@@ -1392,6 +1392,24 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
 }
 
 #[test]
+fn default_demo_stops_at_the_first_open_challenge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    assert_eq!(cli(root, &["community", "demo"])["challenge"], id);
+    let source = include_str!("../src/community.rs");
+    let demo = source
+        .split_once("fn demo(selected: Option<String>) -> Result<Packet> {")
+        .unwrap()
+        .1
+        .split_once("\nfn check_out(")
+        .unwrap()
+        .0;
+    assert_eq!(demo.matches(".find(|(_, values)| values.is_none())").count(), 1);
+    assert_eq!(demo.matches(".min_by_key(").count(), 0);
+}
+
+#[test]
 fn demo_checks_the_catalog_before_an_explicit_challenge() {
     let source = include_str!("../src/community.rs");
     let demo = source

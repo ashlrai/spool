@@ -622,7 +622,8 @@ fn demo(selected: Option<String>) -> Result<Packet> {
         None => {
             *cases
                 .iter()
-                .min_by_key(|(_, values)| values.is_some())
+                .find(|(_, values)| values.is_none())
+                .or_else(|| cases.iter().next())
                 .context("empty community catalog")?
                 .0
         }
