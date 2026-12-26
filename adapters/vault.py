@@ -105,8 +105,11 @@ class Whole:
         ).finditer
 
     def spans(self, data):
-        return [(self.rank[hit[1]], hit.start(), hit.end(1), hit[1])
-                for hit in self.search(data)]
+        spans = []
+        for hit in self.search(data):
+            form = hit[1]
+            spans.append((self.rank[form], hit.start(), hit.end(1), form))
+        return spans
 
     def sub(self, replace, data, spans=None):
         if not self.rank:

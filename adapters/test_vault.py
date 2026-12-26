@@ -478,6 +478,27 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(len(scrub.whole.spans(text.encode())), 1)
         self.assertEqual(scrub.feed(text.encode(), True), b"[K19]")
 
+    def test_each_matched_form_is_read_once(self):
+        class Hit:
+            reads = 0
+
+            def __init__(self, match):
+                self.match = match
+                self.start, self.end = match.start, match.end
+
+            def __getitem__(self, index):
+                type(self).reads += 1
+                return self.match[index]
+
+        scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
+        data = b"secret " * 20
+        hits = [Hit(match) for match in scrub.whole.search(data)]
+        with patch.object(scrub.whole, "search", return_value=hits):
+            spans = scrub.whole.spans(data)
+        self.assertEqual(len(spans), 20)
+        self.assertEqual(Hit.reads, 20)
+        self.assertEqual(scrub.whole.sub(scrub.names.__getitem__, data, spans), b"[KEY] " * 20)
+
     def test_collecting_matches_does_not_sort_them(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
         data = b"secret " * 20
