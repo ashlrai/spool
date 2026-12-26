@@ -645,6 +645,7 @@ class PacketTests(unittest.TestCase):
         self.assertIn("nothing was sent", result["next"])
         self.assertIn("claim may have been written", result["next"])
         self.assertIn("Check the local receipt", result["next"])
+        self.assertIn("queue it as a new message only if it is absent", result["next"])
 
     def test_oversized_body_is_rejected_without_scanning_it(self):
         data = json.dumps(dict(self.row, text="a" * 30000)).encode()
