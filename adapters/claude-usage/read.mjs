@@ -347,7 +347,7 @@ export async function collect(query, options, config) {
       }
       check(event.session_id === session);
       if (event.type === "assistant") {
-        check(!answered && !event.error && !event.parent_tool_use_id);
+        check(sent && !answered && !event.error && !event.parent_tool_use_id);
         answered = true;
         report = event.usage_report;
         // The result can follow late. Date the reading by its own arrival.

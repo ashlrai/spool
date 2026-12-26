@@ -540,6 +540,17 @@ test("send only the negotiated built-in command and retain just mapped limits", 
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("reject a usage report if the command was never sent", async () => {
+  const state = {};
+  const query = () => ({
+    async supportedCommands() { return [builtin]; },
+    async *[Symbol.asyncIterator]() { yield* events(); },
+    close() { state.closed = true; },
+  });
+  await assert.rejects(collect(query, {}, {}), (err) => err.constructor === Error);
+  assert.deepEqual(state, { closed: true });
+});
+
 test("what the aliases stand for comes along when Spool asks, and never costs the limits", async () => {
   const rows = [
     { value: "default", resolvedModel: "claude-opus-5-6[1m]" },
