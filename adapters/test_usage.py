@@ -686,6 +686,27 @@ print(json.dumps(%r))
             with self.subTest(raw=raw):
                 self.assertEqual(self.reject(raw, *CLAUDE, why=why), 1)
 
+    def test_stdin_emptiness_check_does_not_copy_the_snapshot(self):
+        copied = []
+
+        class Snapshot(bytes):
+            def strip(self, *args):
+                result = super().strip(*args)
+                copied.append(len(result))
+                return result
+
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
+        raw = Snapshot(b'{"rate_limits":' + b" " * 4096 + b"}")
+        stdin = Mock()
+        stdin.buffer.read.return_value = raw
+        out = io.StringIO()
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), *CLAUDE]), patch.object(
+            sys, "stdin", stdin
+        ), patch.object(usage, "decode", return_value=data), contextlib.redirect_stdout(out):
+            usage.main()
+        self.assertEqual(json.loads(out.getvalue())["windows"]["short"]["remaining_bps"], 10000)
+        self.assertEqual(copied, [])
+
     def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
         why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "
                "on standard input without --fetch.")

@@ -787,7 +787,7 @@ def main():
         except (OSError, ValueError):
             raise Reason("Could not read the snapshot from standard input. Pipe a fresh provider "
                          "snapshot into this command again.")
-        if not raw.strip():
+        if not raw or raw.isspace():
             raise Reason("No snapshot arrived on standard input. Pipe a fresh provider snapshot "
                          "into this command.")
         data, models = decode(raw), {}
