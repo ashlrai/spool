@@ -827,6 +827,14 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(cloud.validated_system_root(r"C:\Windows"),
                              PureWindowsPath(r"C:\Windows"))
 
+    def test_windows_systemroot_rejects_nul_byte(self):
+        from pathlib import PureWindowsPath
+
+        cloud.validated_system_root.cache_clear()
+        self.addCleanup(cloud.validated_system_root.cache_clear)
+        with patch.object(cloud, "Path", PureWindowsPath):
+            self.assertIsNone(cloud.validated_system_root("C:\\Windows\0bad"))
+
     def test_windows_environment_ignores_untrusted_systemroot(self):
         for bad in ("", "relative", r"\\evil\share"):
             with patch.dict(os.environ, SystemRoot=bad), patch.object(cloud, "WINDOWS", True):
