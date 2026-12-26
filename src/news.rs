@@ -647,9 +647,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     );
     let mut fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
-    if chosen {
-        fetched.sources.retain(|id, _| ids.contains(id));
-    }
+    fetched.sources.retain(|id, _| ids.contains(id));
     for id in &ids {
         fetched.sources.entry(id.clone()).or_default();
     }

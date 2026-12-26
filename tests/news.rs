@@ -868,9 +868,8 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
         (&view["status"], &view["unread"]),
         (&json!("checked"), &json!(1))
     );
-    let failed = json!([{"name":"MLX","why":"no connection",
-        "url":"https://github.com/ml-explore/mlx/releases"}]);
-    assert_eq!(view["failed"], failed);
+    assert!(view.get("failed").is_none());
+    assert!(saved_news(&f)["sources"].get("mlx").is_none());
     assert_eq!(
         fs::read_to_string(f.root().join("followed")).unwrap(),
         "ollama\n"
