@@ -2024,6 +2024,32 @@ fn challenge_argument_lists_need_no_temporary_strings() {
 }
 
 #[test]
+fn prompt_templates_need_no_temporary_json_trees() {
+    let tmp = tempfile::tempdir().unwrap();
+    let list = cli(tmp.path(), &["community", "list", "--all"]);
+    let rows = list["challenges"].as_array().unwrap();
+    assert!(rows.len() >= 24);
+    for row in rows {
+        let prompt = row["prompt"].as_str().unwrap();
+        let reply: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            reply,
+            json!({"version":1,"challenge":row["id"],"values":[null,null,null,null]})
+        );
+    }
+    let source = include_str!("../src/community/cases.rs");
+    let prompt = source
+        .split_once("fn prompt_with(self, conditions: &str) -> String {")
+        .unwrap()
+        .1
+        .split_once("pub(super) fn summary(")
+        .unwrap()
+        .0;
+    let trees = prompt.matches("json!(").count();
+    assert_eq!(trees, 0, "built {trees} temporary JSON trees per prompt");
+}
+
+#[test]
 fn full_summary_formats_conditions_once() {
     let source = include_str!("../src/community/cases.rs");
     let summary = source

@@ -464,11 +464,13 @@ impl Challenge {
     }
 
     fn prompt_with(self, conditions: &str) -> String {
-        let template = json!({"version":1, "challenge":self.id(), "values":[null,null,null,null]});
+        let name = self.rule.name();
+        let n = self.n;
         format!(
             "Find one example for Spool's {} test.\n\n{}\n\n\
              Return only the JSON object below with the four nulls replaced by \
-             the integers {} in that order. Omit Markdown and commentary.\n{template}",
+             the integers {} in that order. Omit Markdown and commentary.\n\
+             {{\"challenge\":\"{name}-{n}\",\"values\":[null,null,null,null],\"version\":1}}",
             match self.rule {
                 Checks => "changed file",
                 Pause => "paused account",
