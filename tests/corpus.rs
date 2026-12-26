@@ -165,6 +165,14 @@ fn quoted_text_is_one_word() {
 }
 
 #[test]
+fn unfinished_quoted_text_is_one_word() {
+    let text = br#"xx "a b"#;
+    assert_eq!(odd::word(text, 4), 3..7);
+    assert_eq!(odd::word(text, 7), 3..7);
+    assert_eq!(odd::word(text, 0), 0..2);
+}
+
+#[test]
 fn escaped_quotes_stay_inside_a_quoted_word() {
     let text = br#"xx "a \"b\" c" "d""#;
     assert_eq!(odd::word(text, 4), 3..14);
