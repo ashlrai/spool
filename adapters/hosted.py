@@ -31,6 +31,8 @@ DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
 LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e\x85]")
 RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e\x85]")
+# bytes.splitlines passes these by. \x85 can be part of a UTF-8 character, so it stays.
+NEWLINES = bytes.maketrans(b"\v\f\x1c\x1d\x1e", b"\n" * 5)
 TURN_ENDS = re.compile(rb'"type"\s*:\s*"(?:turn\.completed|turn\.failed)"')
 THREAD_STARTS = re.compile(rb'"type"\s*:\s*"(?:thread\.started)"')
 
@@ -252,7 +254,7 @@ def codex_start(args, job):
         while True:
             over, got = run.poll() is not None, False
             while True:
-                chunk = log.read(1 << 16)
+                chunk = log.read(1 << 16).translate(NEWLINES)
                 if not chunk:
                     if not over:
                         over = run.poll() is not None
@@ -363,7 +365,7 @@ def codex_look(args, job):
                     data = log.read(seen - at) + fresh
     if data:
         if RARE_ENDS.search(data):
-            lines = data.splitlines(True)
+            lines = data.translate(NEWLINES).splitlines(True)
             if lines and not LINE_ENDS.search(lines[-1][-1:]):
                 data = data[:-len(lines.pop())]
             ended = any(codex_events(lines, "turn.completed", "turn.failed"))
