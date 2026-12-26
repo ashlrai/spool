@@ -1575,6 +1575,9 @@ precondition(confirms([counted]) && childReads[counted] == 2)
 let unread = node("AXGroup")
 fields[unread]!["AXChildren"] = "unread"
 precondition(!confirms([unread]))
+let unreadText = node("AXStaticText",["AXValue":"Note"])
+fields[unreadText]!["AXChildren"] = "unread"
+precondition(!confirms([unreadText]))
 // A confirmation that is still loading is read again, never confirmed while busy.
 slowPolls = 2
 precondition(confirms([]))
