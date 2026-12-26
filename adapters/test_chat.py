@@ -127,6 +127,22 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(list(bot.read()), [])
         self.assertEqual(wire.sent[-1][3]["offset"], 6)
 
+    def test_telegram_skips_duplicate_and_acknowledged_updates(self):
+        def update(n):
+            return dict(update_id=n, message=dict(
+                **{"from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                   "date": 1000, "text": f"m{n}"}))
+
+        bot = chat.Telegram(dict(TELEGRAM, cursor="6"))
+        rows = [update(5), update(6), update(6), dict(update_id=7)]
+        with patch.object(bot, "api", return_value=rows):
+            got = list(bot.read())
+        self.assertEqual([m["text"] for m in got], ["m6"])
+        self.assertEqual(got[0]["cursor"], "8")
+        self.assertEqual(bot.after, 6)
+        bot.confirm("8")
+        self.assertEqual(bot.after, 8)
+
     def test_telegram_ignores_an_infinite_acknowledgment(self):
         bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
         bot.pending = 6

@@ -240,9 +240,12 @@ class Telegram:
                     return
             offset = self.after
         rows = self.api("getUpdates", offset=offset, timeout=25, allowed_updates=["message"])
-        high, found = offset, []
+        high, found, seen = offset, [], set()
         for row in rows:
             update = int(row["update_id"]) + 1
+            if update <= offset or update in seen:
+                continue
+            seen.add(update)
             high = max(high, update)
             m = row.get("message") or {}
             who, chat = m.get("from") or {}, m.get("chat") or {}
