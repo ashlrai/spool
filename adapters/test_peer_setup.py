@@ -594,6 +594,16 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_conflicting_backup_is_reported_before_scanning_workers(self):
+        self.prior()
+        self.backup.write_bytes(b"existing")
+        self.at_work.return_value = True
+        self.call("changed", BEFORE, PAYLOAD)
+        self.at_work.assert_not_called()
+        self.assertEqual(self.backup.read_bytes(), b"existing")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
     def test_conflicting_backup_leaves_the_fence_alone(self):
         self.prior()
         fence = self.fence(b"old fence", b"old fence")

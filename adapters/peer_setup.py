@@ -306,14 +306,14 @@ def setup(worker_sha256, expected, payload_hex):
 
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
         require(os.access(".", os.W_OK, dir_fd=folder))
-        if works():
-            return "busy", None, None
         backup_name = None
         if previous and old != worker_sha256:
             backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
+        if works():
+            return "busy", None, None
         # A killed install leaves its stage file, and earlier upgrades leave old backups.
         def prune():
             with suppress(OSError), os.scandir(folder) as entries:
