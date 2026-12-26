@@ -84,6 +84,29 @@ class CodexTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(state, "ended")
 
+    def test_codex_skips_bad_thread_events_when_starting_and_recovering(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            for event in [dict(type="thread.started"),
+                          dict(type="thread.started", thread_id=123),
+                          dict(type="thread.started", thread_id="../odd"),
+                          dict(type="thread.started", thread_id="0199-synthetic")]:
+                stdout.write(json.dumps(event).encode() + b"\n")
+            stdout.flush()
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", side_effect=start) as opened:
+            self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
+            hosted.codex_thread(path).unlink()
+            self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
+            self.assertEqual(opened.call_count, 1)
+
     def test_a_second_codex_start_reads_no_log_bytes(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)

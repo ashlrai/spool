@@ -98,6 +98,11 @@ def codex_events(lines, *kinds):
             except ValueError:
                 continue
             if isinstance(event, dict) and (not kinds or event.get("type") in kinds):
+                if event.get("type") == "thread.started":
+                    try:
+                        identity(event["thread_id"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
                 yield event
 
 
