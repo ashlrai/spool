@@ -2275,6 +2275,29 @@ class WatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 watch.fingerprint(self.source)
 
+    def test_empty_fingerprints_do_not_read(self):
+        self.source.write_bytes(b"")
+        real_fdopen = os.fdopen
+        reads = 0
+
+        @contextlib.contextmanager
+        def counting_stream(fd, mode):
+            with real_fdopen(fd, mode) as stream:
+                class CountingStream:
+                    def read(self, size=-1):
+                        nonlocal reads
+                        reads += 1
+                        return stream.read(size)
+
+                yield CountingStream()
+
+        with patch.object(watch.os, "fdopen", counting_stream):
+            for _ in range(100):
+                mark, digest = watch.fingerprint(self.source)
+                self.assertEqual(mark[2], 0)
+                self.assertEqual(digest, watch.hashlib.sha256(b"").digest())
+        self.assertEqual(reads, 0)
+
     def test_fingerprint_counts_bytes_without_seeking(self):
         self.source.write_bytes(b"a" * (131072 * 3))
         real_fdopen = os.fdopen

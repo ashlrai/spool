@@ -140,7 +140,9 @@ def fingerprint(path, collect=None, before=None):
         require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
         require(info.st_nlink == before[5])
         total = 0
-        for block in iter(lambda: stream.read(131072), b""):
+        while total < before[2]:
+            block = stream.read(min(131072, before[2] - total))
+            require(bool(block))
             total += len(block)
             require(total <= before[2])
             digest.update(block)
