@@ -1072,6 +1072,14 @@ fn a_paused_command_is_not_checked_for_queue_stops() {
 }
 
 #[test]
+fn stopping_an_unknown_command_explains_an_empty_service() {
+    let place = Place::new();
+    let error = place.error(&["service", "stop", "other"]);
+    assert!(error.contains("Nothing is kept going."), "{error}");
+    assert!(error.contains("spool service status"), "{error}");
+}
+
+#[test]
 fn stop_does_not_list_a_stopping_command_as_kept_going() {
     let place = Place::new();
     place.hold();

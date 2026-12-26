@@ -693,7 +693,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
         );
         let names: Vec<_> = book.wanted().map(|(id, _)| id.as_str()).collect();
         let names = match names.join(", ") {
-            none if none.is_empty() => "Nothing is".into(),
+            none if none.is_empty() => "Nothing is kept going".into(),
             names => format!("This is: {names}"),
         };
         bail!("{name} is not kept going. {names}. To see their status: spool {pool}service status");
