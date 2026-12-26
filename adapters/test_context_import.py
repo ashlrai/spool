@@ -480,6 +480,19 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen, lines[:-2])
         self.assertEqual(fullmatch.call_count, 2)
 
+    def test_heading_scan_skips_underlines_outside_the_selected_section(self):
+        before = [line for i in range(50) for line in (f"Before {i}", "---")]
+        after = [line for i in range(50) for line in (f"After {i}", "===")]
+        lines = [*before, "## Summary", ANS, "", "Next", "---", *after]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, ["## Summary", ANS, ""])
+        self.assertEqual(match.call_count, 2)
+        shallow = ["# Summary", ANS, *before, "# Other", "PRIVATE_OTHER"]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
+            self.assertEqual(converter.section(shallow, "Summary"), shallow[:-2])
+        self.assertEqual(match.call_count, 0)
+
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
         link = zipfile.ZipInfo("link.md")

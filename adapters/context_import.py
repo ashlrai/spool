@@ -335,7 +335,8 @@ def chatgpt(raw, args):
 
 def section(lines, title):
     require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
-    headings = []
+    start = depth = end = None
+    duplicate = False
     fence = None
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
@@ -359,8 +360,16 @@ def section(lines, title):
                 label = (match[2] or "").strip(" \t")
                 if label.endswith("#"):
                     label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip(" \t")
-                headings.append((i, len(match[1]), label or None))
-        elif i and stripped.startswith(("=", "-")):
+                level = len(match[1])
+                if start is not None and end is None and level <= depth:
+                    end = i
+                if (label or None) == title:
+                    if start is None:
+                        start, depth = i, level
+                    else:
+                        duplicate = True
+        elif (i and start is not None and end is None and stripped.startswith(("=", "-"))
+              and (1 if stripped[0] == "=" else 2) <= depth):
             # An underlined heading also ends a section, but has no selectable title.
             underline = len(line) - len(stripped) <= 3 and not stripped.rstrip(" \t").strip(stripped[0])
             text = (r" {0,3}(?!(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$"
@@ -369,10 +378,9 @@ def section(lines, title):
                 first = i - 1
                 while first and re.match(text, lines[first - 1]):
                     first -= 1
-                headings.append((first, 1 if stripped[0] == "=" else 2, None))
-    start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
-    end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
-    return lines[start:end]
+                end = first
+    require(start is not None and not duplicate, "select_one_heading")
+    return lines[start:len(lines) if end is None else end]
 
 
 def line_bounds(spec):
