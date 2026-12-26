@@ -1228,6 +1228,39 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_reply_cannot_reconcile_at_its_thread_root_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        let digest = f.followup();
+        let root = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let seconds = root.split_once('.').unwrap().0;
+        f.get(&format!(
+            "bus --expect-pool {} claim --id next --expect {digest} --sender-sha256 {} --service-time {seconds}",
+            f.pool,
+            "a".repeat(64)
+        ));
+        let pending = f.get("bus pending --id next");
+        assert_eq!(pending["thread"], root);
+        let count = || {
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let starts = count();
+        let reconcile =
+            format!("reconcile --sender {SENDER} --expect {digest} --timestamp {root}");
+        for _ in 0..3 {
+            assert_eq!(
+                f.call_for("next", &reconcile, "ok", 1),
+                hold("invalid_receipt")
+            );
+        }
+        assert_eq!(count(), starts);
+        assert_eq!(f.get("bus pending --id next"), pending);
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
     fn a_reconcile_timestamp_before_the_attempt_does_not_start_the_adapter() {
         let f = Fixture::simulated();
         assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));

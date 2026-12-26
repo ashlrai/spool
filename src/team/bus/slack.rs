@@ -203,6 +203,11 @@ fn reconcile_hold(pending: &Value, review: &Review, timestamp: &str) -> Option<V
         Some(hold("sender_unbound"))
     } else if pending["expect"] != review.expect {
         Some(hold("preview_changed"))
+    } else if pending["thread"]
+        .as_str()
+        .is_some_and(|root| order(Some(timestamp)) <= order(Some(root)))
+    {
+        Some(hold("invalid_receipt"))
     } else if timestamp
         .split_once('.')
         .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
