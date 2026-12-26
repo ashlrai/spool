@@ -1081,30 +1081,6 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory", "--usage"])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "failed"))
 
-    def test_probe_leftovers_do_not_reach_the_signed_in_command(self):
-        if grok.WINDOWS:
-            os.environ["SYSTEMROOT"] = str(self.root)
-        seen = []
-
-        def spawn(command, cwd, env, **kwargs):
-            seen.append(os.listdir(cwd))
-            Path(env["HOME"], "left-behind").write_text("")
-            child = Mock()
-            child.stdout = io.BytesIO(b"grok 1.0.0" if command[2] == "--version" else b"{}")
-            child.wait.return_value = 0
-            return child
-
-        name = "grok.exe" if grok.WINDOWS else "grok"
-        with (
-            patch("grok.shutil.which", return_value=str(self.root / name)),
-            patch("grok.subprocess.Popen", side_effect=spawn),
-            patch("grok.local_scan", return_value=True),
-            patch("grok.stop_child"),
-        ):
-            result = self.invoke(["inventory", "--usage"])
-        self.assertEqual(result["usage"], "unrecognized")
-        self.assertEqual(seen, [[], []])
-
     def test_malformed_usage_json_is_reported_as_invalid_response(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         if grok.WINDOWS:

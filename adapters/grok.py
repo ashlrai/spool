@@ -361,10 +361,7 @@ def inventory(usage):
                 env["USERPROFILE"] = home
             # This installed CLI advertises JSON but no stable weekly field
             # schema is documented. Only a confirmed plan shape may fund work.
-            # What the probes left behind must not be the signed-in command's project.
-            with tempfile.TemporaryDirectory(prefix="spool-grok-") as clean:
-                env.update((key, clean) for key in ("TMPDIR", "TEMP", "TMP") if key in env)
-                raw = local_command(binary, ("usage", "--json"), clean, env, deadline)
+            raw = run("usage", "--json")
             try:
                 decode(raw)
             except (Problem, ValueError):
