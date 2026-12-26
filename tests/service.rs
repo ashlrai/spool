@@ -1357,6 +1357,28 @@ fn the_log_does_not_write_through_a_link() {
 }
 
 #[test]
+fn the_log_does_not_write_to_a_pipe() {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    let made = Command::new("mkfifo").arg(&log).status().unwrap();
+    assert!(made.success());
+    let mut reader = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&log)
+        .unwrap();
+
+    assert!(place.run(&["service", "run"]).status.success());
+
+    let mut text = String::new();
+    reader.read_to_string(&mut text).unwrap();
+    assert!(text.is_empty(), "{text}");
+}
+
+#[test]
 fn the_log_does_not_write_through_a_hard_link() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();

@@ -422,6 +422,9 @@ fn log(state: &Path, mut row: Value) {
     let Ok(metadata) = file.metadata() else {
         return;
     };
+    if !metadata.is_file() {
+        return;
+    }
     #[cfg(unix)]
     if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
         return;
