@@ -1090,6 +1090,24 @@ class ComputeTests(unittest.TestCase):
                          [16384, 49152])
         self.assertEqual(fields, [2] * 100)
 
+    def test_linux_counters_bound_splitting_of_malformed_wanted_rows(self):
+        fields = []
+
+        class Line(str):
+            def split(self, *args):
+                parts = super().split(*args)
+                fields.append(len(parts))
+                return [Line(part) for part in parts]
+
+        for unit in ([], ["kB"]):
+            with self.subTest(unit=unit):
+                fields.clear()
+                raw = [Line("pswpin " + "1 " * 1000)]
+                self.assertEqual(m.linux_counters(raw, ("pswpin",), unit, 4096), [None])
+                self.assertLessEqual(sum(fields), 5)
+                raw.append("pswpin 4" + (" kB" if unit else ""))
+                self.assertEqual(m.linux_counters(raw, ("pswpin",), unit, 4096), [16384])
+
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
         self.assertIsNone(short["ram_available_bytes"])
