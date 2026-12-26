@@ -903,6 +903,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_a_loose_backup_is_not_copied_to_change_its_mode(self):
+        self.prior()
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o644)
+        original = peer.publish
+        copied = []
+
+        def count(folder, name, payload, previous, guard):
+            if name == self.backup.name:
+                copied.append(len(payload))
+            return original(folder, name, payload, previous, guard)
+
+        with patch.object(peer, "publish", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(copied, [])
+        self.assertEqual(stat.S_IMODE(self.backup.stat().st_mode), 0o600)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_a_read_only_backup_is_made_private_and_writable(self):
         self.prior()
         self.backup.write_bytes(OLD)

@@ -373,8 +373,7 @@ def setup(worker_sha256, expected, payload_hex):
             prune()
             return "upgraded", old, old
         if previous:
-            if saved is None or stat.S_IMODE(saved[0][2]) != 0o600:
-                # Other accounts must not read the old worker through a loose copy.
+            if saved is None:
                 backup = publish(folder, backup_name, previous[1], saved, guard)
                 kept = lookup(folder, backup_name)
             else:
@@ -383,6 +382,13 @@ def setup(worker_sha256, expected, payload_hex):
                 fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
                 try:
                     unchanged(stamp(os.fstat(fd)) == backup[0])
+                    if stat.S_IMODE(backup[0][2]) != 0o600:
+                        # Other accounts must not read the old worker through a loose copy.
+                        os.fchmod(fd, 0o600)
+                        fixed = stamp(os.fstat(fd))
+                        unchanged(stat.S_IMODE(fixed[2]) == 0o600)
+                        unchanged(fixed[:2] == backup[0][:2] and fixed[3:] == backup[0][3:])
+                        backup = fixed, backup[1]
                     os.fsync(fd)
                 finally:
                     os.close(fd)
