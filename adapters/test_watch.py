@@ -1944,7 +1944,13 @@ class WatchTests(unittest.TestCase):
             dict(root=".", verify_files=["broken"]),
         ):
             self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
-            self.assertEqual(self.once(code=2), [dict(version=1, event="refused")])
+            self.assertEqual(self.once(code=2), [dict(
+                version=1,
+                event="refused",
+                reason="invalid",
+                component="mission",
+                action="keep root and verify_files inside the mission directory, then restart watch",
+            )])
         self.assertFalse(self.calls.exists())
 
     def test_posix_open_flags_are_optional(self):

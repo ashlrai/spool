@@ -54,7 +54,9 @@ def contained(parent, name, kind, cache):
     candidate = parent / name
     key = (parent, candidate)
     resolved = candidate.resolve()
-    require(resolved.is_relative_to(parent))
+    if not resolved.is_relative_to(parent):
+        raise Refused("invalid", "mission",
+                      action="keep root and verify_files inside the mission directory, then restart watch")
     if cache.get(key) == resolved:
         return candidate, resolved
     require((found := locate(candidate, kind)).is_relative_to(parent))
