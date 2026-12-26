@@ -863,6 +863,70 @@ fn a_slow_example_is_reported_as_preparation() {
 }
 
 #[test]
+fn timed_out_preparation_does_not_read_further_examples() {
+    use std::{
+        sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
+    struct Example {
+        reads: Arc<AtomicUsize>,
+        gate: Option<Arc<(Mutex<bool>, Condvar)>>,
+    }
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            if let Some(gate) = &self.gate {
+                let (lock, wake) = &**gate;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = wake.wait(open).unwrap();
+                }
+            }
+            b"[1]"
+        }
+    }
+    struct Guard(mpsc::Sender<()>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (done, dropped) = mpsc::channel();
+    let guard = Guard(done);
+    let valid = vec![
+        Example {
+            reads: reads.clone(),
+            gate: Some(gate.clone()),
+        },
+        Example {
+            reads: reads.clone(),
+            gate: None,
+        },
+    ];
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_within(
+            valid,
+            move |_| {
+                let _ = &guard;
+                true
+            },
+            Duration::from_millis(200),
+        );
+    }));
+    assert!(failed.is_err());
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    dropped.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn a_reader_panic_names_the_odd_text_after_duplicate_examples() {
     let failed = std::panic::catch_unwind(|| {
         odd::each_from(vec!["[1]", "[1]", "[2]"], |text| {

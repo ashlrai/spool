@@ -264,7 +264,10 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     std::thread::spawn(move || {
         let _reading = hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (bytes, ranges, runs) = pack(valid);
+            let (bytes, ranges, runs) = pack(valid, &stopped);
+            if stopped.load(Ordering::Acquire) {
+                return Err(0);
+            }
             packed_runs.store(runs, Ordering::Release);
             let valid: Vec<&[u8]> = ranges.into_iter().map(|range| &bytes[range]).collect();
             let mut known = HashMap::with_capacity(runs.saturating_add(MANY));
@@ -367,13 +370,24 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     );
 }
 
-fn pack<S: AsRef<[u8]>>(valid: Vec<S>) -> (Vec<u8>, Vec<Range<usize>>, usize) {
-    pack_with(valid, fingerprint)
+fn pack<S: AsRef<[u8]>>(
+    valid: Vec<S>,
+    stopped: &AtomicBool,
+) -> (Vec<u8>, Vec<Range<usize>>, usize) {
+    pack_until(valid, fingerprint, Some(stopped))
 }
 
 pub(crate) fn pack_with<S: AsRef<[u8]>>(
     valid: Vec<S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
+) -> (Vec<u8>, Vec<Range<usize>>, usize) {
+    pack_until(valid, fingerprint, None)
+}
+
+fn pack_until<S: AsRef<[u8]>>(
+    valid: Vec<S>,
+    fingerprint: impl Fn(&[u8]) -> [u64; 2],
+    stopped: Option<&AtomicBool>,
 ) -> (Vec<u8>, Vec<Range<usize>>, usize) {
     let mut runs = 0usize;
     let mut bytes = Vec::new();
@@ -381,6 +395,9 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
     let mut packed = HashMap::new();
     let mut recent: Vec<(usize, usize, [u64; 2], usize)> = Vec::new();
     for text in valid {
+        if stopped.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+            break;
+        }
         let text = text.as_ref();
         // Keep every position for seeded picks. Consecutive copies need no hash.
         if let Some(last) = ranges.last()
