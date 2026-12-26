@@ -169,6 +169,10 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     let mut hosts = BTreeSet::new();
     let mut peers = Vec::new();
     for spec in specs {
+        ensure!(
+            !spec.chars().any(char::is_control),
+            "--peer cannot contain control characters"
+        );
         let (alias, model) = spec.split_once('=').with_context(|| {
             format!("missing '=' in {spec}; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL")
         })?;

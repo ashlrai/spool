@@ -1487,6 +1487,23 @@ fn starter_check_does_not_open_an_oversized_file() {
 }
 
 #[test]
+fn peer_errors_do_not_echo_control_characters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for spec in ["mini\nPRIVATE", "mini@\x1b[2J=PRIVATE"] {
+        let err = invoke(
+            root,
+            &["init", "kit", "--model", "writer", "--peer", spec],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        assert!(text.contains("--peer cannot contain control characters"));
+        assert!(!text.contains("PRIVATE"));
+        assert!(!root.join("kit").exists());
+    }
+}
+
+#[test]
 fn missing_peer_assignment_names_the_bad_entry() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
