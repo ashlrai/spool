@@ -586,8 +586,7 @@ class Mac:
         direct = optional(mac_idle)
         if direct is not None:
             return direct
-        argv = ["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"]
-        said = ask(argv)
+        said = ask(["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"])
         return min(map(int, re.findall(rb'"HIDIdleTime" = (\d+)', said))) // 10**9
 
 
