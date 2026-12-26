@@ -519,13 +519,22 @@ class PublishTests(unittest.TestCase):
             self.assertIsNone(publish.red())
         self.assertEqual(len(read), 5)
 
-    def test_fifty_cancelled_runs_do_not_hide_failed_checks(self):
-        cancelled = dict(workflow_runs=[dict(conclusion="cancelled", html_url="u")] * 5)
-        failed = dict(workflow_runs=[dict(conclusion="failure", html_url="failed")])
-        with patch.object(publish, "api", side_effect=[cancelled] * 10 + [failed]) as read:
-            self.assertEqual(publish.red(), "failed")
-        self.assertEqual(read.call_count, 11)
-        self.assertTrue(read.call_args[0][0].endswith("&page=11"))
+    def test_many_cancelled_runs_do_not_hide_failed_checks(self):
+        for count in (5, 50, 1000):
+            with self.subTest(cancelled=count):
+                rows = [dict(conclusion="cancelled", html_url="u")] * count
+                rows.append(dict(conclusion="failure", html_url="failed"))
+
+                def api(route):
+                    size = int(re.search(r"per_page=(\d+)", route)[1])
+                    page = int(re.search(r"[?&]page=(\d+)", route)[1])
+                    return dict(workflow_runs=rows[(page - 1) * size:page * size])
+
+                with patch.object(publish, "api", side_effect=api) as read:
+                    self.assertEqual(publish.red(), "failed")
+                self.assertEqual(read.call_count, 2 if count < 100 else 12)
+                if count == 1000:
+                    self.assertLess(read.call_count * 10, count // 5 + 1)
 
     def test_checks_that_need_action_or_could_not_start_make_main_red(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
