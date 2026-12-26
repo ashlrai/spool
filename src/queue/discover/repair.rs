@@ -432,8 +432,17 @@ impl Options {
                         !has_file(&files, &path),
                         "repair verifier executable cannot be a worker file: {exe_arg:?}"
                     );
+                    let path = path.canonicalize()?;
+                    if path.starts_with(&root) {
+                        Some(path)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
             }
+            #[cfg(not(unix))]
             None
         } else {
             root.join(exe_arg).canonicalize().ok()
