@@ -683,6 +683,11 @@ func invalid(_ node: Node, _ field: String, _ values: [String?]) {
 }
 invalid(button,"AXRole",["AXLink","AXTextField"])
 invalid(button,"AXTitle",[nil,"example plan","Example Plan extra"])
+invalid(button,"AXDescription",["Other Plan"])
+button.fields["AXDescription"] = label
+precondition(result() == expected)
+invalid(button,"AXTitle",["Other Plan"])
+button.fields["AXDescription"] = nil
 invalid(nav,"AXRole",["AXScrollArea"])
 invalid(panel,"AXRole",["AXScrollArea"])
 invalid(panel,"AXDescription",["API usage",nil])
