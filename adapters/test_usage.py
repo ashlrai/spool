@@ -1354,6 +1354,22 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.reject(data, *CODEX)
             self.reject(data, *CODEX_INVENTORY)
 
+    def test_codex_null_access_flags_never_authorize_work(self):
+        window = {"usedPercent": 0, "resetsAt": RESET}
+        limit = {"limitId": "codex", "primary": window}
+        for flag in ("spendControlReached", "disabled", "permissionDenied",
+                     "hasPermission", "enabled"):
+            for data in (
+                {"rateLimits": limit, flag: None},
+                {"result": {"rateLimits": limit, flag: None}},
+                {"rateLimits": dict(limit, **{flag: None})},
+                {"rateLimits": dict(limit, primary=dict(window, **{flag: None}))},
+            ):
+                with self.subTest(flag=flag, data=data):
+                    self.reject(data, *CODEX)
+                    self.reject(data, *CODEX_INVENTORY)
+        self.check({"rateLimits": limit}, *CODEX, short=10000)
+
     def test_codex_access_reads_each_flag_once(self):
         reads = []
 
