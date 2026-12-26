@@ -453,7 +453,7 @@ if __name__ == "__main__":
             except OSError as error:
                 closed_pipe("usage", error.strerror)
             raise SystemExit(0)
-        with suppress(BrokenPipeError):
+        with suppress(OSError):
             print("No programs were checked: names must start with a lowercase letter and contain "
                   "only lowercase letters, digits or hyphens, up to 32 characters.", file=sys.stderr)
             print(usage, file=sys.stderr)
