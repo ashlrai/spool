@@ -412,86 +412,60 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await marks(), away, 'offscreen animation stops')
   }))
 
-  // The art is CSS-gated on the native disclosure rather than a lazy-load hint.
-  // Its text is decorative; the ordinary caption remains usable if the asset fails.
-  for (const width of [320, 375, 1280]) for (const reducedMotion of ['reduce', 'no-preference']) {
-    test(`The footer loads only the chosen artwork on disclosure at ${width}px (${reducedMotion})`, async () => {
-      const requests = [], expected = width < 760 ? 'compact' : 'wide'
-      await withPage({ viewport: {width, height: 800}, javaScriptEnabled: false, hasTouch: width < 760, reducedMotion, requests }, async page => {
-        const footer = page.locator('footer'), egg = footer.locator('.footer-egg'), summary = egg.locator(':scope > summary')
-        const note = egg.locator('.footer-terminal'), art = note.locator('.sf-art'), bead = art.locator('b')
-        const destinations = () => footer.locator('nav a').evaluateAll(links => links.map(link => link.getAttribute('href')))
-        const before = await destinations()
-        const artwork = () => requests.filter(path => /^\/factory\/(compact|wide)\.svg$/.test(path))
+  // Native disclosure only: true monospaced characters, not stretched artwork.
+  for (const width of [320, 375, 390, 1280]) for (const reducedMotion of ['reduce', 'no-preference']) {
+    test(`The hidden SF note fits at ${width}px (${reducedMotion})`, async () => {
+      const requests=[]
+      await withPage({ viewport:{width,height:800}, javaScriptEnabled:false, hasTouch:width<760, reducedMotion, requests }, async page => {
+        const footer=page.locator('footer'), egg=footer.locator('.footer-egg'), summary=egg.locator(':scope > summary')
+        const note=egg.locator('.footer-terminal'), art=note.locator('pre')
+        const destinations=()=>footer.locator('nav a').evaluateAll(links=>links.map(link=>link.getAttribute('href')))
+        const before=await destinations()
         await expect(summary).toHaveAccessibleName('Discover a hidden note from Spool')
         await expect(summary.locator('.huge')).toHaveText('spool')
         await expect(note).toBeHidden()
-        await summary.scrollIntoViewIfNeeded()
-        await wait(150)
-        assert.deepEqual(artwork(), [], 'no artwork when closed, even at the footer')
+        await summary.evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}))
         await summary.focus()
         await summary.press('Enter')
         await expect(note).toBeVisible()
-        await expect(note).toContainText('SOFTWARE FACTORY')
-        await expect(note).toContainText('San Francisco')
-        await expect(note).toContainText('one per verified outcome by T')
-        await expect.poll(artwork).toEqual([`/factory/${expected}.svg`])
-        await expect(art).toHaveAttribute('aria-hidden', 'true')
-        const stations = [...readFileSync(at(`factory/${expected}.svg`), 'utf8').match(/y="215"[^>]*>(.*?)<\/text>/)[1].matchAll(/\[ \]/g)].map(m => m.index + 1.5)
-        const columns = expected === 'compact' ? 35 : 72
-        const check = async i => {
-          const result = await note.evaluate(el => {
-            const rect = el.getBoundingClientRect(), a = el.querySelector('.sf-art').getBoundingClientRect()
-            const b = el.querySelector('.sf-art b').getBoundingClientRect()
-            return {x:(b.left+b.width/2-a.left)/a.width, y:(b.top+b.height/2-a.top)/a.height,
-              fits:rect.left>=0&&rect.right<=innerWidth&&a.left>=rect.left&&a.right<=rect.right&&el.scrollWidth<=el.clientWidth+1}
-          })
-          assert.ok(result.fits)
-          assert.ok(Math.abs(result.x * columns - stations[i]) < .5, 'bead centered in empty track slot')
-          assert.ok(Math.abs(result.y * 440 - 210) < 1, 'bead on station row')
-        }
-        const radios = ['Assign','Verify','Ship'].map(name => note.getByRole('radio',{name}))
-        await expect(radios[0]).toBeChecked()
-        await check(0)
-        for (let i=1;i<3;i++) {
-          await radios[i-1].focus()
-          await radios[i-1].press('ArrowRight')
-          await expect(radios[i]).toBeChecked()
-          await check(i)
-        }
-        await expect(bead).toHaveCSS('transition-duration', '0s')
-        if (width<760) {
-          await note.locator('label[for="sf-a"]').evaluate(el => el.scrollIntoView({behavior:'instant',block:'center'}))
-          await note.locator('label[for="sf-a"]').tap()
-          await expect(radios[0]).toBeChecked()
-          await check(0)
-        }
+        await expect(art).toHaveAttribute('aria-hidden','true')
+        await expect(note).toContainText('SF = software factories.')
+        await expect(note).toContainText('A nod to San Francisco.')
+        await expect(note.getByRole('math')).toHaveAccessibleName('Weighted sum of accepted, valid outcomes')
+        await expect(note.getByRole('math')).toHaveText('V(x,T) = ∑i∈U wiAi(x,T)Li(T)')
+        await expect(note.getByRole('link',{name:'The verification principle'})).toHaveAttribute('href','/docs/verification-principle')
+        const fit=await note.evaluate(el=>{
+          const n=el.getBoundingClientRect(),a=el.querySelector('pre'),r=a.getBoundingClientRect(),style=getComputedStyle(a)
+          const eq=el.querySelector('.sf-equation')
+          const canvas=document.createElement('canvas').getContext('2d');canvas.font=style.font
+          const chars=Math.max(...a.textContent.split('\n').map(line=>line.length))
+          const charWidth=canvas.measureText('M').width
+          return {fits:n.left>=0&&n.right<=innerWidth&&r.left>=n.left&&r.right<=n.right&&el.scrollWidth<=el.clientWidth+1&&eq.scrollWidth<=eq.clientWidth+1,
+            mono:Math.abs(charWidth-canvas.measureText('.').width)<.05&&Math.abs(r.width-chars*charWidth)<1,
+            transform:style.transform,transition:style.transitionDuration}
+        })
+        assert.ok(fit.fits&&fit.mono, JSON.stringify(fit))
+        assert.equal(fit.transform,'none')
+        assert.equal(fit.transition,'0s')
+        assert.deepEqual(requests.filter(path=>path.startsWith('/factory/')),[])
         await summary.focus()
         await summary.press('Space')
         await expect(note).toBeHidden()
         await expect(summary).toBeFocused()
-        assert.deepEqual(await destinations(), before)
+        assert.deepEqual(await destinations(),before)
+        if(width<760){
+          await summary.evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}))
+          const target=await summary.boundingBox()
+          assert.ok(target&&target.width>=44&&target.height>=44&&target.x>=0&&target.x+target.width<=width)
+          await summary.tap()
+          await expect(note).toBeVisible()
+          await summary.evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}))
+          await summary.tap()
+          await expect(note).toBeHidden()
+        }
       })
     })
   }
-
-  test('The footer caption and controls survive a missing artwork file without JavaScript', () => withPage({
-    viewport:{width:320,height:640}, hasTouch:true, javaScriptEnabled:false, reducedMotion:'reduce', missing:/^\/factory\/compact\.svg$/,
-  }, async page => {
-    const egg=page.locator('.footer-egg'), summary=egg.locator(':scope > summary'), note=egg.locator('.footer-terminal')
-    await summary.scrollIntoViewIfNeeded()
-    const target=await summary.boundingBox()
-    assert.ok(target && target.width>=44 && target.height>=44 && target.x>=0 && target.x+target.width<=320)
-    await summary.tap()
-    await expect(note).toBeVisible()
-    await expect(note).toContainText('San Francisco: brief, assign, verify evidence, ship, reuse.')
-    await note.locator('label[for="sf-v"]').evaluate(el => el.scrollIntoView({behavior:'instant',block:'center'}))
-    await note.locator('label[for="sf-v"]').tap()
-    await expect(note.getByRole('radio',{name:'Verify'})).toBeChecked()
-    await summary.scrollIntoViewIfNeeded()
-    await summary.tap()
-    await expect(note).toBeHidden()
-  }))
 
   for (const options of [{...phone, reducedMotion: 'reduce'}, {...phone, javaScriptEnabled: false}, {viewport: {width: 320, height: 780}, colorScheme: 'dark', reducedMotion: 'reduce'}]) test(`The factory keeps its static marks and accessible resource rings with ${JSON.stringify(options)}`, () => withPage(options, async page => {
     const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
