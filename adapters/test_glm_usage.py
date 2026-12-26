@@ -746,6 +746,14 @@ class GlmTests(unittest.TestCase):
         )
         self.assertEqual(self.connection.close.call_count, 3)
 
+    def test_interrupted_request_write_names_the_interruption(self):
+        self.connection.request.side_effect = InterruptedError(PRIVATE)
+        for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(envelope(SHORT), *args, reason="interrupted. Try again")
+        self.assertEqual(self.connection.close.call_count, 3)
+        self.response.read.assert_not_called()
+
     def test_empty_fetch_body_is_no_reading_not_a_response_to_check(self):
         for length in (0, None):
             with self.subTest(length=length):
