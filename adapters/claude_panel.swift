@@ -1041,7 +1041,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             guard let (n, inButton) = todo.popLast() else { break }
             try check(!isBusy(n))
             let r = role(n)
-            let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
+            let kind = r == "AXGroup" ? subrole(n) : r
             try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet","AXLandmarkForm"].contains(kind))
             try check(allowed.contains(r))
             items.append(n)
