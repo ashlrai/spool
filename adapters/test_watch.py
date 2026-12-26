@@ -1749,6 +1749,28 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_symlinked_git_metadata_cannot_be_a_source_root(self):
+        spec = json.loads(self.mission.read_text())
+        gitdir = self.root / "gitdir"
+        gitdir.mkdir()
+        (gitdir / "config").write_text("PRIVATE")
+        (self.root / ".git").symlink_to(gitdir)
+        self.mission.write_text(
+            json.dumps(dict(spec, root=".git", files=["config"]))
+        )
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="invalid",
+                component="mission",
+                action="use a mission and its inputs outside .git, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_verify_files_cannot_reach_git_metadata(self):
         spec = json.loads(self.mission.read_text())
         git = self.root / ".git"

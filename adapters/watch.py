@@ -58,7 +58,7 @@ def contained(parent, name, kind, cache):
     if cache.get(key) == resolved:
         return candidate, resolved
     require((found := locate(candidate, kind)).is_relative_to(parent))
-    if any(part.lower() == ".git" for part in found.parts):
+    if any(part.lower() == ".git" for path in (candidate, found) for part in path.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .git, then restart watch")
     cache[key] = found
