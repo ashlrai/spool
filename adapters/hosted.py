@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -65,6 +66,8 @@ def codex_read(path):
     if path.is_symlink():
         raise OSError("The file is a symbolic link.")
     checked = path.lstat()
+    if not stat.S_ISREG(checked.st_mode):
+        raise OSError("The file is not a regular file.")
     file = path.open("rb")
     opened = os.fstat(file.fileno())
     if (checked.st_dev, checked.st_ino) != (opened.st_dev, opened.st_ino):

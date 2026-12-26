@@ -444,6 +444,15 @@ class CodexTests(unittest.TestCase):
         with self.assertRaises(OSError):
             hosted.codex_start(args, self.job)
 
+    def test_codex_read_rejects_a_pipe_before_open(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        os.mkfifo(path)
+        with patch.object(Path, "open", side_effect=AssertionError("opened a pipe")) as opened:
+            with self.assertRaisesRegex(OSError, "not a regular file"):
+                hosted.codex_read_text(path)
+        opened.assert_not_called()
+
     def test_codex_read_rejects_a_log_swapped_before_open(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
