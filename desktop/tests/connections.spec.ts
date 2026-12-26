@@ -74,6 +74,29 @@ test('what needs somebody stands first, and a tool that says the same everywhere
   expect(errors).toEqual([])
 })
 
+test('MCP servers share a line only when their tool counts agree',async({page})=>{
+  function server(tools:number|null){
+    const host=machine(), sources=host.connectors!.sources
+    sources.codex_apps.items=[]
+    sources.codex_plugins.items=[]
+    sources.codex_mcp.items=[{id:'playwright',enabled:null,callable:null,reachable:true,auth:'unknown',tools}]
+    return host
+  }
+  const old=server(21)
+  old.scan_failed=true
+  old.connectors!.observed_at=now-86400
+  const {view,errors,calls}=await connections(page,{local:server(21),desk:server(21),lab:server(0),studio:server(null),old})
+  const rows=view.locator('.cnEntry')
+  await expect(rows.locator('.cnLocation')).toHaveText(['This computer, desk','lab','old','studio'])
+  await expect(rows.locator('.cnTitle small')).toHaveText(['21 tools','0 tools','21 tools'])
+  await expect(rows.filter({hasText:'studio'}).locator('.cnTitle small')).toHaveCount(0)
+  await expect(rows.filter({hasText:'Older reading'}).locator('.cnLocation')).toHaveText('old')
+  await rows.filter({hasText:'studio'}).click()
+  await expect(page.getByRole('dialog').locator('.detail').filter({hasText:'Tools'}).locator('div')).toHaveText('Unknown')
+  expect(calls.filter(r=>'refresh' in r&&r.refresh)).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('one computer needs no column for it, and what was not read is said',async({page})=>{
   const local=machine()
   local.connectors!.sources.codex_mcp={state:'failed',items:[],other:0}

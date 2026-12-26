@@ -118,6 +118,18 @@ jobs:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_first_shard_saves_build_dependencies_on_main(self):
+        text = (FOLDER / "ci.yml").read_text(encoding="utf-8")
+        steps = text.split("\n      - ")
+        save, = [s for s in steps if "uses: actions/cache/save@" in s and "/checks/built" in s]
+        main = "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        self.assertEqual(save.splitlines()[0], main + "startsWith(matrix.part, '1/')")
+        self.assertIn("-${{ github.sha }}", save)
+        clean, = [s for s in steps[:steps.index(save)] if "cargo clean" in s]
+        self.assertEqual(clean.splitlines()[0], main + "matrix.name == 'Linux 1'")
+        self.assertIn('cargo clean --frozen --package ashlr-spool --target x86_64-pc-windows-gnu '
+                      '--target-dir "$RUNNER_TEMP/checks/built/windows"', clean)
+
     def test_no_pull_request_starts_a_run_with_a_key_or_a_right_to_change_something(self):
         files = sorted(FOLDER.iterdir())
         self.assertIn("ci.yml", [path.name for path in files])

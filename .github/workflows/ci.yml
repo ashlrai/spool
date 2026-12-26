@@ -96,8 +96,11 @@ jobs:
           path: ${{ runner.temp }}/check-report-${{ matrix.name }}.json
           if-no-files-found: ignore
           retention-days: 1
-      # Keep compiled artifacts fresh on main so every PR starts from main's build.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.part == '1/1' || matrix.part == '1/2')
+      # Keep Windows dependencies, but always compile Spool and its tests from this checkout.
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.name == 'Linux 1'
+        run: cargo clean --frozen --package ashlr-spool --target x86_64-pc-windows-gnu --target-dir "$RUNNER_TEMP/checks/built/windows"
+      # Only the first shard saves each build, however many shards there are.
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(matrix.part, '1/')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
