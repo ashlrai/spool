@@ -91,7 +91,13 @@ impl Odd {
             text.extend_from_slice(bytes);
             for _ in 0..=self.below(3) {
                 let other = self.below(len);
-                let source = || if other == first { bytes } else { get(other).as_ref() };
+                let source = || {
+                    if other == first {
+                        bytes
+                    } else {
+                        get(other).as_ref()
+                    }
+                };
                 self.change_from(text, source, word);
             }
         }
