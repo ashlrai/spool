@@ -859,6 +859,52 @@ fn example_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn a_reader_timeout_prints_its_diagnostic_instead_of_hiding_it() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "reader_timeout_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("no answer within 200ms to input 1"), "{log}");
+    assert!(!log.contains("its message is hidden"), "{log}");
+    assert!(!log.contains("private-timeout-text"), "{log}");
+}
+
+#[test]
+#[ignore]
+fn reader_timeout_in_a_process_of_its_own() {
+    use std::{
+        sync::{Arc, Condvar, Mutex},
+        time::Duration,
+    };
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let wait = gate.clone();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_within(
+            vec!["private-timeout-text".to_string()],
+            move |_| {
+                let (lock, wake) = &*wait;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = wake.wait(open).unwrap();
+                }
+                true
+            },
+            Duration::from_millis(200),
+        );
+    }));
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    assert!(failed.is_err());
+}
+
+#[test]
 fn preparation_can_take_longer_than_the_idle_limit_when_making_progress() {
     struct Example;
     impl AsRef<[u8]> for Example {

@@ -215,11 +215,29 @@ fn fingerprint(text: &[u8]) -> [u64; 2] {
 /// Readers at work. Threads they start have no flag of their own.
 static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+thread_local! {
+    static REPORTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct Reading;
 
 impl Drop for Reading {
     fn drop(&mut self) {
         READING.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct Reporting(bool);
+
+impl Reporting {
+    fn enter() -> Self {
+        Self(REPORTING.with(|reporting| reporting.replace(true)))
+    }
+}
+
+impl Drop for Reporting {
+    fn drop(&mut self) {
+        let _ = REPORTING.try_with(|reporting| reporting.set(self.0));
     }
 }
 
@@ -235,7 +253,9 @@ fn hide_reader_panics() -> Reading {
             if READER.try_with(|reader| reader.get()).unwrap_or(false) {
                 return;
             }
-            if READING.load(Ordering::Acquire) > 0 {
+            if READING.load(Ordering::Acquire) > 0
+                && !REPORTING.try_with(|reporting| reporting.get()).unwrap_or(false)
+            {
                 eprintln!("a thread panicked; its message is hidden");
             } else {
                 previous(info);
@@ -266,6 +286,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
     patience: Duration,
 ) {
+    let _reporting = Reporting::enter();
     assert!(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
@@ -282,7 +303,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let preparing = prepared.clone();
     std::thread::spawn(move || {
-        let _reading = hide_reader_panics();
+        let reading = hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (bytes, unique, runs) = pack(valid, &stopped, &preparing);
             if stopped.load(Ordering::Acquire) {
@@ -328,6 +349,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         }));
         now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
+        drop(reading);
         let _ = done.send(result.ok());
     });
     let last = || {
