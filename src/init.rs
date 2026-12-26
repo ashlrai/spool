@@ -1194,8 +1194,7 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let write = |name: &str, content: &str| {
         let path = root.join(name);
-        fs::write(&path, content)
-            .with_context(|| format!("cannot write {}", path.display()))
+        fs::write(&path, content).with_context(|| format!("cannot write {}", path.display()))
     };
     if claude_cli {
         create_private(&root.join("claude-usage"))?;

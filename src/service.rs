@@ -1444,8 +1444,7 @@ fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
             .as_str()
             .filter(|text| !text.trim().is_empty())
             .or_else(|| {
-                (!told.is_object() && !said.is_empty() && status.code().is_some())
-                    .then_some(said)
+                (!told.is_object() && !said.is_empty() && status.code().is_some()).then_some(said)
             });
         text.map_or_else(
             || status.to_string(),
