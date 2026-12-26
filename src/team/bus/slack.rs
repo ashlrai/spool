@@ -78,7 +78,7 @@ fn order(s: Option<&str>) -> Option<(usize, &str)> {
 
 impl Action {
     fn args(&self) -> Result<Vec<&str>> {
-        let (mut argv, review) = match self {
+        let (mut argv, review, check, source) = match self {
             Self::Check { pending, labels } => {
                 let mut args = vec!["check"];
                 if *pending {
@@ -103,7 +103,7 @@ impl Action {
                 }
                 return Ok(args);
             }
-            Self::Post(review) => (vec!["post"], review),
+            Self::Post(review) => (vec!["post"], review, "check", "preview"),
             Self::Reconcile {
                 timestamp: ts,
                 review,
@@ -112,26 +112,16 @@ impl Action {
                     timestamp(ts),
                     "invalid Slack timestamp; copy the message link, take the digits after p and put a dot before the last six digits, such as 1800000000.000100"
                 );
-                (vec!["reconcile", "--timestamp", ts], review)
+                (vec!["reconcile", "--timestamp", ts], review, "check --pending", "pending")
             }
         };
         ensure!(
             delivery::slack(&review.sender, b"UW"),
-            "invalid Slack sender; copy sender from the connected receipt of bus --expect-pool SHA slack --id LOCAL_ID check{}",
-            if matches!(self, Self::Reconcile { .. }) {
-                " --pending"
-            } else {
-                ""
-            }
+            "invalid Slack sender; copy sender from the connected receipt of bus --expect-pool SHA slack --id LOCAL_ID {check}"
         );
         ensure!(
             delivery::digest_ok(&review.expect),
-            "invalid Slack preview digest; copy expect from bus {} --id LOCAL_ID",
-            if matches!(self, Self::Reconcile { .. }) {
-                "pending"
-            } else {
-                "preview"
-            }
+            "invalid Slack preview digest; copy expect from bus {source} --id LOCAL_ID"
         );
         argv.extend(["--sender", &review.sender, "--expect", &review.expect]);
         Ok(argv)
