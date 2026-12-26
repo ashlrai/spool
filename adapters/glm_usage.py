@@ -246,7 +246,7 @@ def readings(rows, now, *, summary=False):
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        remaining = int((100 - Fraction(used)) * 100)
+        remaining = (100 - used) * 100 if type(used) is int else int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
