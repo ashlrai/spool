@@ -173,6 +173,21 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
   }
 });
 
+test("billing stops inspecting tables after a second matching table", () => {
+  let checks = 0;
+  const tables = Array.from({ length: 20 }, () => {
+    const t = table();
+    const measure = t.getBoundingClientRect;
+    t.getBoundingClientRect = function () {
+      checks++;
+      return measure.call(this);
+    };
+    return t;
+  });
+  assert.equal(run("openai", [button(), ...tables]), null);
+  assert.equal(checks, 2);
+});
+
 test("reject grant tables nested in unsafe containers", () => {
   for (const tag of ["form", "table"]) {
     assert.equal(run("openai", [button(), element(tag, {}, [table()])]), null);

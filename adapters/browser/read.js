@@ -241,15 +241,19 @@ function readDashboard(source, account, labels, offers) {
     const openai = source === "openai";
     const headers = openai ? ["Received", "State", "Balance", "Expires"] :
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
-    const tables = [...document.querySelectorAll("table")].filter(table => {
+    const tables = [];
+    for (const table of document.querySelectorAll("table")) {
       if (!rendered(table) || table.parentElement?.closest(unsafe) ||
-          table.tHead?.rows.length !== 1) return false;
+          table.tHead?.rows.length !== 1) continue;
       const cells = [...table.tHead.rows[0].cells];
-      return cells.length === headers.length && cells.every((cell, i) =>
+      if (cells.length === headers.length && cells.every((cell, i) =>
         rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
         !cell.querySelector(unsafe) && (headers[i] === null ?
-          /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]));
-    });
+          /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]))) {
+        tables.push(table);
+        if (tables.length > 1) return null;
+      }
+    }
     if (tables.length !== 1) return null;
     const table = tables[0];
     const index = table.tHead.rows[0].getAttribute("aria-rowindex");
