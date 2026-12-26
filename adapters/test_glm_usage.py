@@ -161,6 +161,14 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_disabled_unselected_period_does_not_hide_a_missing_selected_window(self):
+        self.invoke(
+            envelope(dict(SHORT, disabled=True)),
+            "--map",
+            "weekly=week",
+            reason="selected period or future reset is missing",
+        )
+
     def test_default_display_shows_reported_window_beside_a_disabled_one(self):
         short = {"remaining_bps": 8765, "reset_at": NOW + 600}
         week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
