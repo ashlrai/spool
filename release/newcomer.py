@@ -386,6 +386,8 @@ def written(route, paginate=True):
 def thread(row):
     """The body of an issue and the newest state in its comments."""
     number, total = row["number"], row.get("comments")
+    if total is not None and (type(total) is not int or total < 0):
+        raise ValueError("GitHub returned an invalid comment count")
     if total is None:
         said = [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
         told = latest(said)
