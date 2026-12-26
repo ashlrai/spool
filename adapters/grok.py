@@ -328,12 +328,9 @@ def inventory(usage):
                     return unavailable("missing_systemroot")
                 env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot, TEMP=cwd, TMP=cwd)
 
-            def run(*args):
-                return local_command(binary, args, cwd, env, deadline)
-
             version = re.fullmatch(
                 rb"grok ([0-9]{1,6}(?:\.[0-9]{1,6}){2})(?: \([a-f0-9]{7,40}\))?",
-                run("--version").strip(),
+                local_command(binary, ("--version",), cwd, env, deadline).strip(),
             )
             if not version:
                 return unavailable("unsupported")
