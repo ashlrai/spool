@@ -947,6 +947,29 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   assert.deepEqual(state, { closed: true });
 });
 
+test("ignore commands that arrive after the reader times out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reply;
+  const commands = new Promise((done) => {
+    reply = done;
+  });
+  const state = {};
+  const reading = collect(mock(commands, events(), state), { names: true }, {});
+  t.mock.timers.tick(30000);
+  await assert.rejects(reading, (err) => err.exitCode === 75);
+  let reads = 0;
+  reply(Array.from({ length: 256 }, (_, i) => ({
+    get name() {
+      reads++;
+      return i === 0 ? "usage" : `cmd-${i}`;
+    },
+    builtin: true,
+  })));
+  await new Promise((done) => setImmediate(done));
+  assert.equal(reads, 0);
+  assert.deepEqual(state, { closed: true });
+});
+
 test("answering without finishing is not the same as never answering", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const [init, usage] = events();

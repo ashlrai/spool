@@ -259,8 +259,10 @@ export async function collect(query, options, config) {
   });
   let timer;
   let answered;
+  let closed = false;
   const run = async () => {
     const commands = await stream.supportedCommands();
+    if (closed) return;
     check(Array.isArray(commands));
     let usage;
     for (const item of commands) {
@@ -364,6 +366,7 @@ export async function collect(query, options, config) {
     });
     return await Promise.race([run(), timeout]);
   } finally {
+    closed = true;
     clearTimeout(timer);
     approve(false);
     try {
