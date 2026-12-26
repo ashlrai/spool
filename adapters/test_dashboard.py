@@ -1454,6 +1454,12 @@ class Dashboard(unittest.TestCase):
                     print("y" * 10000, file=D["sys"].stderr)
         self.assertEqual(buffers, [])
 
+    def test_discard_output_stops_if_an_open_descriptor_cannot_be_duplicated(self):
+        with mock.patch.object(D["fcntl"], "fcntl", side_effect=OSError(24, "too many open files")):
+            with self.assertRaises(OSError):
+                with D["discard_output"]():
+                    self.fail("reader must not run without output suppression")
+
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:

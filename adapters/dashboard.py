@@ -9,6 +9,7 @@ Use an IANA timezone matching the display. No background sign-in or requests.
 import argparse
 import contextlib
 from datetime import datetime, timedelta
+import errno
 import fcntl
 from fractions import Fraction
 from functools import cache
@@ -206,8 +207,9 @@ def discard_output():
         for fd in (1, 2):
             try:
                 copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
-            except OSError:
-                pass
+            except OSError as error:
+                if error.errno != errno.EBADF:
+                    raise
         null = os.open(os.devnull, os.O_WRONLY)
         try:
             if null < 3:
