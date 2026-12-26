@@ -874,6 +874,16 @@ class Import(unittest.TestCase):
         self.run_adapter(["--PRIVATE_INVALID"], ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_markdown_emphasis_cannot_hide_a_secret_token(self):
+        args = self.args("markdown", self.note)
+        for mark in ("_", "__"):
+            self.note.write_text("GitHub uses " + mark + "ghp_" + "g" * 36 + mark, encoding="utf-8")
+            with self.subTest(mark=mark):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+
     def test_secret_assigned_to_a_bracketed_key_is_refused(self):
         args = self.args("markdown", self.note)
         for line in ('config["password"] = "PRIVATE"', "os.environ['API_KEY'] = 'PRIVATE'"):
