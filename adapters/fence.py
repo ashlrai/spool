@@ -444,12 +444,8 @@ def serve(folders, room):
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
                         say(None, error={"code": -32700, "message": "Parse error"})
                 if tail:
-                    if len(tail) > LONGEST_LINE:
-                        say(None, error={"code": -32700, "message": "Parse error"})
-                        overlong = True
-                    else:
-                        rest.append(tail)
-                        rest_size = len(tail)
+                    rest.append(tail)
+                    rest_size = len(tail)
     for call in calls:
         call.stop()
     for call in calls:
