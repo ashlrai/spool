@@ -1054,6 +1054,7 @@ pub fn init(options: Options) -> Result<Value> {
         .collect();
     for &id in &own {
         let need = match id.as_str() {
+            "claude" => "claude, claude-web, claude-cli or claude-cli-dual",
             "opus" => "claude-cli or claude-cli-dual",
             "fable" => "claude-cli or claude-cli-dual with fable",
             "devin" => "devin-pro, devin-max or devin-max-cli",
