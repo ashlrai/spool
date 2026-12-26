@@ -530,7 +530,7 @@ def scan(cli, binary, keys, deadline, path=None):
                 cmd = [binary, "plugin", "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                except (FileNotFoundError, FutureTimeout):
+                except (OSError, FutureTimeout):
                     raise
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without

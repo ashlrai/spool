@@ -1087,6 +1087,19 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["claude_plugins"], scan.source("failed"))
         self.assertEqual(cli.call_count, 2)
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_denied_claude_plugin_list_does_not_recheck_help_options(self):
+        def fake_run(command, cwd, env, deadline, found=None):
+            if command[1:] == ["--help"]:
+                return b"Commands:\n  plugin   Manage plugins\n"
+            raise PermissionError(PRIVATE)
+
+        with patch("integrations.run_cli", side_effect=fake_run) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("failed"))
+        self.assertEqual(cli.call_count, 2)
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
     def test_refresh_with_absolute_home_skips_account_home_expansion(self):
         home = os.path.abspath(os.sep)
         with (
