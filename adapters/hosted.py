@@ -206,7 +206,7 @@ def codex_start(args, job):
                 scan = ending or (over and not chunk) or LINE_ENDS.search(chunk)
                 lines = pending.splitlines(True) if scan else []
                 if lines:
-                    pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
+                    pending = bytearray() if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
                 signed_out = signed_out or any(b"Not logged in" in line for line in lines)
                 for line in reversed(lines):
                     if line.strip():
