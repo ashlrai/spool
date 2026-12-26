@@ -1603,3 +1603,23 @@ class Dashboard(unittest.TestCase):
             D["next_reset"]("Resets at 2:30 AM", ZONE, jump + 60),
             int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp()),
         )
+
+    def test_claude_normalize_parses_shared_meter_amounts_once(self):
+        calls = []
+        real_dollars = D["dollars"]
+
+        def counted(value):
+            calls.append(value)
+            return real_dollars(value)
+
+        rows = [
+            [f"Meter {i}", f"${i} / $120 USD used", "Resets Thursday 6:00 PM"]
+            for i in range(1, 21)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(1, 21)]
+        with mock.patch.dict(D["normalize"].__globals__, {"dollars": counted}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(result["windows"]["win_1"]["remaining_bps"], 9916)
+        self.assertEqual(len(calls), 21)
+        self.assertEqual(calls.count("$120"), 1)

@@ -174,7 +174,7 @@ def next_reset(line, zone, now, *, today=None):
     raise ValueError()
 
 
-def claude_meter(value):
+def claude_meter(value, *, parse=None):
     if value.endswith("% used"):
         used = value[:-6]
         require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,6})?", used))
@@ -182,7 +182,7 @@ def claude_meter(value):
         require(0 <= left <= 10000)
         return int(left)
     require(value.endswith(" USD used"))
-    used, total = cents_pair(value[:-9], " / ")
+    used, total = cents_pair(value[:-9], " / ", parse=parse)
     return (total - used) * 10000 // total
 
 
@@ -389,7 +389,12 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
     if source in ("claude", "grok"):
         by_label = {}
         resets = {}
-        meter_bps = cache(claude_meter)
+        amount = cache(dollars)
+        @cache
+        def meter_bps(value):
+            if value.endswith(" USD used"):
+                return claude_meter(value, parse=amount)
+            return claude_meter(value)
         today = None
         require(isinstance(rows, (list, tuple)))
         for row in rows:
