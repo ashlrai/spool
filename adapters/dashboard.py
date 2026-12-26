@@ -619,5 +619,7 @@ if __name__ == "__main__":
             message = templates.get(
                 type(error),
                 "Check the focused page, account, grant and displayed time zone.",
-            ).format(str(error))
+            )
+            if "{0" in message:
+                message = message.format(str(error))
         sys.exit(f"No observation. {message}")
