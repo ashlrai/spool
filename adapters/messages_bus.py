@@ -177,42 +177,41 @@ def main(argv=None):
         code, result = bridge(args)
     except Hold as reason:
         code, result = 2, {"state": "held", "reason": str(reason), "check_local_receipt": True}
-        nothing = "wrote no claim and sent nothing"
         result["next"] = {
             "local_hold": ("The engine refused, so this run %s. To see why, run the trusted "
                            "binary given as --spool: SPOOL --pool POOL bus --expect-pool "
-                           "POOL_SHA256 preview --id ID" % nothing),
+                           "POOL_SHA256 preview --id ID"),
             "engine_unavailable": ("The engine could not be started, was interrupted, or did not answer in time, so this run %s. "
-                                   "Confirm that the trusted spool binary runs, then retry." % nothing),
+                                   "Confirm that the trusted spool binary runs, then retry."),
             "review_required": ("The reviewed values were not confirmed, so this run %s. "
                                 "Run preview again, then pass its expect digest as --expect "
-                                "and its target as --confirm." % nothing),
+                                "and its target as --confirm."),
             "preview_changed": ("The queued message no longer matches --expect, so this run %s. Run preview "
-                                "again, review the current message, and submit with the new expect digest." % nothing),
+                                "again, review the current message, and submit with the new expect digest."),
             "shortcuts_unavailable": ("The Shortcut could not be verified before claiming, so no claim was "
                                       "written and nothing was sent. This bridge requires macOS. Confirm "
                                       "that /usr/bin/shortcuts list completes and prints exactly one line "
                                       "equal to 'Spool iMessage - %s'; create or rename one if needed, "
-                                      "remove or rename any duplicates, then submit again." % args.target),
+                                      "remove or rename any duplicates, then submit again."),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, not symlinks, "
                               "not writable by the group or others, and owned by the operator or root, so this run %s. "
                               "Resolve both paths to real files, ensure they are owned by the operator or root, "
-                              "remove write permission for the group and others, then retry." % nothing),
+                              "remove write permission for the group and others, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this run %s. "
-                               "Point --spool at that file, remove set-user-ID and set-group-ID permissions, make it executable if needed, then retry." % nothing),
+                               "Point --spool at that file, remove set-user-ID and set-group-ID permissions, make it executable if needed, then retry."),
             "invalid_scope": ("--id, --expect-pool, or --target is not a valid local scope, so this run %s. "
                               "Pass a message ID of 1 to 64 ASCII letters, digits, underscores, or hyphens "
                               "starting with a letter or digit; a 64-character lowercase hex pool_sha256; "
                               "and a lowercase local alias of 1 to 64 ASCII letters, digits, underscores, "
-                              "or hyphens starting with a letter as --target, then retry." % nothing),
+                              "or hyphens starting with a letter as --target, then retry."),
             "route_changed": ("The queued message no longer matches the pinned local iMessage route, so this run %s. "
-                              "Verify the message's binding and --expect-pool, --id, and --target, then retry." % nothing),
+                              "Verify the message's binding and --expect-pool, --id, and --target, then retry."),
             "invalid_packet": ("The engine returned a malformed or disallowed message packet, so this run %s. "
                                "Confirm that --spool is a compatible spool binary and that the queued message "
                                "text is neither empty nor whitespace-only, stays within 4096 UTF-8 bytes, "
                                "and has no invisible characters or control characters other than tab, "
-                               "line feed, or carriage return, then retry." % nothing)
-        }[str(reason)]
+                               "line feed, or carriage return, then retry.")
+        }[str(reason)] % (args.target if str(reason) == "shortcuts_unavailable" else "wrote no claim and sent nothing")
     except (Exception, KeyboardInterrupt):
         code, result = 2, {
             "state": "unavailable", "check_local_receipt": True,
