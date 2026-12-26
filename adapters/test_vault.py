@@ -786,6 +786,25 @@ class VaultTests(unittest.TestCase):
                 self.assertFalse(self.mark.exists())
                 self.assertFalse(hasattr(self.service, "seen"))
 
+    def test_invalid_request_header_names_go_no_further(self):
+        for bad in ("X(Note)", "X/Note", "X=Note"):
+            with self.subTest(bad=bad):
+                with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+                    req = (
+                        f"GET /{self.host}/v1/x HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                        f"Authorization: {TICKET}\r\n"
+                        f"{bad}: one\r\n\r\n"
+                    )
+                    conn.sendall(req.encode())
+                    conn.shutdown(socket.SHUT_WR)
+                    reply = http.client.HTTPResponse(conn)
+                    reply.begin()
+                    self.assertEqual(reply.status, 400)
+                    self.assertIn(b"header names", reply.read())
+                self.assertFalse(self.mark.exists())
+                self.assertFalse(hasattr(self.service, "seen"))
+
     def test_a_request_with_multiple_host_headers_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (

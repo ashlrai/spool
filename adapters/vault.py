@@ -371,6 +371,8 @@ class Door(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host", ())
         if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
+        if any(not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name) for name in self.headers):
+            raise Refused(400, "header names must only contain valid token characters")
         if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for value in self.headers.values() for c in value):
             raise Refused(400, "header values must not contain control characters or line breaks")
         if "websocket" in self.headers.get("Upgrade", "").lower():
@@ -509,6 +511,8 @@ class Door(BaseHTTPRequestHandler):
         kept = []
         there = None
         for name, value in answer.getheaders():
+            if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
+                raise Refused(502, "the service sent an invalid header name")
             if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in value):
                 raise Refused(502, "the service sent a header value with control characters or line breaks")
             if name.lower() in drop:
