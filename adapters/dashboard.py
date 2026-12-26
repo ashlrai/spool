@@ -300,9 +300,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     matched = False
     active = {}
     issued = {}
-    @cache
-    def when(value):
-        return date_time(value, zone)
+    when = cache(lambda value: date_time(value, zone))
 
     amount = cache(dollars)
 
