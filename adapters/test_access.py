@@ -1321,6 +1321,26 @@ class Readiness(unittest.TestCase):
                 (0, "Logged in using ChatGPT"),
             )
 
+    def test_report_construction_os_errors_exit_with_an_output_error(self):
+        source = Path(access.__file__).read_text()
+        for target, name in ((access.time, "monotonic"), (access.json, "dumps")):
+            with self.subTest(name=name):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch.object(sys, "argv", [access.__file__]), \
+                        patch.object(sys, "stdout", stdout), \
+                        patch.object(sys, "stderr", stderr), \
+                        patch.dict(os.environ, PATH=str(self.root)), \
+                        patch.object(target, name, side_effect=OSError(5, "Input/output error")) as failed:
+                    with self.assertRaises(SystemExit) as ended:
+                        exec(compile(source, access.__file__, "exec"),
+                             {"__name__": "__main__"})
+                failed.assert_called_once()
+                self.assertEqual(ended.exception.code, 1)
+                self.assertTrue(stdout.closed)
+                self.assertEqual(stderr.getvalue(),
+                                 "access.py could not write its report: Input/output error. "
+                                 "Run it again with a writable output.\n")
+
     def test_a_closed_report_pipe_says_the_report_could_not_be_written(self):
         class Closed(io.StringIO):
             def flush(self):

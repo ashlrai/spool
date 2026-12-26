@@ -476,7 +476,7 @@ if __name__ == "__main__":
 
     def write(kind, text):
         try:
-            print(text, flush=True)
+            print(text(), flush=True)
         except BrokenPipeError:
             closed_pipe(kind)
         except OSError as error:
@@ -492,11 +492,11 @@ if __name__ == "__main__":
                  "Run the program's own sign-in status command to diagnose it. "
                  f"The commands are: {checks}.")
         if helping:
-            write("usage", usage)
+            write("usage", lambda: usage)
             raise SystemExit(0)
         with suppress(OSError):
             print("No programs were checked: names must start with a lowercase letter and contain "
                   "only lowercase letters, digits or hyphens, up to 32 characters.", file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
-    write("report", json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
+    write("report", lambda: json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
