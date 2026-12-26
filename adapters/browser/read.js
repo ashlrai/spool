@@ -180,11 +180,11 @@ function readDashboard(source, account, labels, offers) {
       /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
   }
 
-  function matchesAccount(tableButtons) {
+  function matchesAccount(table) {
     const wanted = typeof account === "string" ? clean(account) : "";
     if (!valid(wanted) || wanted.length > 128) return false;
     const button = 'button,[role="button"]';
-    const controls = document.querySelectorAll(tableButtons ? button + ",a[href]" : button);
+    const controls = document.querySelectorAll(table ? button + ",a[href]" : button);
     if (controls.length > 64) return false;
     let count = 0;
     const owners = new Map();
@@ -193,24 +193,22 @@ function readDashboard(source, account, labels, offers) {
       if (!container) {
         if (!rendered(b)) continue;
         const label = text(b);
-        if (tableButtons && turnsPage(b, label)) return false;
-        if (label === wanted && (!tableButtons || b.matches(button)) && !b.querySelector(unsafe)) count++;
-      } else if (tableButtons) {
-        let tables = owners.get(container);
-        if (tables === undefined) {
-          tables = [];
+        if (table && turnsPage(b, label)) return false;
+        if (label === wanted && (!table || b.matches(button)) && !b.querySelector(unsafe)) count++;
+      } else if (table) {
+        let owner = owners.get(container);
+        if (owner === undefined) {
+          owner = null;
           for (let p = container; p; p = p.parentElement) {
             if (p.matches("form")) {
-              tables = null;
+              owner = null;
               break;
             }
-            if (p.matches("table")) tables.push(p);
+            if (p.matches("table")) owner = p;
           }
-          owners.set(container, tables);
+          owners.set(container, owner);
         }
-        if (tables) {
-          for (const t of tables) tableButtons.push([t, b]);
-        } else if (rendered(b) && turnsPage(b)) return false;
+        if ((!owner || owner === table) && rendered(b) && turnsPage(b)) return false;
       }
     }
     return count === 1;
@@ -237,8 +235,7 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function grants() {
-    const tableButtons = [];
-    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(tableButtons)) return null;
+    if (labels.length && (labels.length !== 1 || labels[0] !== "credit")) return null;
     const openai = source === "openai";
     const headers = openai ? ["Received", "State", "Balance", "Expires"] :
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
@@ -254,11 +251,10 @@ function readDashboard(source, account, labels, offers) {
     if (tables.length !== 1) return null;
     const table = tables[0];
     const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
-    if (table.closest('[aria-busy="true"]') ||
+    if (!matchesAccount(table) || table.closest('[aria-busy="true"]') ||
         table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
-          rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el))) ||
-        tableButtons.some(([owner, b]) => owner === table && rendered(b) && turnsPage(b))) return null;
+          rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el)))) return null;
     const rows = [];
     const deadlines = new Set();
     let positive = false;
