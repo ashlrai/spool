@@ -380,7 +380,7 @@ def inventory(usage):
                 return unavailable("unsupported")
         elif reason == "timeout":
             info["usage"] = "timeout"
-        elif reason in ("invalid_response", "oversized", "failed"):
+        elif reason in ("invalid_response", "oversized"):
             info["usage"] = "invalid_response"
     except Exception:
         pass

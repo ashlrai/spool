@@ -1059,6 +1059,28 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory", "--usage"])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
 
+    def test_a_failed_usage_command_is_not_reported_as_a_bad_reply(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        outputs = [(b"grok 1.0.0", 0), (b"", 1)]
+
+        def spawn(command, **kwargs):
+            raw, status = outputs.pop(0)
+            child = Mock()
+            child.stdout = io.BytesIO(raw)
+            child.wait.return_value = status
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.local_scan", return_value=True),
+            patch("grok.stop_child"),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "failed"))
+
     def test_malformed_usage_json_is_reported_as_invalid_response(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         if grok.WINDOWS:
