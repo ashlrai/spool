@@ -331,6 +331,46 @@ fn absolute_worker_argument_cannot_modify_the_original() {
 }
 
 #[test]
+fn absolute_worker_directory_arguments_stay_in_the_check_directory() {
+    let r = Repo::new();
+    r.write(
+        "check script.py",
+        "import pathlib, sys\ngot = [pathlib.Path(arg).resolve() for arg in sys.argv[1:]]\nwant = [pathlib.Path(arg).resolve() for arg in ('src', '.')]\nsys.exit(0 if got == want else 2)\n",
+    );
+    let root = r.root();
+    let src = root.join("src");
+    let report = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "check script.py",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+            src.to_str().unwrap(),
+            root.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(report["state"], "clean");
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn pinned_checker_matches_the_command_however_its_path_is_written() {
     let r = Repo::new();
     let original = r.root().join("src/quota.py");

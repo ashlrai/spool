@@ -636,6 +636,16 @@ impl Options {
                 };
             } else if path.is_file() {
                 unpinned.insert(arg.clone());
+            } else if let Ok(rel) = path.strip_prefix(&root)
+                && Path::new(arg.as_str()).is_absolute()
+                && files.iter().any(|file| Path::new(file).starts_with(rel))
+            {
+                // The check must read the proposal, not the original directory.
+                *arg = Path::new(".")
+                    .join(rel)
+                    .to_str()
+                    .context("expected a UTF-8 path")?
+                    .into();
             }
             resolved.insert(original, arg.clone());
         }
