@@ -436,11 +436,9 @@ impl News {
                 .entries
                 .iter()
                 .filter(|(key, e)| {
-                    let outdated = match e.at {
-                        Some(at) => at < since,
-                        None => true,
-                    };
-                    e.source == id && e.text.is_none() && (!standing.contains(*key) || outdated)
+                    e.source == id
+                        && e.text.is_none()
+                        && (!standing.contains(*key) || e.at.is_none_or(|at| at < since))
                 })
                 .map(|(key, e)| (std::cmp::Reverse((e.found_at, e.age())), key.clone()))
                 .collect();
