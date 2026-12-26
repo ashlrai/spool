@@ -660,15 +660,14 @@ class Email:
     @staticmethod
     def generation(box, name):
         _kind, data = box.response(name)
-        for item in reversed(data or []):
-            try:
-                value = int(item.split(None, 1)[0] if isinstance(item, (bytes, str)) else item)
-            except (IndexError, TypeError, ValueError):
-                raise Trouble("offline") from None
-            if value <= 0:
-                raise Trouble("offline")
-            return value
-        raise Trouble("offline")
+        try:
+            item = data[-1] if data else None
+            value = int(item.split(None, 1)[0] if isinstance(item, (bytes, str)) else item)
+        except (IndexError, TypeError, ValueError):
+            raise Trouble("offline") from None
+        if value <= 0:
+            raise Trouble("offline")
+        return value
 
     def sync(self, box):
         validity, nxt = self.generation(box, "UIDVALIDITY"), self.generation(box, "UIDNEXT")
