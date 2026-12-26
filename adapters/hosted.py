@@ -306,7 +306,7 @@ def codex_look(args, job):
         return dict(state="working")
     first = seen is None
     if first:
-        at = seen = max(0, size - (1 << 16))
+        at = seen = max(0, size - (1 << 16) + 1)
     fresh = data = b""
     if seen < size:
         with codex_read(path, checked) as log:
@@ -326,6 +326,8 @@ def codex_look(args, job):
                         codex_write_json(mark, dict(at=size, end=True, seen=size,
                                                     dev=checked.st_dev, ino=checked.st_ino))
                         return dict(state="ended")
+                log.seek(seen - 1)
+                boundary = LINE_ENDS.search(log.read(1))
                 log.seek(seen)
                 fresh = log.read(tail - seen) + sample
                 log.seek(size)
@@ -335,6 +337,10 @@ def codex_look(args, job):
                 fresh = log.read()
             if LINE_ENDS.search(fresh):
                 data = fresh
+                if first and seen and not boundary:
+                    skipped = LINE_ENDS.search(data).end()
+                    data = data[skipped:]
+                    at += skipped
                 if at < seen:
                     log.seek(at)
                     data = log.read(seen - at) + fresh
