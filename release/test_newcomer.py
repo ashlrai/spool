@@ -183,6 +183,9 @@ class IssueTests(unittest.TestCase):
         shown = newcomer.tail("x" * 100 + "\x1b[31m" + "y" * 97, 100)
         self.assertEqual(shown, "    " + "x" * 3 + "y" * 97)
 
+    def test_an_escape_with_an_intermediate_byte_leaves_no_text_behind(self):
+        self.assertEqual(newcomer.tail("\x1b(B\x1b[mok", 100), "    ok")
+
     def test_only_what_the_workflow_wrote_is_read_and_each_call_is_made(self):
         calls = []
 
