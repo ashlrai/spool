@@ -612,6 +612,21 @@ class SlackTests(unittest.TestCase):
                     bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
                 self.assertEqual(held.exception.details, details)
 
+    def test_uncertain_claim_says_to_reconcile_without_posting(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+
+        def call(action, msg, digest=None, data=None, **kw):
+            if action == "claim":
+                raise bus.Hold("local_hold")
+            return packet
+
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api") as api:
+            with self.assertRaisesRegex(bus.Hold, "local_hold") as held:
+                bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
+        self.assertEqual(held.exception.details, {"next": "reconcile"})
+        api.assert_not_called()
+
     def test_claim_mismatch_after_claiming_says_to_reconcile(self):
         preview = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
         claimed = dict(preview, text=BODY + "!")

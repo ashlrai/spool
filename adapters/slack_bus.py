@@ -308,8 +308,8 @@ def publish(local, token, msg, digest, sender):
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
-    packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
     try:
+        packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
         check(packet == preview, "preview_changed")
         body = {
             "channel": packet["target"], "text": text, "mrkdwn": False,
