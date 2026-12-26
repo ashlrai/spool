@@ -664,7 +664,9 @@ class VaultTests(unittest.TestCase):
 
     def test_a_part_of_an_answer_that_could_hide_a_key_is_refused(self):
         reply = self.ask(f"/{self.host}/part", Authorization=TICKET)
-        self.assertEqual((reply.status, b"part" in reply.read()), (502, True))
+        error = reply.read()
+        self.assertEqual((reply.status, b"part" in error), (502, True))
+        self.assertIn(b"configure the service to send the whole answer", error)
 
     def test_a_multipart_206_answer_without_content_range_is_refused(self):
         reply = self.ask(f"/{self.host}/parts", Authorization=TICKET)
