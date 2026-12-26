@@ -479,7 +479,9 @@ class Readiness(unittest.TestCase):
         self.assertEqual(len(fullmatches), 1)
 
     def test_codex_sign_out_with_a_path_warning_and_keychain_error_is_unknown(self):
-        for detail in ("keychain locked", "Error reading the keychain", "keychain access timed out"):
+        for detail in ("keychain locked", "Error reading the keychain", "keychain access timed out",
+                       "Token expired", "Token revoked", "Invalid token", "Unauthorized",
+                       "Forbidden", "Token unauthenticated"):
             text = f"WARNING: could not create PATH; {detail}\nNot logged in"
             with self.assertRaises(access.Unavailable):
                 access.classify("codex", 1, text)
