@@ -316,7 +316,7 @@ def _scoped_row(packet, row):
             and row.get("channel", packet["target"]) == packet["target"])
 
 
-def proof(packet, row, reply=False, senders=None, escaped=None, parent=None):
+def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, current=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or row.get("edited") is None)
           and (row.get("hidden") is None or row.get("hidden") is False)
@@ -343,7 +343,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None):
         check(row.get("thread_ts") in (None, stamp))
     else:
         check(row.get("thread_ts") == thread
-              and tuple(map(int, stamp.split("."))) > (parent or tuple(map(int, thread.split(".")))))
+              and (current or tuple(map(int, stamp.split(".")))) > (parent or tuple(map(int, thread.split(".")))))
     item = {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
             "external_id": stamp, "thread": thread, "text": message}
     user = row.get("user")
@@ -468,9 +468,9 @@ def receive(local, token, msg, after=None, replay=False):
                   and row.get("thread_ts") in (None, thread)
                   and _scoped_row(packet, row))
             continue
-        item = proof(packet, row, True, senders, parent=parent)
-        current = stamp(item["external_id"])
+        current = stamp(row.get("ts"))
         check(current > boundary)
+        item = proof(packet, row, True, senders, parent=parent, current=current)
         boundary = current
         receipts.append(item)
     metadata = data.get("response_metadata", {})
