@@ -665,7 +665,7 @@ fn missing_or_file_parent_reports_the_parent_path() {
     let err = invoke(root, &["init", "missing/kit"], 2);
     let text = err.as_str().unwrap();
     assert!(
-        text.contains("parent directory missing does not exist or cannot be accessed"),
+        text.contains("parent directory missing does not exist or cannot be accessed; create it or choose an accessible parent"),
         "{text}"
     );
     assert!(!root.join("missing").exists());

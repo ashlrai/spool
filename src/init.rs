@@ -920,7 +920,7 @@ pub fn init(options: Options) -> Result<Value> {
         .unwrap_or(Path::new("."));
     let parent_dir = find(parent).with_context(|| {
         format!(
-            "parent directory {} does not exist or cannot be accessed",
+            "parent directory {} does not exist or cannot be accessed; create it or choose an accessible parent",
             parent.display()
         )
     })?;
