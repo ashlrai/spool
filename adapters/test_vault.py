@@ -1665,6 +1665,17 @@ class VaultTests(unittest.TestCase):
         message = "".join(call.args[0] for call in errors.write.call_args_list)
         self.assertIn("Spool vault: could not open a local port", message)
 
+    def test_a_local_port_failure_says_why_and_what_to_check(self):
+        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
+            source.readline.return_value = '{"keys":[]}\n'
+            with patch.object(vault, "serve", side_effect=OSError("bind failed")):
+                with self.assertRaises(SystemExit) as stopped:
+                    vault.main()
+        self.assertEqual(stopped.exception.code, 1)
+        message = "".join(call.args[0] for call in errors.write.call_args_list)
+        self.assertIn("bind failed", message)
+        self.assertIn("check that 127.0.0.1 is available and try again", message)
+
     def test_unreadable_startup_config_exits_with_a_clear_message(self):
         with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
             source.readline.side_effect = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
