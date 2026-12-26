@@ -440,6 +440,22 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_refused_reader_launch_is_named(self):
+        self.launch.side_effect = PermissionError(PRIVATE)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. macOS did not let the reader start. "
+            "Try again or use an offline mode listed in --help.\n",
+        )
+        self.assertNotIn(PRIVATE, err.getvalue())
+        self.launch.assert_called_once()
+        self.tools.assert_not_called()
+        self.killpg.assert_not_called()
+
     def test_reader_wait_uses_time_left_in_deadline(self):
         self.monotonic.side_effect = [0, 0, 14, 14]
         self.read.side_effect = [json.dumps([WEEK]).encode(), b""]

@@ -119,13 +119,22 @@ def read_rows():
         "cwd": "/",
     }
     # A working Swift shim is itself proof that developer tools are ready.
-    with subprocess.Popen(
-        ["/usr/bin/swift", str(HELPER)],
-        stdout=subprocess.PIPE,
-        # swift runs the script in a child process, so a timeout must stop the group.
-        start_new_session=True,
-        **options,
-    ) as child:
+    try:
+        reader = subprocess.Popen(
+            ["/usr/bin/swift", str(HELPER)],
+            stdout=subprocess.PIPE,
+            # swift runs the script in a child process, so a timeout must stop the group.
+            start_new_session=True,
+            **options,
+        )
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise Failure(
+            "No display reading. macOS did not let the reader start. "
+            "Try again or use an offline mode listed in --help."
+        )
+    with reader as child:
         raw = bytearray()
         deadline = time.monotonic() + 15
         try:
