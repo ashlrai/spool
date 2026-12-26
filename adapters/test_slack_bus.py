@@ -42,6 +42,10 @@ class SlackTests(unittest.TestCase):
             response.getheader.return_value = None
             self.assertIsNone(bus.api(TOKEN, "conversations.info", {})["_service_time"])
 
+    def test_unreadable_http_dates_are_ignored_when_python_3_9_raises_type_error(self):
+        with patch.object(bus, "parsedate_to_datetime", side_effect=TypeError):
+            self.assertIsNone(bus.service_time("?" * 29))
+
     def test_private_display_names_are_optional_and_never_allow_links_or_controls(self):
         labels = {}
         for value in ("", " ", " #unexpected", "<@U0000001>", "a\nb", "https://example.org/",

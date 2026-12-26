@@ -83,7 +83,7 @@ def service_time(header):
             stamp = parsedate_to_datetime(header)
             if format_datetime(stamp, usegmt=True) == header:
                 return int(stamp.timestamp())
-        except (ValueError, OverflowError, OSError):
+        except (TypeError, ValueError, OverflowError, OSError):
             pass
 
 
