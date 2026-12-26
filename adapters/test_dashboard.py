@@ -87,6 +87,25 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["next_reset"]("Resets at 2:30 AM", ZONE, int(pending.timestamp()))
 
+    def test_finished_skipped_reset_avoids_transition_search(self):
+        calls = []
+
+        class CountedDatetime(datetime.datetime):
+            @classmethod
+            def fromtimestamp(cls, *args):
+                calls.append(args)
+                return super().fromtimestamp(*args)
+
+        noon = datetime.datetime(2030, 3, 10, 12, tzinfo=ZONE)
+        with mock.patch.dict(D["next_reset"].__globals__, {"datetime": CountedDatetime}):
+            result = D["next_reset"](
+                "Resets at 2:30 AM", ZONE, int(noon.timestamp()), today=noon.date()
+            )
+        self.assertEqual(
+            result, int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp())
+        )
+        self.assertEqual(len(calls), 2)
+
     def test_english_labels_do_not_use_locale_dependent_parsing(self):
         class NoLocaleParse(datetime.datetime):
             @classmethod

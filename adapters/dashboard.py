@@ -153,6 +153,8 @@ def next_reset(line, zone, now, *, today=None):
                     raise ResetDue()
             else:
                 lo, hi = min(bounds), max(bounds)
+                if hi // 60 <= now // 60:
+                    continue
                 base = datetime.fromtimestamp(lo, zone).utcoffset()
                 while hi - lo > 1:
                     mid = (lo + hi) // 2
