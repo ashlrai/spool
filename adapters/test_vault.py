@@ -330,6 +330,10 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk\u00e9"}])
         self.assertEqual(scrub.feed(b'"sk\\u00e9"', True), b'"[KEY]"')
 
+    def test_a_json_slash_escaped_key_in_an_answer_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk/real"}])
+        self.assertEqual(scrub.feed(b'"sk\\/real"', True), b'"[KEY]"')
+
     def test_a_utf8_json_escaped_key_in_an_answer_is_scrubbed(self):
         secret = 'sk-"\u00e9'
         scrub = vault.Scrub([{"name": "KEY", "secret": secret}])

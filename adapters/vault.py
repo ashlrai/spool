@@ -77,7 +77,9 @@ def forms(secret):
              encoded, encoded.rstrip(b"="),
              pct("%%%02X"), pct("%%%02x"),
              json.dumps(text, ensure_ascii=True)[1:-1].encode(),
-             json.dumps(text, ensure_ascii=False)[1:-1].encode()}
+             json.dumps(text, ensure_ascii=False)[1:-1].encode(),
+             json.dumps(text, ensure_ascii=True)[1:-1].replace("/", "\\/").encode(),
+             json.dumps(text, ensure_ascii=False)[1:-1].replace("/", "\\/").encode()}
     return [form for form in found if form]
 
 
