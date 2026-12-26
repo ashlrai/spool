@@ -580,7 +580,10 @@ fn new_repair_preview_reads_no_other_jobs() {
     let checks = r.read("count").lines().count();
     let refused = r.repair(&[], 2);
     let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("grant.json") && error.contains(job), "{error}");
+    assert!(
+        error.contains("grant.json") && error.contains(job),
+        "{error}"
+    );
     assert_eq!(r.read("count").lines().count(), checks);
     let fresh = r.repair(&["--family", "alternate"], 0);
     assert_eq!(fresh["state"], "finding");
