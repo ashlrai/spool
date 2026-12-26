@@ -1670,8 +1670,8 @@ fn relative_external_verifier_executable_runs_and_matches_its_absolute_path() {
     let r = Repo::new();
     let runner = r.0.path().join("run-python.sh");
     fs::write(&runner, format!("#!/bin/sh\nexec {PYTHON} \"$@\"\n")).unwrap();
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
-    let preview = |exe: &str| {
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o644)).unwrap();
+    let preview = |exe: &str, code: i32| {
         r.call(
             &[
                 "repair",
@@ -1702,12 +1702,21 @@ fn relative_external_verifier_executable_runs_and_matches_its_absolute_path() {
                 "--no-shell",
                 "$HOME",
             ],
-            0,
+            code,
         )
     };
-    let relative = preview("../run-python.sh");
+    let refused = preview("../run-python.sh", 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("run-python.sh") && error.contains("execute permission"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let relative = preview("../run-python.sh", 0);
     assert_eq!(relative["state"], "finding");
-    let absolute = preview(runner.to_str().unwrap());
+    let absolute = preview(runner.to_str().unwrap(), 0);
     assert_eq!(absolute["state"], "finding");
     assert_eq!(relative["job"], absolute["job"]);
 }

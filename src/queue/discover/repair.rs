@@ -351,6 +351,15 @@ impl Options {
                     .context("expected a UTF-8 verifier executable path")?
                     .into();
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    exe.metadata()?.permissions().mode() & 0o111 != 0,
+                    "repair verifier executable {:?} lacks execute permission",
+                    self.verify[0]
+                );
+            }
         }
         #[cfg(unix)]
         for name in &self.write {
