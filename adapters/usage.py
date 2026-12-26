@@ -398,8 +398,8 @@ def normalize(data, provider, mappings, limit_id, group, now, *,
     else:
         key = "rate_limits" if provider == "claude" else "quota"
         limits = data.get(key)
+        name = "Claude Code" if provider == "claude" else "Antigravity"
         if not isinstance(limits, dict):
-            name = "Claude Code" if provider == "claude" else "Antigravity"
             raise Reason(f"The snapshot has no {name} {key} object. Pipe the fresh "
                          f"status-line snapshot that {name} produces into this command.")
         require("error" not in limits)
@@ -441,7 +441,6 @@ def normalize(data, provider, mappings, limit_id, group, now, *,
             exhausted = exhausted or fraction == 0
             reset = reset_seconds(window["reset_time"])
         if provider in ("claude", "antigravity") and type(reset) is int and reset <= now:
-            name = "Claude Code" if provider == "claude" else "Antigravity"
             raise Reason("The snapshot's reset time has already passed. Pipe a fresh "
                          f"{name} status-line snapshot into this command.")
         require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
