@@ -218,8 +218,8 @@ function readDashboard(source, account, labels, offers) {
         const label = text(b);
         if (table && turnsPage(b, label)) return false;
         if (label === wanted && (!table || b.matches(button))) {
-          const hit = b.querySelector(unsafe + "," + modal + "," + busy) ||
-            b.closest(unsafe + "," + modal + "," + busy);
+          const hit = b.querySelector(unsafe + "," + modal + "," + busy + ',[role="progressbar"]') ||
+            b.closest(unsafe + "," + modal + "," + busy + ',[role="progressbar"]');
           if (hit?.closest(busy) || (hit && b.querySelector(busy))) return false;
           if (!hit && ++count > 1) return false;
         }

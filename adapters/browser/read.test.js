@@ -133,6 +133,15 @@ test("billing requires one rendered exact organization button", () => {
   assert.equal(run("openai", [button(), table()], { labels: ["anything"] }), null);
 });
 
+test("progress bars cannot supply the billing account label", () => {
+  const wrapped = element("div", { role: "progressbar" }, [button()]);
+  const nested = element("button", {}, [element("div", { role: "progressbar" }, [], org)], org);
+  for (const account of [wrapped, nested]) {
+    assert.equal(run("openai", [account, table()]), null);
+    assert.deepEqual(run("openai", [button(), account, table()]), [credit]);
+  }
+});
+
 test("billing waits for the account selector to finish updating", () => {
   const busy = { "aria-busy": "true" };
   for (const selector of [element("button", busy, [], org), element("div", busy, [button()])]) {
