@@ -292,7 +292,10 @@ impl Kept {
         }
         lines.push(self.command());
         if let (None, Some(ended)) = (self.since.filter(|_| alive), &self.ended) {
-            let ended: String = ended.chars().map(|c| if c.is_control() { '�' } else { c }).collect();
+            let ended: String = ended
+                .chars()
+                .map(|c| if c.is_control() { '�' } else { c })
+                .collect();
             lines.push(format!("Last run ended: {ended}"));
         }
         if self.status(alive) == "failed" {

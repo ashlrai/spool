@@ -773,12 +773,22 @@ fn a_slow_example_is_reported_as_preparation() {
         }
     }
     let error = std::panic::catch_unwind(|| {
-        odd::each_within(vec![Example], |_| true, std::time::Duration::from_millis(20));
+        odd::each_within(
+            vec![Example],
+            |_| true,
+            std::time::Duration::from_millis(20),
+        );
     })
     .expect_err("slow preparation was accepted");
     let message = error.downcast_ref::<String>().unwrap();
-    assert!(message.contains("example preparation did not finish"), "{message}");
-    assert!(message.contains("check how each example supplies its bytes"), "{message}");
+    assert!(
+        message.contains("example preparation did not finish"),
+        "{message}"
+    );
+    assert!(
+        message.contains("check how each example supplies its bytes"),
+        "{message}"
+    );
 }
 
 #[test]

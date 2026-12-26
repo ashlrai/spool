@@ -1029,7 +1029,11 @@ fn one_refusal_names_all_missing_repair_files() {
     let files: Vec<_> = (0..12).map(|i| format!("missing-{i:02}.txt")).collect();
     let mut args = Vec::new();
     for (index, file) in files.iter().enumerate() {
-        let flag = if index % 2 == 0 { "--write" } else { "--context" };
+        let flag = if index % 2 == 0 {
+            "--write"
+        } else {
+            "--context"
+        };
         args.extend([flag, file.as_str()]);
     }
     args.extend(["--context", files[0].as_str()]);

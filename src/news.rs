@@ -466,7 +466,10 @@ impl News {
                 if let Some((id, e)) = rows.pop() {
                     let size = if e.title.is_empty() && e.text.as_deref() == Some("") {
                         json!({"change":out.len(),"source":e.source,"title":e.title,
-                            "published":date(e.at),"text":""}).to_string().len() + 1
+                            "published":date(e.at),"text":""})
+                        .to_string()
+                        .len()
+                            + 1
                     } else {
                         e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200
                     };
