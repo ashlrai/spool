@@ -466,7 +466,7 @@ impl News {
         while !by.is_empty() {
             by.retain(|_, rows| {
                 if let Some((id, e)) = rows.pop() {
-                    let size = if e.title.is_empty() && e.text.as_deref() == Some("") {
+                    let size = if matches!(e.text.as_deref(), Some("")) {
                         json!({"change":out.len(),"source":e.source,"title":e.title,
                             "published":date(e.at),"text":""})
                         .to_string()

@@ -1735,6 +1735,26 @@ fn many_empty_entries_share_one_reading() {
 }
 
 #[test]
+fn titled_empty_entries_share_one_reading() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("32768", "100000")).unwrap();
+    f.arrive(&vec![("glm", "Release", ""); 300]);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for entry in news["entries"].as_object_mut().unwrap().values_mut() {
+        entry["at"] = Value::Null;
+    }
+    fs::write(path, news.to_string()).unwrap();
+    f.answer(json!([]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["read"]["entries"], 300, "{read}");
+    assert_eq!(read["unread"], 0, "{read}");
+    assert_eq!(f.asked().len(), 1);
+}
+
+#[test]
 fn two_long_entries_share_one_reading() {
     // Each note is longer than half a reading. They still take one worker call.
     let f = Factory::new();
