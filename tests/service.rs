@@ -1583,6 +1583,28 @@ exec "$here/real" "$@"
 }
 
 #[test]
+fn one_long_name_does_not_pad_every_line_of_status() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let long = "x".repeat(1024);
+    let mut commands = serde_json::Map::new();
+    let usage = json!({"args":["usage","--watch","60"]});
+    commands.insert(long.clone(), usage.clone());
+    for i in 0..32 {
+        commands.insert(format!("u{i:02}"), usage.clone());
+    }
+    let record = json!({"version":1,"commands":commands});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    let text = status["summary"].as_str().unwrap();
+    assert!(text.contains(&long));
+    assert_eq!(text.matches("spool usage --watch 60").count(), 33);
+    let spaces = text.matches(' ').count();
+    assert!(spaces < 3000, "{spaces} spaces");
+}
+
+#[test]
 fn a_stopped_supervisor_does_not_say_a_failure_was_before_a_running_one() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();

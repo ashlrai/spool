@@ -577,7 +577,8 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
         Ok(book) => (book, None),
         Err(err) => (Book::default(), Some(format!("{err:#}"))),
     };
-    let wide = book.commands.keys().map(String::len).max().unwrap_or(0);
+    // One long name need not push every command across the screen.
+    let wide = book.commands.keys().map(String::len).max().unwrap_or(0).min(32);
     let (mut commands, mut lines) = (Map::new(), String::new());
     for (name, kept) in &book.commands {
         commands.insert(name.clone(), kept.row(alive));
