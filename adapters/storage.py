@@ -59,10 +59,10 @@ NONE = dict(items=0, bytes=0, removable=0, freed=0)
 class Row:
     """A folder that may go, or one that `stays` and only counts."""
 
-    def __init__(self, kind, path, fits=None, quiet=0, dead=False, stays=False, build=False):
+    def __init__(self, kind, path, fits=None, quiet=0, dead=False, stays=False, build=False, laid=None):
         self.kind, self.path, self.quiet, self.dead, self.stays = kind, path, quiet, dead, stays
         self.fits = fits or (lambda path: True)  # Is it still what it was taken for?
-        self.build, self.within = build, False  # A build has its lock and its list beside it.
+        self.build, self.within, self.laid = build, False, laid  # A build has its lock and its list beside it.
 
 
 def full(home, path):
@@ -496,7 +496,7 @@ class Storage:
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
         if row.build and not moved:
-            taken, row.listed = laid(path)
+            taken, row.listed = laid(path) if row.laid is None else row.laid
             row.used = max(row.used, taken)
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):
@@ -602,8 +602,9 @@ class Storage:
                     yield Row("checks", build.path, dead=True)
                 elif build.name.isdigit() and (not ascii_only or build.name.isascii()):
                     # Several were in use at once. The first is enough again.
-                    dead = bool(quiet) or build.name != "0" and laid(build.path)[0] < time.time() - 2 * HOUR
-                    yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)
+                    seen = None if quiet or build.name == "0" else laid(build.path)
+                    dead = bool(quiet) or seen is not None and seen[0] < time.time() - 2 * HOUR
+                    yield Row("checks", build.path, quiet=quiet, build=True, dead=dead, laid=seen)
 
     def peer_builds(self):
         """Only builds, not the rest of what a peer keeps for checks."""

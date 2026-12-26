@@ -278,6 +278,28 @@ class StorageTests(unittest.TestCase):
                 self.assertIsNotNone(told.look(row))
         self.assertEqual(calls, [str(unit / f"{n}.json") for n in range(2)])
 
+    def test_listing_and_measuring_extra_check_builds_reads_each_list_once(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        unit = self.cache(self.root / "clones/app") / "built/unit"
+        for n in range(2, 5):
+            self.file(unit / f"{n}/target/debug/spool")
+            self.file(unit / f"{n}.lock", b"")
+            self.file(unit / f"{n}.json", b"{}")
+        calls = []
+        lstat = os.lstat
+
+        def counting(path):
+            if str(path).endswith(".json"):
+                calls.append(str(path))
+            return lstat(path)
+
+        told = storage.Storage(60)
+        with patch.object(storage.os, "lstat", counting):
+            for row in told.checks():
+                if row.build:
+                    self.assertIsNotNone(told.look(row))
+        self.assertEqual(sorted(calls), [str(unit / f"{n}.json") for n in range(5)])
+
     def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"
