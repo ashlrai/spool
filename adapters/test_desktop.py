@@ -1022,6 +1022,36 @@ class IncludedTests(unittest.TestCase):
             self.assertEqual(out.getvalue(), "")
             self.assertEqual(err.getvalue(), expected)
 
+    def test_open_stdin_pipe_times_out(self):
+        class OpenInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+
+            def fileno(self):
+                return 1
+
+            def read(self, _limit):
+                raise AssertionError("open input must not be read")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", OpenInput()),
+            patch("desktop.select.select", return_value=([], [], [])),
+            patch("desktop.time.monotonic", return_value=0),
+            patch("desktop.os.name", "posix"),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input did not finish within 15 seconds. "
+            "Close it after the included balance shown in --demo.\n",
+        )
+
     def test_unique_stops_at_first_duplicate_key(self):
         seen = 0
 

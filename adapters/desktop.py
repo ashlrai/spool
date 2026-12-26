@@ -292,11 +292,31 @@ def main(argv):
             elif argv[3] == "--stdin":
                 try:
                     raw = bytearray()
+                    stream = sys.stdin.buffer
+                    try:
+                        fd = stream.fileno()
+                    except (AttributeError, OSError, ValueError):
+                        fd = None
+                    selectable = fd is not None and os.name != "nt"
+                    deadline = time.monotonic() + 15
                     while len(raw) <= MAX_BYTES:
-                        chunk = sys.stdin.buffer.read(MAX_BYTES + 1 - len(raw))
+                        if selectable:
+                            ready, _, _ = select.select(
+                                [fd], [], [], max(0, deadline - time.monotonic())
+                            )
+                            if not ready:
+                                raise Failure(
+                                    "No reading. Standard input did not finish within 15 seconds. "
+                                    "Close it after the included balance shown in --demo."
+                                )
+                            chunk = os.read(fd, MAX_BYTES + 1 - len(raw))
+                        else:
+                            chunk = stream.read(MAX_BYTES + 1 - len(raw))
                         if not chunk:
                             break
                         raw.extend(chunk)
+                except Failure:
+                    raise
                 except (AttributeError, OSError, ValueError):
                     raise Failure(
                         "No reading. Standard input could not be read. "
