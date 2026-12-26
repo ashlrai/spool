@@ -2062,6 +2062,50 @@ fn odd_each_alternating_memory_in_a_process_of_its_own() {
 }
 
 #[test]
+fn odd_each_packs_257_alternating_example_positions() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--test-threads=1",
+            "odd_each_wide_positions_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore]
+fn odd_each_wide_positions_in_a_process_of_its_own() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let names: Vec<&'static str> = (0..257)
+        .map(|i| Box::leak(format!("[{i}]").into_boxed_str()) as &'static str)
+        .collect();
+    let examples = 1_000_000;
+    let before = LIVE.load(Ordering::Relaxed);
+    let kept = Arc::new(AtomicUsize::new(0));
+    let seen = kept.clone();
+    let failed = std::panic::catch_unwind(move || {
+        let valid = names.iter().copied().cycle().take(examples).collect();
+        odd::each_from(valid, move |_| {
+            seen.store(
+                LIVE.load(Ordering::Relaxed).saturating_sub(before),
+                Ordering::Relaxed,
+            );
+            false
+        });
+    });
+    assert!(failed.is_err());
+    let kept = kept.load(Ordering::Relaxed);
+    let runs = examples * std::mem::size_of::<(usize, usize)>();
+    assert!(kept > 0 && kept < runs / 5, "kept {kept} bytes");
+}
+
+#[test]
 fn odd_each_reuses_one_buffer_for_generated_texts() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

@@ -515,36 +515,37 @@ enum Positions {
     Packed {
         table: Vec<u8>,
         bits: usize,
-        per_byte: usize,
-        mask: u8,
+        mask: u16,
     },
 }
 
 impl Positions {
     fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
-        if distinct > 1 && distinct <= 256 {
-            let (bits, per_byte, mask) = match distinct {
-                ..=2 => (1, 8, 0x01),
-                ..=4 => (2, 4, 0x03),
-                ..=16 => (4, 2, 0x0f),
-                _ => (8, 1, 0xff),
-            };
-            let packed_bytes = total.div_ceil(per_byte);
-            if packed_bytes < runs.len() * std::mem::size_of::<(usize, usize)>() {
-                let mut table = vec![0u8; packed_bytes];
-                let mut start = 0;
-                for &(id, end) in &runs {
-                    for i in start..end {
-                        table[i / per_byte] |= (id as u8) << ((i % per_byte) * bits);
+        if distinct > 1 && distinct <= 512 {
+            let bits = distinct.next_power_of_two().trailing_zeros() as usize;
+            if let Some(packed_bits) = total.checked_mul(bits) {
+                let packed_bytes = packed_bits.div_ceil(8);
+                if packed_bytes < runs.len() * std::mem::size_of::<(usize, usize)>() {
+                    let mut table = vec![0u8; packed_bytes];
+                    let mut start = 0;
+                    for &(id, end) in &runs {
+                        for i in start..end {
+                            let bit = i * bits;
+                            let byte = bit / 8;
+                            let value = (id as u16) << (bit % 8);
+                            table[byte] |= value as u8;
+                            if let Some(next) = table.get_mut(byte + 1) {
+                                *next |= (value >> 8) as u8;
+                            }
+                        }
+                        start = end;
                     }
-                    start = end;
+                    return Self::Packed {
+                        table,
+                        bits,
+                        mask: (1u16 << bits) - 1,
+                    };
                 }
-                return Self::Packed {
-                    table,
-                    bits,
-                    per_byte,
-                    mask,
-                };
             }
         }
         Self::Runs(runs)
@@ -556,12 +557,13 @@ impl Positions {
                 let run = runs.partition_point(|&(_, end)| end <= i);
                 runs[run].0
             }
-            Self::Packed {
-                table,
-                bits,
-                per_byte,
-                mask,
-            } => ((table[i / per_byte] >> ((i % per_byte) * bits)) & mask) as usize,
+            Self::Packed { table, bits, mask } => {
+                let bit = i * bits;
+                let byte = bit / 8;
+                let value = u16::from(table[byte])
+                    | (u16::from(table.get(byte + 1).copied().unwrap_or(0)) << 8);
+                ((value >> (bit % 8)) & mask) as usize
+            }
         }
     }
 }
