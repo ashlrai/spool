@@ -612,6 +612,31 @@ class InventoryTests(unittest.TestCase):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_slow_first_help_does_not_fail_the_cli(self):
+        needs = iter(((1, b"codex-cli 0.179.0"), (5, b"Usage: codex [OPTIONS]")))
+        child = Mock(returncode=0)
+        child.wait.return_value = 0
+
+        def background(read):
+            seconds, body = next(needs)
+
+            def result(timeout):
+                if timeout < seconds:
+                    raise FutureTimeout()
+                return body
+
+            return Mock(result=result)
+
+        patches = (patch.object(cloud, "background", background),
+                   patch.object(os, "killpg", create=True),
+                   patch.object(subprocess, "Popen", return_value=child),
+                   patch.object(cloud, "executable", return_value=self.root / "codex"))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        row = cloud.probe("codex", time.monotonic() + 16)
+        self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
+
     def test_closed_stdout_pipe_reports_the_interrupted_write(self):
         read_end, write_end = os.pipe()
         os.close(read_end)
