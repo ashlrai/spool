@@ -1066,7 +1066,7 @@ function project(...buttons) {
     return JSON.stringify(accounts);
 }
 if (project(button("Selected Org")) !== '["Selected Org"]') process.exit(1);
-for (const role of ["menu", "listbox"]) {
+for (const role of ["menu", "listbox", "menuitem", "option"]) {
     const items = [button("Selected Org", role), button("Another Org", role)];
     if (project(button("Selected Org"), ...items) !== '["Selected Org"]') process.exit(2);
     if (project(...items) !== "[]") process.exit(3);
