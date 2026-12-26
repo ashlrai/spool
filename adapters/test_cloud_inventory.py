@@ -764,6 +764,27 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
+    def test_windows_closed_pipe_recovery_does_not_require_edquot(self):
+        class Errno:
+            EACCES = errno.EACCES
+            EPERM = errno.EPERM
+            EROFS = errno.EROFS
+            EFBIG = errno.EFBIG
+            ENOSPC = errno.ENOSPC
+            EBADF = errno.EBADF
+            EINVAL = errno.EINVAL
+
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EINVAL, "Invalid argument")
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "errno", Errno), patch.object(cloud, "WINDOWS", True), \
+                patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_closed_stdout_stream_reports_the_interrupted_write(self):
         stdout = Mock(closed=True)
         stdout.write.side_effect = ValueError("I/O operation on closed file")
