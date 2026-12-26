@@ -601,8 +601,6 @@ class Email:
     def generation(box, name):
         _kind, data = box.response(name)
         for item in reversed(data or []):
-            if item is None:
-                continue
             try:
                 return int(item.split(None, 1)[0] if isinstance(item, (bytes, str)) else item)
             except (IndexError, TypeError, ValueError):
