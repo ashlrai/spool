@@ -691,8 +691,7 @@ class Windows:
         ok = self.kernel.GetSystemPowerStatus(status)
         if ok and status[1] == 128:  # No system battery.
             return False
-        known = ok and status[0] in (0, 1)
-        return status[0] == 0 if known else None
+        return status[0] == 0 if ok and status[0] in (0, 1) else None
 
     def running(self):
         ids, size, handle = (UINT * 16384)(), UINT(), c.c_void_p
