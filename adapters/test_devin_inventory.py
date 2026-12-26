@@ -1693,6 +1693,12 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(self.args[-1][:3], ["models", "list", "--format"])
             self.assertNotIn(PRIVATE, str(stopped.exception.code))
 
+    def test_unusable_catalog_error_does_not_keep_the_raw_output(self):
+        self.catalog = PRIVATE
+        with self.assertRaises(devin.UnusableCatalog) as stopped:
+            devin.inventory()
+        self.assertIsNone(stopped.exception.__context__)
+
     def test_deeply_nested_catalog_is_reported_as_unusable(self):
         self.catalog = "[" * 500_000
         with self.assertRaises(devin.UnusableCatalog) as stopped:

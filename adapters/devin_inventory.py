@@ -373,10 +373,12 @@ def inventory(included_only=False):
         except FailedCommand:
             raise
         except (ValueError, RecursionError):
-            raise UnusableCatalog(
-                "Devin returned an unusable model catalog; "
-                "update the Devin CLI and try again"
-            ) from None
+            pass
+        # Raised outside the handler: a parser error keeps the whole raw catalog.
+        raise UnusableCatalog(
+            "Devin returned an unusable model catalog; "
+            "update the Devin CLI and try again"
+        )
 
 
 def newest(report, name):
