@@ -383,7 +383,7 @@ def receive(local, token, msg, after=None, replay=False):
     if not replay:
         after = packet["after"]
     boundary = stamp(root)
-    check(stamp(thread) <= boundary)
+    check(thread == root or stamp(thread) <= boundary)
     args = {"ts": thread, "channel": packet["target"], "limit": 15}
     if thread != root:
         args.update(oldest=root, inclusive="false")
