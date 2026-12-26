@@ -6,6 +6,7 @@ See docs/team.md for the supported export subset and review steps.
 """
 
 import argparse
+import errno
 import hashlib
 import json
 import math
@@ -150,6 +151,10 @@ def open_source(path, limit):
         fd = os.open(path, flags)
     except FileNotFoundError:
         raise Refused("source_changed")
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", None)):
+            raise Refused("source_changed")
+        raise
     stream = os.fdopen(fd, "rb")
     try:
         current = os.fstat(stream.fileno())
