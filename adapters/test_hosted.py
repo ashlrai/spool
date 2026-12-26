@@ -1229,6 +1229,14 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual([self.say(*self.DEVIN, "stop")["state"] for _ in range(2)], ["stopped", "by_hand"])
         self.assertEqual(self.asked[-1], ("DELETE", self.PLACE + "/devin-1?archive=true", None))
 
+    def test_a_failed_stop_says_where_to_stop_the_session(self):
+        self.replies = [(500, {})]
+        said = self.say(*self.DEVIN, "stop")
+        self.assertEqual(said["state"], "by_hand")
+        self.assertIn("could not confirm that the devin session stopped", said["why"])
+        self.assertIn(f"Open {hosted.PAGES['devin']} to stop it", said["why"])
+        self.assertEqual(self.asked, [("DELETE", self.PLACE + "/devin-1?archive=true", None)])
+
     def test_grok_refuses_a_commit_that_is_not_a_hash(self):
         self.replies = [(200, dict(agent=dict(id="bc-1")))]
         self.job["commit"] = "refs/heads/evil"

@@ -572,6 +572,9 @@ def answer(args):
     except (Refused, InvalidReply) as no:
         return dict(state=fallback, why=str(no))
     except Exception:
+        if args.action == "stop":
+            return dict(state=fallback, why=f"Spool could not confirm that the {args.maker} session stopped. "
+                                           f"Open {PAGES[args.maker]} to stop it.")
         return dict(state=fallback)
 
 
