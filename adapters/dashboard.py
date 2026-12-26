@@ -607,6 +607,9 @@ def main():
             if type(error) is ValueError:
                 raise ReadingsMalformed() from None
             raise
+        except BaseException:
+            with reader_errors(ReadingsMalformed):
+                raise
     try:
         # print() silently does nothing when standard output was closed at startup.
         require(sys.stdout is not None)

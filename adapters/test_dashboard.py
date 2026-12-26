@@ -589,6 +589,31 @@ class Dashboard(unittest.TestCase):
         result = json.loads(output.getvalue())
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
 
+    def test_validation_exit_payload_never_reaches_the_log(self):
+        class Exiting(str):
+            def isprintable(self):
+                raise failure("page secret")
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        rows = [["This week", Exiting("0% used"), "Resets Thursday 6:00 PM"]]
+        visible = {"capture_dashboard": lambda *args: rows}
+        for failure in (SystemExit, KeyboardInterrupt):
+            output = io.StringIO()
+            with self.subTest(failure=failure), \
+                    mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    contextlib.redirect_stdout(output), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertNotIn("page secret", raised.exception.code)
+            self.assertIn("rows do not match the provider's format", raised.exception.code)
+            self.assertEqual(output.getvalue(), "")
+
     def test_command_builds_output_suppression_once_per_reading(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
         argv = [
