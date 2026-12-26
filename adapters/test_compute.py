@@ -1427,6 +1427,16 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["memory_pressure"], "elevated")
         self.assertEqual(row["pressure"], "elevated")
 
+    def test_linux_identity_skips_the_vendor_read_without_a_model(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / "proc").mkdir()
+            (base / "proc/cpuinfo").write_text("model name: Example CPU\n")
+            with patch.object(m, "read_label", wraps=m.read_label) as read:
+                said = m.linux_identity(base)
+            read.assert_called_once_with(base / "sys/class/dmi/id/product_name")
+        self.assertEqual(said, {"model": "Example CPU", "processor": "Example CPU"})
+
     def test_linux_cpuinfo_stops_at_the_first_processor_name(self):
         first = "processor\t: 0\nmodel name\t: Example CPU\n"
         raw = first + "processor\t: 1\nvendor_id\t: ExampleVendor\n" * 160
