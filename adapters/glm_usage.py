@@ -16,7 +16,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
 from decimal import Decimal
-from fractions import Fraction
+# Fractional quota percentages are calculated with integer ratios.
 from functools import lru_cache
 import http.client
 import json
@@ -244,7 +244,11 @@ def readings(rows, now, *, summary=False):
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        remaining = (100 - used) * 100 if type(used) is int else int((100 - Fraction(used)) * 100)
+        if type(used) is int:
+            remaining = (100 - used) * 100
+        else:
+            numerator, denominator = used.as_integer_ratio()
+            remaining = (100 * denominator - numerator) * 100 // denominator
         reset = reset_time(row.get("nextResetTime"), now, period)
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:

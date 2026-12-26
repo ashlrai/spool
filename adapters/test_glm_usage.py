@@ -556,7 +556,7 @@ class GlmTests(unittest.TestCase):
 
     def test_integer_percentages_do_not_build_fractions(self):
         raw = json.dumps(envelope(SHORT, WEEK)).encode()
-        with patch.object(glm_usage, "Fraction", wraps=glm_usage.Fraction) as fraction:
+        with patch.object(glm_usage, "Fraction", create=True) as fraction:
             windows = glm_usage.readings(glm_usage.limits(raw), NOW)
         self.assertEqual(
             windows,
@@ -565,7 +565,17 @@ class GlmTests(unittest.TestCase):
                 "weekly": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
             },
         )
-        self.assertEqual(fraction.call_count, 1)
+        self.assertEqual(fraction.call_count, 0)
+
+    def test_fractional_percentages_do_not_build_fractions(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        with patch.object(glm_usage, "Fraction", create=True) as fraction:
+            for _ in range(100):
+                windows = glm_usage.readings(glm_usage.limits(raw), NOW)
+                self.assertEqual(
+                    windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+                )
+        self.assertEqual(fraction.call_count, 0)
 
     def test_unused_floats_do_not_build_decimals(self):
         details = [{"modelCode": "search", "usage": count + 0.5} for count in range(100)]
