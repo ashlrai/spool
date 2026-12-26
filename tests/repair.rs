@@ -787,6 +787,7 @@ fn one_refusal_names_all_duplicate_repair_pins() {
         .filter(|file| error.matches(file.as_str()).count() == 1)
         .count();
     assert_eq!(named, files.len(), "{error}");
+    assert_eq!(error.matches("list each pin once").count(), 1, "{error}");
     assert_eq!(r.read("count").lines().count(), 0);
     assert!(!r.root().join(".spool").exists());
 }
@@ -1834,7 +1835,9 @@ fn duplicate_repair_pin_hard_link_is_refused_before_checking() {
     let refused = r.repair(&["--pin", "linked-expected.txt"], 2);
     let error = refused["error"].as_str().unwrap();
     assert!(
-        error.contains("duplicate repair pin") && error.contains("linked-expected.txt"),
+        error.contains("duplicate repair pin")
+            && error.contains("linked-expected.txt")
+            && error.contains("list each pin once"),
         "{error}"
     );
     assert!(!r.root().join("count").exists());

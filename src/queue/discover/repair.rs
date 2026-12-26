@@ -455,11 +455,14 @@ impl Options {
             "keep checker pins separate from worker files: {conflicts:?}"
         );
         if duplicates.len() == 1 {
-            anyhow::bail!("duplicate repair pin {:?}", duplicates.first().unwrap());
+            anyhow::bail!(
+                "duplicate repair pin {:?}; list each pin once",
+                duplicates.first().unwrap()
+            );
         }
         ensure!(
             duplicates.is_empty(),
-            "duplicate repair pins {duplicates:?}"
+            "duplicate repair pins {duplicates:?}; list each pin once"
         );
         if let Some(exe) = exe {
             if exe.starts_with(&root) {
