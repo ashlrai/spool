@@ -702,6 +702,38 @@ class PublishTests(unittest.TestCase):
                 publish.commit("Formula", [publish.FORMULA], interrupted)
         self.assertFalse(path.exists())
 
+    def test_a_new_release_file_is_staged_for_git_and_removed_after_a_failure(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        (repo / "tracked").write_text("tracked\n", encoding="utf-8")
+        git(repo, "add", "tracked")
+        git(repo, "commit", "--quiet", "-m", "Before")
+
+        def run(*argv, **_):
+            if argv[1] == "push":
+                return ""
+            return git(repo, *argv[1:]).strip()
+
+        with patch.multiple(publish, ROOT=repo, run=run):
+            publish.put("New", "new.txt", "new\n")
+        self.assertEqual(git(repo, "show", "HEAD:new.txt"), "new\n")
+        self.assertEqual(git(repo, "status", "--porcelain"), "")
+
+        def write():
+            (repo / "interrupted.txt").write_text("partial\n", encoding="utf-8")
+
+        def failed(*argv, **_):
+            if argv[1] == "commit":
+                raise OSError("commit failed")
+            return run(*argv)
+
+        with patch.multiple(publish, ROOT=repo, run=failed):
+            with self.assertRaisesRegex(OSError, "commit failed"):
+                publish.commit("Interrupted", ["interrupted.txt"], write)
+        self.assertFalse((repo / "interrupted.txt").exists())
+        self.assertEqual(git(repo, "status", "--porcelain"), "")
+
     def test_a_refused_push_leaves_no_commit_behind(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         self.refused = publish.ReleaseError("git push failed")

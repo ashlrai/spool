@@ -204,12 +204,18 @@ def commit(message, files, change):
             saved[name] = (ROOT / name).read_bytes()
         except FileNotFoundError:
             saved[name] = None
+    created = []
     try:
         change()
-        # Names the files instead of staging them, so a failure leaves nothing staged.
+        created = [name for name, data in saved.items() if data is None and (ROOT / name).is_file()]
+        if created:
+            run("git", "add", "--", *created)
+        # New files have to be staged. Naming the files commits nothing else.
         run("git", "commit", "--quiet", "-m", message, "--", *files)
     except BaseException:
         # Also after Ctrl-C. Changes left here would block the next run.
+        if created:
+            run("git", "reset", "--quiet", head, "--", *created)
         for name, data in saved.items():
             path = ROOT / name
             if data is None:
