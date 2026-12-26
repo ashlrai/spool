@@ -166,8 +166,7 @@ def connected(token, workspace, target, labels=None, *, posting=False):
           and all(info.get(key) is None or info.get(key) is False
                   for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
                               "is_im", "is_mpim"))
-          and all(info.get(key) is None or info.get(key) == []
-                  for key in ("pending_shared", "pending_connected_team_ids",
+          and all(info.get(key) in (None, []) for key in ("pending_shared", "pending_connected_team_ids",
                               "connected_team_ids", "connected_limited_team_ids",
                               "shared_team_ids", "internal_team_ids")), "channel_not_approved")
     _label(labels, "channel_name", info.get("name"))
