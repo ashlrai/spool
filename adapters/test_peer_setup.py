@@ -107,6 +107,22 @@ class PeerSetupTests(unittest.TestCase):
             self.call("different", current=BEFORE)
         self.assertEqual(reads, ["worker.py", f".worker-{BEFORE}.bak"])
 
+    def test_a_changed_worker_does_not_read_the_fence_during_an_install(self):
+        self.prior()
+        self.fence(b"old fence", b"old fence")
+        original = peer.read
+        reads = []
+
+        def count(fd, name):
+            reads.append(name)
+            return original(fd, name)
+
+        with patch.object(peer, "read", count):
+            self.call("changed", "f" * 64, PAYLOAD)
+        self.assertEqual(reads, ["worker.py"])
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual((self.folder / "fence.py").read_bytes(), b"old fence")
+
     def test_without_a_fence_checks_and_installs_do_not_read_it(self):
         self.prior()
         (self.folder / "fence.py").write_bytes(b"unused fence")

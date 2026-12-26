@@ -313,6 +313,8 @@ def setup(worker_sha256, expected, payload_hex):
         guard()
         old = digest(previous[1]) if previous else None
         stale = False
+        if install:
+            unchanged(expected == (old or "absent"))
         if sha256 and (install or old == worker_sha256):
             fence = read(folder, BESIDE)
             beside = digest(fence[1]) if fence else None
@@ -330,7 +332,7 @@ def setup(worker_sha256, expected, payload_hex):
                 require(saved is None or saved[1] == previous[1])
             return status, old, None
 
-        unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
+        unchanged(stale or old != worker_sha256)
         require(os.access(".", os.W_OK, dir_fd=folder))
         backup_name = None
         if previous and old != worker_sha256:
