@@ -472,7 +472,14 @@ def main(args):
         result = dict(version=1, state=str(exc))
     except Exception:
         result = dict(version=1, state="failed")
-    print(canonical(result).decode())
+    try:
+        print(canonical(result).decode(), flush=True)
+    except OSError:
+        try:
+            sys.stdout.close()
+        except OSError:
+            pass
+        return 1
     return code
 
 

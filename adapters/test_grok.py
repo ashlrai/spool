@@ -1165,6 +1165,19 @@ print(commands[tuple(sys.argv[2:])])
         )
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
 
+    def test_an_interrupted_write_returns_an_error_without_a_traceback(self):
+        class Pipe(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError("closed")
+
+        os.environ.pop(grok.KEY)
+        err = io.StringIO()
+        pipe = Pipe()
+        with redirect_stdout(pipe), redirect_stderr(err):
+            self.assertEqual(grok.main(["cloud"]), 1)
+        self.assertEqual(err.getvalue(), "")
+        self.assertTrue(pipe.closed)
+
 
 if __name__ == "__main__":
     unittest.main()
