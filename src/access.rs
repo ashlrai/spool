@@ -69,18 +69,22 @@ impl Snapshot for Access {
                 && self.observed_at > 0
                 && matches!(self.platform.as_str(), "linux" | "macos" | "windows")
                 && !self.providers.is_empty()
-                && self.providers.values().all(|s| matches!(
-                    (s.state.as_str(), s.evidence.as_str(), s.ends_at, &s.version),
-                    ("signed_in", "status", None | Some(1..), _)
-                        | ("signed_out", "status", None, _)
-                        | ("unknown", "unsupported" | "unavailable", None, None)
-                        | ("missing", "missing", None, None)
-                ) && s.version.as_ref().is_none_or(|version| {
-                    version.len() <= 20
-                        && version.split('.').all(|part| {
-                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                && self.providers.iter().all(|(name, s)| {
+                    agents::programs().any(|(_, program)| program == name.as_str())
+                        && matches!(
+                            (s.state.as_str(), s.evidence.as_str(), s.ends_at, &s.version),
+                            ("signed_in", "status", None | Some(1..), _)
+                                | ("signed_out", "status", None, _)
+                                | ("unknown", "unsupported" | "unavailable", None, None)
+                                | ("missing", "missing", None, None)
+                        )
+                        && s.version.as_ref().is_none_or(|version| {
+                            version.len() <= 20
+                                && version.split('.').all(|part| {
+                                    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                                })
                         })
-                })),
+                }),
             "invalid sign-in report"
         );
         Ok(())

@@ -50,7 +50,15 @@ mod access;
 
 mod agents {
     pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
-        [("claude", "claude"), ("devin", "devin")].into_iter()
+        [
+            ("claude", "claude"),
+            ("devin", "devin"),
+            ("codex", "codex"),
+            ("grok", "grok"),
+            ("gemini", "gemini"),
+            ("agy", "agy"),
+        ]
+        .into_iter()
     }
 }
 
@@ -2177,6 +2185,42 @@ fn an_empty_sign_in_scan_keeps_the_last_saved_report() {
     assert_eq!(peer["fresh"], false);
     assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
     assert_eq!(fs::read_to_string(&path).unwrap(), saved.to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_in_reports_reject_unknown_provider_names() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    let saved = sign_ins(p.now);
+    write(&path, saved.to_string());
+    let mut extra = sign_ins(p.now + 1);
+    extra["providers"]["PRIVATE_tool"] = json!({"state": "missing", "evidence": "missing"});
+    let mut only_unknown = sign_ins(p.now + 1);
+    only_unknown["providers"] =
+        json!({"PRIVATE_tool": {"state": "missing", "evidence": "missing"}});
+    for bad in [&extra, &only_unknown] {
+        p.stub("ssh", bad);
+        let report = p.ok(&["access", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert_eq!(peer["fresh"], false);
+        assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved.to_string());
+    }
+    write(&path, extra.to_string());
+    let _ = fs::remove_file(path.with_extension("failed"));
+    let report = p.ok(&["access", "--host", PEER]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["fresh"], false);
+    assert_eq!(peer["providers"]["devin"]["state"], "unknown");
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read")
+    );
 }
 
 #[cfg(unix)]
