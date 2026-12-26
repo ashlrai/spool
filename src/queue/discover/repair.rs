@@ -387,18 +387,30 @@ impl Options {
                 "invalid repair verifier executable {exe_arg:?}: not found on PATH"
             );
         }
-        let mut pins = BTreeSet::<PathBuf>::new();
         let mut missing_pins = BTreeSet::new();
-        let mut duplicates = BTreeSet::new();
+        let mut resolved_pins = Vec::with_capacity(self.pin.len());
         for name in &self.pin {
-            let path = match root.join(name).canonicalize() {
+            match root.join(name).canonicalize() {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     missing_pins.insert(name);
-                    continue;
                 }
-                _ if !missing_pins.is_empty() => continue,
-                result => result.with_context(|| format!("invalid repair pin {name:?}"))?,
-            };
+                result => resolved_pins.push((name, result)),
+            }
+        }
+        if missing_pins.len() == 1 {
+            anyhow::bail!(
+                "missing repair pin {:?}; restore the file or correct --pin",
+                missing_pins.first().unwrap()
+            );
+        }
+        ensure!(
+            missing_pins.is_empty(),
+            "missing repair pins {missing_pins:?}; restore the files or correct --pin"
+        );
+        let mut pins = BTreeSet::<PathBuf>::new();
+        let mut duplicates = BTreeSet::new();
+        for (name, result) in resolved_pins {
+            let path = result.with_context(|| format!("invalid repair pin {name:?}"))?;
             let file = checked_file(
                 &root,
                 state,
@@ -429,16 +441,6 @@ impl Options {
             }
             pins.insert(file);
         }
-        if missing_pins.len() == 1 {
-            anyhow::bail!(
-                "missing repair pin {:?}; restore the file or correct --pin",
-                missing_pins.first().unwrap()
-            );
-        }
-        ensure!(
-            missing_pins.is_empty(),
-            "missing repair pins {missing_pins:?}; restore the files or correct --pin"
-        );
         if duplicates.len() == 1 {
             anyhow::bail!("duplicate repair pin {:?}", duplicates.first().unwrap());
         }

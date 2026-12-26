@@ -416,6 +416,37 @@ fn one_refusal_names_all_missing_repair_pins() {
 }
 
 #[test]
+fn invalid_existing_pin_before_missing_pins_still_reports_all_missing_pins() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    for invalid in ["src", "private.txt", "pool.json", "../outside.txt"] {
+        let refused = r.repair(
+            &[
+                "--pin",
+                invalid,
+                "--pin",
+                "missing-b.txt",
+                "--pin",
+                "missing-a.txt",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        for missing in ["missing-a.txt", "missing-b.txt"] {
+            assert_eq!(error.matches(missing).count(), 1, "{invalid}: {error}");
+        }
+        assert_eq!(
+            error.matches("restore the files or correct --pin").count(),
+            1,
+            "{invalid}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn repeated_repairs_read_no_other_jobs_and_run_no_checks() {
     let r = Repo::new();
     let plan = r.repair(&[], 0);
