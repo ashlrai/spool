@@ -2353,3 +2353,35 @@ fn non_object_evidence_errors_do_not_repeat_private_values() {
         .0;
     assert!(reader.contains(".map_err(|_|"), "{reader}");
 }
+
+#[test]
+fn oversized_search_request_is_refused_before_parsing_truncated_json() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let task = cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let request = json!({
+        "version":1,"role":"writer","goal":task["goal"],
+        "writable":["case-alias-1.json"],"files":{"case-alias-1.json":"[]\n"},
+        "extra":"x".repeat(8192)
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["community", "search", "alias-1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = writeln!(child.stdin.take().unwrap(), "{request}");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(reply["error"], "expected a fresh community mission");
+}

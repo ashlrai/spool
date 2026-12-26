@@ -426,11 +426,11 @@ fn search(c: Challenge, probe: bool) -> Result<Value> {
     }
     let mut input = Vec::new();
     io::stdin().take(8193).read_to_end(&mut input)?;
+    ensure!(input.len() <= 8192, "expected a fresh community mission");
     let req = object::<Value>(&input).context("invalid community request")?;
     let name = filename(c);
     ensure!(
-        input.len() <= 8192
-            && req["version"] == 1
+        req["version"] == 1
             && req["role"] == "writer"
             && req["goal"] == c.goal()
             && req["writable"] == json!([name])
