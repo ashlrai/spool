@@ -2226,6 +2226,112 @@ fn root_local_verifier_on_path_requires_a_pin() {
 }
 
 #[test]
+#[cfg(unix)]
+fn pinned_root_local_verifier_on_path_resolves_to_its_pinned_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    fs::create_dir(r.root().join("bin")).unwrap();
+    let runner = r.root().join("bin/run-python.sh");
+    fs::write(&runner, format!("#!/bin/sh\nexec {PYTHON} \"$@\"\n")).unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = vec![r.root().join("bin")];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path_env = std::env::join_paths(paths).unwrap();
+    let run_via_path = |more: &[&str]| -> Value {
+        let mut args = vec![
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--context",
+            "private.txt",
+            "--pin",
+            "bin/run-python.sh",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "PRIVATE_GOAL",
+        ];
+        args.extend(more);
+        args.extend([
+            "--",
+            "run-python.sh",
+            "-I",
+            "-S",
+            "check script.py",
+            "two words",
+            "--no-shell",
+            "$HOME",
+        ]);
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(&r.0)
+            .env("PATH", &path_env)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let via_path = run_via_path(&[]);
+    assert_eq!(via_path["state"], "finding");
+    let direct = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--context",
+            "private.txt",
+            "--pin",
+            "bin/run-python.sh",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "PRIVATE_GOAL",
+            "--",
+            "bin/run-python.sh",
+            "-I",
+            "-S",
+            "check script.py",
+            "two words",
+            "--no-shell",
+            "$HOME",
+        ],
+        0,
+    );
+    assert_eq!(direct["state"], "finding");
+    assert_eq!(via_path["job"], direct["job"]);
+    let job = via_path["job"].as_str().unwrap();
+    let queued = run_via_path(&["--submit", job]);
+    assert_eq!(queued["state"], "queued");
+    let report = r.call(&["work", "--live"], 0);
+    assert_eq!(report["counts"], json!({"verified": 1}));
+}
+
+#[test]
 fn bare_verifier_runs_from_path_when_a_local_directory_has_its_name() {
     let r = Repo::new();
     fs::create_dir(r.root().join(PYTHON)).unwrap();

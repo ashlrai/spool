@@ -514,7 +514,7 @@ impl Options {
                     continue;
                 }
             };
-            for arg in self.verify[usize::from(exe.is_none())..]
+            for arg in self.verify[1..]
                 .iter_mut()
                 .filter(|arg| {
                     root.join(arg.as_str())
@@ -560,18 +560,16 @@ impl Options {
             "duplicate repair pins {duplicates:?}; list each pin once"
         );
         if let Some(exe) = exe {
-            if exe.starts_with(&root) {
-                ensure!(
-                    pins.iter().any(|p| same_file(p, &exe)),
-                    "verifier executable {:?} is an unpinned file; list it with --pin",
-                    self.verify[0]
-                );
+            let resolved = if exe.starts_with(&root) {
+                pins.iter().find(|p| same_file(p, &exe)).with_context(|| {
+                    format!(
+                        "verifier executable {:?} is an unpinned file; list it with --pin",
+                        self.verify[0]
+                    )
+                })?
             } else {
-                self.verify[0] = exe
-                    .to_str()
-                    .context("expected a UTF-8 verifier executable path")?
-                    .into();
-            }
+                &exe
+            };
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -581,6 +579,10 @@ impl Options {
                     self.verify[0]
                 );
             }
+            self.verify[0] = resolved
+                .to_str()
+                .context("expected a UTF-8 verifier executable path")?
+                .into();
         }
         #[cfg(unix)]
         for (list, kind) in [(&self.write, "writable"), (&self.context, "context")] {
