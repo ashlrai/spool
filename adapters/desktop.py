@@ -135,9 +135,7 @@ def read_rows():
             except (ProcessLookupError, PermissionError):
                 pass
             raise
-        if code == 0:
-            TOOLS_READY = True
-        elif not TOOLS_READY:
+        if code != 0 and not TOOLS_READY:
             subprocess.run(
                 ["/usr/bin/xcode-select", "--print-path"],
                 stdout=subprocess.DEVNULL,
@@ -145,7 +143,7 @@ def read_rows():
                 check=True,
                 **options,
             )
-            TOOLS_READY = True
+        TOOLS_READY = True
         require(code == 0)
         raw = b""
         while len(raw) <= 512:
