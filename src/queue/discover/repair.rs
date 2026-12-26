@@ -683,6 +683,7 @@ pub(in crate::queue) fn run(
             return Ok(report);
         }
     }
+    let budget = mission.budget;
     let opts = super::Options {
         id,
         profile: Source::Repair {
@@ -693,10 +694,38 @@ pub(in crate::queue) fn run(
         for_seconds: 0,
         interval_seconds: 30,
     };
-    let scan = if opts.plan {
+    let mut cap = if opts.plan {
         // This campaign can only fund its own job, which is not queued yet.
         // A preview has nothing to account for in the rest of the queue.
+        Capacity::default()
+    } else {
+        Capacity::load(q, &campaign, &opts.id)?
+    };
+    let item = if !opts.plan
+        && let Some(reason) = cap.blocked(&campaign, &campaign.targets[0], budget)
+    {
+        json!({"state":reason})
+    } else {
+        if !opts.plan {
+            let pin_path = q.dir.join("discovery").join(format!("{}.json", opts.id));
+            match pin_path.symlink_metadata() {
+                Ok(meta) => ensure!(
+                    meta.is_file() && read::<String>(&pin_path)? == campaign.pin,
+                    "discovery profile changed"
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if let Some(parent) = pin_path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    let tmp = pin_path.with_extension(format!("json.{}.tmp", std::process::id()));
+                    std::fs::write(&tmp, serde_json::to_vec(&campaign.pin)?)?;
+                    std::fs::rename(&tmp, &pin_path)?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         let cancelled = AtomicBool::new(false);
+        let generation = if opts.plan { 0 } else { q.stop_generation()? };
         let mut scanner = Scanner {
             q,
             pool,
@@ -706,36 +735,31 @@ pub(in crate::queue) fn run(
             first: None,
             pin: campaign.pin.clone(),
             end: None,
-            generation: 0,
+            generation,
             clean: Default::default(),
             check_errors: Default::default(),
             added: vec![],
         };
-        let item = scanner
-            .inspect(&campaign, 0, &mut Capacity::default())
-            .and_then(|item| {
+        let item = scanner.inspect(&campaign, 0, &mut cap);
+        if submit.is_none() {
+            item.and_then(|item| {
                 // inspect already reloaded the inputs before reporting a check error.
                 if item["state"] != "check_error" {
                     scanner.reload()?;
                 }
                 Ok(item)
             })
-            .map_err(|e| anyhow::anyhow!("repair stopped during preview, nothing queued: {e:#}"))?;
-        json!({"items":[item],"granted_units":0})
-    } else {
-        super::run(q, pool, pool_path, opts)?
+            .map_err(|e| anyhow::anyhow!("repair stopped during preview, nothing queued: {e:#}"))?
+        } else {
+            item?
+        }
     };
-    let item = &scan["items"][0];
-    report["state"] = if item.is_null() {
-        scan["status"].clone()
-    } else {
-        item["state"].clone()
-    };
+    report["state"] = item["state"].clone();
     for key in ["job", "diagnostics", "status", "campaign"] {
         if let Some(value) = item.get(key) {
             report[key] = value.clone();
         }
     }
-    report["granted_units"] = scan["granted_units"].clone();
+    report["granted_units"] = json!(cap.granted);
     Ok(report)
 }

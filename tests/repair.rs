@@ -2218,3 +2218,78 @@ fn relative_external_verifier_executable_runs_and_matches_its_absolute_path() {
     assert_eq!(alias["state"], "finding");
     assert_eq!(alias["job"], absolute["job"]);
 }
+
+#[test]
+fn clean_repair_submit_does_not_rescan_the_queue_after_checking() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    assert_eq!(r.repair(&["--submit", job], 0)["state"], "queued");
+    r.write(
+        "check script.py",
+        r#"
+import pathlib, sys
+root = pathlib.Path(__file__).parent
+with (root / "count").open("a") as log:
+    print("check", file=log)
+if (root / "clean_and_drop_grant").exists():
+    for grant in (root / ".spool").rglob("grant.json"):
+        grant.unlink()
+    sys.exit(0)
+print("PRIVATE_FAILURE")
+sys.exit(1)
+"#,
+    );
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/handoff.py",
+        "--context",
+        "private.txt",
+        "--pin",
+        "check script.py",
+        "--pin",
+        "expected.txt",
+        "--failure-line",
+        "PRIVATE_FAILURE",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Another repair",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+        "two words",
+        "--no-shell",
+        "$HOME",
+    ];
+    let other = r.call(&args, 0);
+    assert_eq!(other["state"], "finding");
+    let other_job = other["job"].as_str().unwrap().to_owned();
+    r.write("clean_and_drop_grant", "");
+    let checks = r.read("count").lines().count();
+    args.splice(1..1, ["--submit", other_job.as_str()]);
+    let submitted = r.call(&args, 0);
+    assert_eq!(submitted["state"], "clean");
+    assert_eq!(submitted["granted_units"], 0);
+    assert_eq!(r.read("count").lines().count(), checks + 1);
+    let mut remaining = 0;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json") {
+                remaining += 1;
+            }
+        }
+    }
+    assert_eq!(remaining, 0);
+}
