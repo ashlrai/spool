@@ -764,6 +764,24 @@ fn example_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn a_slow_example_is_reported_as_preparation() {
+    struct Example;
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            b"[1]"
+        }
+    }
+    let error = std::panic::catch_unwind(|| {
+        odd::each_within(vec![Example], |_| true, std::time::Duration::from_millis(20));
+    })
+    .expect_err("slow preparation was accepted");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(message.contains("example preparation did not finish"), "{message}");
+    assert!(message.contains("check how each example supplies its bytes"), "{message}");
+}
+
+#[test]
 fn a_reader_panic_names_the_odd_text_after_duplicate_examples() {
     let failed = std::panic::catch_unwind(|| {
         odd::each_from(vec!["[1]", "[1]", "[2]"], |text| {
