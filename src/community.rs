@@ -280,9 +280,9 @@ impl Packet {
 
     fn diff(&self) -> Result<Vec<u8>> {
         let mut data = catalog()?;
-        let before = Map::from([(CASES.into(), INCLUDED.replace("\r\n", "\n"))]);
         let c = challenge(&self.challenge)?;
         require_open(&data, c)?;
+        let before = Map::from([(CASES.into(), INCLUDED.replace("\r\n", "\n"))]);
         data.insert(c, Some(self.values));
         let after = Map::from([(CASES.into(), render(&data))]);
         patch::diff(&before, &after)

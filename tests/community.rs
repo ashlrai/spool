@@ -1318,6 +1318,21 @@ fn rendering_does_not_allocate_a_string_per_solved_case() {
 }
 
 #[test]
+fn covered_patch_does_not_copy_the_case_index() {
+    let source = include_str!("../src/community.rs");
+    let diff = source
+        .split_once("fn diff(&self) -> Result<Vec<u8>> {")
+        .unwrap()
+        .1
+        .split_once("\n\n    fn emit")
+        .unwrap()
+        .0;
+    let (refusal, open) = diff.split_once("require_open(&data, c)?;").unwrap();
+    assert_eq!(refusal.matches("INCLUDED.replace(").count(), 0);
+    assert_eq!(open.matches("INCLUDED.replace(").count(), 1);
+}
+
+#[test]
 fn patch_generation_renders_the_growing_catalog_once() {
     let source = include_str!("../src/community.rs");
     let diff = source
