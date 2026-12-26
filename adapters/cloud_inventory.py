@@ -270,7 +270,7 @@ def usage_pattern(usage, windows):
     tool, *rest = usage.split(" ", 1)
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if windows else "")
     tail = re.escape(" " + rest[0]).replace(r"\ ", r"[ \t]+") if rest else ""
-    return re.compile(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)")
+    return re.compile(r"(?im)^usage:[ \t]*(?:\n[ \t]*)?" + head + tail + r"(?:[ \t]|$)")
 
 
 def help_fields(text, usage):

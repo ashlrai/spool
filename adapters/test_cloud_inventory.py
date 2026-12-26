@@ -292,6 +292,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(set(report["providers"]),set(VERSION))
         self.assertTrue(all(row==cloud.empty("missing") for row in report["providers"].values()))
 
+    def test_usage_cannot_skip_a_blank_line(self):
+        row = self.inspect("claude", "", additional={
+            ("--help",): "Usage:\n\nclaude [OPTIONS]\n  --print\n",
+        })
+        self.assertEqual(row, {**cloud.empty("unrecognized"), "cli_version": "2.1.354"})
+        self.assertEqual(self.calls, [("--version",), ("--help",)])
+
     def test_unrecognized_help_keeps_the_validated_cli_version(self):
         row = self.inspect("codex", "", additional={("--help",): "Usage: other\n  --cloud"})
         self.assertEqual(row, {**cloud.empty("unrecognized"), "cli_version": "0.179.0"})
