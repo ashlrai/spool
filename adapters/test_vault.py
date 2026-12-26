@@ -649,7 +649,9 @@ class VaultTests(unittest.TestCase):
 
     def test_a_body_length_that_is_not_a_number_is_refused(self):
         reply = self.ask(content_length="many", Authorization=TICKET)
-        self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
+        error = reply.read()
+        self.assertEqual((reply.status, b"Content-Length" in error), (400, True))
+        self.assertIn(b"send one nonnegative byte count", error)
         # The key went nowhere, so it was not used.
         self.assertFalse(self.mark.exists())
 
