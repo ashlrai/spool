@@ -313,7 +313,7 @@ def _scoped_row(packet, row):
             and row.get("channel", packet["target"]) == packet["target"])
 
 
-def proof(packet, row, reply=False, senders=None, escaped=None):
+def proof(packet, row, reply=False, senders=None, escaped=None, parent=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or row.get("edited") is None)
           and (row.get("hidden") is None or row.get("hidden") is False)
@@ -335,12 +335,12 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
         thread = packet["external_id"] if thread is None else thread
     else:
         check(message == packet["text"], "changed_body")
-    check(thread is None or _matches(STAMP, thread))
+    check(thread is None or parent or _matches(STAMP, thread))
     if thread is None:
         check(row.get("thread_ts") in (None, stamp))
     else:
         check(row.get("thread_ts") == thread
-              and tuple(map(int, stamp.split("."))) > tuple(map(int, thread.split("."))))
+              and tuple(map(int, stamp.split("."))) > (parent or tuple(map(int, thread.split(".")))))
     item = {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
             "external_id": stamp, "thread": thread, "text": message}
     user = row.get("user")
@@ -436,7 +436,8 @@ def receive(local, token, msg, after=None, replay=False):
     if not replay:
         after = packet["after"]
     boundary = stamp(root)
-    check(thread == root or stamp(thread) <= boundary)
+    parent = boundary if thread == root else stamp(thread)
+    check(parent <= boundary)
     args = {"ts": thread, "channel": packet["target"], "limit": 15}
     if thread != root:
         args.update(oldest=root, inclusive="false")
@@ -464,7 +465,7 @@ def receive(local, token, msg, after=None, replay=False):
                   and row.get("thread_ts") in (None, thread)
                   and _scoped_row(packet, row))
             continue
-        item = proof(packet, row, True, senders)
+        item = proof(packet, row, True, senders, parent=parent)
         current = stamp(item["external_id"])
         check(current > boundary)
         boundary = current
