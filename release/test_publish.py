@@ -738,6 +738,14 @@ class PublishTests(unittest.TestCase):
         self.since = ""
         self.assertIsNone(self.run_all())
 
+    def test_a_dirty_checkout_names_what_blocks_the_release(self):
+        with patch.object(publish, "run", return_value=" M release/publish.py") as status:
+            with self.assertRaises(publish.ReleaseError) as stopped:
+                publish.publish(None)
+        self.assertEqual(str(stopped.exception),
+                         "The checkout has uncommitted changes:\n M release/publish.py\nCommit or undo them first.")
+        self.assertEqual(status.call_count, 1)
+
     def test_what_is_new_is_in_the_source_before_the_tag_and_then_on_the_page(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         new = f"v{publish.successor(self.now)}"

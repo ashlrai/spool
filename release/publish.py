@@ -559,7 +559,8 @@ To update the app, put the new one in the place of the old one, or [let Spool do
 
 
 def publish(given, every=0, at_once=False):
-    require(not run("git", "status", "--porcelain", "--untracked-files=no"), "Commit or undo your changes first.")
+    dirty = run("git", "status", "--porcelain", "--untracked-files=no")
+    require(not dirty, "The checkout has uncommitted changes:\n" + dirty + "\nCommit or undo them first.")
     head = newest_main()
     rows = releases()
     known = {r["tag_name"]: r for r in rows}
