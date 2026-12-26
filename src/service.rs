@@ -434,7 +434,7 @@ fn log(state: &Path, mut row: Value) {
             .and_then(|_| file.read_to_end(&mut text))
             .is_ok()
         {
-            let newer = &text[text.len() / 2..];
+            let newer = &text[(text.len() / 2).saturating_sub(1)..];
             let line = newer.iter().position(|byte| *byte == b'\n');
             let half = &newer[line.map_or(newer.len(), |at| at + 1)..];
             let end = half.iter().rposition(|byte| *byte == b'\n');

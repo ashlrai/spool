@@ -1350,6 +1350,20 @@ fn the_log_does_not_write_through_a_hard_link() {
 }
 
 #[test]
+fn a_rotated_log_keeps_a_line_that_starts_at_the_midpoint() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    let row = format!("{}\n", json!({"event":"old","text":"x".repeat(1 << 19)}));
+    fs::write(&log, row.repeat(2)).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(place.events("old").len(), 1);
+    place.end();
+}
+
+#[test]
 fn a_rotated_log_drops_a_line_that_was_not_finished() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
