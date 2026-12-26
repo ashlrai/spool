@@ -335,7 +335,8 @@ def publish(local, token, msg, digest, sender):
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
     try:
-        packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
+        key = sender_key(preview, user)
+        packet = local.call("claim", msg, digest, sender_sha256=key, service_time=floor)
         check(packet == preview, "preview_changed")
         body = {
             "channel": packet["target"], "text": text, "mrkdwn": False,
@@ -347,7 +348,7 @@ def publish(local, token, msg, digest, sender):
         sent = response.get("message")
         check(response.get("channel") == packet["target"] and isinstance(sent, dict)
               and sent.get("ts") == response.get("ts") and sent.get("user") == user)
-        return local.call("deliver", msg, digest, proof(packet, sent, escaped=text))
+        return local.call("deliver", msg, digest, proof(packet, sent, senders={user: key}, escaped=text))
     except Hold as err:
         err.details["next"] = "reconcile"
         raise

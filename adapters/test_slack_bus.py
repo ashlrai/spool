@@ -842,6 +842,19 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(receipt["text"], text)
         self.assertEqual(escape.call_count, 1)
 
+    def test_publish_keys_the_sender_only_once(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
+                                data if action == "deliver" else packet)
+        sent = dict(user=USER, ts="1700000000.000001", text=BODY)
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api", return_value=response), \
+                patch.object(bus, "sender_key", wraps=bus.sender_key) as keys:
+            receipt = bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+        self.assertEqual(receipt["sender_sha256"], bus.sender_key(packet, USER))
+        self.assertEqual(keys.call_count, 1)
+
     def test_unencodable_post_text_is_an_invalid_receipt_that_must_reconcile(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
         local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
