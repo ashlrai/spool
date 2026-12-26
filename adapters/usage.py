@@ -462,7 +462,9 @@ def read_codex(child, *, want_models=True):
         with suppress(Exception):
             found = {}
             # Spool's worker always goes to OpenAI, whatever the settings name.
-            for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
+            rows = ask("model/list", 3, {"modelProvider": "openai"})["data"]
+            require(isinstance(rows, list) and len(rows) <= 800)
+            for place, row in enumerate(rows):
                 require(len(found) < 800)
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
