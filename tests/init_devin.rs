@@ -652,6 +652,27 @@ fn missing_or_file_parent_reports_the_parent_path() {
 }
 
 #[test]
+fn one_attempt_reports_every_invalid_peer_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let peers = (1..=16)
+        .map(|n| format!("host-{n}=reader:cloud"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let err = invoke(
+        root,
+        &["init", "kit", "--model", "writer", "--peer", &peers],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert_eq!(text.matches("choose a local Ollama model").count(), 16, "{text}");
+    for n in 1..=16 {
+        assert!(text.contains(&format!("--peer host-{n}:")), "{text}");
+    }
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

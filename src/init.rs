@@ -168,6 +168,7 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     ensure!(specs.len() <= 16, "at most 16 readers per team");
     let mut hosts = BTreeSet::new();
     let mut peers = Vec::new();
+    let mut errors = Vec::new();
     for spec in specs {
         ensure!(
             !spec.chars().any(char::is_control),
@@ -206,9 +207,13 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
             !model.is_empty(),
             "missing model for peer {host}; use --peer {alias}=MODEL"
         );
-        validate_model(model, port)?;
+        if let Err(error) = validate_model(model, port) {
+            errors.push(format!("--peer {host}: {error}"));
+            continue;
+        }
         peers.push(Peer { host, model, port });
     }
+    ensure!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(peers)
 }
 
