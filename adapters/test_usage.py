@@ -535,6 +535,15 @@ print(json.dumps(%r))
         self.reject({}, *CLAUDE, "--require-complete")
         self.assertFalse((home / "called").exists())
 
+    def test_group_help_says_how_to_find_exact_names(self):
+        out = io.StringIO()
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), "--help"]), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as stopped:
+                usage.main()
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertIn("list names with usage.py agy --inventory --fetch",
+                      " ".join(out.getvalue().split()))
+
     def test_invalid_arguments_say_what_happened_and_what_to_do(self):
         cases = (
             (*CLAUDE, "--timeout", "soon"),
