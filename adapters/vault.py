@@ -13,6 +13,7 @@ import base64
 import binascii
 import functools
 import heapq
+from email.errors import MissingHeaderBodySeparatorDefect
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -370,7 +371,7 @@ class Door(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host", ())
         if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
-        if any(not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name) for name in self.headers):
+        if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in self.headers.defects) or any(not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name) for name in self.headers):
             raise Refused(400, "header names must only contain valid token characters")
         if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for value in self.headers.values() for c in value):
             raise Refused(400, "header values must not contain control characters or line breaks")
@@ -477,6 +478,8 @@ class Door(BaseHTTPRequestHandler):
                 upstream.close()
 
     def back(self, answer, host, extra=()):
+        if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in answer.headers.defects):
+            raise Refused(502, "the service sent an invalid header name")
         empty = self.command == "HEAD" or answer.status in (204, 304)
         lengths = answer.headers.get_all("Content-Length", ())
         codings = answer.headers.get_all("Transfer-Encoding", ())

@@ -91,6 +91,12 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/unparsed-header":
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.send_header("X Note", "one")
+            self.end_headers()
+            return
         if self.path == "/folded-header":
             self.send_response(200)
             self.send_header("X-Note", "one\r\n two")
@@ -787,7 +793,7 @@ class VaultTests(unittest.TestCase):
                 self.assertFalse(hasattr(self.service, "seen"))
 
     def test_invalid_request_header_names_go_no_further(self):
-        for bad in ("X(Note)", "X/Note", "X=Note"):
+        for bad in ("X(Note)", "X/Note", "X=Note", "X Note", "X\tNote"):
             with self.subTest(bad=bad):
                 with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
                     req = (
@@ -968,6 +974,11 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}?page=2", Authorization=TICKET)
         self.assertEqual(reply.status, 200)
         self.assertEqual(json.loads(reply.read())["path"], "/?page=2")
+
+    def test_an_answer_with_an_unparsed_header_name_is_refused(self):
+        reply = self.ask(f"/{self.host}/unparsed-header", Authorization=TICKET)
+        self.assertEqual(reply.status, 502)
+        self.assertIn(b"invalid header name", reply.read())
 
     def test_a_folded_answer_header_goes_no_further(self):
         reply = self.ask(f"/{self.host}/folded-header", Authorization=TICKET)
