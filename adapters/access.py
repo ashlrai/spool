@@ -412,8 +412,8 @@ if __name__ == "__main__":
                 closed_pipe("usage")
             raise SystemExit(0)
         with suppress(BrokenPipeError):
-            print("No programs were checked: at least one name is not a valid program name.",
-                  file=sys.stderr)
+            print("No programs were checked: names must start with a lowercase letter and contain "
+                  "only lowercase letters, digits or hyphens, up to 32 characters.", file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
     try:

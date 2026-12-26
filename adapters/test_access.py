@@ -1079,6 +1079,8 @@ class Readiness(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
         self.assertIn(b"No programs were checked", proc.stderr)
+        self.assertIn(b"start with a lowercase letter", proc.stderr)
+        self.assertIn(b"only lowercase letters, digits or hyphens, up to 32 characters", proc.stderr)
         self.assertIn(b"takes names of programs", proc.stderr)
         for name in access.COMMANDS:
             self.assertIn(name.encode("ascii"), proc.stderr)
