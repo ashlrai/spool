@@ -436,6 +436,8 @@ def main(argv):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except InterruptedError:
         reason = "The quota check was interrupted. Try again."
+    except socket.gaierror:
+        reason = "Could not resolve api.z.ai. Check your network and DNS settings, then try again."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):

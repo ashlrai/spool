@@ -259,6 +259,16 @@ class GlmTests(unittest.TestCase):
                     reason="Set ZAI_CODING_PLAN_KEY",
                 )
 
+    def test_dns_failure_names_the_host_and_how_to_recover(self):
+        self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            reason="Could not resolve api.z.ai. Check your network and DNS settings, then try again.",
+        )
+        self.response.read.assert_not_called()
+        self.connection.close.assert_called_once_with()
+
     def test_socket_timeout_is_a_timeout_where_it_is_its_own_class(self):
         class SocketTimeout(OSError):
             """As on Python 3.9, not a TimeoutError."""
