@@ -442,7 +442,13 @@ def main():
                     mission=index,
                     code=code,
                     reason=reason,
-                    action="run watch again" if app.once else "watch retries on the next tick",
+                    action=(
+                        "check source files, then run watch again"
+                        if app.once and reason == "input_unstable"
+                        else "check source files; watch retries on the next tick"
+                        if reason == "input_unstable"
+                        else "run watch again" if app.once else "watch retries on the next tick"
+                    ),
                 )
             mission.last_error = (name, code, reason)
             failure = failure or code

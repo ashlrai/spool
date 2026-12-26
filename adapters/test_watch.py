@@ -199,9 +199,22 @@ class WatchTests(unittest.TestCase):
                 mission=1,
                 code=1,
                 reason="input_unstable",
-                action="run watch again",
+                action="check source files, then run watch again",
             ),
         )
+
+    def test_unstable_source_explains_automatic_retry(self):
+        self.source.unlink()
+        ticks = iter(range(1))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=lambda _: next(ticks))):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        (failure,) = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(failure["reason"], "input_unstable")
+        self.assertEqual(failure["action"], "check source files; watch retries on the next tick")
+        self.assertFalse(self.calls.exists())
 
     def test_touch_during_inspection_still_submits(self):
         self.mock_spool(after="if action == 'inspect': source.touch()")
