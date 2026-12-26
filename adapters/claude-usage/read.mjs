@@ -173,9 +173,8 @@ function inventory(rows) {
       groups.set(id, group);
     }
     seen.set(key, id);
-    const kind = key === "default" ? 2 : key === id ? 4 : 1;
     group.entries[key] = { model: id, place: group.place, efforts: efforts(row) };
-    group.present |= kind;
+    group.present |= key === "default" ? 2 : key === id ? 4 : 1;
   }
   check(groups.size > 0);
   const models = {};
