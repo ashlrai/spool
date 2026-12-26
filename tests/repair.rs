@@ -770,6 +770,19 @@ fn one_refusal_names_all_unpinned_verifier_files() {
 }
 
 #[test]
+fn invalid_repair_pin_explains_how_to_recover() {
+    let r = Repo::new();
+    let refused = r.repair(&["--pin", "private.txt/child"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("private.txt/child") && error.contains("restore the file or correct --pin"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn one_refusal_names_all_duplicate_repair_pins() {
     let r = Repo::new();
     let files: Vec<_> = (0..12).map(|i| format!("pin-{i:02}.txt")).collect();

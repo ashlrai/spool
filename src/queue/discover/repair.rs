@@ -490,7 +490,7 @@ impl Options {
         let mut seen_pin_errors = BTreeSet::new();
         for (name, result) in resolved_pins {
             let file = result
-                .with_context(|| format!("invalid repair pin {name:?}"))
+                .with_context(|| format!("invalid repair pin {name:?}; restore the file or correct --pin"))
                 .and_then(|path| {
                     checked_file(
                         &root,
