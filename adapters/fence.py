@@ -400,7 +400,7 @@ def serve(folders, room):
                     by_id.setdefault(key, set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
-                    text = f"The command did not start: {error}"
+                    text = f"The command did not start: {error}. Wait for running commands to finish or cancel them, then retry."
             result = {"content": [{"type": "text", "text": text}], "isError": True}
         else:
             say(frame["id"], error={"code": -32601, "message": f"Method not found: {method!r}. Use initialize, ping, tools/list, or tools/call."})

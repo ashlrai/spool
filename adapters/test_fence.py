@@ -424,6 +424,17 @@ class CommandTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(end)
 
+    def test_a_command_that_cannot_start_says_how_to_retry(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        line = json.dumps(call).encode() + b"\n"
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[line, b""]):
+            with patch("os.fork", side_effect=BlockingIOError(11, "no process left")), redirect_stdout(said):
+                fence.serve({}, 0)
+        answer = json.loads(said.getvalue())
+        text = answer["result"]["content"][0]["text"]
+        self.assertIn("Wait for running commands to finish or cancel them, then retry.", text)
+
     def test_a_command_inherits_no_secret_environment(self):
         with patch.dict(os.environ, {"PATH": "/bin", "AWS_SECRET_ACCESS_KEY": "secret"}, clear=True), \
                 patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
