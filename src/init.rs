@@ -1099,23 +1099,12 @@ pub fn init(options: Options) -> Result<Value> {
             "codex" => "codex or codex-dual",
             _ => id.as_str(),
         };
-        let Some(r) = pool.resources.get_mut(id) else {
-            errors.push(format!(
+        match pool.resources.get_mut(id) {
+            Some(r) if all_in && !pool.groups[&r.group].windows.is_empty() => r.disabled = false,
+            _ => errors.push(format!(
                 "--connect {id} requires --track {need} and --all-in"
-            ));
-            continue;
-        };
-        if !all_in || pool.groups[&r.group].windows.is_empty() {
-            errors.push(format!(
-                "--connect {id} requires --track {need} and --all-in"
-            ));
-            continue;
+            )),
         }
-        if !r.disabled {
-            errors.push(format!("duplicate connected account: {id}"));
-            continue;
-        }
-        r.disabled = false;
     }
     ensure!(errors.is_empty(), "{}", errors.join("\n"));
     for (id, model) in grants {
