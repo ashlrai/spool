@@ -258,16 +258,26 @@ impl Options {
             ),
         }
         let mut hints = Map::new();
-        for hint in self.hint {
+        let mut duplicate_hints = BTreeSet::new();
+        for hint in &self.hint {
             let (id, text) = hint
                 .split_once('=')
                 .filter(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
                 .with_context(|| format!("expected --hint ID=TEXT: {hint:?}"))?;
-            ensure!(
-                hints.insert(id.into(), text.into()).is_none(),
-                "duplicate repair hint {id:?}; use each --hint ID once"
+            if hints.insert(id.into(), text.into()).is_some() {
+                duplicate_hints.insert(id);
+            }
+        }
+        if duplicate_hints.len() == 1 {
+            anyhow::bail!(
+                "duplicate repair hint {:?}; use each --hint ID once",
+                duplicate_hints.first().unwrap()
             );
         }
+        ensure!(
+            duplicate_hints.is_empty(),
+            "duplicate repair hints {duplicate_hints:?}; use each --hint ID once"
+        );
         ensure!(
             self.failure_line.is_none() || hints.len() <= 1,
             "with --failure-line, supply at most one --hint"

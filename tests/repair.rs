@@ -847,6 +847,28 @@ fn writable_file_with_another_hard_link_is_refused_before_checking() {
 }
 
 #[test]
+fn one_refusal_names_all_duplicate_repair_hints() {
+    let r = Repo::new();
+    let ids: Vec<_> = (0..12).map(|i| format!("hint-{i:02}")).collect();
+    let hints: Vec<_> = ids.iter().map(|id| format!("{id}=PRIVATE_TEXT")).collect();
+    let mut args = Vec::new();
+    for hint in &hints {
+        args.extend(["--hint", hint.as_str(), "--hint", hint.as_str()]);
+    }
+    args.extend(["--hint", hints[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = ids
+        .iter()
+        .filter(|id| error.matches(id.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, ids.len(), "{error}");
+    assert_eq!(error.matches("use each --hint ID once").count(), 1);
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn duplicate_repair_hint_is_named_before_checking() {
     let r = Repo::new();
     let hints = ["--hint", "tuple-assert=foo", "--hint", "tuple-assert=bar"];
