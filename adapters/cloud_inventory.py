@@ -137,7 +137,7 @@ def computer_use():
             home = user_home()
             if local_path(home):
                 roots.append(home / "Applications")
-        except (RuntimeError, KeyError):
+        except (OSError, RuntimeError, KeyError):
             pass
 
         def installed(name):

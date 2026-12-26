@@ -698,6 +698,14 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(cloud.report()["computer_use"],
                              {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
+    def test_unreadable_home_directory_does_not_lose_mac_report(self):
+        app = Path("/Applications/ChatGPT.app/Contents/Info.plist")
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", side_effect=OSError("home unavailable")), \
+                patch.object(Path, "is_file", lambda file: file == app):
+            self.assertEqual(cloud.report()["computer_use"],
+                             {"freefall": False, "noca": False, "chatgpt_desktop": True})
+
     def test_windows_usage_line_with_extension_is_parsed(self):
         with patch.object(cloud, "WINDOWS", True):
             flags, commands = cloud.help_fields(
