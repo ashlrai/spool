@@ -1164,6 +1164,37 @@ if (project(button(astral)) !== JSON.stringify([astral])) process.exit(4);
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_short_account_names_skip_character_array_copies(self):
+        harness = r"""
+function project(names) {
+    let copies = 0;
+    const buttons = names.map(value => ({value, getAttribute:()=>null,
+        closest:()=>null, querySelector:()=>null}));
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:()=>buttons};
+    const original = Array.from;
+    Array.from = function(value) {
+        if (typeof value === "string") copies++;
+        return original.call(this, value);
+    };
+    try {
+        BODY
+        return {copies, accounts};
+    } finally {
+        Array.from = original;
+    }
+}
+const names = Array.from({length:20}, (_, i) => "Org " + i);
+const short = project(names);
+if (JSON.stringify(short.accounts) !== JSON.stringify(names)) process.exit(1);
+if (short.copies !== 0) process.exit(2);
+const astral = String.fromCodePoint(0x1F600);
+const long = project([astral.repeat(65), astral.repeat(129)]);
+if (JSON.stringify(long.accounts) !== JSON.stringify([astral.repeat(65)])) process.exit(3);
+if (long.copies !== 2) process.exit(4);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_account_buttons_with_embedded_frames_are_ignored(self):
         harness = r"""
 function project(embedded) {
