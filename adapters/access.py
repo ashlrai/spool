@@ -297,6 +297,8 @@ def classify(tool, code, text):
                 said.append(found.group(1))
             else:
                 error = True
+            # A sign-out with an error is already unusable.
+            require(said != ["not authenticated"] or not error)
         require(len(said) == 1)
         signed_in = said != ["not authenticated"]
         # An error can be why it found no sign-in.

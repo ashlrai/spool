@@ -376,6 +376,21 @@ class Readiness(unittest.TestCase):
                     access.classify("grok", 0, "\n".join([claim] * 40))
             self.assertEqual(len(matches), 2)
 
+    def test_grok_sign_out_stops_at_the_first_access_error(self):
+        real = access.re.finditer
+        matches = []
+
+        def finditer(pattern, string, flags=0):
+            for found in real(pattern, string, flags=flags):
+                matches.append(found)
+                yield found
+
+        lines = ["You are not authenticated.", *["Token expired"] * 40]
+        with patch.object(access.re, "finditer", side_effect=finditer):
+            with self.assertRaises(access.Unavailable):
+                access.classify("grok", 0, "\n".join(lines))
+        self.assertEqual(len(matches), 2)
+
     def test_grok_sign_out_with_an_access_error_is_unknown(self):
         for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable",
                       "Request timed out"):
