@@ -406,20 +406,14 @@ impl Options {
             }
         }
         #[cfg(unix)]
-        for name in &self.write {
+        for (list, kind) in [(&self.write, "writable"), (&self.context, "context")] {
             use std::os::unix::fs::MetadataExt;
-            ensure!(
-                root.join(name).metadata()?.nlink() == 1,
-                "repair writable file {name:?} has multiple hard links; replace it with an independent copy before retrying"
-            );
-        }
-        #[cfg(unix)]
-        for name in &self.context {
-            use std::os::unix::fs::MetadataExt;
-            ensure!(
-                root.join(name).metadata()?.nlink() == 1,
-                "repair context file {name:?} has multiple hard links; replace it with an independent copy before retrying"
-            );
+            for name in list {
+                ensure!(
+                    root.join(name).metadata()?.nlink() == 1,
+                    "repair {kind} file {name:?} has multiple hard links; replace it with an independent copy before retrying"
+                );
+            }
         }
         let mut unpinned = BTreeSet::new();
         for arg in &self.verify[1..] {
