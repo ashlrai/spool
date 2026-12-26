@@ -177,6 +177,22 @@ class IssueTests(unittest.TestCase):
         self.assertTrue(shown.endswith("last"))
         self.assertLessEqual(len(seen), 100)
 
+    def test_the_start_of_a_long_log_is_not_searched_for_escapes(self):
+        searched = []
+
+        class Counted(str):
+            def rstrip(self, chars=None):
+                return self
+
+            def rfind(self, sub, start=0, end=None):
+                found = super().rfind(sub, start, end)
+                searched.append((len(self) if end is None else end) - (start if found < 0 else found))
+                return found
+
+        shown = newcomer.tail(Counted("x\n" * 5000 + "last"), 100)
+        self.assertTrue(shown.endswith("last"))
+        self.assertLessEqual(sum(searched), 100)
+
     def test_noise_at_the_end_does_not_hide_the_log_or_leak_escape_text(self):
         for noise in ("\x1b[0m" * 100, "\x00" * 100):
             self.assertEqual(newcomer.tail("error\n" + noise, 100), "    error")
