@@ -182,7 +182,7 @@ fn list(table: bool, all: bool) -> Result<Value> {
     if !all {
         report["more"] = json!("spool community prompt ID");
     }
-    report["challenges"] = json!(rows);
+    report["challenges"] = Value::Array(rows);
     Ok(report)
 }
 

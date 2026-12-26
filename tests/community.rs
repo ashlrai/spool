@@ -1794,6 +1794,8 @@ fn default_list_builds_compact_rows_without_full_summaries() {
         "built {summaries} full summaries in compact list"
     );
     assert_eq!(picks, 0, "rebuilt rows with show::pick {picks} times");
+    let copies = list.matches("json!(rows)").count();
+    assert_eq!(copies, 0, "serialized completed rows {copies} times");
 }
 
 #[cfg(unix)]
