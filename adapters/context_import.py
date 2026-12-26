@@ -243,7 +243,8 @@ def archive_member(stream, name, limit):
                 and not (item.external_attr & 0x10)
                 and not item.flag_bits & 1 and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
                 "unsupported_member")
-        require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
+        require(item.file_size > 0, "select_nonempty_note")
+        require(item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
         with archive.open(item) as stream:
             data = stream.read(limit + 1)
         require(len(data) == item.file_size, "source_size")

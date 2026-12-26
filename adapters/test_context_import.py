@@ -445,6 +445,15 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_nonempty_note")
         self.assertFalse(self.output.exists())
 
+    def test_empty_archive_member_asks_for_a_nonempty_note(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", "")]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "^select_nonempty_note$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_nonempty_note")
+        self.assertFalse(self.output.exists())
+
     def test_empty_selection_asks_for_a_nonempty_note(self):
         self.note.write_text("# Summary\n\n" + ANS + "\n", encoding="utf-8")
         args = self.args("markdown", self.note, "--lines", "2-2")
