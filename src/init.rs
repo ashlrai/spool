@@ -1080,7 +1080,13 @@ pub fn init(options: Options) -> Result<Value> {
         .iter()
         .filter(|id| *id != CONSOLE && !described.iter().any(|agent| agent.id == **id))
         .collect();
+    let mut errors = Vec::new();
+    let mut seen = BTreeSet::new();
     for &id in &own {
+        if !seen.insert(id.as_str()) {
+            errors.push(format!("duplicate connected account: {id}"));
+            continue;
+        }
         let need = match id.as_str() {
             "claude" => "claude, claude-web, claude-cli or claude-cli-dual",
             "opus" => "claude-cli or claude-cli-dual",
@@ -1090,17 +1096,25 @@ pub fn init(options: Options) -> Result<Value> {
             "codex" => "codex or codex-dual",
             _ => id.as_str(),
         };
-        let r = pool
-            .resources
-            .get_mut(id)
-            .with_context(|| format!("--connect {id} requires --track {need} and --all-in"))?;
-        ensure!(
-            all_in && !pool.groups[&r.group].windows.is_empty(),
-            "--connect {id} requires --track {need} and --all-in"
-        );
-        ensure!(r.disabled, "duplicate connected account: {id}");
+        let Some(r) = pool.resources.get_mut(id) else {
+            errors.push(format!(
+                "--connect {id} requires --track {need} and --all-in"
+            ));
+            continue;
+        };
+        if !all_in || pool.groups[&r.group].windows.is_empty() {
+            errors.push(format!(
+                "--connect {id} requires --track {need} and --all-in"
+            ));
+            continue;
+        }
+        if !r.disabled {
+            errors.push(format!("duplicate connected account: {id}"));
+            continue;
+        }
         r.disabled = false;
     }
+    ensure!(errors.is_empty(), "{}", errors.join("\n"));
     for (id, model) in grants {
         if let Some(model) = model {
             let r = pool

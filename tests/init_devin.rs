@@ -2190,3 +2190,37 @@ fn starter_check_skips_buffering_and_extra_fstat_on_mismatch() {
     fs::write(path, fixed).unwrap();
     assert_eq!(run(), "0 2 0");
 }
+
+#[test]
+fn one_attempt_reports_every_invalid_connected_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "codex,codex,claude,grok,agy,opus,fable",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    let expected = [
+        "duplicate connected account: codex",
+        "--connect claude requires --track claude, claude-web, claude-cli or claude-cli-dual and --all-in",
+        "--connect grok requires --track grok or grok-cli and --all-in",
+        "--connect agy requires --track agy and --all-in",
+        "--connect opus requires --track claude-cli or claude-cli-dual and --all-in",
+        "--connect fable requires --track claude-cli or claude-cli-dual with fable and --all-in",
+    ];
+    let reported = expected
+        .iter()
+        .filter(|message| text.contains(*message))
+        .count();
+    assert_eq!(reported, expected.len(), "{text}");
+    assert!(!root.join("kit").exists());
+}
