@@ -162,11 +162,10 @@ fn list(table: bool, all: bool) -> Result<Value> {
         let mut out = io::stdout().lock();
         writeln!(out, "{open} open · {} covered\n", data.len() - open)?;
         writeln!(out, "{:<12} {:<10} CHALLENGE", "ID", "STATUS")?;
-        let mut rows: Vec<_> = data.iter().collect();
-        rows.sort_by_key(|(_, values)| values.is_some());
-        for (c, values) in rows {
-            let status = if values.is_some() { "covered" } else { "open" };
-            writeln!(out, "{:<12} {:<10} {}", c.id(), status, c.title())?;
+        for (covered, status) in [(false, "open"), (true, "covered")] {
+            for (c, _) in data.iter().filter(|(_, v)| v.is_some() == covered) {
+                writeln!(out, "{:<12} {:<10} {}", c.id(), status, c.title())?;
+            }
         }
         if open != 0 {
             writeln!(out, "\nRead one task with `spool community prompt ID`.")?;

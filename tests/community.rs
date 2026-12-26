@@ -1942,6 +1942,34 @@ fn full_summary_formats_conditions_once() {
 }
 
 #[test]
+fn table_prints_open_rows_first_without_collecting_the_catalog() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let list = cli(root, &["community", "list"]);
+    let rows = list["challenges"].as_array().unwrap();
+    assert!(rows.len() >= 24);
+    let table = String::from_utf8(invoke(root, &["community", "list", "--table"], 0)).unwrap();
+    let mut printed = table.lines().skip(3).take_while(|line| !line.is_empty());
+    for status in ["open", "covered"] {
+        for row in rows.iter().filter(|row| row["status"] == status) {
+            let mut fields = printed.next().unwrap().split_whitespace();
+            assert_eq!(fields.next(), row["id"].as_str());
+            assert_eq!(fields.next(), Some(status));
+        }
+    }
+    assert_eq!(printed.count(), 0);
+    let source = include_str!("../src/community.rs");
+    let table = source
+        .split_once("if table {")
+        .unwrap()
+        .1
+        .split_once("return Ok(Value::Null);")
+        .unwrap()
+        .0;
+    assert_eq!(table.matches(".collect(").count(), 0);
+}
+
+#[test]
 fn default_list_builds_compact_rows_without_full_summaries() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
