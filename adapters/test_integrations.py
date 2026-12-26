@@ -1168,6 +1168,23 @@ class Integrations(unittest.TestCase):
         )
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_plural_plugin_command_uses_the_advertised_spelling(self):
+        plugins = json.dumps([{"id": "canva@" + PRIVATE, "enabled": True}]).encode()
+
+        def fake_run(command, cwd, env, deadline, found=None):
+            if command[1:] == ["--help"]:
+                return b"Commands:\n  plugins   Manage plugins\n"
+            self.assertEqual(command[1:], ["plugins", "list", "--json"])
+            return plugins
+
+        with patch("integrations.run_cli", side_effect=fake_run):
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(
+            result["claude_plugins"],
+            {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 0},
+        )
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_working_claude_starts_twice_and_only_failures_ask_for_options(self):
         plugins = json.dumps([{"id": "canva@" + PRIVATE, "enabled": True}]).encode()
         for failure, options, state, starts in [

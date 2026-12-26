@@ -539,13 +539,15 @@ def scan(cli, binary, keys, deadline, path=None):
             env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)
-            command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
-            if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text):
+            command = rb"app-server" if rpc else rb"(plugin(?:\|plugins)?|plugins)"
+            match = re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text)
+            if not match:
                 raise Unsupported()
             if rpc:
                 run_cli([binary, "app-server"], cwd, env, deadline, found)
             else:
-                cmd = [binary, "plugin", "list"]
+                spelling = "plugins" if match.group(1) == b"plugins" else "plugin"
+                cmd = [binary, spelling, "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
                 except (OSError, FutureTimeout):
