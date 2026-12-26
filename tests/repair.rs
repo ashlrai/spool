@@ -1778,7 +1778,11 @@ fn bare_verifier_on_path_is_not_hijacked_by_local_file_or_symlink() {
         use std::os::unix::fs::PermissionsExt;
         let marker = r.0.path().join("hijacked");
         let hijack = r.0.path().join("hijack.sh");
-        fs::write(&hijack, "#!/bin/sh\n: > \"$(dirname \"$0\")/hijacked\"\nexit 0\n").unwrap();
+        fs::write(
+            &hijack,
+            "#!/bin/sh\n: > \"$(dirname \"$0\")/hijacked\"\nexit 0\n",
+        )
+        .unwrap();
         fs::set_permissions(&hijack, fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_file(r.root().join(PYTHON)).unwrap();
         std::os::unix::fs::symlink(&hijack, r.root().join(PYTHON)).unwrap();
