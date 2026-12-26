@@ -65,6 +65,18 @@ class GrokTests(unittest.TestCase):
             self.assertEqual(self.invoke(args, 1), {"state": "arguments", "version": 1})
         self.network.assert_not_called()
 
+    def test_help_requests_stay_inside_the_constant_json_interface(self):
+        for args in [["--help"], ["inventory", "--help"], ["cloud", "--help"]]:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                try:
+                    code = grok.main(args)
+                except SystemExit:
+                    self.fail("help request bypassed the JSON response")
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out.getvalue()), {"state": "arguments", "version": 1})
+        self.network.assert_not_called()
+
     def test_dry_inventory_and_missing_build_key_are_distinct(self):
         os.environ.pop(grok.KEY)
         os.environ["XAI_API_KEY"] = PRIVATE
