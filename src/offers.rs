@@ -662,7 +662,12 @@ fn reserve(
         status: "unconfirmed".into(),
     };
     let dir = path.parent().unwrap();
-    if let Some(m) = meta(dir)? {
+    if let Some(m) = meta(dir).with_context(|| {
+        format!(
+            "could not check offer receipt directory {}; check the state directory and retry",
+            dir.display()
+        )
+    })? {
         ensure!(
             m.is_dir(),
             "offer receipt path {} is not a real directory; remove or replace it and retry",

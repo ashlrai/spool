@@ -1569,6 +1569,28 @@ fn unmatched_captures_report_the_claude_week_only_once() {
 }
 
 #[test]
+fn reserve_explains_when_the_receipt_directory_cannot_be_checked() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = reserve(&l, &state, &view, &mut e, 131).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not check offer receipt directory {}; check the state directory and retry",
+            state.join("offers").display()
+        )
+    );
+    assert!(e.claim.is_none());
+}
+
+#[test]
 fn reserve_reports_the_path_and_remedy_for_a_bad_receipt_directory() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
