@@ -133,12 +133,11 @@ def next_reset(line, zone, now, *, today=None):
         if day and day not in (name, name[:3]):
             continue
         local = datetime.combine(date, clock)
-        real = None
+        real = []
         if offset == 0:
             # An earlier skipped or repeated clock time should not block
             # tomorrow's reset. Every real instant must be safely past.
             # A skipped spring-forward label is past once the clock jumps.
-            real = []
             bounds = []
             for fold in (0, 1):
                 aware = local.replace(tzinfo=zone, fold=fold)
