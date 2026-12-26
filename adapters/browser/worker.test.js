@@ -207,7 +207,7 @@ test("waits for complete and requires consecutive matching readings across dynam
   await w.click();
   assert.equal(w.reads.length, 5);
   assert.deepEqual(w.sent[0].payload.rows, rows);
-  assert.equal(w.sent[0].payload.observed_at, 2_000_000_003);
+  assert.equal(w.sent[0].payload.observed_at, 2_000_000_002);
   assert.deepEqual(w.closed, [1]);
 });
 
@@ -242,12 +242,19 @@ test("a busy computer may take seconds to look at the page", async () => {
   const w = worker({ read: ({ wait }) => wait(4000) });
   await w.click();
   assert.deepEqual(w.sent[0].payload.rows, rows);
-  // From before the last look, so that usage never moves past a reset.
-  assert.equal(w.sent[0].payload.observed_at, 2_000_000_004);
+  // From before the first matching look, so usage cannot move past a reset.
+  assert.equal(w.sent[0].payload.observed_at, 2_000_000_000);
   const late = worker({ read: ({ wait }) => wait(16_000) });
   await late.click();
   assert.equal(late.sent[0].payload.rows, null);
   assert.deepEqual(late.closed, [1]);
+});
+
+test("matching reads across a reset keep the earlier observation time", async () => {
+  const w = worker({ read: ({ wait, n }) => n === 1 ? wait(900) : null });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.equal(w.sent[0].payload.observed_at, 2_000_000_000);
 });
 
 test("a rejected page look is retried while the owned tab stays put", async () => {
@@ -742,7 +749,7 @@ test("loaded tab waits wake on stop or tab loss and stay within the capture dead
   });
   await steady.click();
   assert.deepEqual(steady.sent[0].payload.rows, rows);
-  assert.equal(steady.sent[0].payload.observed_at, 2_000_000_001);
+  assert.equal(steady.sent[0].payload.observed_at, 2_000_000_000);
 
   let stopped, closedEarly;
   const off = worker({

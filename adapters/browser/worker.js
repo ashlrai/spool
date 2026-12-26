@@ -118,7 +118,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   let sampledPage;
   try {
     if (!inspect(state, tab)) return null;
-    let previous, documentId, documentPage, waits = 0;
+    let previous, previousAt, documentId, documentPage, waits = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
       if (attempt) {
@@ -192,9 +192,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
       if (previous === snapshot && Date.now() < deadline) {
         sampledPage = page;
-        return { rows, offer, observed_at };
+        return { rows, offer, observed_at: previousAt };
       }
       previous = snapshot;
+      previousAt = observed_at;
     }
     return null;
   } finally {
