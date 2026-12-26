@@ -491,26 +491,27 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 
 def remaining(value, args):
-    dollars = value.startswith("$")
-    if dollars != (args.limit_cents is not None):
-        shown, use = (("dollar amount", "--limit-cents") if dollars else
-                      ("percentage", "--percent-used or --percent-remaining"))
-        raise _Problem(f"The visible value is a {shown}. Check --label, or use {use}, then retry.")
+    dollars = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
+    percentage = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
     if args.limit_cents is not None:
-        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
-        require(match)
-        cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
+        if percentage:
+            raise _Problem("The visible value is a percentage. Check --label, or use "
+                           "--percent-used or --percent-remaining, then retry.")
+        require(dollars)
+        cents = int(dollars[1].replace(",", "")) * 100 + int(dollars[2] or 0)
         if cents > args.limit_cents:
             raise _Problem("The visible balance exceeds --limit-cents. Check the original grant "
                            "and --limit-cents, then retry.")
         return cents * 10000 // args.limit_cents
-    match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
-    require(match)
+    if dollars:
+        raise _Problem("The visible value is a dollar amount. Check --label, or use "
+                       "--limit-cents, then retry.")
+    require(percentage)
     direction = "used" if args.percent_used else "remaining"
-    if match[3] not in (None, direction):
-        raise _Problem(f"The visible percentage says {match[3]}, but --percent-{direction} "
+    if percentage[3] not in (None, direction):
+        raise _Problem(f"The visible percentage says {percentage[3]}, but --percent-{direction} "
                        "was selected. Check --label and the percentage direction, then retry.")
-    percent = Fraction(match[1] + (match[2] or ""))
+    percent = Fraction(percentage[1] + (percentage[2] or ""))
     require(percent <= 100)
     return int((100 - percent if args.percent_used else percent) * 100)
 

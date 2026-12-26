@@ -1842,6 +1842,12 @@ class VisibleTests(unittest.TestCase):
             self.observe([mode], error="The visible value is a dollar amount. Check --label, "
                                        "or use --limit-cents, then retry.\n")
 
+    def test_wrong_kind_requires_a_value_in_the_other_format(self):
+        for value, mode in (("-$12", AMOUNT), ("credits", AMOUNT),
+                            ("$1,2.0", ["--percent-used"])):
+            with patch("visible.read_visible", return_value=value):
+                self.observe(mode)
+
     def test_balance_above_grant_says_to_check_the_limit(self):
         self.read.return_value = b"$500.01\n"
         self.observe(error="The visible balance exceeds --limit-cents. Check the original grant "
