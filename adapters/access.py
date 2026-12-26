@@ -472,10 +472,12 @@ if __name__ == "__main__":
     helping = sys.argv[1:] in (["-h"], ["--help"])
     if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
         names = ", ".join(COMMANDS)
+        checks = ", ".join(tool + " " + " ".join(args) for tool, (args, _) in COMMANDS.items())
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
                  "It prints the sign-in status of each as JSON. "
                  "An unknown state means sign-in could not be verified. "
-                 "Run the program's own sign-in status command to diagnose it.")
+                 "Run the program's own sign-in status command to diagnose it. "
+                 f"The commands are: {checks}.")
         if helping:
             try:
                 print(usage, flush=True)
