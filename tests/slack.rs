@@ -279,6 +279,11 @@ fn an_invalid_reply_cursor_explains_where_to_find_it() {
         "{error}"
     );
     assert!(error.contains("1800000000.000100"), "{error}");
+    assert!(
+        error.contains("omit --after to resume from the saved position"),
+        "{error}"
+    );
+    assert_eq!(receipt(f.slack("replies"), 1), hold("missing_oauth"));
     f.unclaimed();
 }
 

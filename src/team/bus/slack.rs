@@ -97,7 +97,7 @@ impl Action {
                 if let Some(after) = after {
                     ensure!(
                         timestamp(after),
-                        "invalid Slack cursor; copy the exact after value from a prior replies receipt, such as 1800000000.000100"
+                        "invalid Slack cursor; omit --after to resume from the saved position, or copy the exact after value from a prior replies receipt, such as 1800000000.000100"
                     );
                     args.extend(["--after", after]);
                 }
