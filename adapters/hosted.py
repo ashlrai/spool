@@ -254,7 +254,7 @@ def codex_look(args, job):
     size = path.stat().st_size
     if size == seen:
         return dict(state="working")
-    if seen is None or seen > size or size - at > (1 << 16):
+    if seen is None or seen > size:
         at = seen = max(0, size - (1 << 16))
     fresh = data = b""
     if seen < size:
