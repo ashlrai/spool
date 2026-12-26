@@ -2348,3 +2348,30 @@ fn one_attempt_reports_every_invalid_connected_account() {
     assert_eq!(reported, expected.len(), "{text}");
     assert!(!root.join("kit").exists());
 }
+
+#[test]
+fn init_hashes_worker_from_memory_without_rereading_it() {
+    let source = include_str!("../src/init.rs");
+    assert_eq!(source.matches("fs::read(&script)").count(), 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(tmp.path(), &["init", "kit"], 0);
+    let root = tmp.path().join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(root.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())",
+        ])
+        .arg(root.join("worker.py"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        kit["worker_sha256"].as_str().unwrap(),
+        String::from_utf8(out.stdout).unwrap().trim()
+    );
+}

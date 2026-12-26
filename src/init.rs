@@ -1208,6 +1208,12 @@ pub fn init(options: Options) -> Result<Value> {
     let mut scripts = kit::SCRIPTS.to_vec();
     scripts.retain(|(name, _)| claude_cli || *name != kit::CLAUDE);
     kit::put(&root, &scripts, Map::new())?;
+    let worker_sha256 = scripts
+        .iter()
+        .find_map(|(name, content)| {
+            (*name == "worker.py").then(|| digest(AsRef::<[u8]>::as_ref(*content)))
+        })
+        .context("starter kit is missing worker.py")?;
     write("slots.py", SOURCE)?;
     write("check.py", CHECK)?;
     write(
@@ -1262,7 +1268,7 @@ pub fn init(options: Options) -> Result<Value> {
         "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": enabled,
-        "peers":peer_info, "worker": script, "worker_sha256":digest(&fs::read(&script)?), "contacted":false,
+        "peers":peer_info, "worker": script, "worker_sha256":worker_sha256, "contacted":false,
         "pool_sha256": hash(&pool)?, "steps": steps, "next": steps[0].command,
         "team_plan": steps.iter().find(|s| s.id == "team-plan").map(|s| &s.command)
     }))
