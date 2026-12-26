@@ -870,6 +870,7 @@ test("unsupported, custom and shadowed names close input without submitting a pr
     [{ __proto__: { name: "usage" }, builtin: true }],
     [{ ...builtin, builtin: false }],
     [builtin, { name: "other", aliases: ["usage"] }],
+    [{ ...builtin, aliases: ["/Usage"] }],
   ]) {
     const state = {};
     await assert.rejects(collect(mock(commands, events(), state), {}, {}));
