@@ -240,9 +240,7 @@ fn hide_reader_panics() -> Reading {
                 return;
             }
             if READING.load(Ordering::Acquire) > 0 {
-                if let Some(at) = info.location() {
-                    eprintln!("a thread panicked at {at}; its message is hidden");
-                }
+                eprintln!("a thread panicked; its message is hidden");
             } else {
                 previous(info);
             }
