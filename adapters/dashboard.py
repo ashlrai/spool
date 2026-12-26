@@ -196,8 +196,7 @@ def meter_row(row):
 
 
 def fingerprint(data):
-    raw = json.dumps(data, separators=(",", ":"), ensure_ascii=True).encode()
-    return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(json.dumps(data, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
 
 
 @contextlib.contextmanager
