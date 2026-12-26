@@ -12,7 +12,10 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
             42,
             "Claude reader reported missing Chrome Automation for its launcher.",
         ),
-        (43, "Claude reader reported Chrome was not running."),
+        (
+            43,
+            "Claude reader reported Chrome was not running. Open Google Chrome and retry.",
+        ),
         (
             44,
             "Claude reader skipped the background read: Chrome was active. Switch to another app and retry.",
@@ -63,6 +66,13 @@ fn a_skipped_background_read_says_how_to_retry() {
     let error = swift_error(&["--behind", "--reload"], Some(44), None);
     let why = missed_reason(&error, || panic!("do not probe again"));
     assert!(why.contains("Switch to another app and retry."), "{why}");
+}
+
+#[test]
+fn a_closed_chrome_read_says_to_open_chrome_and_retry() {
+    let error = swift_error(&["--reload"], Some(43), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(why.contains("Open Google Chrome and retry."), "{why}");
 }
 
 #[test]
