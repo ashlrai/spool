@@ -198,19 +198,12 @@ function readDashboard(source, account, labels, offers) {
           if (++count > 1 || b.closest(busy)) return false;
         }
       } else if (table) {
-        let owner = owners.get(container);
-        if (owner === undefined) {
-          owner = null;
-          for (let p = container; p; p = p.parentElement) {
-            if (p.matches("form")) {
-              owner = null;
-              break;
-            }
-            if (p.matches("table")) owner = p;
-          }
+        if (!owners.has(container)) {
+          let owner = container.closest("form");
+          for (let p = container; !owner && p; p = p.parentElement) if (p === table) owner = p;
           owners.set(container, owner);
         }
-        if ((!owner || owner === table) && rendered(b) && turnsPage(b)) return false;
+        if (owners.get(container) && rendered(b) && turnsPage(b)) return false;
       }
     }
     return count === 1;
