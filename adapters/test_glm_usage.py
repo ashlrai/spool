@@ -551,6 +551,17 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
 
+    def test_missing_or_mistyped_limits_section_is_no_reading(self):
+        for bad in (
+            dict(envelope(SHORT), data=None),
+            dict(envelope(SHORT), data={}),
+            dict(envelope(SHORT), data={"limits": {}}),
+        ):
+            with self.subTest(bad=bad):
+                self.invoke(bad, reason="did not return a reading")
+                self.invoke(bad, "--summary", reason="did not return a reading")
+                self.invoke(bad, "--fetch", *MAPS, reason="did not return a reading")
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):
