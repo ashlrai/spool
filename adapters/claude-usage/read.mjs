@@ -479,8 +479,7 @@ function windowsShim(directories) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const known = args.every((a) => a === "--dual" || a === "--fable");
-  if (!known || new Set(args).size !== args.length) {
+  if (!args.every((a) => a === "--dual" || a === "--fable") || new Set(args).size !== args.length) {
     throw told(
       "An argument for the Claude usage collector is unknown or repeated. Use only --dual and --fable, " +
         "each at most once.",
