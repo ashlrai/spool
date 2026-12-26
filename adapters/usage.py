@@ -681,6 +681,7 @@ def fetch(provider, timeout, *, want_models=True):
         # Spool's Windows job also supervises the CLI's descendants.
         deadline = time.monotonic() + timeout
         expired = []
+        in_cleanup = False
         if WINDOWS:
             def expire():
                 expired.append(1)
@@ -692,7 +693,8 @@ def fetch(provider, timeout, *, want_models=True):
         else:
             def expire(*_):
                 expired.append(1)
-                raise TimeoutError()
+                if not in_cleanup:
+                    raise TimeoutError()
 
             signal.signal(signal.SIGALRM, expire)
             signal.alarm(timeout)
@@ -720,6 +722,7 @@ def fetch(provider, timeout, *, want_models=True):
             raise Reason("The CLI stopped or sent no usable reading. Check that it is signed in "
                          "and up to date.")
         finally:
+            in_cleanup = True
             if WINDOWS:
                 timer.cancel()
                 timer.join()

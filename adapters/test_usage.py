@@ -551,6 +551,40 @@ print(json.dumps(%r))
         ), self.assertRaises(TimeoutError):
             usage.fetch("agy", 5)
 
+    def test_fetch_reaps_the_cli_when_the_alarm_arrives_while_disarming(self):
+        child = Mock(
+            stdout=Mock(read=Mock(return_value=json.dumps(agy()).encode())),
+            wait=Mock(return_value=0),
+        )
+        handlers = {}
+        sigalrm = object()
+
+        def register(signum, handler):
+            handlers[signum] = handler
+
+        def alarm(seconds):
+            if seconds == 0:
+                handlers[sigalrm]()
+
+        sig = Mock()
+        sig.SIGALRM = sigalrm
+        sig.signal.side_effect = register
+        sig.alarm.side_effect = alarm
+        env = dict(HOME="home", PATH=str(FILTER.resolve().parent))
+        installed = str(FILTER.resolve().with_name("agy"))
+        stop = Mock()
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=False,
+            os=Mock(environ=env, path=usage.os.path),
+            shutil=Mock(which=Mock(return_value=installed)),
+            spawn=Mock(return_value=child),
+            stop=stop,
+            signal=sig,
+        ), self.assertRaises(TimeoutError):
+            usage.fetch("agy", 1)
+        stop.assert_called_once_with(child)
+
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
         for extra in (
