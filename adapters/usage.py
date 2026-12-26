@@ -707,9 +707,9 @@ def fetch(provider, timeout, *, want_models=True):
                     raise TimeoutError()
                 with suppress(Exception):  # The limits count without it.
                     models = agy_models(command[0], cwd, env, min(10, remaining))
-                # Its timer can end the list at the deadline before the alarm fires.
-                if time.monotonic() >= deadline:
-                    raise TimeoutError()
+            # A late reply or model list can reach the deadline before the timer fires.
+            if time.monotonic() >= deadline:
+                raise TimeoutError()
             return result, models
         except (Reason, TimeoutError):
             raise
