@@ -811,6 +811,20 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         close.assert_called_once_with(3)
 
+    def test_lost_stdout_connection_reports_the_interrupted_write(self):
+        for code in (errno.ECONNRESET, errno.ECONNABORTED):
+            with self.subTest(code=code):
+                stdout = Mock()
+                stdout.flush.side_effect = OSError(code, "PRIVATE_peer")
+                stdout.fileno.return_value = 1
+                with patch.object(sys, "stdout", stdout), \
+                        patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                        patch.object(os, "close"):
+                    with self.assertRaisesRegex(SystemExit, "open stdout") as error:
+                        cloud.write_report({})
+                redirect.assert_called_once_with(3, 1)
+                self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_output_permission_denied_says_how_to_retry(self):
         for code in (errno.EACCES, errno.EPERM):
             with self.subTest(code=code):

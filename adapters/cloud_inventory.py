@@ -464,7 +464,7 @@ def write_report(data):
         if isinstance(error, ValueError):
             if not sys.stdout.closed:
                 raise
-        elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+        elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         try:
