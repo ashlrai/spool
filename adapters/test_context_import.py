@@ -1041,6 +1041,13 @@ class Import(unittest.TestCase):
                         with self.assertRaisesRegex(converter.Refused, "source_changed"):
                             self.convert(*args)
 
+    def test_source_disappearing_before_open_reports_source_changed(self):
+        args = self.args("markdown", self.note)
+        with mock.patch.object(converter.os, "open", side_effect=FileNotFoundError) as opening:
+            with self.assertRaisesRegex(converter.Refused, "^source_changed$"):
+                self.convert(*args)
+        opening.assert_called_once()
+
     def test_source_change_with_restored_mtime_is_refused(self):
         real = converter.os.fstat
         for source, path, extra in (("markdown", self.note, []),

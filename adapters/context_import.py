@@ -146,7 +146,11 @@ def open_source(path, limit):
     require(info.st_size > 0, "select_nonempty_note")
     require(info.st_size <= limit, "source_size")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    stream = os.fdopen(os.open(path, flags), "rb")
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise Refused("source_changed")
+    stream = os.fdopen(fd, "rb")
     try:
         current = os.fstat(stream.fileno())
         # On Windows, path stat can expose creation time as ctime while
