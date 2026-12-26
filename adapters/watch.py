@@ -175,7 +175,13 @@ class Pins:
             if expected is not None and self.files[path][0] != expected:
                 raise Refused("trusted_input_changed", kind)
             if kind == "verify_file" and self.files[path][3] != kind:
-                if stamp(self.files[path][0])[5] != 1:
+                try:
+                    links = stamp(self.files[path][0])[5]
+                except PermissionError:
+                    raise Refused("unreadable", kind) from None
+                except (FileNotFoundError, NotADirectoryError):
+                    raise Refused("missing", kind) from None
+                if links != 1:
                     raise Refused(
                         "invalid",
                         "mission",

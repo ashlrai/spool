@@ -1502,6 +1502,21 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(reads, [])
         self.assertEqual(raised.exception.fields["component"], "verify_file")
 
+    def test_missing_reused_verify_file_is_named(self):
+        pins = watch.Pins()
+        pins.pin(self.pool, "pool")
+        self.pool.unlink()
+        with self.assertRaises(watch.Refused) as raised:
+            pins.pin(self.pool, "verify_file", self.pool)
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="missing",
+                component="verify_file",
+                action="restore it or correct its path, then restart watch",
+            ),
+        )
+
     def test_reused_verify_pin_checks_links_without_changing_its_role(self):
         pins = watch.Pins()
         pins.pin(self.pool, "pool")
