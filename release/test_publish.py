@@ -324,8 +324,11 @@ class PublishTests(unittest.TestCase):
 
     def test_a_malformed_loop_commit_cannot_reach_git_as_an_option(self):
         with patch.dict(publish.os.environ, SPOOL_COMMIT="--output=/tmp/outside"):
-            with self.assertRaisesRegex(publish.ReleaseError, "SPOOL_COMMIT is not a commit hash"):
+            with self.assertRaises(publish.ReleaseError) as stopped:
                 self.run_all()
+        self.assertEqual(str(stopped.exception),
+                         "SPOOL_COMMIT is not a commit hash: '--output=/tmp/outside'. "
+                         "Set it to the commit the judge read, or unset it for a manual release, then run this again.")
         self.assertFalse([d for d in self.did if "--format=%h" in d])
 
     def pull(self, number, hours, sha=NEW, home="stranger/spool", **more):
