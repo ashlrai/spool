@@ -673,7 +673,10 @@ fn missing_or_file_parent_reports_the_parent_path() {
     fs::write(root.join("taken"), "not a dir").unwrap();
     let err = invoke(root, &["init", "taken/kit"], 2);
     let text = err.as_str().unwrap();
-    assert!(text.contains("parent taken is not a directory"), "{text}");
+    assert!(
+        text.contains("parent taken is not a directory; choose a directory as the parent"),
+        "{text}"
+    );
     assert_eq!(fs::read_to_string(root.join("taken")).unwrap(), "not a dir");
 }
 

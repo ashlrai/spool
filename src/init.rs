@@ -928,7 +928,7 @@ pub fn init(options: Options) -> Result<Value> {
     })?;
     ensure!(
         parent_dir.is_dir(),
-        "parent {} is not a directory",
+        "parent {} is not a directory; choose a directory as the parent",
         parent.display()
     );
     let root = parent_dir.join(name);
