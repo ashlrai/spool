@@ -1085,8 +1085,8 @@ fn timed_out_preparation_does_not_copy_the_blocked_example() {
 #[ignore]
 fn timed_out_example_copy_in_a_process_of_its_own() {
     use std::{
-        sync::{Arc, Condvar, Mutex, mpsc},
         sync::atomic::{AtomicUsize, Ordering},
+        sync::{Arc, Condvar, Mutex, mpsc},
         time::Duration,
     };
     struct Example {
@@ -1107,7 +1107,8 @@ fn timed_out_example_copy_in_a_process_of_its_own() {
     }
     impl Drop for Example {
         fn drop(&mut self) {
-            self.live.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+            self.live
+                .store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
             let _ = self.done.send(());
         }
     }
