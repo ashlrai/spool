@@ -340,7 +340,7 @@ export async function collect(query, options, config) {
             none(event.tools) &&
             none(event.mcp_servers) &&
             Array.isArray(event.plugins) &&
-            event.plugins.every((p) => {
+            Array.from(event.plugins).every((p) => {
               const name = p.name;
               return allowed.delete(name) && p.source === name + "@builtin";
             }),
