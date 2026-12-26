@@ -2196,8 +2196,12 @@ fn an_existing_undated_entry_keeps_a_date_added_later() {
     page["sources"]["ollama"]["entries"][0]["at"] = json!(published);
     serve_changelog(f.root(), &page.to_string());
     let view = check_news(&f);
-    let ollama = view["sources"].as_array().unwrap().iter()
-        .find(|s| s["id"] == "ollama").unwrap();
+    let ollama = view["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "ollama")
+        .unwrap();
     assert_eq!(ollama["latest"]["at"], published);
     assert_eq!(saved_news(&f)["entries"]["a"]["at"], published);
 }
