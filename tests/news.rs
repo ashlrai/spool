@@ -879,6 +879,27 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
 
 #[cfg(unix)]
 #[test]
+fn a_repeated_source_is_requested_once_per_check() {
+    let f = Factory::new();
+    let page = changelog(&[]);
+    serve_changelog(f.root(), &page);
+    let script = format!(
+        "#!/bin/sh\nfor id; do\ncase \"$id\" in ollama|codex) echo \"$id\" >> followed;; esac\ndone\necho '{page}'\n"
+    );
+    fs::write(f.root().join("python3"), script).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check", "--source", "ollama,codex,ollama,codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let followed = fs::read_to_string(f.root().join("followed")).unwrap();
+    assert_eq!(followed.lines().collect::<Vec<_>>(), ["ollama", "codex"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_explicit_check_ignores_unrequested_pages() {
     let f = Factory::new();
     serve_changelog(f.root(), &changelog(&[("a", "v1")]));
