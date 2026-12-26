@@ -231,6 +231,14 @@ fn backslashes_separate_words_in_odd_text() {
 }
 
 #[test]
+fn pipes_separate_words_in_odd_text() {
+    let text = b"name|123|status";
+    assert_eq!(odd::word(text, 6), 5..8);
+    assert_eq!(odd::word(text, 10), 9..15);
+    assert_eq!(odd::word(br#""a|b"|123"#, 5), 0..5);
+}
+
+#[test]
 fn parentheses_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"f(123)", 0), 0..1);
     assert_eq!(odd::word(b"f(123)", 3), 2..5);
