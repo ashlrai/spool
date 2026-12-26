@@ -206,6 +206,22 @@ impl Options {
                 "duplicate repair resource {key:?}; list each resource once"
             );
             let Some(r) = pool.resources.get(key) else {
+                let unknown: BTreeSet<_> = self
+                    .resource
+                    .iter()
+                    .filter(|id| !pool.resources.contains_key(*id))
+                    .collect();
+                if unknown.len() > 1 {
+                    if enabled.is_empty() {
+                        anyhow::bail!(
+                            "unknown repair resources {unknown:?}; no enabled resources in the pool"
+                        );
+                    }
+                    anyhow::bail!(
+                        "unknown repair resources {unknown:?}; choose an enabled resource: {}",
+                        enabled.join(", ")
+                    );
+                }
                 if enabled.is_empty() {
                     anyhow::bail!(
                         "unknown repair resource {key:?}; no enabled resources in the pool"

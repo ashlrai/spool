@@ -820,6 +820,25 @@ fn duplicate_repair_hint_is_named_before_checking() {
 }
 
 #[test]
+fn one_refusal_names_all_unknown_repair_resources() {
+    let r = Repo::new();
+    let ids: Vec<_> = (0..12).map(|i| format!("ghost-{i:02}")).collect();
+    let mut resources = ids.join(",");
+    resources.push_str(",ghost-00");
+    let refused = r.repair(&["--resource", &resources], 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = ids
+        .iter()
+        .filter(|id| error.matches(id.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, 12, "{error}");
+    assert_eq!(error.matches("choose an enabled resource").count(), 1);
+    assert!(error.contains("rule"), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn bad_repair_resource_is_named_before_checking() {
     let r = Repo::new();
     let unknown = r.repair(&["--resource", "ghost"], 2);
