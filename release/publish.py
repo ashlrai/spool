@@ -324,7 +324,7 @@ def merged(since):
     try:
         rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
                               "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository")) if any(
-                                  row[2] != "Spool" and " " not in row[1] and not row[3].startswith("Spool v")
+                                  row[2] != "Spool" and not row[3].startswith("Spool v")
                                   for row in commits) else []
         told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
     except (ReleaseError, ValueError, KeyError, TypeError):
@@ -362,7 +362,7 @@ def merged(since):
         inside = buckets[sha]
         others = [row for row in inside if row[2] != "Spool"]
         own += [change(row[0], row[3], row[4], 120) for row in inside if row[2] == "Spool"]
-        if others and sha in told:
+        if sha in told and (others or by_sha[sha][2] != "Spool"):
             # Its commits are the way there. Its own words say what came of it.
             others = [(sha, "", "", told[sha]["title"], told[sha]["body"] or "")]
         sent += [change(row[0], row[3], row[4], 1500) for row in others]

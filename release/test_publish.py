@@ -1300,6 +1300,25 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(read.call_count, 1)
         self.assertEqual(read.call_args[0][0], "git")
 
+    def test_a_merge_commit_by_a_person_reads_pull_requests(self):
+        merge = f"{20:040x}"
+        records = (
+            (merge, f"{19:040x} {18:040x}", "a", "Merge pull request", "",
+             "2026-12-01T00:00:00+00:00"),
+            (f"{18:040x}", f"{19:040x}", "Spool", "Repair the factory", "",
+             "2026-12-01T00:00:00+00:00"),
+        )
+        fields = "\0".join("\0".join(row) for row in records) + "\0"
+        pulls = [dict(mergeCommit=dict(oid=merge), title="Repair the factory",
+                      body="The cause is gone.", isCrossRepository=False)]
+        with patch.object(publish, "run", side_effect=[fields, json.dumps(pulls)]) as read:
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(sent, [dict(commit=merge[:8], title="Repair the factory",
+                                     text="The cause is gone.")])
+        self.assertEqual([row["title"] for row in own], ["Repair the factory"])
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(read.call_args[0][0], "gh")
+
     def test_merged_reads_the_git_history_in_one_call(self):
         repo, pulls, git_calls = self.root / "repo", [], []
         repo.mkdir()
