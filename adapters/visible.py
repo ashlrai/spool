@@ -492,18 +492,18 @@ def observe(argv):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "
                            "and retry.")
-    now = int(time.time())
+    now = time.time()
     if args.reset_at > 253402300799:
         raise _Problem("The reset time is out of range. Set --reset-at to a future Unix "
                        "timestamp in seconds and retry.")
     check_reset(now)
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
-    finished = int(time.time())
+    finished = time.time()
     if finished < now:
         raise _Problem("The system clock moved backward during the browser read. "
                        "Check the system clock and retry.")
     check_reset(finished)
-    return {"version": 1, "observed_at": now, "windows": {
+    return {"version": 1, "observed_at": int(now), "windows": {
         args.window: {"remaining_bps": bps, "reset_at": args.reset_at},
     }}
 

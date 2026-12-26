@@ -1361,6 +1361,11 @@ class VisibleTests(unittest.TestCase):
         self.observe(error=("The system clock moved backward during the browser read. "
                             "Check the system clock and retry.\n"))
 
+    def test_backward_clock_within_a_second_is_rejected(self):
+        self.clock.side_effect = [NOW + 0.9, NOW + 0.1]
+        self.observe(error=("The system clock moved backward during the browser read. "
+                            "Check the system clock and retry.\n"))
+
     def test_failed_read_names_the_page_and_permissions_to_check(self):
         self.child.wait.return_value = 1
         self.observe(error=READ_FAILED)
