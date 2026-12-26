@@ -658,6 +658,23 @@ class PublishTests(unittest.TestCase):
         self.assertEqual({name: (self.root / name).read_bytes() for name in original}, original)
         self.assertFalse([d for d in self.did if "git add" in d or "git push" in d])
 
+    def test_a_missing_release_file_is_created_and_partial_writes_are_removed(self):
+        path = self.root / publish.FORMULA
+        path.unlink()
+        with patch.object(publish, "ROOT", self.root), patch.object(publish, "run", return_value=NEW):
+            self.assertEqual(publish.put("Formula", publish.FORMULA, "New.\n"), NEW)
+        self.assertEqual(path.read_text(encoding="utf-8"), "New.\n")
+        path.unlink()
+
+        def interrupted():
+            path.write_text("Partial", encoding="utf-8")
+            raise OSError("disk full")
+
+        with patch.object(publish, "ROOT", self.root), patch.object(publish, "run", return_value=NEW):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                publish.commit("Formula", [publish.FORMULA], interrupted)
+        self.assertFalse(path.exists())
+
     def test_a_refused_push_leaves_no_commit_behind(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         self.refused = publish.ReleaseError("git push failed")

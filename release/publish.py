@@ -190,7 +190,12 @@ def newest_main():
 def commit(message, files, change):
     """Change these files on main, or leave everything as it was."""
     head = run("git", "rev-parse", "HEAD")
-    saved = {name: (ROOT / name).read_bytes() for name in files}
+    saved = {}
+    for name in files:
+        try:
+            saved[name] = (ROOT / name).read_bytes()
+        except FileNotFoundError:
+            saved[name] = None
     try:
         change()
         # Names the files instead of staging them, so a failure leaves nothing staged.
@@ -198,7 +203,11 @@ def commit(message, files, change):
     except BaseException:
         # Also after Ctrl-C. Changes left here would block the next run.
         for name, data in saved.items():
-            (ROOT / name).write_bytes(data)
+            path = ROOT / name
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
         raise
     try:
         run("git", "push", "--quiet", "origin", "HEAD:main", timeout=300)
