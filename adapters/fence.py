@@ -423,7 +423,7 @@ def serve(folders, room):
             text = "Follow the schema of the tool."
             if isinstance(name, str) and name != "run":
                 text = f'Unknown tool {name!r}. Call "run" instead.'
-            elif name == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
+            elif name == "run" and isinstance(command, str) and "\0" not in command and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
                     key = frozen(frame["id"])
                     call = Call(frame["id"], folders, room, command, seconds, calls)
