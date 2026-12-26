@@ -1136,7 +1136,11 @@ fn invalid_existing_file_before_missing_files_still_reports_all_missing_files() 
             );
             let error = refused["error"].as_str().unwrap();
             for missing in ["missing-a.txt", "missing-b.txt"] {
-                assert_eq!(error.matches(missing).count(), 1, "{flag} {invalid}: {error}");
+                assert_eq!(
+                    error.matches(missing).count(),
+                    1,
+                    "{flag} {invalid}: {error}"
+                );
             }
             assert_eq!(
                 error
