@@ -470,6 +470,22 @@ fn unfinished_quote_does_not_consume_the_next_quoted_field() {
 }
 
 #[test]
+fn unfinished_quote_leaves_a_field_that_starts_with_a_separator_whole() {
+    for separator in ['\n', '\0'] {
+        for field in ["/tmp", "[ab]", "{ab}", " abc"] {
+            for rest in ["", "\n\"other", ", \"c\""] {
+                let text = format!("\"job{separator}\"{field}\"{rest}");
+                assert_eq!(odd::word(text.as_bytes(), 2), 0..4, "{text:?}");
+                assert_eq!(odd::word(text.as_bytes(), 7), 5..11, "{text:?}");
+            }
+        }
+    }
+    let closed = b"\"a\n\",\"/b\"";
+    assert_eq!(odd::word(closed, 1), 0..4);
+    assert_eq!(odd::word(closed, 7), 5..9);
+}
+
+#[test]
 fn unfinished_quotes_do_not_cross_control_separators() {
     let text = b"\"file\0other";
     assert_eq!(odd::word(text, 2), 0..5);

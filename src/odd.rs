@@ -206,9 +206,31 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
         let Some(i) = next_quote(rest, quote) else {
             return false;
         };
-        !((i == 0 || apart(&rest[i - 1]))
-            && rest.get(i + 1).is_some_and(|b| !apart(b))
-            && next_quote(&rest[i + 1..], quote).is_some())
+        if i > 0 && !apart(&rest[i - 1]) {
+            return true;
+        }
+        // This quote may open the next field instead. See where that would end.
+        let next = &rest[i + 1..];
+        let Some(end) = next_quote(next, quote) else {
+            return true;
+        };
+        if !apart(&next[0]) {
+            return false;
+        }
+        let mut after = &next[end + 1..];
+        if after.first().is_some_and(|b| !apart(b)) {
+            return true;
+        }
+        if !apart(&next[end - 1]) || after.first().is_none_or(u8::is_ascii_control) {
+            return false;
+        }
+        // Separators on both sides: an odd number of quotes left means this one closes.
+        let mut odd = false;
+        while let Some(i) = next_quote(after, quote) {
+            odd = !odd;
+            after = &after[i + 1..];
+        }
+        odd
     };
     let mut open = None;
     let mut escaped = false;
