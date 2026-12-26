@@ -474,8 +474,10 @@ def written(before, changes):
             else:
                 changes = changes[:len(changes) // 2]
             payload = json.dumps(changes, indent=0, ensure_ascii=False)
-        older = entries(ROOT / CHANGELOG, 2)
         root = ROOT.resolve()
+        require((ROOT / CHANGELOG).resolve().is_relative_to(root),
+                "The changelog points outside this checkout.")
+        older = entries(ROOT / CHANGELOG, 2)
         pages = {path.stem: heading(path)
                  for path in sorted((ROOT / "docs").glob("*.md"))
                  if path.stem != "README" and path.resolve().is_relative_to(root / "docs")}

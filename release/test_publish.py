@@ -1069,6 +1069,22 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(sent, [dict(commit=sha[:8], title="Show it[2K", text="Now[31m red")])
         self.assertEqual(own, [])
 
+    def test_a_private_file_cannot_be_sent_as_the_changelog(self):
+        with tempfile.TemporaryDirectory() as room:
+            secret = Path(room) / "private.md"
+            secret.write_text("## v0.1.0 (2026-01-01)\n\nPrivate account key.\n", encoding="utf-8")
+            path = self.root / publish.CHANGELOG
+            path.unlink()
+            path.symlink_to(secret)
+            answer = json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]})
+            with patch.multiple(publish, ROOT=self.root), \
+                    patch.object(publish, "run", return_value=answer) as run, \
+                    patch.object(publish, "entries", wraps=publish.entries) as read, \
+                    patch.object(publish.time, "sleep"):
+                self.assertIsNone(publish.written("v0.1.0", []))
+            read.assert_not_called()
+            run.assert_called_once_with("spool", "factories", "--json")
+
     def test_a_factory_command_timeout_does_not_stop_the_release_notes(self):
         with patch.object(publish, "run", side_effect=subprocess.TimeoutExpired("spool", 60)):
             self.assertIsNone(publish.written("v0.1.0", []))
