@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
 import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
@@ -130,12 +130,14 @@ function Reply({app,turn}:{app:App;turn:Turn}){
 }
 
 type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void}
-/** A draft belongs to the current factory, not whether its panel is open. */
+/** Where somebody was in the message field, under which version of the pool file. */
+type Wrote={token:string;from:number;to:number}|null
+/** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
 export function Leader(props:LeaderProps){
-  const [input,setInput]=useLasting('leader.text','')
-  return props.app.panel||props.state.layout.orb?<LeaderPanel {...props} input={input} setInput={setInput}/>:null
+  const [input,setInput]=useLasting('leader.text',''),wrote=useRef<Wrote>(null),{token}=props.app.session!
+  return props.app.panel||props.state.layout.orb?<LeaderPanel key={token} {...props} input={input} setInput={setInput} wrote={wrote}/>:null
 }
-function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:string;setInput:(text:string)=>void}){
+function LeaderPanel({app,state,close,dock,input,setInput,wrote}:LeaderProps&{input:string;setInput:(text:string)=>void;wrote:RefObject<Wrote>}){
   const [includeContext,setContext]=useLasting('leader.context',false)
   const [all,setAll]=useLasting('leader.all',false)
   const {profile}=useContext(LeaderIdentity)
@@ -144,8 +146,20 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
+  // A new version of the pool file draws the panel again. Who was in the message field gets back to the same place there.
+  const {token}=app.session!
+  useLayoutEffect(()=>{
+    if(wrote.current?.token===token)wrote.current=null
+    if(wrote.current)aside.current?.focus()
+    return()=>{const field=box.current;wrote.current=field&&document.activeElement===field?{token,from:field.selectionStart,to:field.selectionEnd}:null}
+  },[token,wrote])
   // Only hand off focus from the panel itself after a deliberate open before its reading.
-  useLayoutEffect(()=>{if(app.panel&&ready&&document.activeElement===aside.current)box.current?.focus()},[app.panel,ready])
+  useLayoutEffect(()=>{
+    if(!app.panel||!ready||document.activeElement!==aside.current)return
+    box.current?.focus()
+    if(wrote.current)box.current?.setSelectionRange(wrote.current.from,wrote.current.to)
+    wrote.current=null
+  },[app.panel,ready,wrote])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
@@ -168,7 +182,7 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
     setInput('')
     if(asked.gone)asked.choose(who)
     const ok=await app.ask(message,includeContext,{of:who?.way})
-    if(!ok)setInput(message)
+    if(!ok)setInput(input)
     else setContext(true)
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}

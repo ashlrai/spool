@@ -230,7 +230,7 @@ function Desktop(){
           <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
         {app.panel&&<button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/>}
-        <Leader key={app.session.token} app={app} state={state} close={hideLeader} dock={dockLeader}/>
+        <Leader key={app.session.file} app={app} state={state} close={hideLeader} dock={dockLeader}/>
         {orb&&!app.panel&&<LeaderOrb state={state} open={showLeader}/>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}

@@ -4,7 +4,7 @@ import { type Locator, type Page } from '@playwright/test'
 import { expect } from './app'
 import { calm, demo } from './demo'
 import { answer, createFleet, neighbour, test } from './native'
-import type { Snapshot, Turn } from '../src/types'
+import type { Operation, Snapshot, Turn, Workspace } from '../src/types'
 
 const panel=(page:Page)=>page.getByRole('complementary',{name:'Leader'})
 const who=(page:Page)=>panel(page).getByRole('button',{name:/^Who answers/})
@@ -456,6 +456,48 @@ test('the next preference and recorded answers are separate facts',async({page,n
   await expect(shown('receipt-older').locator('.speaker')).toContainText('Worker codex, model not recorded')
 })
 
+/** As a system puts in what somebody dictated or composed. No microphone and no speech is part of this. */
+const written='  Prüfe den Build. 変更を確認。\n\n\tKeep the existing checks. 👩‍💻 \n'
+test('what the engine refuses because the pool file just changed is still in the field, and goes out once',async({page,native})=>{
+  withModels(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8')),message=box(page)
+  const {token:old}=await native.trust(true)
+  let now=old,read=false,held=false,answers=0,gate:Promise<void>|undefined,release=()=>{}
+  await native.load(page,async(op,said)=>{
+    if(op.op==='bootstrap')now=(said as Workspace).token
+    if(op.op==='lead')answers++
+    if(op.op==='snapshot'){read=now!==old;if(gate){held=true;await gate}}
+    return said
+  })
+  try{
+    await expect(message).toBeEditable()
+    await page.keyboard.press('ControlOrMeta+l')
+    await page.keyboard.insertText(written)
+    // The next reading waits, so the question meets the new file before the page knows of it.
+    gate=new Promise<void>(done=>{release=done})
+    await page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))
+    await expect.poll(()=>held).toBe(true)
+    // Fewer calls at once need no new permission.
+    pool.groups.anthropic.slots=1
+    writeFileSync(file,JSON.stringify(pool))
+    await page.keyboard.press('Enter')
+    await expect.poll(()=>now,'the page opens the new version by itself').not.toBe(old)
+    gate=undefined
+    release()
+    await expect.poll(()=>read).toBe(true)
+    await expect(message).toBeEditable()
+    await expect(message).toHaveValue(written)
+    await expect(message).toBeFocused()
+    await expect(panel(page).locator('.question')).toHaveCount(0)
+    expect(answers).toBe(0)
+    await page.keyboard.press('Enter')
+    await answered(page,1)
+    await expect(panel(page).locator('.question')).toHaveText(written.trim())
+    await expect(message).toHaveValue('')
+    await expect(message).toBeFocused()
+    expect(answers).toBe(1)
+  }finally{release()}
+})
 test('a same-factory leader draft survives closing without leaking into another factory',async({page,native})=>{
   withModels(native.root)
   neighbour(native,'second-factory')
@@ -532,12 +574,13 @@ test('closing the leader returns focus and its late composer receives only the r
 
 /** The made-up factory, whose leader answers or fails only when the test says so. No engine and no agent runs. */
 async function slow(page:Page){
-  const turns:Turn[]=[],calls:{answers:()=>void;fails:()=>void}[]=[],pool={changes:false,open:false,read:false}
-  const factory=(name:string,token:string)=>({name,file:'/work/'+name+'/pool.json',token:token.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false}})
+  const turns:Turn[]=[],calls:{answers:()=>void;fails:()=>void}[]=[],pool={version:0,open:0,read:0,allowed:true}
+  const factory=(name:string,token:string)=>({name,file:'/work/'+name+'/pool.json',token:token.repeat(64),access:{trusted:pool.allowed,allIn:pool.allowed,autoRefresh:false},...!pool.allowed&&{changed:{}}})
+  const workshop=()=>factory('workshop','abd'[pool.version])
   await demo(page,{...calm,
-    // As the engine does it: a reading fails once the file is another one, and then the app opens the new version.
-    get bootstrap(){pool.open=pool.changes;return factory('workshop',pool.changes?'b':'a')},
-    get snapshot(){if(pool.changes&&!pool.open)throw Error('The pool changed.');pool.read=pool.open;return calm.snapshot},
+    get bootstrap(){pool.open=pool.version;return workshop()},
+    get allow(){pool.allowed=true;return workshop()},
+    get snapshot(){if(pool.open!==pool.version)throw Error('The pool changed.');pool.read=pool.open;return calm.snapshot},
     openFactory:factory('website','c'),
     get history(){return {turns,unreadable:0}},
     get lead(){return new Promise<Turn>((done,fail)=>{
@@ -548,11 +591,29 @@ async function slow(page:Page){
       }})
     })},
   })
+  // As the engine does it: who still asks for the file as it was gets an error, and the app opens the new version.
+  await page.evaluate(()=>{
+    type Frame={token:string;request:Operation}
+    const shell=(window as unknown as {__TAURI_INTERNALS__:{invoke:(command:string,frame:Frame)=>Promise<unknown>}}).__TAURI_INTERNALS__,real=shell.invoke
+    let now=''
+    shell.invoke=async(command,frame)=>{
+      if(now&&['snapshot','history'].includes(frame.request.op)&&frame.token!==now)throw Error('The pool changed.')
+      const said=await real(command,frame)
+      if(['bootstrap','openFactory'].includes(frame.request.op))now=(said as {token:string}).token
+      return said
+    }
+  })
   const button=(name:string)=>page.getByRole('button',{name,exact:true}),message=box(page),send=button('Send message')
   await expect(message).toBeEditable()
-  return {pool,calls,message,button,send,work:button('Work'),
+  return {calls,message,button,send,work:button('Work'),
     /** The question is on its way, and the field takes no more words. */
-    asks:async(n:number)=>{await expect.poll(()=>calls.length).toBe(n);await expect(message).not.toBeEditable();await expect(send).toBeDisabled()}}
+    asks:async(n:number)=>{await expect.poll(()=>calls.length).toBe(n);await expect(message).not.toBeEditable();await expect(send).toBeDisabled()},
+    /** Somebody writes the pool file, and the page has read the new version. */
+    changes:async(allowed=true)=>{
+      Object.assign(pool,{version:pool.version+1,allowed})
+      await page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))
+      await expect.poll(()=>pool.read).toBe(pool.version)
+    }}
 }
 
 test('a late answer keeps the focus in the message field, and leaves it where the person went meanwhile',async({page})=>{
@@ -620,13 +681,11 @@ test('the leader opens again while it answers, and a late answer moves no focus 
 })
 
 test('a question that waits stays in its factory when the pool file changes, and no other one shows it',async({page})=>{
-  const {pool,calls,message,asks}=await slow(page),rail=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
+  const {calls,message,asks,changes}=await slow(page),rail=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
   await message.fill('Only for the workshop')
   await message.press('Enter')
   await asks(1)
-  pool.changes=true
-  await page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))
-  await expect.poll(()=>pool.read).toBe(true)
+  await changes()
   await expect(panel(page).locator('.question')).toHaveText('Only for the workshop')
   // The engine opens no other factory while the leader answers. The page does not count on that.
   await rail.click()
@@ -639,4 +698,56 @@ test('a question that waits stays in its factory when the pool file changes, and
   await expect(message).toBeEditable()
   await expect(message,'what was refused goes to no other factory').toHaveValue('')
   await expect(rail).toBeFocused()
+})
+
+for(const [stays,where] of [[true,'in the message field'],[false,'where the person went']] as const)test('a draft and a refused question outlast a new version of the pool file, with the focus '+where,async({page})=>{
+  const {calls,message,work,asks,changes}=await slow(page),focus=stays?message:work
+  await message.focus()
+  await page.keyboard.insertText(written)
+  await message.evaluate((field:HTMLTextAreaElement)=>field.setSelectionRange(2,7))
+  if(!stays)await work.focus()
+  await changes()
+  await expect(message).toHaveValue(written)
+  await expect(message).toBeEditable()
+  await expect(focus).toBeFocused()
+  // What was selected still is, so the next word goes where it would have gone.
+  if(stays)expect(await message.evaluate((field:HTMLTextAreaElement)=>[field.selectionStart,field.selectionEnd])).toEqual([2,7])
+  await message.press('Enter')
+  await asks(1)
+  if(!stays)await work.focus()
+  await changes()
+  await expect(message).not.toBeEditable()
+  await expect(focus).toBeFocused()
+  calls[0].fails()
+  await expect(page.getByRole('alert').filter({hasText:'The engine refused it.'})).toBeVisible()
+  await expect(message).toBeEditable()
+  await expect(message,'every character is there again').toHaveValue(written)
+  await expect(focus).toBeFocused()
+  if(stays){
+    await page.keyboard.insertText('続き')
+    await expect(message,'and the person goes on at its end').toHaveValue(written+'続き')
+    await message.fill(written)
+  }
+  // Enter still ends a word first, and then sends once.
+  await message.dispatchEvent('keydown',{key:'Enter',bubbles:true,isComposing:true})
+  await expect(message).toHaveValue(written)
+  expect(calls).toHaveLength(1)
+  await message.press('Enter')
+  await asks(2)
+})
+
+test('a question that was refused while the new version waits for permission is there once it has it',async({page})=>{
+  const {calls,message,button,asks,changes}=await slow(page)
+  await message.fill(written)
+  await message.press('Enter')
+  await asks(1)
+  await changes(false)
+  await expect(message).toHaveCount(0)
+  calls[0].fails()
+  await expect(page.getByRole('alert').filter({hasText:'The engine refused it.'})).toBeVisible()
+  await expect(message,'it still asks nobody').toHaveCount(0)
+  await button('Allow this version').click()
+  await expect(message).toBeEditable()
+  await expect(message).toHaveValue(written)
+  expect(calls,'nothing was sent by itself').toHaveLength(1)
 })
