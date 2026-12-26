@@ -175,13 +175,16 @@ def works():
         uid = os.geteuid()
         suffix = b"/" + name
         basename = name.rpartition(b"/")[2]
+        cached = (None, None)
         for number in filter(str.isdecimal, os.listdir("/proc")):
             with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                 if os.fstat(called.fileno()).st_uid == uid:
                     for arg in called.read().split(b"\0"):
                         if basename not in arg:
                             continue
-                        arg = os.path.normpath(arg)
+                        if arg != cached[0]:
+                            cached = arg, os.path.normpath(arg)
+                        arg = cached[1]
                         if arg == name or arg.endswith(suffix):
                             return True
     except FileNotFoundError:
