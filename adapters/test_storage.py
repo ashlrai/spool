@@ -1473,6 +1473,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row.path for row in rows], [str(outer)])
         self.assertEqual(looked.call_count, 1)
 
+    def test_a_vanishing_omlx_folder_hides_no_other_models(self):
+        base = self.home / ".omlx"
+        gone, kept = base / "gone", base / "models"
+        gone.mkdir(parents=True)
+        self.file(kept / "own/model.safetensors")
+        self.file(base / "settings.json", json.dumps({
+            "model": {"model_dirs": [str(gone), str(kept)]}
+        }).encode())
+        listdir = os.listdir
+
+        def meanwhile(path):
+            if path == str(gone):
+                gone.rmdir()
+            return listdir(path)
+
+        with patch.object(storage.os, "listdir", meanwhile):
+            report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["own"])
+        self.assertEqual(report["refused"], {})
+
     def test_omlx_lists_a_repeated_model_folder_once(self):
         base = self.home / ".omlx"
         root = base / "models"
