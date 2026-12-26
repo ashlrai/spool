@@ -421,6 +421,20 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(renders), 1)
         self.assertEqual(env["PATH"], "/spool-bin")
 
+    def test_child_environments_render_the_search_path_once_across_folders(self):
+        renders = []
+
+        class Entry:
+            def __str__(self):
+                renders.append(1)
+                return "/spool-bin"
+
+        with patch.object(cloud, "SEARCH", (Entry(),)):
+            for index in range(16):
+                env = cloud.environment(self.root / str(index))
+        self.assertEqual(len(renders), 1)
+        self.assertEqual(env["PATH"], "/spool-bin")
+
     def test_child_environment_updates_when_search_path_changes(self):
         first = self.root / "first"
         second = self.root / "second"

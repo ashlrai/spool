@@ -169,6 +169,11 @@ def environment(folder):
 
 
 @lru_cache(maxsize=8)
+def search_path(entries):
+    return os.pathsep.join(map(str, search_entries(entries)))
+
+
+@lru_cache(maxsize=8)
 def environment_for(folder, entries, windows, root):
     # A tool's starts share one disposable folder: build its settings once.
     # Copy the shared mapping to add to it; never write into it.
@@ -178,7 +183,7 @@ def environment_for(folder, entries, windows, root):
         " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), home)
     if windows and validated_system_root(root):
         clean["SystemRoot"] = root
-    clean.update(PATH=os.pathsep.join(map(str, search_entries(entries))),
+    clean.update(PATH=search_path(entries),
                  LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
