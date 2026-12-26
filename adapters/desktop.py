@@ -274,7 +274,12 @@ def normalize(data, plan, now):
     require(type(observed) is int)
     included = data["included"]
     periods = PLANS[plan]
-    require(isinstance(included, dict) and included.keys() == periods.keys())
+    require(isinstance(included, dict))
+    if included.keys() != periods.keys():
+        raise Failure(
+            f"No reading. The input included limits do not match --plan {plan}. "
+            "Send exactly the included periods shown in --demo."
+        )
     if not (0 < observed <= now and now - observed <= 30):
         # The demo clock is historical, so comparing with --demo cannot fix this.
         raise Failure(

@@ -1830,8 +1830,20 @@ class IncludedTests(unittest.TestCase):
         general = "No reading. Check the plan and fresh included limits against --demo."
         self.read(dict(example, observed_at=str(NOW)), plan, error=general)
         pro = desktop.demo("pro")["input"]
-        for bad_included in (None, {}, {"weekly": pro["included"]["weekly"]}):
-            self.read(dict(pro, included=bad_included), "pro", error=general)
+        self.read(dict(pro, included=None), "pro", error=general)
+
+    def test_included_periods_mismatching_plan_are_named(self):
+        example = desktop.demo("pro")["input"]
+        reading = dict(example, observed_at=NOW)
+        message = (
+            "No reading. The input included limits do not match --plan pro. "
+            "Send exactly the included periods shown in --demo."
+        )
+        for included in (
+            {"weekly": example["included"]["weekly"]},
+            dict(example["included"], on_demand=example["included"]["weekly"]),
+        ):
+            self.read(dict(reading, included=included), "pro", error=message)
 
     def test_reset_beyond_quota_period_is_named(self):
         message = (
