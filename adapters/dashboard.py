@@ -188,11 +188,9 @@ def claude_meter(value, *, parse=None):
 
 
 def meter_row(row):
-    require(
-        isinstance(row, (list, tuple))
-        and len(row) == 3
-        and all(isinstance(cell, str) for cell in row)
-    )
+    require(isinstance(row, (list, tuple)) and len(row) == 3)
+    for cell in row:
+        require_text(cell)
     return row
 
 

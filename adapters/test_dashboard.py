@@ -1440,6 +1440,19 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["destinations"]("claude", ["Meter 1=same", "Meter 2=same"])
 
+    def test_meter_rows_reject_control_or_unbounded_text(self):
+        valid = ["This week", "0% used", "Resets Thursday 6:00 PM"]
+        cases = (
+            (0, "Unused\nmeter"),
+            (1, "0% used\n"),
+            (2, "x" * 129),
+        )
+        for index, text in cases:
+            row = ["Unused meter", "0% used", "Resets Thursday 6:00 PM"]
+            row[index] = text
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                D["normalize"]("claude", [row, valid], ZONE, NOW, ["This week=main"])
+
     def test_claude_malformed_rows_raise_value_error(self):
         valid = ["This week", "0% used", "Resets Thursday 6:00 PM"]
         for rows in (
