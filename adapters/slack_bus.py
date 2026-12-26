@@ -380,8 +380,9 @@ def receive(local, token, msg, after=None, replay=False):
     if thread != root:
         args.update(oldest=root, inclusive="false")
     if after is not None:
-        check(stamp(after) > boundary)
+        previous = boundary
         boundary = stamp(after)
+        check(boundary > previous)
         args.update(oldest=after, inclusive="false")
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)

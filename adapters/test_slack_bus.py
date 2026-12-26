@@ -108,6 +108,23 @@ class SlackTests(unittest.TestCase):
                          [dict(ROUTE, external_id=answer, thread=parent, text="answer")])
 
 
+    def test_incremental_reply_boundary_is_parsed_once(self):
+        root, after = "1700000000.000001", "1700000000.000002"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=after, expect="2" * 64)
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": []}), \
+                patch.object(bus, "stamp", wraps=bus.stamp) as stamps:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(result["after"], after)
+        self.assertEqual(sum(call.args == (after,) for call in stamps.call_args_list), 1)
+
     def test_replies_without_the_thread_parent_never_enter_local_mail(self):
         root, answer = (f"1700000000.00000{n}" for n in "12")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
