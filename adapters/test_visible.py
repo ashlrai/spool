@@ -1162,7 +1162,8 @@ function project() {
         closest:s => area && s.includes(area) ? {} : null});
     const visible = () => { checks++; return true; };
     const text = b => b.value, accounts = [];
-    const buttons = [button("Selected Org")];
+    // Loading account text cannot prove which account is selected.
+    const buttons = [button("Selected Org"), button("Loading Org", '[aria-busy="true"]')];
     for (let i = 0; i < 10; i++) {
         buttons.push(button("Action " + i, "table"));
         buttons.push(button("Submit " + i, "form"));

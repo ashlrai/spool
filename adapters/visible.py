@@ -203,7 +203,7 @@ _BUTTONS = r"""
         if (paging) return '';
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&
-            !b.closest('form,table,[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
+            !b.closest('form,table,[aria-busy="true"],[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
             !b.querySelector('iframe,object,embed,input,textarea,select,[contenteditable]');
         if (!candidate || !visible(b)) continue;
         accounts.push(name);
