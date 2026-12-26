@@ -371,16 +371,19 @@ def _read(browser, script, url, limit, *extra):
             stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
 
+            def stop():
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+
             def drain():
                 nonlocal data
                 try:
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                         data += chunk
                         if len(data) > utf8_limit:
-                            try:
-                                process.kill()
-                            except ProcessLookupError:
-                                pass
+                            stop()
                 except OSError as error:
                     errors.append(error)
 
@@ -390,10 +393,7 @@ def _read(browser, script, url, limit, *extra):
             try:
                 status = process.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
+                stop()
                 raise
             reader.join(max(0, deadline - time.monotonic()))
             if reader.is_alive():
