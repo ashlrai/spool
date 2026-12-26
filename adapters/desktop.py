@@ -121,12 +121,6 @@ def read_rows():
         start_new_session=True,
         **options,
     ) as child:
-        def stop():
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-
         raw = bytearray()
         deadline = time.monotonic() + 15
         try:
@@ -155,7 +149,10 @@ def read_rows():
                 raise subprocess.TimeoutExpired(child.args, 15)
             code = child.wait(timeout=remaining)
         except BaseException:
-            stop()
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
             raise
         if code != 0 and not TOOLS_READY:
             subprocess.run(
