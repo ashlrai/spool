@@ -68,7 +68,7 @@ def scratch_environment(root):
     return env
 
 
-def measure(spool, control=False):
+def measure(spool, control=False, automatic=False):
     executable = shutil.which(spool)
     if executable is None:
         raise ValueError("Spool executable not found")
@@ -109,29 +109,56 @@ def measure(spool, control=False):
             })
             command("add", f"{job}/mission.json", "--id", job, "--priority", str(priority))
 
+        def stop_process(process):
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+
+        def start_shift(role=None, timed=False):
+            options = ["--coordinator", role] if role else []
+            if timed:
+                options.extend(["--for-seconds", str(4 * TARGET_SECONDS)])
+            log = root / f"{role or 'manual'}.stderr"
+            with log.open("wb") as stderr:
+                process = subprocess.Popen([*args, "work", "--jobs", "1", *options], cwd=root,
+                                           env=env, stdout=subprocess.DEVNULL, stderr=stderr)
+            cleanup.callback(stop_process, process)
+            return process, log
+
+        def finish_shift(process, log, deadline):
+            if process.wait(timeout=max(0, deadline - time.monotonic())):
+                raise ValueError(log.read_text(encoding="utf-8", errors="replace"))
+
         add("interrupted", "primary", 9)
         add("standby", "reserve", 1)
-        with subprocess.Popen([*args, "work", "--jobs", "1"], cwd=root, env=env,
-                              stdout=subprocess.DEVNULL) as primary:
-            try:
-                if ready(root / "interrupted.started", time.monotonic() + TARGET_SECONDS, primary) is None:
-                    raise ValueError("primary did not dispatch the interrupted job")
-                if control:
-                    command("work", "--jobs", "1", busy=True)
-                cut = time.monotonic_ns()
-            finally:
-                if primary.poll() is None:
-                    primary.kill()
-                primary.wait(timeout=5)
-        if not control:
+        primary, _ = start_shift("primary" if automatic else None)
+        if ready(root / "interrupted.started", time.monotonic() + TARGET_SECONDS, primary) is None:
+            raise ValueError("primary did not dispatch the interrupted job")
+        if control:
+            command("work", "--jobs", "1", busy=True)
+        if automatic:
+            reserve, reserve_log = start_shift("standby", timed=True)
+            deadline = time.monotonic() + TARGET_SECONDS
+            while "Waiting for the queue coordinator." not in reserve_log.read_text(encoding="utf-8", errors="replace"):
+                if reserve.poll() is not None or time.monotonic() >= deadline:
+                    raise ValueError("standby did not wait for the primary")
+                time.sleep(0.01)
+        cut = time.monotonic_ns()
+        stop_process(primary)
+        if not control and not automatic:
             command("work", "--jobs", "1")
         standby = ready(root / "standby.started", cut / 1_000_000_000 + TARGET_SECONDS)
         handback = None
-        if not control:
-            add("returned", "primary", 1)
+        if not control and standby is not None:
             restored = time.monotonic_ns()
-            command("work", "--jobs", "1")
-            handback = elapsed(restored, ready(root / "returned.started", restored / 1_000_000_000 + TARGET_SECONDS))
+            deadline = restored / 1_000_000_000 + TARGET_SECONDS
+            returned, log = start_shift("primary" if automatic else None, timed=True)
+            if automatic:
+                finish_shift(reserve, reserve_log, deadline)
+            add("returned", "primary", 1)
+            handback = elapsed(restored, ready(root / "returned.started", deadline, returned))
+            command("stop")
+            finish_shift(returned, log, time.monotonic() + TARGET_SECONDS)
 
         expected = JOBS[:2] if control else JOBS
         rows = {row["id"]: row for row in command("status", "--all")["jobs"]}
@@ -153,7 +180,8 @@ def measure(spool, control=False):
         unfinished = [job for job, row in jobs.items() if row["status"] not in (None, "verified")]
         duplicates = sum(max(0, row["dispatches"] - 1) for row in jobs.values())
         return {
-            "version": 1, "mode": "control" if control else "local_rehearsal", "target_seconds": TARGET_SECONDS,
+            "version": 1, "mode": "control" if control else "automatic" if automatic else "local_rehearsal",
+            "target_seconds": TARGET_SECONDS,
             "timing": "worker_start_upper_bound",
             "failover_seconds": failover, "handback_seconds": handback, "jobs": jobs,
             "missing_jobs": missing, "unfinished_jobs": unfinished, "duplicate_dispatches": duplicates,
@@ -166,11 +194,14 @@ def measure(spool, control=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--spool", default="spool", help="Spool executable")
-    parser.add_argument("--control", action="store_true",
-                        help="start the contender once before cutting the primary, with no retry")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--control", action="store_true",
+                      help="start the contender once before cutting the primary, with no retry")
+    mode.add_argument("--automatic", action="store_true",
+                      help="start the standby before the crash and let it yield to the returning primary")
     args = parser.parse_args()
     try:
-        print(json.dumps(measure(args.spool, args.control), indent=2))
+        print(json.dumps(measure(args.spool, args.control, args.automatic), indent=2))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
 

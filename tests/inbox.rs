@@ -638,6 +638,63 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
 }
 
 #[test]
+fn stopping_a_coordinator_during_pool_retry_leaves_questions_unanswered() {
+    let f = Factory::new(&["a"]);
+    let question = ["ask", "Which name?", "--from", "builder"];
+    assert_eq!(f.json(&question)["answer"], Value::Null);
+    let mut primary = f
+        .command(&[
+            "queue",
+            "work",
+            "--coordinator",
+            "primary",
+            "--for-seconds",
+            "30",
+        ])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while f.json(&["queue", "status"])["consumer_active"] != true {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let log = f.root().join("standby.log");
+    let mut standby = f
+        .command(&["queue", "work", "--coordinator", "standby", "--all-in"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut wait_for = |message: &str| {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = fs::read_to_string(&log).unwrap();
+            assert!(standby.try_wait().unwrap().is_none(), "{output}");
+            if output.contains(message) {
+                break;
+            }
+            assert!(Instant::now() < until, "{output}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for("Waiting for the queue coordinator.");
+    let pool = f.read("pool.json");
+    fs::write(f.root().join("pool.json"), "{").unwrap();
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    wait_for("Waiting for a readable queue pool.");
+    assert_eq!(f.json(&["queue", "stop"])["stop_requested"], true);
+    f.write("pool.json", &pool);
+    let out = standby.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(f.calls().is_empty(), "{:?}", f.calls());
+    assert_eq!(f.json(&question)["answer"], Value::Null);
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["status"], "stopped");
+}
+
+#[test]
 fn with_all_in_a_factory_asks_nobody_about_its_own_jobs() {
     let f = Factory::new(&["a"]);
     let work = || f.json(&["queue", "work", "--all-in"]);

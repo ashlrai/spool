@@ -141,6 +141,7 @@ two fake writers and a single local queue:
 
 ```sh
 python3 -B bench/standby.py --spool target/debug/spool
+python3 -B bench/standby.py --spool target/debug/spool --automatic
 python3 -B bench/standby.py --spool target/debug/spool --control
 ```
 
@@ -157,9 +158,16 @@ contender tries while the primary is still alive and gets the busy lock. With
 no retry, the runner watches for a worker to start for 30 seconds and does not
 attempt handback. A transition not observed is reported as `null`.
 
-This measures local crash recovery with a harness starting each shift. It
-does not exercise a network partition, shared storage between machines,
-automatic takeover, vault or account transfer, or persistent agents.
+Without flags, the harness starts the standby after the crash and later starts
+the primary after the standby has exited. With `--automatic`, the standby is
+already waiting when the crash occurs. The returning primary requests control
+and waits for the standby's checkpoint and release. Both modes submit the
+first handback job after starting the returning primary, so handback time
+includes the submission.
+
+This measures local crash recovery and takeover. It does not exercise a
+network partition, shared storage between machines, vault or account transfer,
+or persistent agents.
 
 ## A Linux window fixture for Hands
 

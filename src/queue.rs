@@ -542,14 +542,26 @@ impl Queue<'_> {
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
-    /// A new shift can clear the flag while the one before still looks.
-    fn stop_says(&self, what: &str) -> Result<bool> {
+    /// Read one snapshot: another shift can publish or clear the flag.
+    fn stop_request(&self) -> Result<Option<Value>> {
+        self.read_stop(read)
+    }
+    fn read_stop(&self, read: impl FnOnce(&Path) -> Result<Value>) -> Result<Option<Value>> {
         let path = self.dir.join("stop");
-        match read::<Value>(&path) {
-            Ok(stop) => Ok(stop[what] == true),
-            Err(_) if !path.try_exists()? => Ok(false),
+        match read(&path) {
+            Ok(stop) => Ok(Some(stop)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
             Err(error) => Err(error),
         }
+    }
+    fn stop_says(&self, what: &str) -> Result<bool> {
+        Ok(self.stop_request()?.is_some_and(|stop| stop[what] == true))
     }
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
@@ -1894,7 +1906,24 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::latest;
+    use super::{Queue, latest, read, save};
+    use serde_json::json;
+
+    #[test]
+    fn a_handback_published_after_a_missed_stop_read_is_seen_on_the_next_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let q = Queue::new(dir.path());
+        std::fs::create_dir_all(&q.dir).unwrap();
+        let handback = json!({"checkpoint":true,"handback":true});
+        let missed = q.read_stop(|path| {
+            let missed = read(path);
+            assert!(missed.is_err());
+            save(path, &handback).unwrap();
+            missed
+        });
+        assert!(missed.unwrap().is_none());
+        assert_eq!(q.stop_request().unwrap(), Some(handback));
+    }
 
     #[test]
     fn compact_status_keeps_reason_and_only_safe_input_size_detail() {
