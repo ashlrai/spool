@@ -39,6 +39,10 @@ class Refused(Exception):
     """Nothing was started, so the job can still go to somebody else."""
 
 
+class InvalidReply(Exception):
+    """The request succeeded, but its response cannot establish what happened."""
+
+
 def repository(remote):
     found = re.fullmatch(
         r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
@@ -248,7 +252,7 @@ def api(host, name, method, path, body=None, headers=None):
     try:
         return json.loads(raw.strip() or b"{}")
     except (ValueError, TypeError):
-        raise Refused(f"{host} returned invalid JSON.") from None
+        raise InvalidReply(f"{host} returned invalid JSON.") from None
 
 
 def pull_request(items, field, remote):
@@ -426,8 +430,9 @@ def answer(args):
             return act(args, job)
         except Refused as no:
             return dict(state="refused", why=str(no))
-        except Exception:
-            return dict(state="unclear", why=f"{args.maker} did not say whether it started a session. "
+        except Exception as failed:
+            detail = f"{failed} " if isinstance(failed, InvalidReply) else ""
+            return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
         if act:

@@ -893,11 +893,30 @@ class ServiceTests(unittest.TestCase):
                         (200, dict(status="FINISHED", git=dict(branches=123)))]
         self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
 
-    def test_a_malformed_service_reply_is_refused_clearly(self):
-        self.replies = [(200, b"not json")]
+    def test_a_malformed_successful_start_remains_unclear(self):
+        for maker, options in (("claude", ["claude", "--routine", ROUTINE]),
+                               ("devin", self.DEVIN), ("grok", ["grok"])):
+            for status, raw in ((200, b"not json"), (201, b"\xff")):
+                with self.subTest(maker=maker, status=status):
+                    self.replies = [(status, raw)]
+                    before = len(self.asked)
+                    said = self.say(*options, "start")
+                    self.assertEqual(said["state"], "unclear")
+                    self.assertIn("returned invalid JSON", said["why"])
+                    self.assertIn(hosted.PAGES[maker], said["why"])
+                    self.assertEqual(len(self.asked), before + 1)
+                    self.assertEqual(self.asked[-1][0], "POST")
+
+    def test_a_malformed_refusal_still_refuses(self):
+        self.replies = [(403, b"not json")]
         said = self.say("grok", "start")
         self.assertEqual(said["state"], "refused")
-        self.assertIn("returned invalid JSON", said["why"])
+        self.assertIn("status 403", said["why"])
+
+    def test_a_malformed_look_or_stop_remains_unconfirmed(self):
+        self.replies = [(200, b"not json"), (200, b"not json")]
+        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
+        self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="by_hand"))
 
     def test_stop_accepts_a_whitespace_only_reply(self):
         self.replies = [(204, b" \n")]

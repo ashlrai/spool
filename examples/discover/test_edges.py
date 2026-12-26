@@ -48,6 +48,11 @@ class EdgeCases(unittest.TestCase):
         for module, old, new in (
             ("glm_usage.py", "5 * 3600", "duration()"),
             ("glm_usage.py", "milliseconds // 1000", "milliseconds // 60"),
+            ("glm_usage.py", "now < seconds", "now <= seconds"),
+            ("glm_usage.py", "milliseconds <= (now + DURATIONS[period]) * 1000",
+             "milliseconds < (now + DURATIONS[period]) * 1000"),
+            ("glm_usage.py", "now < seconds and milliseconds <= (now + DURATIONS[period]) * 1000",
+             "now < seconds <= now + DURATIONS[period]"),
             ("dashboard.py", "now < end <= now + 7", "now <= end <= now + 7"),
             ("dashboard.py", "left * 10000", "left * 100"),
             ("usage.py", "reset <= 253402300799", "reset <= 253402300800"),
@@ -71,8 +76,9 @@ class EdgeCases(unittest.TestCase):
             seconds = int(window.total_seconds())
             minutes = seconds // 60
             for ms in (0, 1, 998, 999):
-                expected = {f"glm-{period}-last"} if ms == 999 else set()
+                expected = {f"glm-{period}-last"} if ms == 0 else set()
                 self.assertEqual(evaluate([minutes, seconds, ms]), expected)
+            self.assertEqual(evaluate([minutes, seconds - 1, 999]), set())
             self.assertEqual(evaluate([minutes, seconds + 1, 0]), set())
             self.assertEqual(evaluate([minutes, seconds, 1000]), set())
         for offset in (999, 1000, 1001):
@@ -104,6 +110,16 @@ class EdgeCases(unittest.TestCase):
 
         with patch.dict(board, {"normalize": late}), self.assertRaises(AssertionError):
             evaluate(horizon)
+        glm = EDGES["GLM"]
+        readings = glm["readings"]
+        def late_glm(rows, now):
+            # Truncate the input before validating, recreating the old permissive ceiling.
+            return readings([dict(row, nextResetTime=row["nextResetTime"] // 1000 * 1000)
+                             for row in rows], now)
+        with patch.dict(glm, {"readings": late_glm}):
+            for minutes in (300, 10080):
+                with self.assertRaises(AssertionError):
+                    evaluate([minutes, minutes * 60, 0])
         broken = Mock(return_value={})
         with patch.dict(EDGES["GLM"], {"readings": broken}), self.assertRaises(AssertionError):
             evaluate(list(divmod(100 * 10**6 - 10000, 10**6)))
