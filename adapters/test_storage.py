@@ -907,6 +907,16 @@ class StorageTests(unittest.TestCase):
         handle = storage.hold(str(link / "debug/.cargo-lock"))
         os.close(handle)
 
+    @unittest.skipUnless(POSIX, "hard links")
+    def test_a_cache_with_a_lock_linked_from_outside_stays(self):
+        folder = self.target()
+        lock = folder / "debug/.cargo-lock"
+        lock.unlink()
+        outside = self.file(self.precious.parent / "lock", b"")
+        os.link(outside, lock)
+        self.assertEqual(self.freed("--free", "all"), set())
+        self.assertTrue(lock.exists())
+
     def test_look_stops_checking_locks_once_one_is_held(self):
         folder = self.target()
         locks = [folder / "debug/.cargo-lock", *(self.file(folder / f"debug/{n}/.cargo-lock", b"") for n in range(4))]
