@@ -61,7 +61,8 @@ def say(text):
 
 
 def version(root):
-    found = re.search(r'^version = "([0-9.]+)"$', (root / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+    found = re.search(r'^version = "(\d+\.\d+\.\d+)"$', (root / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+    require(found, "Cargo.toml must state a version in the form X.Y.Z.")
     return found[1]
 
 

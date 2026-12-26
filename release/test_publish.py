@@ -93,6 +93,14 @@ class PublishTests(unittest.TestCase):
         page = (self.root / "docs/releases.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
+    def test_a_missing_or_malformed_root_version_is_named(self):
+        for text in ('[package]\n', 'version = "0.1"\n', 'version = "0..1"\n'):
+            with self.subTest(text=text):
+                (self.root / "Cargo.toml").write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(publish.ReleaseError,
+                                            r"Cargo.toml must state a version in the form X.Y.Z"):
+                    publish.version(self.root)
+
     def test_bumping_reads_the_root_version_file_once(self):
         path = self.root / "Cargo.toml"
         reads = []
