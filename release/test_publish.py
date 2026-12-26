@@ -409,6 +409,12 @@ class PublishTests(unittest.TestCase):
             publish.state(after, "")
         self.assertEqual({name: self.workers(name) for name in now}, now)
 
+    def test_a_missing_worker_file_says_what_to_restore(self):
+        (self.root / publish.SENT["PREVIOUS"]).unlink()
+        with patch.object(publish, "ROOT", self.root):
+            with self.assertRaisesRegex(publish.ReleaseError, r"Cannot read adapters/worker\.py"):
+                publish.unlisted()
+
     def test_a_worker_that_came_in_before_the_tag_is_listed_too(self):
         said = self.changelog(f"v{self.now}")
         self.work("print(2)")

@@ -498,7 +498,14 @@ def entry(tag, before):
 def unlisted():
     """What goes out now and later versions would not know, for each list."""
     known = (ROOT / WORKERS).read_text(encoding="utf-8")
-    sent = {name: hashlib.sha256((ROOT / file).read_bytes()).hexdigest() for name, file in SENT.items()}
+    sent = {}
+    for name, file in SENT.items():
+        try:
+            data = (ROOT / file).read_bytes()
+        except OSError as error:
+            detail = error.strerror or error
+            raise ReleaseError(f"Cannot read {file}: {detail}. Restore it, then run this again.") from error
+        sent[name] = hashlib.sha256(data).hexdigest()
 
     def listed(name):
         found = re.search(rf"const {name}: &\[&str\] = &\[(.*?)\];", known, re.S)
