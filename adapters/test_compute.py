@@ -1563,6 +1563,7 @@ class ComputeTests(unittest.TestCase):
             ({"places": {"app": {"kind": "desktop", "version": "0.3.0"}, "cli": {"kind": "cli", "version": "0.2.0"}}}, "0.2.0"),
             ({"places": {"app": {"kind": "desktop", "version": "0.3.0"}}}, None),
             ({"places": {"cli": {"kind": "cli", "version": "0.2.0 private-api-key"}}}, None),
+            ({"places": {"cli": {"kind": "cli", "version": "0.2.0-private-api-key"}}}, None),
             ([], None), (None, None),
         ):
             with tempfile.TemporaryDirectory() as home, contextlib.redirect_stdout(io.StringIO()) as out, \

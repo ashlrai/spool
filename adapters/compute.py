@@ -861,7 +861,8 @@ def spool():
         if not isinstance(place, dict) or place.get("kind") != "cli":
             continue
         version = place.get("version")
-        if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
+        if (isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version)
+                and not PRIVATE.search(version)):
             return {"spool": version}
     return {}
 
