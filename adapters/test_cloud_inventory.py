@@ -385,6 +385,15 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_macos_profile_probe_requires_a_sandbox(self):
+        with patch.object(cloud, "MAC", True), \
+                patch.object(cloud, "sandbox_exec", return_value=False), \
+                patch.object(subprocess, "Popen") as popen:
+            with self.assertRaises(cloud.Invalid):
+                cloud.run(self.root / "claude", list(ACTIVE), self.root,
+                          time.monotonic() + 5, profile=self.root / ".claude")
+        popen.assert_not_called()
+
     def test_run_rejects_relative_and_network_profiles(self):
         for bad in (Path("relative") / ".claude", Path("//evil/share/.claude"), Path(r"\\evil\share\.claude")):
             with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):

@@ -203,6 +203,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
         require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
+    if MAC and profile is not None:
+        require(sandbox_exec(Path.is_file))
     if MAC and sandbox_exec(Path.is_file):
         rule = "(version 1) (allow default) (deny network*)"
         options = []
