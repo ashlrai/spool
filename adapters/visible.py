@@ -172,13 +172,15 @@ _TABLE = r"""
     const table = tables[0];
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && !/^(?:[2-9]|[12][0-9]|3[0-3])$/.test(total)) return '';
+    const bodies = Array.from(table.tBodies);
+    if (bodies.reduce((count, body) => count + body.rows.length, 0) > 32) return '';
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,object,embed,[aria-busy="true"],[role="progressbar"]')) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
         document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length) return '';
-    for (const body of Array.from(table.tBodies)) {
+    for (const body of bodies) {
         for (const tr of Array.from(body.rows)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
