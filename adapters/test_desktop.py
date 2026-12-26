@@ -320,6 +320,18 @@ class DesktopTests(unittest.TestCase):
         )
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
+    def test_unselectable_helper_output_is_named(self):
+        self.select.side_effect = OSError(PRIVATE)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. The macOS reader's output could not be read. Try again.\n",
+        )
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_interrupted_helper_read_stops_reader_descendants(self):
         self.select.side_effect = KeyboardInterrupt()
         with self.assertRaises(KeyboardInterrupt):

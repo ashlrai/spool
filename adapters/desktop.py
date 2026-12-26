@@ -132,10 +132,10 @@ def read_rows():
         try:
             fd = child.stdout.fileno()
             while len(raw) <= 512:
-                ready, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
-                if not ready:
-                    raise subprocess.TimeoutExpired(child.args, 15)
                 try:
+                    ready, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
+                    if not ready:
+                        raise subprocess.TimeoutExpired(child.args, 15)
                     chunk = os.read(fd, 513 - len(raw))
                 except OSError:
                     raise Failure(
