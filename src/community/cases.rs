@@ -22,10 +22,6 @@ use std::{
 
 pub(super) type Numbers = [u8; 4];
 
-fn wide([a, b, c, d]: Numbers) -> [u64; 4] {
-    [a.into(), b.into(), c.into(), d.into()]
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rule {
     Alias,
@@ -498,7 +494,7 @@ impl Rule {
     /// Closed-form results before and after the change, for all numbers in the
     /// range that fit the setting. They share no code with the engine.
     fn outcome(self, values: Numbers) -> Option<[[u64; 2]; 2]> {
-        let [a, b, c, d] = wide(values);
+        let [a, b, c, d] = values.map(u64::from);
         match self {
             Checks => {
                 if c > a || d > a || c == d {
@@ -574,7 +570,7 @@ impl Rule {
     fn expected(self, values: Numbers) -> Option<(u64, [[u64; 2]; 2])> {
         let both = self.outcome(values)?;
         let [[x, y], [p, q]] = both;
-        let [a, b, c, _] = wide(values);
+        let [a, b, c, _] = values.map(u64::from);
         let (n, meets) = match self {
             Alias => (x, y > 0 && p == x && q == y + 1),
             Busy => (a - b, true),
@@ -591,7 +587,7 @@ impl Rule {
 
     /// Run both sides through the engine. Returns the shared units it plans.
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
-        let [a, b, ..] = wide(values);
+        let [a, b, ..] = values.map(u64::from);
         let both = match self {
             Checks => Some(runs(values)),
             Pause => Some(starts(values)?),
@@ -863,7 +859,7 @@ fn job([a, b, c, d]: Numbers) -> Result<[[u64; 2]; 2]> {
 
 /// Calls of A and B in the next hour, and the shared units they spend.
 fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], u64)> {
-    let [a, b, c, s] = wide(values);
+    let [a, b, c, s] = values.map(u64::from);
     let step = u64::from(changed);
     let shared = if matches!(rule, Alias | Weekly) {
         s + step
