@@ -1089,3 +1089,53 @@ test("account matching rejects unsafe controls and buttons inside them", () => {
   }
   assert.deepEqual(run("openai", [button(), element("textarea", { role: "button" }, [], org), table()]), [credit]);
 });
+
+test("dialogs cannot supply grant text, account labels, Grok usage, or nested Claude readings", () => {
+  const wrap = (kind, children, value = "") => kind === "dialog" ?
+    element("dialog", {}, children, value) : element("div", { role: kind }, children, value);
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const grok = (extra = []) => element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+    ...extra,
+  ], "Weekly\n" + reset);
+
+  for (const kind of ["dialog", "alertdialog"]) {
+    const p = panel();
+    const card = p.children[1];
+    const nested = wrap(kind, [], week[2]);
+    nested.parentElement = card;
+    card.children.push(nested);
+    assert.equal(run("claude", [p]), null);
+
+    const offerPanel = panel([week]);
+    const offerGroup = element("div", { role: "group", "aria-label": "Weekly reset" },
+      [wrap(kind, [button("Reset for free")])],
+      "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+    offerGroup.parentElement = offerPanel;
+    offerPanel.children.push(offerGroup);
+    assert.equal(run("claude", [offerPanel], { offers: true }).offer.weekly_reset, "");
+  }
+  assert.equal(run("claude", [wrap("alertdialog", [panel([week])])]), null);
+
+  for (const kind of ["dialog", "alertdialog", "modal"]) {
+    const popup = (children, value = "") => kind === "modal" ?
+      element("div", { role: "dialog" }, children, value) : wrap(kind, children, value);
+    const t = table([["private note", ...promo.slice(1)]], true);
+    const name = t.tBodies[0].rows[0].cells[0];
+    const note = popup([], name.innerText);
+    note.parentElement = name;
+    name.children.push(note);
+    assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
+    assert.equal(run("openai", [button(), popup([table()])]), null);
+    assert.equal(run("openai", [button("Other Org"), popup([button()]), table()]), null);
+    assert.deepEqual(run("openai", [button(), popup([button()]), table()]), [credit]);
+    assert.equal(run("grok", [button("Other Org"), popup([button()]), grok()], { labels: ["weekly"] }), null);
+    assert.equal(run("grok", [button(), popup([grok()])], { labels: ["weekly"] }), null);
+    assert.equal(run("grok", [button(), grok([popup([], reset)])], { labels: ["weekly"] }), null);
+  }
+  const fake = table();
+  fake.attrs.role = "dialog";
+  assert.equal(run("openai", [button(), fake]), null);
+});

@@ -2,6 +2,7 @@
 function readDashboard(source, account, labels, offers) {
   "use strict";
   const dialog = '[role="dialog"]';
+  const modal = 'dialog,[role="dialog"],[role="alertdialog"]';
   const meter = 'div[role="meter"]';
   const unsafe = 'input,textarea,select,[contenteditable],[role="textbox"],form,table,iframe';
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
@@ -110,16 +111,16 @@ function readDashboard(source, account, labels, offers) {
     // Never examine chat text, including on /new. Start only at an open dialog.
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
-    const pass = [heading, busy, meter, unsafe, dialog].join(",") +
+    const pass = [heading, busy, meter, unsafe, modal].join(",") +
       (offers ? "," + group + ",button" : "");
     const matches = [];
     for (const d of document.querySelectorAll(dialog)) {
-      if (!rendered(d) || d.closest(unsafe)) continue;
+      if (!rendered(d) || d.closest(unsafe + ',[role="alertdialog"]')) continue;
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
       const blocked = new Map([[d, false]]);
       for (const u of nodes) {
-        if (u.matches(unsafe) || u.matches(dialog)) {
+        if (u.matches(unsafe) || u.matches(modal)) {
           blocked.set(u, true);
           for (let p = u; p && p !== d; p = p.parentElement) {
             if (under.has(p)) break;
@@ -206,7 +207,8 @@ function readDashboard(source, account, labels, offers) {
         const label = text(b);
         if (table && turnsPage(b, label)) return false;
         if (label === wanted && (!table || b.matches(button))) {
-          const hit = b.querySelector(unsafe + "," + busy) || b.closest(unsafe + "," + busy);
+          const hit = b.querySelector(unsafe + "," + modal + "," + busy) ||
+            b.closest(unsafe + "," + modal + "," + busy);
           if (hit?.closest(busy) || (hit && b.querySelector(busy))) return false;
           if (!hit && ++count > 1) return false;
         }
@@ -238,8 +240,8 @@ function readDashboard(source, account, labels, offers) {
     const label = "Weekly included usage";
     const section = singleRendered(document.querySelectorAll('div[role="region"]'), label);
     if (!section) return null;
-    if (section.closest(unsafe + ',[aria-busy="true"]') ||
-        section.querySelector(unsafe + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
+    if (section.closest(unsafe + "," + modal + ',[aria-busy="true"]') ||
+        section.querySelector(unsafe + "," + modal + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
     const bar = singleRendered(section.querySelectorAll('[role="meter"]'));
     if (!bar || bar.getAttribute("aria-label") !== label ||
         bar.getAttribute("aria-valuemin") !== "0" || bar.getAttribute("aria-valuemax") !== "100") return null;
@@ -258,12 +260,13 @@ function readDashboard(source, account, labels, offers) {
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
     const tables = [];
     for (const table of document.querySelectorAll("table")) {
-      if (!rendered(table) || table.parentElement?.closest(unsafe) ||
+      if (!rendered(table) || table.matches(modal) ||
+          table.parentElement?.closest(unsafe + "," + modal) ||
           table.tHead?.rows.length !== 1) continue;
       const cells = [...table.tHead.rows[0].cells];
       if (cells.length === headers.length && cells.every((cell, i) =>
         rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
-        !cell.querySelector(unsafe) && (headers[i] === null ?
+        !cell.querySelector(unsafe + "," + modal) && (headers[i] === null ?
           /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]))) {
         tables.push(table);
         if (tables.length > 1) return null;
@@ -278,7 +281,7 @@ function readDashboard(source, account, labels, offers) {
     if (index !== null && index !== "1") return null;
     const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
     if (!matchesAccount(table) || table.closest('[aria-busy="true"]') ||
-        table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
+        table.querySelector(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]') ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
           rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el)))) return null;
     const rows = [];
