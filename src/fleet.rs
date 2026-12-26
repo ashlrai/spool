@@ -87,7 +87,8 @@ pub fn parallel<T: Send>(hosts: &[String], f: impl Fn(&str) -> T + Sync) -> Map<
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut rows = thread::scope(|s| {
-        let handles: Vec<_> = (0..hosts.len().min(4))
+        // Every machine `--fleet` can select, so that none waits for another.
+        let handles: Vec<_> = (0..hosts.len().min(65))
             .map(|_| {
                 let f = &f;
                 let next = &next;

@@ -3323,8 +3323,31 @@ fn single_machine_scans_reuse_the_calling_thread() {
 }
 
 #[test]
+fn a_full_fleet_is_scanned_in_one_wave() {
+    let hosts: Vec<_> = (0..65).map(|n| format!("host-{n}")).collect();
+    // Calls started, and how many had started when the first one ended.
+    let state = std::sync::Mutex::new((0_usize, None::<usize>));
+    let changed = std::sync::Condvar::new();
+    fleet_transport::parallel(&hosts, |_| {
+        let mut calls = state.lock().unwrap();
+        calls.0 += 1;
+        changed.notify_all();
+        // The limit only keeps a failing run from hanging.
+        let limit = std::time::Duration::from_secs(10);
+        let mut calls = changed
+            .wait_timeout_while(calls, limit, |c| c.0 < hosts.len() && c.1.is_none())
+            .unwrap()
+            .0;
+        let started = calls.0;
+        calls.1.get_or_insert(started);
+        changed.notify_all();
+    });
+    assert_eq!(state.into_inner().unwrap().1, Some(65));
+}
+
+#[test]
 fn fleet_scan_reuses_threads_for_all_machines() {
-    let hosts: Vec<_> = (0..40).map(|n| format!("host-{n}")).collect();
+    let hosts: Vec<_> = (0..200).map(|n| format!("host-{n}")).collect();
     let threads = std::sync::Mutex::new(std::collections::HashSet::new());
     let seen = std::sync::Mutex::new(Vec::new());
     let rows = fleet_transport::parallel(&hosts, |host| {
@@ -3332,7 +3355,7 @@ fn fleet_scan_reuses_threads_for_all_machines() {
         seen.lock().unwrap().push(host.to_owned());
         host.to_owned()
     });
-    assert!(threads.lock().unwrap().len() <= 4);
+    assert!(threads.lock().unwrap().len() <= 65);
     let mut seen = seen.into_inner().unwrap();
     seen.sort();
     let mut expected = hosts.clone();
