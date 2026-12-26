@@ -180,7 +180,7 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
 
 fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     ensure!(specs.len() <= 16, "at most 16 readers per team");
-    let mut hosts = BTreeSet::new();
+    let mut hosts: Vec<&str> = Vec::new();
     let mut peers = Vec::new();
     let mut errors = Vec::new();
     for spec in specs {
@@ -220,12 +220,13 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
             ));
             continue;
         }
-        if !hosts.insert(host.to_ascii_lowercase()) {
+        if hosts.iter().any(|seen| seen.eq_ignore_ascii_case(host)) {
             errors.push(format!(
                 "duplicate SSH alias {host}; remove or rename one --peer"
             ));
             continue;
         }
+        hosts.push(host);
         if model.is_empty() {
             errors.push(format!(
                 "missing model for peer {host}; use --peer {alias}=MODEL"

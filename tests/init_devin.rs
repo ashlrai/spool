@@ -1283,6 +1283,21 @@ fn a_corrupt_scripts_note_does_not_block_script_renewal() {
 }
 
 #[test]
+fn peer_aliases_need_no_lowercase_copies() {
+    let source = include_str!("../src/init.rs");
+    assert_eq!(source.matches("host.to_ascii_lowercase()").count(), 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let peers = (1..=16)
+        .map(|n| format!("host-{n}=reader"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let kit = invoke(tmp.path(), &["init", "kit", "--model", "writer", "--peer", &peers], 0);
+    assert_eq!(kit["peers"].as_array().unwrap().len(), 16);
+    let err = invoke(tmp.path(), &["init", "other", "--model", "writer", "--peer", "Mini=reader,mini=reader"], 2);
+    assert!(err.as_str().unwrap().contains("duplicate SSH alias mini"));
+}
+
+#[test]
 fn duplicate_ssh_alias_names_the_alias_and_how_to_fix_it() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
