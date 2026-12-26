@@ -2308,7 +2308,10 @@ fn a_deepwiki_error_is_cleaned_and_cut_before_it_is_shown() {
     };
     let err = ask("bad\u{1b}[31m\u{200b}\u{202e} repository");
     assert!(err.contains("bad[31m repository"), "{err}");
-    assert!(!err.contains('\u{1b}') && !err.contains('\u{202e}'), "{err}");
+    assert!(
+        !err.contains('\u{1b}') && !err.contains('\u{202e}'),
+        "{err}"
+    );
     let err = ask(&"x".repeat(1_000));
     assert!(err.contains(&"x".repeat(400)), "{err}");
     assert!(!err.contains(&"x".repeat(401)), "{err}");
