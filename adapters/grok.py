@@ -401,6 +401,7 @@ def exchange(path):
             require(size is None or 0 < size <= LIMIT)
             raw = response.read(size + 1 if size is not None else LIMIT + 1)
             require(size is None or size == len(raw))
+            require(length is None or int(length.strip()) == len(raw))
             try:
                 return decode(raw)
             except ValueError:
