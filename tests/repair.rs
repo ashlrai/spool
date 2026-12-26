@@ -2420,3 +2420,81 @@ sys.exit(1)
     }
     assert_eq!(remaining, 0);
 }
+
+#[test]
+fn cached_clean_repair_submit_reads_no_other_jobs_and_runs_no_checks() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    assert_eq!(r.repair(&["--submit", job], 0)["state"], "queued");
+    r.write(
+        "check script.py",
+        r#"
+import pathlib, sys
+root = pathlib.Path(__file__).parent
+with (root / "count").open("a") as log:
+    print("check", file=log)
+if (root / "clean").exists():
+    sys.exit(0)
+print("PRIVATE_FAILURE")
+sys.exit(1)
+"#,
+    );
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/handoff.py",
+        "--context",
+        "private.txt",
+        "--pin",
+        "check script.py",
+        "--pin",
+        "expected.txt",
+        "--failure-line",
+        "PRIVATE_FAILURE",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Another repair",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+        "two words",
+        "--no-shell",
+        "$HOME",
+    ];
+    let other = r.call(&args, 0);
+    assert_eq!(other["state"], "finding");
+    let other_job = other["job"].as_str().unwrap().to_owned();
+    args.splice(1..1, ["--submit", other_job.as_str()]);
+    r.write("clean", "");
+    let first = r.call(&args, 0);
+    assert_eq!(first["state"], "clean");
+    assert_eq!(first["granted_units"], 0);
+    // Any scan of the whole queue now fails on the queued job's missing grant.
+    let mut removed = 0;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json") {
+                fs::remove_file(path).unwrap();
+                removed += 1;
+            }
+        }
+    }
+    assert_eq!(removed, 1);
+    let checks = r.read("count").lines().count();
+    for _ in 0..3 {
+        assert_eq!(r.call(&args, 0), first);
+    }
+    assert_eq!(r.read("count").lines().count(), checks);
+}

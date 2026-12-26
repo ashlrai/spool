@@ -728,6 +728,16 @@ pub(in crate::queue) fn run(
             report["granted_units"] = json!(granted);
             return Ok(report);
         }
+        let clean = q.dir.join("discovery-clean").join(format!("{id}.json"));
+        if clean.try_exists()?
+            && let Ok(cache) = read::<CleanCache>(&clean)
+            && cache.pin == campaign.pin
+            && cache.clean.get(&0) == Some(&job)
+        {
+            report["state"] = json!("clean");
+            report["granted_units"] = json!(0);
+            return Ok(report);
+        }
     }
     let budget = mission.budget;
     let opts = super::Options {
