@@ -291,6 +291,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             let distinct = unique.len();
             packed_runs.store(distinct, Ordering::Release);
             let total = runs.last().map_or(0, |&(_, end)| end);
+            let positions = Positions::from_runs(runs, distinct, total);
             let examples: Vec<&[u8]> = unique
                 .iter()
                 .map(|(range, _)| &bytes[range.clone()])
@@ -313,10 +314,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             drop(unique);
             let mut odd = Odd::new(5);
             let mut text = Vec::new();
-            let pick = |i: usize| {
-                let run = runs.partition_point(|&(_, end)| end <= i);
-                &examples[runs[run].0]
-            };
+            let pick = |i: usize| &examples[positions.get(i)];
             Ok(std::iter::from_fn(|| {
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     odd.fill_with(total, pick, &mut text);
@@ -407,6 +405,62 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         "took only {took} of {MANY} odd texts (need more than {}); add valid examples or broaden the reader",
         MANY / 100
     );
+}
+
+enum Positions {
+    Runs(Vec<(usize, usize)>),
+    Packed {
+        table: Vec<u8>,
+        bits: usize,
+        per_byte: usize,
+        mask: u8,
+    },
+}
+
+impl Positions {
+    fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
+        if distinct > 1 && distinct <= 256 {
+            let (bits, per_byte, mask) = match distinct {
+                ..=2 => (1, 8, 0x01),
+                ..=4 => (2, 4, 0x03),
+                ..=16 => (4, 2, 0x0f),
+                _ => (8, 1, 0xff),
+            };
+            let packed_bytes = total.div_ceil(per_byte);
+            if packed_bytes < runs.len() * std::mem::size_of::<(usize, usize)>() {
+                let mut table = vec![0u8; packed_bytes];
+                let mut start = 0;
+                for &(id, end) in &runs {
+                    for i in start..end {
+                        table[i / per_byte] |= (id as u8) << ((i % per_byte) * bits);
+                    }
+                    start = end;
+                }
+                return Self::Packed {
+                    table,
+                    bits,
+                    per_byte,
+                    mask,
+                };
+            }
+        }
+        Self::Runs(runs)
+    }
+
+    fn get(&self, i: usize) -> usize {
+        match self {
+            Self::Runs(runs) => {
+                let run = runs.partition_point(|&(_, end)| end <= i);
+                runs[run].0
+            }
+            Self::Packed {
+                table,
+                bits,
+                per_byte,
+                mask,
+            } => ((table[i / per_byte] >> ((i % per_byte) * bits)) & mask) as usize,
+        }
+    }
 }
 
 fn pack<S: AsRef<[u8]>>(
