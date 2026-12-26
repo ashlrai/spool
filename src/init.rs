@@ -134,7 +134,7 @@ try:
     finally:
         os.close(fd)
 except OSError as error:
-    os.write(2, ("cannot read slots.py: " + str(error) + "\n").encode())
+    os.write(2, ("cannot read slots.py: " + str(error) + "; restore slots.py or check its permissions, then apply the requested repair\n").encode())
     raise SystemExit(2)
 raise SystemExit(0)
 "#;
