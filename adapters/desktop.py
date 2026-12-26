@@ -356,7 +356,7 @@ def main(argv):
                     if timed_out:
                         stopped.set()
                     if not timed_out and error[0] is not None:
-                        raise error[0]
+                        raise OSError("Standard input could not be read") from None
                 except (AttributeError, OSError, ValueError):
                     raise Failure(
                         "No reading. Standard input could not be read. "
