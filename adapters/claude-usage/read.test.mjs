@@ -1471,3 +1471,25 @@ test("match each model name once without rewriting or scanning aliases or effort
   assert.equal(rewrites, 0);
   assert.equal(aliasScans, 0);
 });
+
+test("build the model list without empty lookups", async () => {
+  const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
+  const original = Object.hasOwn;
+  let lookups = 0;
+  Object.hasOwn = (object, key) => {
+    const has = original(object, key);
+    const modelKey =
+      typeof key === "string" &&
+      (key === "sonnet" || key === "default" || key.startsWith("claude-sonnet-"));
+    if (!has && modelKey) lookups++;
+    return has;
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    Object.hasOwn = original;
+  }
+  assert.equal(Object.keys(sample.models.claude).length, rows.length);
+  assert.equal(lookups, 0);
+});
