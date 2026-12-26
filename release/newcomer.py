@@ -378,7 +378,9 @@ def thread(row):
     """The body of an issue and the newest state in its comments."""
     number, total = row["number"], row.get("comments")
     if total is None:
-        return [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
+        said = [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
+        told = latest(said)
+        return [f"<!-- newcomer {told} -->"] if told is not None else said
     for page in range((total + 99) // 100, 0, -1):
         for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
             if (told := latest([comment["body"]])) is not None:

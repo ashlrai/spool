@@ -709,6 +709,21 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(newcomer.latest(said), "{}")
         self.assertLessEqual(10 * sum(map(len, said)), len(body) + len(comment))
 
+    def test_a_thread_without_a_comment_count_keeps_only_its_newest_state(self):
+        marker = "<!-- newcomer {} -->"
+        issue = {"number": 3, "body": "<!-- newcomer old -->"}
+        comments = [{"body": "Someone looks into it."} for _ in range(1000)]
+        comments.append({"body": marker})
+        with patch.object(newcomer, "written", return_value=comments) as written:
+            said = newcomer.thread(issue)
+        written.assert_called_once_with("issues/3/comments?")
+        self.assertEqual(said, [marker])
+        self.assertEqual(newcomer.latest(said), "{}")
+        self.assertLessEqual(10 * len(said), len(comments) + 1)
+        with patch.object(newcomer, "written", return_value=[{"body": "No state here."}]):
+            self.assertEqual(newcomer.thread({"number": 4, "body": "Other issue"}),
+                             ["Other issue", "No state here."])
+
     def test_a_completion_comment_is_not_posted_twice(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
         empty = newcomer.state({})
