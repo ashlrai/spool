@@ -72,6 +72,26 @@ class IssueTests(unittest.TestCase):
         calls = self.decide(bad, (3, said), (4, said))
         self.assertEqual(calls, [("PATCH", "issues/4", {"state": "closed", "state_reason": "duplicate"})])
 
+    def test_extra_issue_bodies_are_not_scanned_again(self):
+        bad = newcomer.trouble(results(Fedora={"demo": "no Python"}))
+        state = newcomer.state(bad)
+        line = f"<!-- newcomer {state} -->"
+        rows = [{"number": 3, "body": line, "comments": 0}]
+        rows += [{"number": number, "body": line + "\n" + "x" * 10000, "comments": 0}
+                 for number in (4, 5)]
+        scanned = []
+        real_latest = newcomer.latest
+
+        def counted(said):
+            scanned.append(sum(map(len, said)))
+            return real_latest(said)
+
+        with patch.object(newcomer, "latest", counted):
+            calls = newcomer.decide(bad, newcomer.threads(rows, bad), LINK)
+        self.assertEqual(calls, [("PATCH", "issues/4", {"state": "closed", "state_reason": "duplicate"}),
+                                 ("PATCH", "issues/5", {"state": "closed", "state_reason": "duplicate"})])
+        self.assertEqual(sum(scanned), 3 * len(line))
+
     def test_an_issue_about_something_else_is_left_alone(self):
         other = (2, ["A release failed.", "    <!-- newcomer {} -->"])
         self.assertEqual(self.decide(results(), other), [])

@@ -385,12 +385,13 @@ def received(folder):
 
 
 def threads(rows, failing):
-    """The first issue's thread, and only the body of each extra."""
+    """The first issue's thread, and only the state line of each extra."""
     first = True
     for row in rows:
-        if not STATE.search(row["body"]):
+        match = STATE.search(row["body"])
+        if not match:
             continue
-        yield row["number"], thread(row) if first or not failing else [row["body"]]
+        yield row["number"], thread(row) if first or not failing else [match.group(0)]
         first = False
 
 
