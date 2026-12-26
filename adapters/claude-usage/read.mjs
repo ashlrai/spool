@@ -155,13 +155,18 @@ function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
   const groups = new Map();
   const seen = new Map();
+  const invalid = new Set();
   for (const row of rows) {
     const { value } = row;
     check(typeof value === "string");
     const key = stripContext(value);
     const alias = MODEL_ALIASES.has(key);
+    if (invalid.has(key)) continue;
     const keyMatch = alias ? null : EXACT_MODEL.exec(key);
-    if (!alias && !keyMatch) continue;
+    if (!alias && !keyMatch) {
+      invalid.add(key);
+      continue;
+    }
     const resolved = row.resolvedModel;
     check(resolved == null || typeof resolved === "string");
     const id = resolved == null ? key : stripContext(resolved);

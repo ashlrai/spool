@@ -1811,6 +1811,29 @@ test("read no model target for a name outside every model group", async () => {
   assert.equal(reads, 0);
 });
 
+test("match a repeated invalid model name only once", async () => {
+  const rows = [
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    ...Array(256).fill({ value: "claude-sonnet-latest" }),
+  ];
+  // The inventory accepts at most 256 rows.
+  rows.pop();
+  const original = RegExp.prototype.exec;
+  let matches = 0;
+  RegExp.prototype.exec = function (text) {
+    if (text === "claude-sonnet-latest") matches++;
+    return original.call(this, text);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    RegExp.prototype.exec = original;
+  }
+  assert.equal(matches, 1);
+  assert.deepEqual(Object.keys(sample.models.claude), ["opus"]);
+});
+
 test("match a repeated model target once when its picker name repeats", async () => {
   const rows = Array.from({ length: 256 }, () => ({
     value: "opus",
