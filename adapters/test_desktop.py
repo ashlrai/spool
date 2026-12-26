@@ -580,6 +580,27 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.assertTrue(self.read.called)
 
+    def test_developer_tools_launch_errors_preserve_missing_binary_advice(self):
+        self.child.wait.return_value = 1
+        for failure, expected in (
+            (PermissionError(PRIVATE),
+             "No display reading. The Apple developer tools check could not start. "
+             "Try again or use an offline mode listed in --help."),
+            (OSError(PRIVATE),
+             "No display reading. The Apple developer tools check could not start. "
+             "Try again or use an offline mode listed in --help."),
+            (FileNotFoundError(PRIVATE), desktop.TOOLS_ERROR),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                self.tools.side_effect = failure
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue(), expected + "\n")
+                self.assertFalse(desktop.TOOLS_READY)
+        self.killpg.assert_not_called()
+
     def test_timed_out_developer_tools_check_is_named(self):
         self.child.wait.return_value = 1
         self.tools.side_effect = subprocess.TimeoutExpired(PRIVATE, 2)

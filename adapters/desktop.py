@@ -192,6 +192,13 @@ def read_rows():
                 raise Failure(
                     "No display reading. The Apple developer tools check timed out. Try again."
                 ) from None
+            except FileNotFoundError:
+                raise
+            except OSError:
+                raise Failure(
+                    "No display reading. The Apple developer tools check could not start. "
+                    "Try again or use an offline mode listed in --help."
+                ) from None
         TOOLS_READY = True
         require(code == 0)
     return json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
