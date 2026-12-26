@@ -83,10 +83,11 @@ def read(folder, name):
     owned(before)
     require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
             and before.st_mode & 0o400 and 0 < before.st_size <= LIMIT)
+    seen = stamp(before)
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     with os.fdopen(fd, "rb") as source:
         def check(info):
-            unchanged(info is not None and stamp(info) == stamp(before)
+            unchanged(info is not None and stamp(info) == seen
                       and info.st_ctime_ns == before.st_ctime_ns)
 
         check(os.fstat(fd))
@@ -94,7 +95,7 @@ def read(folder, name):
         unchanged(len(data) == before.st_size)
         check(os.fstat(fd))
         check(lookup(folder, name))
-        return stamp(before), data
+        return seen, data
 
 
 def move(folder, source, target, exchange):

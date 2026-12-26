@@ -73,6 +73,18 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.worker.stat().st_mode), 0o600)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_read_builds_the_initial_metadata_stamp_once(self):
+        self.prior()
+        fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            with patch.object(peer, "stamp", wraps=peer.stamp) as stamp:
+                saved, data = peer.read(fd, peer.WORKER)
+            self.assertEqual(stamp.call_count, 4)
+            self.assertEqual(data, OLD)
+            self.assertEqual(saved, peer.stamp(self.worker.stat()))
+        finally:
+            os.close(fd)
+
     def test_read_only_checks_and_exact_upgrade(self):
         self.call("missing")
         self.call("changed", BEFORE, PAYLOAD)
