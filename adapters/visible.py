@@ -492,6 +492,8 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 def remaining(value, args):
     dollars = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
     percentage = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
+    if percentage and Fraction(percentage[1] + (percentage[2] or "")) > 100:
+        percentage = None
     if args.limit_cents is not None:
         if percentage:
             raise _Problem("The visible value is a percentage. Check --label, or use "
@@ -511,7 +513,6 @@ def remaining(value, args):
         raise _Problem(f"The visible percentage says {percentage[3]}, but --percent-{direction} "
                        "was selected. Check --label and the percentage direction, then retry.")
     percent = Fraction(percentage[1] + (percentage[2] or ""))
-    require(percent <= 100)
     return int((100 - percent if args.percent_used else percent) * 100)
 
 

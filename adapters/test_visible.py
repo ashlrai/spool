@@ -1869,7 +1869,7 @@ class VisibleTests(unittest.TestCase):
                                        "or use --limit-cents, then retry.\n")
 
     def test_wrong_kind_requires_a_value_in_the_other_format(self):
-        for value, mode in (("-$12", AMOUNT), ("credits", AMOUNT),
+        for value, mode in (("-$12", AMOUNT), ("credits", AMOUNT), ("101%", AMOUNT),
                             ("$1,2.0", ["--percent-used"])):
             with patch("visible.read_visible", return_value=value):
                 self.observe(mode)
