@@ -321,11 +321,9 @@ class Call:
             self.size += len(said)
             if len(said) >= KEPT:
                 self.kept.clear()
-                self.kept.append((said[-KEPT:], 0))
-                self.length = KEPT
-                return said
-            self.kept.append((said, 0))
-            self.length += len(said)
+                self.length = 0
+            self.kept.append((said[-KEPT:] if len(said) >= KEPT else said, 0))
+            self.length += min(len(said), KEPT)
             while self.length > KEPT:
                 first, at = self.kept[0]
                 left = len(first) - at
