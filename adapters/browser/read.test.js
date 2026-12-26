@@ -510,6 +510,22 @@ test("reject grant tables paginated by a plain link", () => {
   assert.deepEqual(run("openai", [button(), table(), hidden]), [credit]);
 });
 
+test("Claude usage stops scanning dialogs after a second Usage match", () => {
+  const first = panel();
+  const second = panel();
+  const others = Array.from({ length: 18 }, () => panel([], "Billing"));
+  let scans = 0;
+  for (const d of [first, second, ...others]) {
+    const query = d.querySelectorAll;
+    d.querySelectorAll = function (selector) {
+      if (selector.includes('div[role="meter"]')) scans++;
+      return query.call(this, selector);
+    };
+  }
+  assert.equal(run("claude", [first, second, ...others]), null);
+  assert.equal(scans, 2);
+});
+
 test("Claude usage counts meters once instead of rescanning the dialog per meter", () => {
   const card = ([key, amount, reset]) => element("div", {}, [
     element("div", {}, [element("div", { role: "meter", "aria-valuetext": amount })]),

@@ -104,7 +104,9 @@ function readDashboard(source, account, labels, offers) {
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
     const pass = [heading, busy, meter, unsafe, dialog, group, "button"].join(",");
-    const looks = [...document.querySelectorAll(dialog)].filter(d => rendered(d) && !d.closest(unsafe)).map(d => {
+    const matches = [];
+    for (const d of document.querySelectorAll(dialog)) {
+      if (!rendered(d) || d.closest(unsafe)) continue;
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
       const blocked = new Map([[d, false]]);
@@ -117,10 +119,11 @@ function readDashboard(source, account, labels, offers) {
           }
         }
       }
-      return { d, nodes, under, blocked };
-    });
-    const matches = looks.filter(({ nodes, under, blocked }) => nodes.some(h =>
-      h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage"));
+      if (!nodes.some(h =>
+        h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage")) continue;
+      matches.push({ d, nodes, under, blocked });
+      if (matches.length > 1) return null;
+    }
     if (matches.length !== 1 || matches[0].d.closest(busy) || matches[0].nodes.some(n => n.matches(busy))) return null;
     const { d: panel, nodes, under, blocked } = matches[0];
     const meters = nodes.filter(n => n.matches(meter));
