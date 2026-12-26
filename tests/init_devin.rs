@@ -430,6 +430,31 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
 
 #[cfg(unix)]
 #[test]
+fn a_fifo_devin_workspace_is_reported_as_not_a_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let fifo = root.join("workspace");
+    let status = Command::new("python3")
+        .args(["-I", "-S", "-c", "import os, sys; os.mkfifo(sys.argv[1])"])
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let err = invoke(
+        root,
+        &[
+            "init", "kit", "--track", "devin-pro", "--all-in", "--connect", "devin",
+            "--devin-workspace", fifo.to_str().unwrap(),
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(text.contains("is not a directory; choose an empty directory trusted by Devin"), "{text}");
+    assert!(!root.join("kit").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_linked_parent_cannot_redirect_the_devin_workspace_later() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -980,7 +980,10 @@ pub fn init(options: Options) -> Result<Value> {
                 !info.is_file(),
                 "--devin-workspace {shown} is a file; choose an empty directory trusted by Devin"
             );
-            ensure!(info.is_dir(), "{}", missing());
+            ensure!(
+                info.is_dir(),
+                "--devin-workspace {shown} is not a directory; choose an empty directory trusted by Devin"
+            );
             let real = path.canonicalize().with_context(inaccessible)?;
             let first = fs::read_dir(&real)
                 .and_then(|mut entries| entries.next().transpose())
