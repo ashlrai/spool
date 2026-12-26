@@ -621,6 +621,13 @@ func result(_ expected: String = label) -> [[String]]? {
 let captured = try result().unwrap()
 let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
+var titleReads = 0
+let counted = try grokRows(area,account:label,field:{ node, key in
+    if key == "AXTitle" { titleReads += 1 }
+    return node.field(key)
+},descend:{ $0.items })
+// Only the account button and API credits region need their titles.
+precondition(counted.rows == expected && titleReads == 2)
 precondition(result() == expected && result("Other") == nil)
 let precomposed = "Caf\u{E9} Plan"
 let decomposed = "Cafe\u{301} Plan"

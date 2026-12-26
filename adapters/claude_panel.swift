@@ -308,8 +308,8 @@ func grokRows<Element>(
 ) throws -> (panel: Element, rows: [[String]]) {
     let label = "Weekly included usage"
     func hasName(_ node: Element, _ wanted: String) -> Bool {
-        return [field(node,"AXDescription"), field(node,"AXTitle")].contains {
-            $0?.utf8.elementsEqual(wanted.utf8) == true
+        return ["AXDescription","AXTitle"].contains {
+            field(node,$0)?.utf8.elementsEqual(wanted.utf8) == true
         }
     }
     var accounts = 0, panels = [Element](), bars = [Element](), resets = [String]()
