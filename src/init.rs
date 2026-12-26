@@ -954,7 +954,8 @@ pub fn init(options: Options) -> Result<Value> {
             })?;
         ensure!(
             first.is_none(),
-            "--devin-workspace must be empty; choose or create an empty directory trusted by Devin"
+            "--devin-workspace must be empty; {} contains files or folders. Choose or create an empty directory trusted by Devin",
+            path.display()
         );
         ensure!(
             !root.starts_with(&real),

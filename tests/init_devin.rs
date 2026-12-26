@@ -395,6 +395,11 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
     );
     check("kit", root.to_str().unwrap(), "must be empty");
     check(
+        "kit",
+        root.to_str().unwrap(),
+        &format!("{} contains files or folders", root.display()),
+    );
+    check(
         "trusted/kit",
         empty.to_str().unwrap(),
         "cannot be inside --devin-workspace",
