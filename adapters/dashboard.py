@@ -47,6 +47,7 @@ def dollars(value):
         )
     )
     whole, _, cents = value[1:].partition(".")
+    require(len(whole.replace(",", "")) <= 10)
     return int(whole.replace(",", "")) * 100 + int(cents or "0")
 
 

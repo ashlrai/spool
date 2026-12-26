@@ -952,6 +952,13 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("page-secret-token", raised.exception.code)
         self.assertIn("Check the focused page", raised.exception.code)
 
+    def test_dollar_limit_does_not_depend_on_comma_grouping(self):
+        for value in ("$9999999999.99", "$9,999,999,999.99"):
+            self.assertEqual(D["dollars"](value), 999999999999)
+        for value in ("$10000000000", "$10,000,000,000"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                D["dollars"](value)
+
     def test_clock_and_currency_ambiguity_fail_closed(self):
         for value in [
             "Mar 10, 2030, 2:35 AM EST",
