@@ -729,18 +729,13 @@ fn follow_links(out: &mut PathBuf, path: &Path, links: &mut u8) {
     }
 }
 
-fn linked(path: &Path, mut links: u8) -> PathBuf {
-    let mut out = PathBuf::new();
-    follow_links(&mut out, path, &mut links);
-    out
-}
-
 /// Whether the pool is there. A disk can come later than the sign-in, but what
 /// is missing in the home folder was deleted.
 pub fn await_pool(pool: &Path) -> bool {
     let home = env::home_dir().and_then(|home| home.canonicalize().ok());
     while let Ok(false) = pool.try_exists() {
-        let target = linked(pool, 40);
+        let mut target = PathBuf::new();
+        follow_links(&mut target, pool, &mut 40);
         if home.as_ref().is_some_and(|home| target.starts_with(home)) {
             return false;
         }
