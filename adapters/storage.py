@@ -796,6 +796,9 @@ class Storage:
             except OSError as error:
                 if isinstance(error, TimeoutError):
                     self.complete = False
+                    self.refused[row.path] = (
+                        "was still being measured again when time ran out, so its removal was stopped, "
+                        "clean again with more seconds")
                 if not os.path.lexists(name):
                     patiently(os.rename, aside, name)
                 return 0

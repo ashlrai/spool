@@ -2126,6 +2126,9 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage.Storage, "measure", slow):
             report = self.sweep("--free", "all")
         self.assertFalse(report["complete"])
+        self.assertEqual(report["refused"], {
+            str(folder): "was still being measured again when time ran out, so its removal was stopped, "
+                         "clean again with more seconds"})
         self.assertTrue(folder.exists())
 
 
