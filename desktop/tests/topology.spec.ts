@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, test, visit } from './app'
+import type { ComputeReport, ComputeSample } from '../src/Compute'
 import type { Operation, Snapshot, TopologyEdge, TopologyNode, TopologyReport, Worker } from '../src/types'
 
 function graph(now:number,refreshed:boolean,channels:string[]){
@@ -69,7 +70,7 @@ function fleet(s:Snapshot){
   s.eligible_actions.review=funding
 }
 
-async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,channels:string[]=[]){
+async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,channels:string[]=[],compute?:(now:number,hash:string)=>ComputeReport){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
@@ -94,7 +95,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,chan
     if(r.op==='snapshot')return snapshot
     if(r.op==='models')return {work:[]}
     if(r.op==='keys'&&trusted)return {keys:[],accounts:[]}
-    if(r.op==='compute')return {version:1,as_of:now,pool_sha256:hash,machines:{}}
+    if(r.op==='compute')return compute?compute(now,hash):{version:1,as_of:now,pool_sha256:hash,machines:{}}
     if(r.op!=='topology'&&r.op!=='integrations'){errors.push(r.op);return null}
     calls.push(r)
     if(r.op==='integrations')return null
@@ -343,5 +344,74 @@ test('an unreviewed factory never looks for tools, keys or agents',async({page})
   await expect(page.getByText(/Review this pool to see the tools/)).toBeVisible()
   await expect(page.locator('.rsRow')).toHaveCount(5)
   expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
+
+test('a cached computer reading ages on the map and a failed read never appears current',async({page})=>{
+  await page.clock.install()
+  let mode:'healthy'|'future'|'failed'|'error'='healthy',at:number|undefined,reads=0
+  const sample=(now:number):ComputeSample=>({
+    version:1,platform:'macos',observed_at:now,sample_ms:1000,cpu_threads:12,cpu_busy_bps:0,load_1m:0,
+    ram_total_bytes:16*2**30,ram_available_bytes:8*2**30,compressed_bytes:null,disk_available_bytes:4*2**30,
+    disk_free_bytes:3*2**30,disk_total_bytes:100*2**30,swap_total_bytes:0,swap_used_bytes:0,
+    swap_in_bytes_per_sec:null,swap_out_bytes_per_sec:null,commit_limit_bytes:null,commit_used_bytes:null,
+    memory_pressure:'normal',pressure:'normal',model:'Fixture workstation',processor:'Fixture processor',
+  })
+  const {map,errors}=await boot(page,fleet,true,[],(now,hash)=>{
+    reads++
+    if(mode==='error')throw Error('Synthetic poll failure')
+    const observed=(at??now)+(mode==='future'?120:0),measured=sample(observed)
+    return {version:1,as_of:observed,pool_sha256:hash,machines:{
+      local:{sample:measured,scan_failed:mode==='failed',fresh:true,workers:['cli','devin'],trend:[]},
+    }}
+  })
+  const host=map.getByRole('button',{name:/^This computer,/}),studio=map.getByRole('button',{name:/^Studio,/}),tip=page.getByRole('tooltip')
+  const labels={
+    old:['Last reading','The last machine reading is historical.'],
+    future:['Clock ahead','Observation time is ahead of this clock.'],
+    failed:['Check failed','The last machine check failed. Values are not current.'],
+    error:['Read failed','The latest reading could not be loaded. Values are not current.'],
+  } as const
+  const shows=async(state:'healthy'|keyof typeof labels)=>{
+    // The tip moves title to data-title while its trigger is active.
+    await studio.hover()
+    if(state==='healthy')await expect(host).toHaveAttribute('data-os','apple')
+    else{
+      await expect(host).not.toHaveAttribute('data-os','apple')
+      await expect(host).toHaveAccessibleName(new RegExp(labels[state][0],'i'))
+      await expect(host).toContainText(labels[state][0])
+      await expect(host).toHaveAttribute('title',new RegExp(labels[state][1]))
+    }
+    // Reopen the tip after the data changes.
+    await host.hover()
+    if(state==='healthy'){
+      await expect(tip).toContainText('Fixture processor')
+      await expect(tip).toContainText(/of disk left.*Load 0\.00/)
+    }else{
+      await expect(tip).toContainText(labels[state][1])
+      await expect(tip).not.toContainText(/of disk left|Load 0\.00|Fixture processor/)
+    }
+  }
+  await expect(host).toHaveAccessibleName(/Fixture workstation/)
+  await expect(studio).toHaveAccessibleName(/not read/)
+  await studio.hover()
+  await expect(tip).toContainText('This computer was not read.')
+  await shows('healthy')
+  // A cached fresh flag alone is no longer enough. The sample stays unchanged.
+  await page.clock.fastForward(50_000)
+  await shows('old')
+  await host.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(host).not.toBeFocused()
+  await expect(map.locator('[data-spot]:focus')).toHaveCount(1)
+  for(const next of ['future','failed','healthy','error'] as const){
+    mode=next
+    at=await page.evaluate(()=>Math.floor(Date.now()/1000))
+    const before=reads
+    await page.clock.fastForward(15_001)
+    await expect.poll(()=>reads).toBeGreaterThan(before)
+    await shows(next)
+  }
   expect(errors).toEqual([])
 })
