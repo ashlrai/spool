@@ -226,6 +226,19 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 }
 
 #[test]
+fn empty_case_files_report_a_clear_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for data in ["", "\u{feff} \t\r\n"] {
+        fs::write(root.join("PRIVATE input"), data).unwrap();
+        assert_eq!(
+            refusal(root, &["community", "check", "PRIVATE input"]),
+            "community case file is empty"
+        );
+    }
+}
+
+#[test]
 fn a_case_saved_with_a_byte_order_mark_is_accepted() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

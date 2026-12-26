@@ -240,6 +240,10 @@ impl Packet {
         ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
         // Some editors start a UTF-8 file with a byte order mark.
         let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
+        ensure!(
+            !body.iter().all(u8::is_ascii_whitespace),
+            "community case file is empty"
+        );
         let claims: Value = object(body).context("expected a community case object")?;
         ensure!(
             ["case_sha256", "evidence"]
