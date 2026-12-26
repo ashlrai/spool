@@ -1071,6 +1071,21 @@ class VaultTests(unittest.TestCase):
         # An earlier test may have loaded them already.
         self.assertLessEqual(load.call_count, 1)
 
+    def test_each_percent_encoding_is_built_once_per_key(self):
+        class Secret(bytes):
+            passes = 0
+
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+
+        secret = Secret(b"sk real/0123")
+        forms = vault.forms(secret)
+        self.assertEqual(secret.passes, 2)
+        for form in (b"sk%20real%2F0123", b"sk%20real%2f0123",
+                     b"sk+real%2F0123", b"sk+real%2f0123"):
+            self.assertIn(form, forms)
+
     def test_standard_base64_encoding_is_built_once_per_key(self):
         real = base64.b64encode
         with patch.object(vault.base64, "b64encode", wraps=real) as encode:
