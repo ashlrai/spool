@@ -843,6 +843,8 @@ def main():
     parser.add_argument("--leftovers", action="store_true")
     parser.add_argument("--seconds", type=int, default=240)
     args = parser.parse_args()
+    if args.free is not None and args.free < 0:
+        parser.error("--free must be zero or more")
     if not WINDOWS:
         # A shift already gives way, and that adds up. At the lowest priority a Mac
         # refuses even to add nothing.

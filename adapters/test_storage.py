@@ -2180,6 +2180,13 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(list(self.temp.iterdir()), [])
         self.assertLess(abs(report["observed_at"] - time.time()), 60)
 
+    def test_a_negative_amount_to_free_says_what_is_wrong(self):
+        with patch.object(sys, "argv", ["storage.py", "--free", "-1"]):
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit):
+                    storage.main()
+        self.assertIn("--free must be zero or more", error.getvalue())
+
     def test_a_sweep_that_runs_out_of_time_says_so(self):
         folder = self.made()
         self.assertFalse(self.sweep("--seconds", 0)["complete"])
