@@ -417,7 +417,8 @@ def written(before, changes):
         if not working:
             return None
         # The one that this checkout is a part of, if there are several.
-        pool = max(working, key=lambda path: Path(path).parent in (ROOT, *ROOT.parents))
+        pool = max(working, key=lambda path: len(Path(path).parent.parts)
+                   if Path(path).parent in (ROOT, *ROOT.parents) else 0)
         # All of it has to fit in one request, with room for what else is in it. The more there is, the less each one says.
         changes, most = changes[:800], 1500
         payload = json.dumps(changes, indent=0, ensure_ascii=False)
