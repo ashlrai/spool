@@ -483,6 +483,15 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(Path(argv[0]).name, "taskkill.exe")
             self.assertEqual(argv[1:], ["/T", "/F", "/PID", str(child.pid)])
 
+    def test_malformed_path_folder_does_not_hide_later_ones(self):
+        path = self.root / "codex"
+        path.write_bytes(b"never execute")
+        path.chmod(0o700)
+        malformed = self.root / "bad\0entry"
+        with patch.object(cloud, "SEARCH", (malformed, self.root)), \
+                patch.object(cloud, "WINDOWS", False):
+            self.assertEqual(cloud.executable("codex"), path)
+
     def test_unreadable_path_folder_does_not_hide_later_ones(self):
         blocked = self.root / "blocked"
         path = self.root / "codex"

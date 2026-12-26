@@ -61,7 +61,7 @@ def search_path(entries):
 def folder_entries(folder, windows):
     try:
         names = os.listdir(folder)
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return frozenset()
     except OSError:
         return None
