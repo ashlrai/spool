@@ -290,6 +290,26 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
                 self.reject({"usage": dict(report, disabled=disabled)}, *args)
         self.check({"usage": dict(report, disabled=False)}, *args, short=10000)
 
+    def test_muse_reads_each_observation_timestamp_once(self):
+        reads = []
+
+        class Report(dict):
+            def __getitem__(self, key):
+                if key == "observedAtMs":
+                    reads.append(key)
+                return super().__getitem__(key)
+
+        for _ in range(64):
+            data = {"usage": Report(
+                observedAtMs=(RESET - 60) * 1000,
+                window={"usedPercent": 37, "resetsAtMs": RESET * 1000},
+            )}
+            result = usage.normalize(data, "muse", {"window": "short"}, None, None, RESET - 60)
+            self.assertEqual(result["observed_at"], RESET - 60)
+            self.assertEqual(result["windows"]["short"],
+                             {"remaining_bps": 6300, "reset_at": RESET})
+        self.assertEqual(len(reads), 64)
+
     def test_muse_reads_each_window_field_once(self):
         reads = []
 
