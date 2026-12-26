@@ -602,6 +602,18 @@ print(json.dumps(%r))
         self.reject({}, *CLAUDE, "--require-complete")
         self.assertFalse((home / "called").exists())
 
+    def test_mapping_help_lists_provider_source_names(self):
+        out = io.StringIO()
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), "--help"]), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as stopped:
+                usage.main()
+        self.assertEqual(stopped.exception.code, 0)
+        help_text = " ".join(out.getvalue().split())
+        for names in ("claude five_hour/seven_day/spend_limit", "codex primary/secondary",
+                      "muse window/weekly", "antigravity quota keys",
+                      "for agy windows run usage.py agy --inventory --fetch"):
+            self.assertIn(names, help_text)
+
     def test_group_help_says_how_to_find_exact_names(self):
         out = io.StringIO()
         with _DIRECT, patch.object(sys, "argv", [str(FILTER), "--help"]), contextlib.redirect_stdout(out):
