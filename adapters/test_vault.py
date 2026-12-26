@@ -1080,6 +1080,16 @@ class VaultTests(unittest.TestCase):
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
         self.assertFalse(hasattr(self.service, "seen"))
 
+    def test_a_fresh_connection_that_fails_after_sending_is_uncertain(self):
+        class Sent(http.client.HTTPConnection):
+            def endheaders(self, *args, **kwargs):
+                super().endheaders(*args, **kwargs)
+                raise BrokenPipeError
+
+        with patch.object(vault, "connect", lambda host: Sent(host, timeout=10)):
+            reply = self.ask(method="POST", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):
