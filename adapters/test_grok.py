@@ -1414,6 +1414,21 @@ print(commands[tuple(sys.argv[2:])])
             )
         client.request.assert_called_once()
 
+    def test_duplicate_cloud_model_prefixes_are_checked_once(self):
+        checks = []
+
+        class Model(str):
+            def startswith(self, prefixes):
+                checks.append(self)
+                return super().startswith(prefixes)
+
+        items = [{"id": Model(MODEL)} for _ in range(100)]
+        with patch("grok.exchange", return_value={"items": items}):
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+        self.assertEqual(len(checks), 1)
+        self.network.assert_not_called()
+
     def test_duplicate_cloud_models_are_matched_once(self):
         client = self.reply(200, [{"id": MODEL}] * 100)
         with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
