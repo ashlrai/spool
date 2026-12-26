@@ -279,8 +279,6 @@ def codex_look(args, job):
         at, ended = old["at"], old["end"]
         if type(at) is not int or at < 0 or type(ended) is not bool:
             raise ValueError
-        if ended:
-            return dict(state="ended")
         seen = old.get("seen")
         if type(seen) is not int or seen < at:
             raise ValueError
@@ -291,6 +289,8 @@ def codex_look(args, job):
         size = checked.st_size
     except FileNotFoundError:
         raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
+    if ended:
+        return dict(state="ended")
     if size == seen:
         return dict(state="working")
     if seen is None or seen > size:

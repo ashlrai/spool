@@ -783,6 +783,15 @@ class CodexTests(unittest.TestCase):
         self.assertIn("Session completion cannot be confirmed", said["why"])
         self.assertEqual(self.called(), [])
 
+    def test_codex_look_rejects_an_ended_mark_without_its_log(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text('{"type": "turn.completed"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        path.unlink()
+        with self.assertRaisesRegex(hosted.InvalidReply, "job log is missing"):
+            hosted.codex_look(None, self.job)
+
     def test_codex_look_does_not_scan_path_for_the_cli(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
