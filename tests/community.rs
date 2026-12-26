@@ -2696,3 +2696,19 @@ fn weekly_plan_requires_b_to_get_at_least_one_call() {
         "{expected}"
     );
 }
+
+#[test]
+fn case_merge_test_isolates_git_from_outer_repositories() {
+    let source = include_str!("../src/community/cases.rs");
+    let merge = source
+        .split_once("let mut git = Command::new(\"git\");")
+        .unwrap()
+        .1
+        .split_once("let conflicts = git.status()")
+        .unwrap()
+        .0;
+    assert!(merge.contains("\"GIT_CEILING_DIRECTORIES\""), "{merge}");
+    assert!(merge.contains("\"GIT_DIR\""), "{merge}");
+    assert!(merge.contains("\"GIT_WORK_TREE\""), "{merge}");
+    assert!(merge.contains("\"GIT_COMMON_DIR\""), "{merge}");
+}

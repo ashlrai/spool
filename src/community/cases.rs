@@ -1120,8 +1120,12 @@ mod tests {
             git.current_dir(tmp.path())
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "")
+                .env("GIT_CEILING_DIRECTORIES", tmp.path())
                 .env_remove("GIT_CONFIG_COUNT")
                 .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
                 .args([
                     "-c",
                     "core.autocrlf=false",
