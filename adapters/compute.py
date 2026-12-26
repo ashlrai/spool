@@ -424,8 +424,8 @@ def linux_stalls(raw):
             percentage = optional(float, parts[1][6:])
             if percentage is not None and 0 <= percentage <= 100:
                 levels[parts[0]] = percentage
-    if levels.get("full", 0) >= 1:
-        return "critical"
+                if parts[0] == "full" and percentage >= 1:
+                    return "critical"
     if levels.get("some", 0) >= 1:
         return "elevated"
     return "unknown"

@@ -856,6 +856,17 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
         self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
 
+    def test_linux_critical_stalls_survive_a_later_read_error(self):
+        host = m.Linux.__new__(m.Linux)
+
+        def stalls():
+            yield "full avg10=2.50 avg60=0.00\n"
+            raise OSError("later counter read failed")
+
+        raw = "MemTotal: 100 kB\nMemAvailable: 50 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+        with patch.object(m, "proc", side_effect=[raw, stalls()]):
+            self.assertEqual(host.memory()["memory_pressure"], "critical")
+
     def test_linux_critical_memory_skips_the_pressure_read(self):
         host = m.Linux.__new__(m.Linux)
         raw = "MemTotal: 100 kB\nMemAvailable: 1 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
