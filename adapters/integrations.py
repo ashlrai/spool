@@ -181,7 +181,8 @@ def collect(rows, project):
 
 def app(row):
     require(isinstance(row["id"], str))
-    key, name = label(row["id"]), label(row.get("runtimeName"))
+    key = label(row["id"])
+    name = key if row.get("runtimeName") == row["id"] else label(row.get("runtimeName"))
     if key is None and name is None:
         return None
     require(type(row["enabled"]) is bool and type(row["callable"]) is bool)

@@ -476,6 +476,13 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["other"], 1)
         self.assertEqual(result["items"], [scan.item("google-drive", enabled=True)])
 
+    def test_apps_resolve_matching_labels_once_per_row(self):
+        rows = [dict(APP, id="github", runtimeName="github") for _ in range(32)]
+        with patch("integrations.label", wraps=scan.label) as resolve:
+            result = scan.collect(rows, scan.app)
+        self.assertEqual(result["items"], [scan.item("github", enabled=True, callable=False)])
+        self.assertEqual(resolve.call_count, len(rows))
+
     def test_unknown_apps_with_invalid_fields_do_not_discard_the_catalog(self):
         rows = [
             APP,
