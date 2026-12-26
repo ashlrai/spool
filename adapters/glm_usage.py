@@ -44,14 +44,9 @@ DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
-MISSING_FIELD = (
-    "The quota response is missing a required field. "
-    "Pipe in the original JSON response or try again with --fetch."
-)
-TOO_LARGE = (
-    "The quota response is too large. "
-    "Pipe in the original JSON response or try again with --fetch."
-)
+RETRY_FETCH = "Pipe in the original JSON response or try again with --fetch."
+MISSING_FIELD = "The quota response is missing a required field. " + RETRY_FETCH
+TOO_LARGE = "The quota response is too large. " + RETRY_FETCH
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -64,10 +59,7 @@ class QuotaError(ValueError):
 
 def require(ok):
     if not ok:
-        raise QuotaError(
-            "The quota response is malformed. "
-            "Pipe in the original JSON response or try again with --fetch."
-        )
+        raise QuotaError("The quota response is malformed. " + RETRY_FETCH)
 
 
 def deadline(*_):
@@ -156,10 +148,7 @@ def fetch(connections=None, *, key=None):
 def unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise QuotaError(
-            "The quota response has duplicate JSON fields. "
-            "Pipe in the original JSON response or try again with --fetch."
-        )
+        raise QuotaError("The quota response has duplicate JSON fields. " + RETRY_FETCH)
     return obj
 
 
@@ -424,10 +413,7 @@ def main(argv):
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
-        reason = (
-            "The quota response is not valid JSON. "
-            "Pipe in the original JSON response or try again with --fetch."
-        )
+        reason = "The quota response is not valid JSON. " + RETRY_FETCH
     except Exception:
         reason = (
             "The quota check failed unexpectedly. Pipe in a fresh response or "
