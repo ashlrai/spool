@@ -314,6 +314,10 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
         self.assertNotIn(pair(SECRET), reply.read().decode())
 
+    def test_a_latin1_key_in_an_answer_header_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk-é"}])
+        self.assertEqual(scrub.feed("Bearer sk-é".encode("latin-1"), True), b"Bearer [KEY]")
+
     def test_a_lowercase_percent_encoded_key_in_an_answer_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk+real/0123"}])
         self.assertEqual(scrub.feed(b"url=sk%2breal%2f0123", True), b"url=[KEY]")

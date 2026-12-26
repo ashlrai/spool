@@ -70,7 +70,8 @@ def forms(secret):
     pct = lambda fmt: "".join(chr(b) if bytes((b,)).isalnum() or chr(b) in "-_.~" else fmt % b for b in secret).encode()
     encoded = base64.urlsafe_b64encode(secret)
     text = secret.decode()
-    found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
+    latin1 = text.encode("latin-1") if all(ord(c) <= 255 for c in text) else secret
+    found = {secret, latin1, secret.hex().encode(), secret.hex().upper().encode(),
              base64.b64encode(secret), base64.b64encode(secret).rstrip(b"="),
              encoded, encoded.rstrip(b"="),
              pct("%%%02X"), pct("%%%02x"),
