@@ -428,7 +428,11 @@ class Models:
             other_path = str(other) + os.sep
             prefixes.setdefault(other_path, (place, row))
             ancestors.update(other_path[:end + 1] for end, char in enumerate(other_path) if char == os.sep)
-        for root in dict.fromkeys(settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]):
+        roots = settings.get("model", {})
+        roots = roots.get("model_dirs") if isinstance(roots, dict) else []
+        if not isinstance(roots, list) or not all(isinstance(root, str) for root in roots):
+            roots = []
+        for root in dict.fromkeys(roots or [os.path.join(base, "models")]):
             try:
                 names = sorted(os.listdir(root)) if os.path.isdir(root) else []
             except (FileNotFoundError, NotADirectoryError):

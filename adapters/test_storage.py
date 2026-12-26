@@ -1837,6 +1837,24 @@ class StorageTests(unittest.TestCase):
         listed.assert_called_once_with(str(root))
         self.assertEqual(models.found[str(root / "own")]["ids"], [("oMLX", "own")])
 
+    def test_omlx_model_folders_given_as_text_are_not_walked_as_letters(self):
+        base = self.home / ".omlx"
+        self.file(base / "models/own/model.safetensors")
+        self.file(base / "settings.json", json.dumps({
+            "model": {"model_dirs": "/"}
+        }).encode())
+        listed = []
+        listdir = os.listdir
+
+        def recording(path):
+            listed.append(path)
+            return [] if path == "/" else listdir(path)
+
+        with patch.object(storage.os, "listdir", recording):
+            models = storage.Models(str(self.home))
+        self.assertEqual(listed, [str(base / "models")])
+        self.assertIn(str(base / "models/own"), models.found)
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
