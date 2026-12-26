@@ -979,6 +979,23 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(real), start.call_args.args[0])
         self.assertEqual(start.call_args.kwargs["env"]["HOME"], str(link))
 
+    def test_macos_probes_allow_writes_only_in_their_scratch_folder(self):
+        for args in (("--version",), ("login", "status")):
+            fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE"))
+            fake.wait.return_value = 0
+            with patch.object(access, "MAC", True), \
+                    patch.object(access.subprocess, "Popen", return_value=fake) as start:
+                access.run(self.root, "codex", args, self.root, time.monotonic()+2)
+            argv = start.call_args.args[0]
+            rule = argv[argv.index("-p") + 1]
+            self.assertIn("SCRATCH=" + os.path.realpath(self.root), argv)
+            self.assertIn('(deny file-write*)', rule)
+            self.assertIn('(allow file-write* (subpath (param "SCRATCH")))', rule)
+            self.assertLess(rule.index('(deny file-write*)'),
+                            rule.index('(allow file-write*'))
+            self.assertLess(rule.index('(allow file-write*'),
+                            rule.index('(deny file-write* (subpath (param "PROFILE")))'))
+
     def test_macos_help_probes_also_block_writes_to_the_real_home(self):
         folder = self.root / "temporary"
         fake = Mock(returncode=0, stdout=io.BytesIO(b"codex-cli 0.179.0"))

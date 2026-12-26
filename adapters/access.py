@@ -206,7 +206,9 @@ def run(exe, tool, args, folder, deadline):
     env = environment(folder, status)
     argv = [str(exe), *args]
     if MAC:
-        rule = '(version 1) (allow default) (deny file-write* (subpath (param "PROFILE")))'
+        rule = ('(version 1) (allow default) (deny file-write*) '
+                '(allow file-write* (subpath (param "SCRATCH"))) '
+                '(deny file-write* (subpath (param "PROFILE")))')
         # Only the exact, advertised Antigravity status operation verifies
         # its current sign-in with Google. Help probes stay offline.
         if not (tool == "agy" and status):
@@ -214,7 +216,8 @@ def run(exe, tool, args, folder, deadline):
         profile = Path.home()
         require(profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
-        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
+        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile),
+                "-D", "SCRATCH=" + os.path.realpath(folder), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     require(until > time.monotonic())
