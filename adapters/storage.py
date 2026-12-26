@@ -596,13 +596,9 @@ class Storage:
                 continue
             try:
                 parent = os.path.dirname(root)
-                inside = False
-                while parent != os.path.dirname(parent):
-                    if parent in found:
-                        inside = True
-                        break
+                while parent not in found and parent != os.path.dirname(parent):
                     parent = os.path.dirname(parent)
-                disk, stack = os.lstat(root).st_dev, [(root, inside)]
+                disk, stack = os.lstat(root).st_dev, [(root, parent in found)]
             except OSError:
                 continue
             while stack:
