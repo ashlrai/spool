@@ -2034,7 +2034,10 @@ fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
         .unwrap();
     assert!(out.status.success(), "{line}");
     let words = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(words.lines().collect::<Vec<_>>(), ["spool", "improve", "run", arg]);
+    assert_eq!(
+        words.lines().collect::<Vec<_>>(),
+        ["spool", "improve", "run", arg]
+    );
     assert!(!place.at("touched").exists());
     place.end();
 }
