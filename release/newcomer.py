@@ -431,7 +431,10 @@ def main(argv):
     except (OSError, RuntimeError) as error:
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
-    Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+    try:
+        Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+    except OSError as error:
+        return f"Cannot write result.json: {error}"
     return "It fails: " + ", ".join(failed) if failed else None
 
 

@@ -734,6 +734,16 @@ class IssueTests(unittest.TestCase):
         self.assertIn("gh: HTTP 403: rate limit exceeded", message)
 
 
+class MainTests(unittest.TestCase):
+    def test_try_explains_when_result_json_cannot_be_written(self):
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person"), patch.object(newcomer, "attempt", return_value={}), \
+                patch.object(Path, "write_text", side_effect=OSError("No space left on device")):
+            message = newcomer.main(["try", FEDORA])
+        self.assertIn("Cannot write result.json", message)
+        self.assertIn("No space left on device", message)
+
+
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):
     """The real shell and the real steps, with stand-ins for what they fetch."""
