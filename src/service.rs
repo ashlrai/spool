@@ -37,6 +37,7 @@ const RECORD: &str = "service.json";
 /// The supervisor has this lock for as long as it lives.
 const LIFE: &str = "service.lock";
 const LOG: &str = "service.log";
+const UNLOAD: &str = "service.unload";
 /// Once the log is longer than this, its older half goes.
 const LOG_BYTES: u64 = 1 << 20;
 /// How long a round takes when no command says.
@@ -714,18 +715,36 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
         alive
     });
     let left = book.wanted().next().is_some();
+    let mut removed_record = false;
     if left || alive {
         // The supervisor drops what has finished, and the record at the end.
         if !alive || !stopped.is_empty() || book.version == 0 {
             store(state, &mut book)?;
         }
-    } else if let Err(err) = fs::remove_file(state.join(RECORD))
-        && err.kind() != io::ErrorKind::NotFound
-    {
-        return Err(err).context("cannot remove service.json, so nothing was stopped");
+    } else {
+        match fs::remove_file(state.join(RECORD)) {
+            Ok(()) => removed_record = true,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).context("cannot remove service.json, so nothing was stopped");
+            }
+        }
     }
-    if !left && entry.remove()? && !alive {
-        entry.unload();
+    if !left {
+        let pending = state.join(UNLOAD);
+        let removed = match entry.remove() {
+            Ok(removed) => removed,
+            Err(err) => {
+                let _ = fs::write(&pending, "");
+                return Err(err);
+            }
+        };
+        if !alive {
+            let needed = fs::remove_file(&pending).is_ok();
+            if removed || removed_record || needed {
+                entry.unload();
+            }
+        }
     }
     let said = |what, names: &[String]| {
         (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
@@ -1111,6 +1130,7 @@ impl<'a> Keeper<'a> {
                     let _ = fs::remove_file(&self.record);
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
                     self.log(json!({"event":"finished", "error":error, "record_reads":self.reads, "edit_reads":self.edit_reads, "record_writes":self.writes, "stop_checks":self.stop_checks, "order_checks":self.order_checks}));
+                    let _ = fs::remove_file(self.state.join(UNLOAD));
                     drop(life);
                     entry.unload();
                     return Ok(Value::Null);

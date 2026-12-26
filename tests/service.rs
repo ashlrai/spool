@@ -2794,3 +2794,26 @@ fn repeated_stops_do_not_call_the_system_when_no_entry_exists() {
     assert_eq!(calls, expected);
     assert!(place.entries().is_empty());
 }
+
+#[test]
+fn a_retried_stop_unloads_after_a_partial_entry_removal() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let child = place.pid("usage");
+    fs::write(place.at(".spool/service.json"), r#"{"version":1,"comm"#).unwrap();
+    place.until("end", || !place.ended().is_empty() && !kill(child, 0));
+
+    let entry = fs::canonicalize(&place.entries()[0]).unwrap();
+    fs::remove_file(&entry).unwrap();
+    fs::create_dir(&entry).unwrap();
+
+    let error = place.error(&["service", "stop"]);
+    assert!(error.contains("cannot remove"), "{error}");
+    assert_eq!(fs::read_dir(place.0.path().join("jobs")).unwrap().count(), 1);
+
+    fs::remove_dir(&entry).unwrap();
+    place.json(&["service", "stop"]);
+    assert_eq!(fs::read_dir(place.0.path().join("jobs")).unwrap().count(), 0);
+    assert!(place.entries().is_empty());
+    place.end();
+}
