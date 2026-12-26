@@ -234,10 +234,9 @@ def reset_time(milliseconds, now, period):
             return seconds
 
 
-def summary_state(row, used, reset, now, period):
+def summary_state(milliseconds, used, reset, now, period):
     if reset is not None:
         return "exhausted" if used == 100 else "reported"
-    milliseconds = row.get("nextResetTime")
     if milliseconds is None:
         return "unused" if used == 0 else "reset_missing"
     if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
@@ -283,10 +282,11 @@ def readings(rows, now, *, summary=False):
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = remaining_bps(used)
-        reset = reset_time(row.get("nextResetTime"), now, period)
+        milliseconds = row.get("nextResetTime")
+        reset = reset_time(milliseconds, now, period)
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, used, reset, now, period)
+            windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again with --fetch.")
     if summary:

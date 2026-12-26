@@ -894,6 +894,36 @@ class GlmTests(unittest.TestCase):
         )
         self.assertEqual([row.reads for row in rows], [1, 1])
 
+    def test_summary_reads_each_reset_once(self):
+        class CountingRow(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key == "nextResetTime":
+                    self.reads += 1
+                return super().get(key, default)
+
+        for reset, state, reset_at in (
+            (None, "unused", None),
+            (NOW * 1000, "reset_elapsed", None),
+            ((NOW + 600) * 1000, "reported", NOW + 600),
+        ):
+            with self.subTest(reset=reset):
+                row = CountingRow(SHORT, percentage=0, nextResetTime=reset)
+                for offset in range(10):
+                    self.assertEqual(
+                        glm_usage.readings([row], NOW + offset, summary=True),
+                        {
+                            "5h": {
+                                "state": state,
+                                "remaining_bps": 10000,
+                                "reset_at": reset_at,
+                            },
+                            "weekly": {"state": "missing"},
+                        },
+                    )
+                self.assertEqual(row.reads, 10)
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):
