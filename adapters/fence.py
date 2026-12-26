@@ -155,7 +155,7 @@ def on_mac(folders, program, local=False):
             listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True).stdout
         taken = {*re.findall(r"^(tcp|udp).*[.:](\d+)<->[*]", listed.decode(errors="replace"), re.M)}
         if own not in taken:
-            raise OSError("macOS does not say which servers run on this computer")
+            raise OSError("nettop did not list this computer's own test server. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.")
         others = " ".join(f'(remote {kind}{ip} "localhost:{port}")' for kind, port in taken - {own} for ip in "46")
         rules += LOCAL.format(others and f"(deny network-outbound {others})")  # Without a port, it would refuse all.
     for number, folder in enumerate(folders):

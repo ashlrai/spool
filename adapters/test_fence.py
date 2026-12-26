@@ -1012,8 +1012,10 @@ class CommandTests(unittest.TestCase):
 
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
-        with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
+        with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError) as error:
             fence.on_mac({}, ["true"], True)
+        self.assertIn("nettop did not list", str(error.exception))
+        self.assertIn("Check /usr/bin/nettop -L 1 -n -J state for errors, then retry", str(error.exception))
 
     def test_macos_closes_no_port_when_no_other_server_runs(self):
         only_ours = subprocess.CompletedProcess([], 0, b"tcp4 127.0.0.1:5000<->*:*,Listen,\n")
