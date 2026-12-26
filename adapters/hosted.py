@@ -289,6 +289,8 @@ def codex_look(args, job):
         size = checked.st_size
     except FileNotFoundError:
         raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
+    if seen is not None and seen > size:
+        at, ended, seen = None, False, None
     if ended:
         return dict(state="ended")
     if size == seen:

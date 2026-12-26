@@ -792,6 +792,17 @@ class CodexTests(unittest.TestCase):
         with self.assertRaisesRegex(hosted.InvalidReply, "job log is missing"):
             hosted.codex_look(None, self.job)
 
+    def test_codex_look_rechecks_completion_after_log_truncation(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.completed"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        path.write_bytes(b"")
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write(b'{"type":"turn.completed"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_codex_look_does_not_scan_path_for_the_cli(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
