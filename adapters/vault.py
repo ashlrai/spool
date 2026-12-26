@@ -548,7 +548,7 @@ class Door(BaseHTTPRequestHandler):
                 if there is None:
                     here = f"http://{self.headers['Host']}/{host}"
                     escaped = re.escape(host)
-                    there = re.compile(rf"(^|<)(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped})(?=[/?#>]|$)|(?=/(?!/)))", re.I)
+                    there = re.compile(rf"(^|<)(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped}(?::(?:80|443))?)(?=[/?#>]|$)|(?=/(?!/)))", re.I)
                 value = there.sub(rf"\g<1>{here}", value)
             kept.append((name, value))
         raw = [
