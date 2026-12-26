@@ -235,15 +235,14 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     read(text)
                 })
             };
-            if !valid
-                .iter()
-                .all(|&text| !stopped.load(Ordering::Acquire) && give(text).unwrap_or(true))
-            {
-                return None;
+            for (i, &text) in valid.iter().enumerate() {
+                if stopped.load(Ordering::Acquire) || give(text) == Some(false) {
+                    return Err(i + 1);
+                }
             }
             let mut odd = Odd::new(5);
             let mut text = Vec::new();
-            Some(
+            Ok(
                 std::iter::from_fn(|| {
                     (!stopped.load(Ordering::Acquire)).then(|| {
                         odd.fill(&valid, &mut text);
@@ -268,9 +267,9 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let mut idle = Instant::now();
     let took = loop {
         match end.recv_timeout(Duration::from_millis(10)) {
-            Ok(Some(Some(took))) => break took,
-            Ok(Some(None)) => panic!(
-                "an example is no longer valid: {}; broaden the reader or correct the example",
+            Ok(Some(Ok(took))) => break took,
+            Ok(Some(Err(example))) => panic!(
+                "an example is no longer valid: {}, example {example} in the supplied list; broaden the reader or correct the example",
                 last()
             ),
             Err(mpsc::RecvTimeoutError::Timeout) => {
