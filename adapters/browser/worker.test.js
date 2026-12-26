@@ -857,7 +857,8 @@ test("incognito tabs are rejected without reading, closing, or reopening on alar
   assert.deepEqual(incognito.closed, []);
   assert.equal(incognito.sent[0].payload.rows, null);
   assert.equal(incognito.session["paused.claude"], true);
-  assert.match(incognito.titles.at(-1), /paused/);
+  assert.match(incognito.titles.at(-1),
+    /paused\. Chrome opened an incognito tab\. Open a normal Chrome window, then toggle off and on\./);
   await incognito.tick();
   assert.equal(incognito.opened.length, 1);
 

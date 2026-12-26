@@ -109,6 +109,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     return null;
   }
   lease.id = tab.id;
+  lease.incognito = tab.incognito;
   const state = { id: tab.id, windowId: tab.windowId, source, url };
   owned.set(tab.id, state);
   let sampledPage;
@@ -229,6 +230,7 @@ async function sample(profile, ticket) {
   if (reading?.offer && profile.offers && profile.source === "claude") payload.offer = reading.offer;
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
+    if (open && lease.incognito) return "paused. Chrome opened an incognito tab. Open a normal Chrome window, then toggle off and on.";
     if (open) return paused;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
     if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically.";
