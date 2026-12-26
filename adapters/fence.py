@@ -25,6 +25,7 @@ from collections import deque
 from contextlib import suppress
 import ctypes
 import errno
+import fcntl
 import heapq
 import json
 import math
@@ -562,7 +563,13 @@ def main():
     folders = {}
     try:
         for folder in sorted({*given}):
-            folders[folder] = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            held = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            if held < 3:
+                moved = fcntl.fcntl(held, fcntl.F_DUPFD, 3)
+                os.set_inheritable(moved, False)
+                os.close(held)
+                held = moved
+            folders[folder] = held
     except OSError as error:
         for held in folders.values():
             os.close(held)

@@ -3,6 +3,7 @@ runs here, around harmless programs in a temporary folder."""
 from contextlib import redirect_stderr, redirect_stdout
 import ctypes
 import errno
+import fcntl
 import io
 import json
 import os
@@ -167,6 +168,19 @@ class CommandTests(unittest.TestCase):
         enter.assert_not_called()
         self.assertEqual(end.exception.code, 69)
         self.assertIn("Could not open a folder to write in", said.getvalue())
+
+    def test_a_folder_on_a_standard_descriptor_is_moved_out_of_the_way(self):
+        with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("sys.argv", ["fence.py", "--write", "/room", "--", "true"]), \
+                patch("os.path.exists", return_value=True), patch("os.path.isdir", return_value=True), \
+                patch("os.path.realpath", return_value="/room"), patch("os.listdir", return_value=[]), \
+                patch("os.open", return_value=2), patch("fcntl.fcntl", return_value=9) as duplicate, \
+                patch("os.close") as close, patch("os.set_inheritable") as inherit, patch("fence.enter") as enter:
+            fence.main()
+        duplicate.assert_called_once_with(2, fcntl.F_DUPFD, 3)
+        inherit.assert_called_once_with(9, False)
+        close.assert_called_once_with(2)
+        enter.assert_called_once_with({"/room": 9}, ["true"], False)
 
     def test_a_fence_that_cannot_start_exits_with_an_error(self):
         said = io.StringIO()
