@@ -2297,3 +2297,13 @@ class Dashboard(unittest.TestCase):
                 tracemalloc.stop()
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
         self.assertLess(peak - before, 20000)
+
+    def test_grant_normalize_accepts_time_zone_without_key_attribute(self):
+        rows = [["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]]
+        result = D["normalize"](
+            "openai", rows, datetime.timezone.utc, NOW, ["credit=grant"], account="Example"
+        )
+        expected = D["normalize"](
+            "openai", rows, ZoneInfo("UTC"), NOW, ["credit=grant"], account="Example"
+        )
+        self.assertEqual(result, expected)

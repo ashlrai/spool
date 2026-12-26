@@ -492,7 +492,8 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             require(source == "anthropic" or grant is None)
             if account is not None:
                 require_text(account, compact=True)
-                evidence = {"scope_sha256": fingerprint(["grant-v1", source, account, grant, zone.key, dest])}
+                key = getattr(zone, "key", str(zone))
+                evidence = {"scope_sha256": fingerprint(["grant-v1", source, account, grant, key, dest])}
             bps, end = grants(source, rows, zone, now, grant, evidence=evidence)
         windows[dest] = {"remaining_bps": bps, "reset_at": end}
         if evidence is not None:
