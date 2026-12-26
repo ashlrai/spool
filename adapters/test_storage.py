@@ -1324,7 +1324,7 @@ class StorageTests(unittest.TestCase):
         (base / "models/fast").symlink_to(kept)
         with contextlib.closing(sqlite3.connect(base / "usage.sqlite3")) as db:
             db.execute("create table model_usage_hourly (timestamp_hour integer, model_id text)")
-            db.executemany("insert into model_usage_hourly values (?, ?)", [(3600, "fast"), (7200, "fast")])
+            db.executemany("insert into model_usage_hourly values (?, ?)", [(3600, "fast"), (7200, "fast"), (None, "own")])
             db.commit()
         models = self.models()
         self.assertEqual({name: (row["ids"], row["used_at"], row["prompts"]) for name, row in models.items()}, {

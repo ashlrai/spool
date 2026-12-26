@@ -421,7 +421,7 @@ class Models:
                             bisect.insort(keys, path)
                             prefixes.setdefault(path, (len(self.found), row))
                 if row:
-                    row["used_at"] = max(row["used_at"] or 0, last.get(name, 0)) or None
+                    row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
