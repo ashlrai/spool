@@ -618,6 +618,7 @@ fn a_large_saved_pause_stays_bounded_after_a_failure() {
     place.until("end of the old one", || !kill(old, 0));
 
     let mut book = place.record();
+    book["commands"]["improve"]["starts"] = json!(u64::MAX);
     book["commands"]["improve"]["pause"] = json!(1_u64 << 63);
     book["commands"]["improve"]["next_at"] = json!(1);
     fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
@@ -625,6 +626,7 @@ fn a_large_saved_pause_stays_bounded_after_a_failure() {
     place.until("another failure", || {
         place.record()["commands"]["improve"]["pause"] == 600
     });
+    assert_eq!(place.record()["commands"]["improve"]["starts"], u64::MAX);
     place.end();
 }
 

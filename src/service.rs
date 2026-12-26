@@ -859,7 +859,7 @@ impl Note {
                     .get_mut(&name)
                     .filter(|kept| kept.order == order)
                 {
-                    kept.starts += 1;
+                    kept.starts = kept.starts.saturating_add(1);
                     (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
                 }
             }
