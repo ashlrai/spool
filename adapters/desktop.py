@@ -142,6 +142,7 @@ def read_rows():
             try:
                 fd = child.stdout.fileno()
                 read = os.read
+                extend = raw.extend
                 wait_ready = select.select
                 fds = [fd]
                 empty = []
@@ -155,7 +156,7 @@ def read_rows():
                     chunk = read(fd, 513 - len(raw))
                     if not chunk:
                         break
-                    raw.extend(chunk)
+                    extend(chunk)
             except (OSError, ValueError):
                 raise Failure(
                     "No display reading. The macOS reader's output could not be read. Try again."

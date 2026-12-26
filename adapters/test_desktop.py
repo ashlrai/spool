@@ -391,8 +391,14 @@ class DesktopTests(unittest.TestCase):
     def test_fragmented_helper_output_appends_each_byte_once(self):
         payload = json.dumps([WEEK]).encode().ljust(512)
         appended = []
+        lookups = []
 
         class Buffer(bytearray):
+            def __getattribute__(self, name):
+                if name == "extend":
+                    lookups.append(True)
+                return super().__getattribute__(name)
+
             def extend(self, chunk):
                 appended.append(len(chunk))
                 super().extend(chunk)
@@ -401,6 +407,7 @@ class DesktopTests(unittest.TestCase):
         with patch("desktop.bytearray", Buffer, create=True):
             self.assertEqual(desktop.read_rows(), [WEEK])
         self.assertEqual(appended, [1] * 512)
+        self.assertEqual(len(lookups), 1)
         self.assertEqual(self.read.call_count, 513)
         self.killpg.assert_not_called()
 
