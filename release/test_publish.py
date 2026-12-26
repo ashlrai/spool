@@ -1226,13 +1226,25 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(look.call_count, 15)
 
     def test_a_wait_that_is_too_long_says_how_to_carry_on(self):
-        now = iter((0, 90 * 60 + 1))
+        now = iter((0, 0, 90 * 60 + 1))
         with patch.object(publish, "say"), patch.object(publish.time, "sleep"), \
                 patch.object(publish.time, "monotonic", lambda: next(now)):
             with self.assertRaises(publish.ReleaseError) as stopped:
                 publish.wait("the checks", lambda: None, 90)
         self.assertEqual(str(stopped.exception),
-                         "the checks took more than 90 minutes. Run this again to carry on.")
+                         "the checks took more than 90 minutes. "
+                         "Check that GitHub started the workflow, then run this again.")
+
+    def test_a_wait_that_is_too_long_names_the_stuck_run(self):
+        row = dict(status="in_progress", conclusion=None, html_url="u")
+        now = iter((0, 0, 90 * 60 + 1))
+        with patch.object(publish, "say"), patch.object(publish.time, "sleep"):
+            with patch.object(publish.time, "monotonic", lambda: next(now)):
+                with self.assertRaises(publish.ReleaseError) as stopped:
+                    publish.wait("the checks", lambda: row, 90)
+        self.assertEqual(str(stopped.exception),
+                         "the checks took more than 90 minutes: u. "
+                         "Open the link, repair the cause, then run this again.")
 
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}

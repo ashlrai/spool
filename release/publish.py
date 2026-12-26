@@ -129,6 +129,7 @@ def wait(what, look, minutes):
     say(f"Waiting for {what}")
     end = time.monotonic() + minutes * 60
     failed = 0
+    last = None
     while time.monotonic() < end:
         try:
             row, failed = look(), 0
@@ -138,13 +139,19 @@ def wait(what, look, minutes):
             if failed == 15:
                 raise ReleaseError(f"Could not check GitHub for {what} after {failed} tries. {error}\n"
                                    "Check that gh can reach GitHub and is signed in, then run this again.") from error
+        if row:
+            last = row
         if row and row["status"] == "completed":
             require(row["conclusion"] == "success",
                     f"{what} ended with {row['conclusion']}: {row['html_url']}. "
                     "Open the link, repair the cause, then run this again.")
             return row
         time.sleep(20)
-    raise ReleaseError(f"{what} took more than {minutes} minutes. Run this again to carry on.")
+    if last and last.get("html_url"):
+        raise ReleaseError(f"{what} took more than {minutes} minutes: {last['html_url']}. "
+                           "Open the link, repair the cause, then run this again.")
+    raise ReleaseError(f"{what} took more than {minutes} minutes. "
+                       "Check that GitHub started the workflow, then run this again.")
 
 
 def newest_build(tag, sha=None, legacy=False):
