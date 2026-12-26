@@ -2449,6 +2449,26 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
         self.assertLess(peak - before, 20000)
 
+    def test_grant_evidence_does_not_format_a_zone_with_a_key(self):
+        calls = []
+
+        class CountedZone(ZoneInfo):
+            def __str__(self):
+                calls.append(self.key)
+                return super().__str__()
+
+        rows = [["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]]
+        expected = D["normalize"](
+            "openai", rows, ZONE, NOW, ["credit=grant"], account="Example"
+        )
+        zone = CountedZone("America/New_York")
+        for _ in range(20):
+            result = D["normalize"](
+                "openai", rows, zone, NOW, ["credit=grant"], account="Example"
+            )
+            self.assertEqual(result, expected)
+        self.assertEqual(calls, [])
+
     def test_grant_normalize_accepts_time_zone_without_key_attribute(self):
         rows = [["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]]
         result = D["normalize"](
