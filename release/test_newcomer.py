@@ -955,6 +955,19 @@ class IssueTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_a_timed_out_command_keeps_output_and_says_how_to_retry(self):
+        def run(argv, **options):
+            options["stdout"].write(b"download stalled\n")
+            raise newcomer.subprocess.TimeoutExpired(argv, options["timeout"])
+
+        with patch.object(newcomer.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
+            code, out, log = newcomer.start("curl", "https://spool.ashlr.ai/install.sh")
+        self.assertEqual((code, out), (1, "download stalled\n"))
+        self.assertIn("$ curl https://spool.ashlr.ai/install.sh", log)
+        self.assertIn("download stalled", log)
+        self.assertIn(f"It took more than {newcomer.SECONDS} seconds.", log)
+        self.assertIn("Check the command and output above for the cause of the delay, then run try again.", log)
+
     def test_plain_output_needs_no_unicode_category_lookups(self):
         plain = "plain output " * 1000
         with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:
