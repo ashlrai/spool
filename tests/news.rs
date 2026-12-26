@@ -879,6 +879,26 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
 
 #[cfg(unix)]
 #[test]
+fn an_explicit_check_ignores_unrequested_pages() {
+    let f = Factory::new();
+    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check", "--source", "codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let view: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(view["unread"], 0);
+    let news = saved_news(&f);
+    assert!(news["sources"].get("ollama").is_none());
+    assert_eq!(news["sources"]["codex"]["failing"], true);
+    assert_eq!(news["entries"], json!({}));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_reply_that_leaves_out_a_requested_source_marks_it_failing() {
     let f = Factory::new();
     serve_changelog(f.root(), &changelog(&[("a", "v1")]));

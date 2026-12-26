@@ -544,6 +544,9 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     ensure!(out.success, "the changelogs could not be read");
     let mut fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
+    if chosen {
+        fetched.sources.retain(|id, _| ids.contains(id));
+    }
     for id in &ids {
         fetched.sources.entry(id.clone()).or_insert_with(|| Page {
             ok: false,
