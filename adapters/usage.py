@@ -151,8 +151,8 @@ def require_codex_access(record):
 
 
 def codex_out(record):
-    allowed = record.get("ordinaryUsageAllowed")
-    require(allowed is None or type(allowed) is bool)
+    allowed = record.get("ordinaryUsageAllowed", True)
+    require(type(allowed) is bool)
     return allowed is False or record.get("rateLimitReachedType") is not None
 
 

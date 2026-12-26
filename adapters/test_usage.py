@@ -1400,6 +1400,21 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     self.reject(data, *CODEX_INVENTORY)
         self.check({"rateLimits": limit}, *CODEX, short=10000)
 
+    def test_codex_null_ordinary_usage_permission_never_authorizes_work(self):
+        for used in (0, 100):
+            window = {"usedPercent": used, "resetsAt": RESET}
+            limit = {"limitId": "codex", "primary": window}
+            for data in (
+                {"rateLimits": limit, "ordinaryUsageAllowed": None},
+                {"result": {"rateLimits": limit, "ordinaryUsageAllowed": None}},
+                {"rateLimits": dict(limit, ordinaryUsageAllowed=None)},
+                {"rateLimits": dict(limit, primary=dict(window, ordinaryUsageAllowed=None))},
+            ):
+                with self.subTest(used=used, data=data):
+                    self.reject(data, *CODEX)
+                    self.reject(data, *CODEX_INVENTORY)
+            self.check({"rateLimits": limit}, *CODEX, short=10000 - used * 100)
+
     def test_codex_access_reads_each_flag_once(self):
         reads = []
 
