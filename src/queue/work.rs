@@ -966,6 +966,7 @@ impl Drop for Cancel<'_> {
 }
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
+    let stopped = || Ok(json!({"version":1,"status":"stopped","finished":opts.finished_before}));
     let profiles = opts.profiles()?;
     fs::create_dir_all(&queue.dir)?;
     let primary = queue.dir.join("primary.lock");
@@ -987,7 +988,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         .transpose()?;
     let (consumer, stops) = {
         let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary)? else {
-            return Ok(json!({"version":1,"status":"stopped","finished":0}));
+            return stopped();
         };
         queue.init_active()?;
         queue.forget_dead_shifts();
@@ -1010,7 +1011,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         let (source, current) = Source::refresh(pool_path, opts)?;
         let _edit = queue.edit()?;
         if queue.stop_generation()? != stops || queue.stopping()? {
-            return Ok(json!({"version":1,"status":"stopped","finished":0}));
+            return stopped();
         }
         (source, Some(current))
     };

@@ -2356,6 +2356,30 @@ fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
 }
 
 #[test]
+fn a_resuming_coordinator_reports_finished_jobs_when_stopped_during_an_update() {
+    let q = Queue::new();
+    q.add("before", &["a"], 1);
+    let before = q.json(&["work", "--coordinator", "standby"]);
+    assert_eq!(before["finished"], 1);
+    let finished = before["finished"].to_string();
+    q.add("after", &["a"], 1);
+    let stop = q.json(&["stop"]);
+    assert_eq!(stop["discovery_generation"], 1);
+    let resumed = q.json(&[
+        "work",
+        "--coordinator",
+        "standby",
+        "--stops-before",
+        "0",
+        "--finished-before",
+        &finished,
+    ]);
+    assert_eq!(resumed["status"], "stopped");
+    assert_eq!(resumed["finished"], before["finished"]);
+    q.status("after", "queued", 0);
+}
+
+#[test]
 fn standby_review_dead_primary_does_not_stop_the_standby() {
     let q = Queue::new();
     q.add_retry();
