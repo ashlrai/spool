@@ -293,8 +293,8 @@ def setup(worker_sha256, expected, payload_hex):
                 fcntl.flock(folder, lock | fcntl.LOCK_NB)
                 break
             except OSError as error:
-                # flock may report contention as EACCES or EAGAIN.
-                if error.errno not in (errno.EACCES, errno.EAGAIN):
+                # Retry interrupted calls as well as EACCES or EAGAIN contention.
+                if error.errno not in (errno.EINTR, errno.EACCES, errno.EAGAIN):
                     raise
                 if not retries:
                     return "busy", None, None

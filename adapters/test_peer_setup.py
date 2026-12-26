@@ -570,6 +570,27 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(len(attempts), 2)
         self.assertFalse(self.worker.exists())
 
+    def test_interrupted_lock_attempt_is_retried(self):
+        import errno
+        import fcntl
+
+        self.folder.mkdir(mode=0o700)
+        original = fcntl.flock
+        attempts = []
+
+        def interrupt(fd, flags):
+            attempts.append(flags)
+            if len(attempts) == 1:
+                raise InterruptedError(errno.EINTR, "interrupted lock")
+            return original(fd, flags)
+
+        with patch.object(fcntl, "flock", side_effect=interrupt), \
+                patch.object(time, "sleep") as sleep:
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        sleep.assert_called_once_with(0.1)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_brief_lock_overlap_is_waited_out(self):
         import fcntl
         self.folder.mkdir(mode=0o700)
