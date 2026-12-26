@@ -854,11 +854,10 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             .join(", ")
     );
     let batch = news.batch(room);
-    if batch.is_empty() {
-        let mut view = news.view(pool);
-        view["status"] = json!("nothing_new");
-        return Ok(view);
-    }
+    ensure!(
+        !batch.is_empty(),
+        "unread changelog entries do not fit in the readers' input context"
+    );
     let ids: Vec<String> = batch.iter().map(|(id, _)| (*id).clone()).collect();
     let changes: Vec<_> = batch
         .iter()
