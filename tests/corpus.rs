@@ -1689,6 +1689,34 @@ fn odd_text_reads_another_example_only_when_copying_a_word() {
 }
 
 #[test]
+fn odd_fill_looks_up_another_example_only_when_copying_a_word() {
+    use std::cell::Cell;
+    let valid = [&b"123"[..]; 64];
+    let lookups = Cell::new(0);
+    let mut text = Vec::new();
+    let mut skipped = 0usize;
+    for seed in 0..64u64 {
+        let mut rng = odd::Odd::new(seed);
+        lookups.set(0);
+        rng.fill_with(
+            valid.len(),
+            |i| {
+                lookups.set(lookups.get() + 1);
+                &valid[i]
+            },
+            &mut text,
+        );
+        if lookups.get() == 1 {
+            skipped += 1;
+        }
+    }
+    assert!(
+        skipped > 32,
+        "skipped extra example lookups on only {skipped} of 64 seeds"
+    );
+}
+
+#[test]
 fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
     use std::sync::{
         Arc,

@@ -73,7 +73,7 @@ impl Odd {
         text
     }
 
-    fn fill_with<'a, S: AsRef<[u8]> + 'a>(
+    pub(crate) fn fill_with<'a, S: AsRef<[u8]> + 'a>(
         &mut self,
         len: usize,
         get: impl Fn(usize) -> &'a S,
@@ -92,22 +92,27 @@ impl Odd {
             for _ in 0..=self.below(3) {
                 let other = self.below(len);
                 if other == first {
-                    self.change(text, &bytes);
+                    self.change_from(text, || bytes, word);
                 } else {
-                    self.change(text, get(other));
+                    self.change_from(text, || get(other).as_ref(), word);
                 }
             }
         }
-    }
-
-    fn change<S: AsRef<[u8]>>(&mut self, text: &mut Vec<u8>, other: &S) {
-        self.change_with(text, other, word);
     }
 
     pub(crate) fn change_with<S: AsRef<[u8]>>(
         &mut self,
         text: &mut Vec<u8>,
         other: &S,
+        find_word: impl FnMut(&[u8], usize) -> Range<usize>,
+    ) {
+        self.change_from(text, || (*other).as_ref(), find_word);
+    }
+
+    fn change_from<'a>(
+        &mut self,
+        text: &mut Vec<u8>,
+        other: impl FnOnce() -> &'a [u8],
         mut find_word: impl FnMut(&[u8], usize) -> Range<usize>,
     ) {
         let at = self.below(text.len() + 1);
@@ -135,7 +140,7 @@ impl Odd {
                 if text[word.clone()].iter().any(u8::is_ascii_digit) {
                     text.splice(word, self.pick(&NUMBERS).bytes());
                 } else {
-                    let other = (*other).as_ref();
+                    let other = other();
                     let from = find_word(other, self.below(other.len() + 1));
                     text.splice(word, other[from].iter().copied());
                 }
