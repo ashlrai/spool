@@ -95,9 +95,12 @@ fn refresh_host(
     pool: &Pool,
     path: &Path,
     host: &str,
+    dir_ensured: bool,
     saved: &mut Option<Option<Access>>,
 ) -> Result<(Access, Option<String>)> {
-    fleet::ensure_dir(path)?;
+    if !dir_ensured {
+        fleet::ensure_dir(path)?;
+    }
     let scan_lock = path.with_extension("scan.lock");
     fleet::check_file(&scan_lock)?;
     let _scan = lock(&scan_lock)?;
@@ -265,6 +268,14 @@ fn scan_with_hash(
         .then_some(pool_sha256)
         .flatten()
         .map(|sha| fleet::check_dir(&Access::place(state, sha, LOCAL)));
+    let has_allowed = refresh
+        && hosts
+            .iter()
+            .any(|host| host == LOCAL || enabled.contains(host.as_str()));
+    let dir_ensured = has_allowed
+        .then_some(pool_sha256)
+        .flatten()
+        .map(|sha| fleet::ensure_dir(&Access::place(state, sha, LOCAL)));
     fleet::parallel(hosts, |host| {
         let path = match pool_sha256 {
             Some(sha) => {
@@ -280,7 +291,15 @@ fn scan_with_hash(
         let (view, cache_error, reason) = if refresh {
             let mut saved = None;
             let result = path.and_then(|path| {
-                let res = refresh_host(pool, &path, host, &mut saved);
+                let ensured = match &dir_ensured {
+                    Some(Ok(())) => true,
+                    Some(Err(error)) => {
+                        saved = Some(None);
+                        anyhow::bail!("{error}");
+                    }
+                    None => false,
+                };
+                let res = refresh_host(pool, &path, host, ensured, &mut saved);
                 if res.is_err() && saved.is_none() {
                     saved = Some(Access::open(&path).ok().flatten());
                 }

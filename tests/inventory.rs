@@ -167,6 +167,8 @@ mod fleet {
     pub static ALLOWED_CALLS: AtomicUsize = AtomicUsize::new(0);
     pub static CHECK_DIR_CALLS: AtomicUsize = AtomicUsize::new(0);
     pub static CHECK_DIR_ERROR: Mutex<Option<&'static str>> = Mutex::new(None);
+    pub static ENSURE_DIR_CALLS: AtomicUsize = AtomicUsize::new(0);
+    pub static ENSURE_DIR_ERROR: Mutex<Option<&'static str>> = Mutex::new(None);
     pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
@@ -192,6 +194,10 @@ mod fleet {
     }
 
     pub fn ensure_dir(_: &Path) -> Result<()> {
+        ENSURE_DIR_CALLS.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = *ENSURE_DIR_ERROR.lock().unwrap_or_else(|e| e.into_inner()) {
+            bail!("{error}");
+        }
         Ok(())
     }
 
@@ -1199,6 +1205,47 @@ fn a_failed_sign_in_refresh_reads_each_saved_report_once() {
         fleet::READS.load(std::sync::atomic::Ordering::SeqCst),
         hosts.len()
     );
+}
+
+#[test]
+fn a_sign_in_refresh_prepares_the_inventory_directory_once_for_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::ENSURE_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, true);
+    assert_eq!(view.len(), 3);
+    assert_eq!(
+        fleet::ENSURE_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    fleet::ENSURE_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let empty = access::scan(&pool, Path::new(""), &[], true);
+    assert!(empty.is_empty());
+    assert_eq!(
+        fleet::ENSURE_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    fleet::ENSURE_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
+    *fleet::ENSURE_DIR_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some("inventory directory unavailable");
+    let failed = access::scan(&pool, Path::new(""), &hosts, true);
+    *fleet::ENSURE_DIR_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    assert_eq!(
+        fleet::ENSURE_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(fleet::READS.load(std::sync::atomic::Ordering::SeqCst), 0);
+    for host in &hosts {
+        let row = &failed[host];
+        assert_eq!(row["scan_failed"], true);
+        let error = row["scan_error"].as_str().unwrap();
+        assert!(error.contains("inventory directory unavailable"), "{error}");
+    }
 }
 
 fn connector_labels() -> Vec<&'static str> {
