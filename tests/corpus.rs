@@ -238,6 +238,16 @@ fn parentheses_separate_words_in_odd_text() {
 }
 
 #[test]
+fn query_separators_separate_words_in_odd_text() {
+    assert_eq!(odd::word(b"path?a=1&b=2", 0), 0..4);
+    assert_eq!(odd::word(b"path?a=1&b=2", 5), 5..6);
+    assert_eq!(odd::word(b"path?a=1&b=2", 7), 7..8);
+    assert_eq!(odd::word(b"path?a=1&b=2", 9), 9..10);
+    assert_eq!(odd::word(b"\"a b\"?\"c\"", 5), 0..5);
+    assert_eq!(odd::word(b"\"a b\"&\"c\"", 5), 0..5);
+}
+
+#[test]
 fn unquoted_words_stop_at_adjacent_quotes() {
     assert_eq!(odd::word(br#"a"b c""#, 0), 0..1);
     assert_eq!(odd::word(br#""a b"c"#, 5), 5..6);
