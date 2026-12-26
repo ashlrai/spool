@@ -4,6 +4,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import ntpath
 import os
 from pathlib import Path
 import subprocess
@@ -1536,6 +1537,24 @@ class Integrations(unittest.TestCase):
         )
         self.assertEqual(find.call_count, 3)
         self.assertEqual(checked, 3)
+
+    def test_windows_search_path_rejects_entries_without_a_drive(self):
+        def legacy_isabs(entry):
+            rooted = ntpath.splitdrive(entry)[1].startswith("/")
+            return entry.startswith("/") or rooted
+
+        fake_os = SimpleNamespace(
+            environ={"PATH": "/bin;C:/bin;C:tmp"},
+            pathsep=";",
+            defpath="D:/fallback",
+            path=ntpath,
+        )
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.os", fake_os),
+            patch.object(ntpath, "isabs", side_effect=legacy_isabs),
+        ):
+            self.assertEqual(scan.search_path(), "C:/bin")
 
     def test_cli_falls_back_to_default_path_when_no_absolute_entries_remain(self):
         fixed = os.path.abspath(os.sep)

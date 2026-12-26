@@ -11,6 +11,7 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
 import json
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -329,12 +330,18 @@ def python_sdks():
     )
 
 
+def absolute_entry(entry):
+    return os.path.isabs(entry) and (
+        os.path is not ntpath or bool(os.path.splitdrive(entry)[0])
+    )
+
+
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(filter(os.path.isabs, entries))
+    filtered = os.pathsep.join(filter(absolute_entry, entries))
     filtered = filtered or os.pathsep.join(
-        filter(os.path.isabs, dict.fromkeys(os.defpath.split(os.pathsep)))
+        filter(absolute_entry, dict.fromkeys(os.defpath.split(os.pathsep)))
     )
     require(filtered)
     return filtered
