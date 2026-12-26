@@ -210,6 +210,14 @@ fn form_feeds_separate_words_in_odd_text() {
 }
 
 #[test]
+fn record_separators_keep_json_values_apart_in_odd_text() {
+    let text = b"\x1e123\x1e456\n";
+    assert_eq!(odd::word(text, 2), 1..4);
+    assert_eq!(odd::word(text, 6), 5..8);
+    assert_eq!(odd::word(b"\"a b\"\x1e123", 5), 0..5);
+}
+
+#[test]
 fn nul_bytes_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"a\0123", 0), 0..1);
     assert_eq!(odd::word(b"a\0 123", 4), 3..6);
