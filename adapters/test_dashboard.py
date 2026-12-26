@@ -916,6 +916,39 @@ class Dashboard(unittest.TestCase):
             run(path, run_name="__main__")
         self.assertIn("could not be written to standard output", raised.exception.code)
 
+    def test_page_reader_is_loaded_beside_the_real_dashboard_file(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            real_dir = Path(root) / "real"
+            link_dir = Path(root) / "bin"
+            real_dir.mkdir()
+            link_dir.mkdir()
+            real_dashboard = real_dir / "dashboard.py"
+            real_dashboard.touch()
+            link_dashboard = link_dir / "dashboard.py"
+            link_dashboard.symlink_to(real_dashboard)
+            loaded = []
+
+            def load(path):
+                loaded.append(path)
+                return {"capture_dashboard": lambda *args: rows}
+
+            output = io.StringIO()
+            with mock.patch.dict(D["main"].__globals__, {"__file__": str(link_dashboard)}), \
+                    mock.patch.object(D["runpy"], "run_path", side_effect=load), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    contextlib.redirect_stdout(output):
+                D["main"]()
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+            expected = str(real_dashboard.resolve().with_name("visible.py"))
+            self.assertEqual(loaded, [expected])
+
     def test_command_says_when_the_page_reader_cannot_be_loaded(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))

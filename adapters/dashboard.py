@@ -484,7 +484,7 @@ def main():
         )
     try:
         with discard_output():
-            capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
+            capture = runpy.run_path(str(Path(__file__).resolve().with_name("visible.py")))[
                 "capture_dashboard"
             ]
         require(callable(capture))
