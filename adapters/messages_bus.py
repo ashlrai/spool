@@ -255,7 +255,7 @@ def main(argv=None):
         except (OSError, ValueError, KeyboardInterrupt):
             try:
                 sys.stderr.close()
-            except OSError:
+            except (OSError, AttributeError):  # None if started without stderr.
                 pass
     return code
 
