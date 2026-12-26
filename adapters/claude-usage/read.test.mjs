@@ -1323,6 +1323,21 @@ test("a connection that fails after answering is late, not a bad report", async 
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("an event stream that fails as it closes still returns the reading", async () => {
+  const state = {};
+  async function* data() {
+    try {
+      yield* events();
+    } finally {
+      throw new Error("PRIVATE");
+    }
+  }
+  const sample = await collect(mock([builtin], data(), state), {}, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+  assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
+});
+
 test("a client that fails as it closes still returns the reading", async () => {
   const state = {};
   const query = mock([builtin], events(), state);

@@ -309,10 +309,12 @@ export async function collect(query, options, config) {
     let report;
     let observed;
     let skipped = 0;
+    let complete = false;
     const events = (async function* () {
       try {
         yield* stream;
       } catch {
+        if (complete) return;
         const what = answered ? "finished" : "answered";
         throw late(
           `Claude Code lost the connection before it ${what} /usage. ` + RETRY,
@@ -378,6 +380,7 @@ export async function collect(query, options, config) {
       check(typeof report === "object" && !Array.isArray(report));
       const sample = observation(report, options, observed);
       const models = names && (await Promise.race([names, undefined]));
+      complete = true;
       return models ? { ...sample, models: { claude: models } } : sample;
     }
     const what = answered ? "finished" : "answered";
