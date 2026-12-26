@@ -303,7 +303,7 @@ def api(host, name, method, path, body=None, headers=None):
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "Spool",
             **(headers or {})})
         reply = line.getresponse()
-        raw = reply.read(4 << 20)
+        raw = reply.read((4 << 20) + 1)
     except (OSError, http.client.HTTPException):
         raise InvalidReply(f"{host} did not send a complete answer.") from None
     finally:
@@ -314,6 +314,8 @@ def api(host, name, method, path, body=None, headers=None):
                       "plan has left.")
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
+    if len(raw) > 4 << 20:
+        raise InvalidReply(f"{host} returned an answer that is too large.")
     try:
         data = json.loads(raw.strip() or b"{}")
     except (ValueError, TypeError):

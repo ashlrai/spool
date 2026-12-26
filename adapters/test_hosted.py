@@ -1230,6 +1230,19 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual(len(self.asked), before + 1)
                     self.assertEqual(self.asked[-1][0], "POST")
 
+    def test_an_oversized_start_reply_remains_unclear(self):
+        raw = json.dumps(dict(session_id="devin-1")).encode().ljust(4 << 20) + b"invalid"
+        self.replies = [(200, raw)]
+
+        def read(line, most):
+            return line.body[:most]
+
+        with patch.object(hosted.http.client.HTTPSConnection, "read", read):
+            said = self.say(*self.DEVIN, "start")
+        self.assertEqual(said["state"], "unclear")
+        self.assertIn("answer that is too large", said["why"])
+        self.assertEqual(len(self.asked), 1)
+
     def test_a_malformed_refusal_still_refuses(self):
         self.replies = [(403, b"not json")]
         said = self.say("grok", "start")
