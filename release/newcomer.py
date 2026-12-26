@@ -266,10 +266,18 @@ def describe(failing, link):
     grouped = {}
     for system, failed in failing.items():
         grouped.setdefault(tuple(sorted(failed.items())), []).append(system)
+    shown = {}
     for systems in grouped.values():
-        parts.append("### " + ", ".join(systems))
+        names = ", ".join(systems)
+        parts.append("### " + names)
         for step, log in failing[systems[0]].items():
-            parts += [STEPS[step], tail(log, most)]
+            parts.append(STEPS[step])
+            key = (step, log)
+            if key in shown:
+                parts.append(f"    The same log as for {shown[key]} above.")
+            else:
+                shown[key] = names
+                parts.append(tail(log, most))
     return "\n\n".join(part for part in parts if part)
 
 

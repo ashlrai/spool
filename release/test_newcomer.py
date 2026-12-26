@@ -138,6 +138,17 @@ class IssueTests(unittest.TestCase):
         for system in newcomer.SYSTEMS:
             self.assertIn(system, visible)
 
+    def test_a_shared_failure_log_is_written_once_when_failure_sets_differ(self):
+        failing = {
+            system: {"demo": "the same failure log", "install": f"only on {system}"}
+            for system in newcomer.SYSTEMS
+        }
+        visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
+        self.assertEqual(visible.count("the same failure log"), 1)
+        self.assertEqual(visible.count("The same log as for"), len(newcomer.SYSTEMS) - 1)
+        for system in newcomer.SYSTEMS:
+            self.assertIn(system, visible)
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category
