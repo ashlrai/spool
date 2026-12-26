@@ -326,6 +326,12 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk\u00e9"}])
         self.assertEqual(scrub.feed(b'"sk\\u00e9"', True), b'"[KEY]"')
 
+    def test_a_utf8_json_escaped_key_in_an_answer_is_scrubbed(self):
+        secret = 'sk-"\u00e9'
+        scrub = vault.Scrub([{"name": "KEY", "secret": secret}])
+        body = json.dumps(secret, ensure_ascii=False).encode()
+        self.assertEqual(scrub.feed(body, True), b'"[KEY]"')
+
     def test_a_urlsafe_base64_key_in_an_answer_is_scrubbed(self):
         secret = "sk-real?>?"
         scrub = vault.Scrub([{"name": "KEY", "secret": secret}])
