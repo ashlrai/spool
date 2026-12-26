@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import traceback
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -1420,6 +1421,30 @@ class DevinCommandTests(unittest.TestCase):
             runpy.run_path(devin.__file__, run_name="__main__")
         self.assertEqual(stopped.exception.code, message)
         self.assertNotIn(PRIVATE, str(stopped.exception.code))
+
+    def test_os_failure_details_do_not_follow_inventory_errors_into_logs(self):
+        with (
+            patch.object(
+                devin.tempfile,
+                "TemporaryFile",
+                side_effect=OSError(PRIVATE),
+            ),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        rendered = "".join(
+            traceback.format_exception(
+                type(stopped.exception),
+                stopped.exception,
+                stopped.exception.__traceback__,
+            )
+        )
+        self.assertNotIn(PRIVATE, rendered)
+        self.assertEqual(
+            str(stopped.exception),
+            "Could not create temporary storage for Devin output; "
+            "check the temporary directory and free disk space and try again",
+        )
 
     def test_missing_temporary_directory_is_reported_apart_from_other_failures(self):
         message = (

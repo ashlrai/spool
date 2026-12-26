@@ -261,8 +261,8 @@ def inventory(included_only=False):
     )
     try:
         scratch = tempfile.TemporaryDirectory(prefix="spool-devin-")
-    except OSError as err:
-        raise FailedCommand(storage_failure) from err
+    except OSError:
+        raise FailedCommand(storage_failure) from None
     with scratch as tmp:
 
         def call(*args, stderr=False):
@@ -271,8 +271,8 @@ def inventory(included_only=False):
                 raise TimeoutError(TIMEOUT_MESSAGE)
             try:
                 output = tempfile.TemporaryFile(dir=tmp)
-            except OSError as err:
-                raise FailedCommand(storage_failure) from err
+            except OSError:
+                raise FailedCommand(storage_failure) from None
             with output as f:
                 try:
                     result = subprocess.run(
@@ -285,15 +285,15 @@ def inventory(included_only=False):
                         timeout=remaining,
                         **detached
                     )
-                except subprocess.TimeoutExpired as err:
-                    raise TimeoutError(TIMEOUT_MESSAGE) from err
+                except subprocess.TimeoutExpired:
+                    raise TimeoutError(TIMEOUT_MESSAGE) from None
                 except TimeoutError:
                     raise
-                except OSError as err:
+                except OSError:
                     raise FailedCommand(
                         "Could not start the Devin CLI; "
                         "check that it is installed and executable and try again"
-                    ) from err
+                    ) from None
                 # An old version can end its help with an error. That is no reason to stop.
                 if result.returncode != 0 and args != ("--help",):
                     if result.returncode < 0:
@@ -308,11 +308,11 @@ def inventory(included_only=False):
                 try:
                     f.seek(0)
                     raw = f.read(LIMIT + 1)
-                except OSError as err:
+                except OSError:
                     raise FailedCommand(
                         "Could not read temporary storage for Devin output; "
                         "check the temporary directory and free disk space and try again"
-                    ) from err
+                    ) from None
                 if not (0 < len(raw) <= LIMIT):
                     require(stderr or bool(raw))
                     reason = "produced no output" if not raw else "produced too much output"
@@ -335,11 +335,11 @@ def inventory(included_only=False):
             return project(call("models", "list", "--format", "json", *mode), plan), modern
         except FailedCommand:
             raise
-        except ValueError as err:
+        except ValueError:
             raise UnusableCatalog(
                 "Devin returned an unusable model catalog; "
                 "update the Devin CLI and try again"
-            ) from err
+            ) from None
 
 
 def newest(report, name):
