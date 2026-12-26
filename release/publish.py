@@ -625,16 +625,16 @@ def publish(given, every=0, at_once=False):
                 return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
         if not at_once and (why := held(tag, sent := outside(before, head))):
             return say(why)
-        found = entry_for(ROOT / CHANGELOG, tag)
-        if not (found and tag == "v" + version(ROOT) and not unlisted()):
-            # The source says what is new before its packages are built.
-            text = "" if found else given or entry(tag, before)
-            newest = newest_main()
-            # Something from outside can land while an agent writes.
-            if newest != head and not at_once and (why := held(tag, sent := outside(before, newest))):
-                return say(why)
-            # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
-            head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
+    found = entry_for(ROOT / CHANGELOG, tag)
+    if not (at or release or active) and not (found and tag == "v" + version(ROOT) and not unlisted()):
+        # The source says what is new before its packages are built.
+        text = "" if found else given or entry(tag, before)
+        newest = newest_main()
+        # Something from outside can land while an agent writes.
+        if newest != head and not at_once and (why := held(tag, sent := outside(before, newest))):
+            return say(why)
+        # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
+        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release and not active:
         run("git", "fetch", "--quiet", "origin", "main", timeout=300)

@@ -571,6 +571,19 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.out, [f"v{self.now}"])
         self.assertEqual(len([d for d in self.did if "gh workflow run" in d]), 1)
 
+    def test_a_changelog_error_stops_a_resumed_build_before_waiting(self):
+        tag = f"v{self.now}"
+        self.runs = [dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
+                          status="in_progress", conclusion=None)]
+        with patch.object(publish, "entry_for", side_effect=OSError("cannot read changelog")) as read, \
+                patch.object(publish, "wait", side_effect=AssertionError("waited before reading changelog")) as wait:
+            with self.assertRaisesRegex(OSError, "cannot read changelog"):
+                self.run_all()
+        read.assert_called_once_with(self.root / publish.CHANGELOG, tag)
+        wait.assert_not_called()
+        self.assertEqual(self.out, [])
+        self.assertFalse([d for d in self.did if "gh workflow run" in d])
+
     def test_a_finished_draft_is_only_published(self):
         self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}
         self.assertEqual(self.run_all()[3], f"v{self.now}")
