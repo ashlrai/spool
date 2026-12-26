@@ -435,7 +435,19 @@ async function main() {
         "pool.json.",
     );
   }
-  const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
+  let username = process.env.USER;
+  try {
+    username = userInfo().username;
+  } catch {
+    // A user that the computer does not know leaves only what the operator passed.
+  }
+  if (!username) {
+    throw told(
+      "Claude Code needs the name of your user in USER, and this computer does not know it. " +
+        "Set USER, and include it in env for this collector in pool.json.",
+    );
+  }
+  const env = { HOME, PATH: directories.join(delimiter), USER: username };
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(

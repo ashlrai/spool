@@ -178,6 +178,32 @@ test("a PATH without full folders says how to repair the collector", (t) => {
   });
 });
 
+test("a computer that cannot name its user says so instead of blaming Claude Code", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-user-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const noUser =
+    "data:text/javascript,import os from'node:os';" +
+    "import{syncBuiltinESMExports}from'node:module';" +
+    "os.userInfo=()=>{throw new Error('no user')};syncBuiltinESMExports()";
+  const run = (extra) =>
+    spawnSync(process.execPath, ["--import", noUser, join(root, "read.mjs")], {
+      cwd: root, env: { ...env, ...extra }, timeout: 5000, encoding: "utf8",
+    });
+  const end = run({});
+  assert.equal(end.status, 1, end.stderr);
+  const reason = JSON.parse(end.stdout).reason;
+  assert.match(reason, /USER/);
+  assert.ok(!reason.includes("did not answer as"));
+  // With USER passed in, the collector goes on to what is really missing.
+  const withUser = run({ USER: "someone" });
+  assert.match(JSON.parse(withUser.stdout).reason, /npm ci --prefix/);
+});
+
 test("without a full HOME or PATH it says what is missing instead of blaming Claude Code", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-env-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
