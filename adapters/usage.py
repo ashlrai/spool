@@ -267,12 +267,18 @@ def agy_groups(data, wanted=None, *, inventory=False):
     return groups if wanted is None else selected
 
 
-def agy_limits(data, group):
+def agy_inventory_step(fetched):
+    if fetched:
+        return "Run usage.py agy --inventory --fetch"
+    return "Pipe the same snapshot into usage.py agy --inventory"
+
+
+def agy_limits(data, group, *, fetched=False):
     require(group is not None)
     selected = agy_groups(data, group)
     if selected is None:
-        raise Reason("The configured agy group is not in the usage report. Pipe the same "
-                     "snapshot into usage.py agy --inventory to list the exact group names.")
+        raise Reason("The configured agy group is not in the usage report. "
+                     f"{agy_inventory_step(fetched)} to list the exact group names.")
     require("error" not in selected and selected.get("disabled", False) is False)
     buckets = selected["buckets"]
     require(isinstance(buckets, list) and len(buckets) <= 32)
@@ -346,7 +352,8 @@ def mappings_for(provider, mappings):
     return result
 
 
-def normalize(data, provider, mappings, limit_id, group, now, *, require_complete=False):
+def normalize(data, provider, mappings, limit_id, group, now, *,
+              require_complete=False, fetched=False):
     require(isinstance(data, dict) and "error" not in data)
     observed = now
     if provider == "codex":
@@ -359,7 +366,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
             if len(sources) < len(mappings):
                 raise Reason(f"Your plan has only one limit. {again}codex in place of codex-dual.")
     elif provider == "agy":
-        limits = agy_limits(data, group)
+        limits = agy_limits(data, group, fetched=fetched)
     elif provider == "muse":
         limits = data["usage"]
         require(isinstance(limits, dict) and "error" not in limits)
@@ -376,8 +383,8 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     exhausted = False
     for source, target in mappings.items():
         if provider == "agy" and source not in limits:
-            raise Reason("The configured agy window is not in the usage report. Pipe the same "
-                         "snapshot into usage.py agy --inventory to list the group's windows.")
+            raise Reason("The configured agy window is not in the usage report. "
+                         f"{agy_inventory_step(fetched)} to list the group's windows.")
         window = limits[source]
         require(isinstance(window, dict))
         if provider in ("agy", "antigravity"):
@@ -744,7 +751,7 @@ def main():
         result = codex_inventory(data, now) if args.provider == "codex" else agy_inventory(data, now)
     else:
         result = normalize(data, args.provider, mappings, selected, group, now,
-                           require_complete=args.require_complete)
+                           require_complete=args.require_complete, fetched=args.fetch)
         if models:
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))

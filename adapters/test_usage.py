@@ -1306,6 +1306,29 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
 
+    def test_fetched_agy_guidance_says_to_fetch_the_inventory(self):
+        self.fake_cli(
+            "agy",
+            """
+assert sys.argv[1:] == ["usage", "--json"]
+print(json.dumps(%r))
+"""
+            % agy(),
+        )
+        missing_group = ("agy", "--group", "No Such Group", "--map", "5h=short", "--fetch")
+        missing_window = (
+            "agy", "--group", "Gemini Models", "--map", "unknown=second", "--fetch"
+        )
+        cases = (
+            (missing_group, "The configured agy group is not in the usage report. Run usage.py "
+                             "agy --inventory --fetch to list the exact group names."),
+            (missing_window, "The configured agy window is not in the usage report. Run usage.py "
+                              "agy --inventory --fetch to list the group's windows."),
+        )
+        for args, why in cases:
+            with self.subTest(args=args):
+                self.assertEqual(self.reject(PRIVATE, *args, why=why), 1)
+
     def test_missing_agy_window_guidance_lists_available_windows(self):
         data = agy()
         result = self.invoke(data, *AGY, "--map", "unknown=second")
