@@ -734,6 +734,7 @@ fn a_reading_with_invisible_characters_is_refused() {
     // JSON escapes: an accent, a zero-width space, a direction override, a tag letter.
     for (summary, kept) in [
         (r"Caf\u00e9", true),
+        (r"A fl\u034fag", false),
         (r"A flag\u200b", false),
         (r"A flag\u202e", false),
         (r"A flag\udb40\udc41", false),
