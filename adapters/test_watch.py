@@ -762,6 +762,34 @@ class WatchTests(unittest.TestCase):
             1,
         )
 
+    def test_add_retries_do_not_rehash_snapshot_contents(self):
+        real_run = subprocess.run
+        attempts = 0
+
+        def run(argv, **kwargs):
+            nonlocal attempts
+            if argv[2] == "add":
+                attempts += 1
+                if attempts < 20:
+                    raise BlockingIOError()
+            return real_run(argv, **kwargs)
+
+        ticks = iter(range(20))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with patch.object(watch.hashlib, "sha256", wraps=watch.hashlib.sha256) as digest:
+                    with self.assertRaises(StopIteration):
+                        watch.main()
+        # 5 startup fingerprints + 1 content hash + 1 job id; 19 retry ticks add none.
+        self.assertEqual(digest.call_count, 7)
+        self.assertEqual(attempts, 20)
+        self.assertEqual(
+            [json.loads(line)["event"] for line in output.getvalue().splitlines()],
+            ["add_failed", "queued"],
+        )
+
     def test_process_limit_failure_is_explained(self):
         real = subprocess.run
         blocked = iter([True, False, False])

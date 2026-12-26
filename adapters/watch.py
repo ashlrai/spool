@@ -324,10 +324,15 @@ class Mission:
             return "unstable", 1, "input_unstable"
         if (not app.once and current != previous) or current == self.settled:
             return None, 0, None
-        contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
-        if contents in self.sent:
-            self.settled = current
-            return None, 0, None
+        if self.pending and self.pending[3] == current:
+            contents = self.pending[0]
+            cached = True
+        else:
+            contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
+            if contents in self.sent:
+                self.settled = current
+                return None, 0, None
+            cached = bool(self.pending and self.pending[0] == contents)
 
         def queue(action, *args):
             try:
@@ -375,7 +380,6 @@ class Mission:
                 raise Refused("invalid_reply", "spool") from None
             return data, 0, None
 
-        cached = self.pending and self.pending[0] == contents
         data, code, reason = (self.pending[1], 0, None) if cached else queue("inspect")
         if code:
             return "inspect_failed", code, reason
@@ -393,10 +397,12 @@ class Mission:
         self.previous = after
         if cached:
             job = self.pending[2]
+            if self.pending[3] != after:
+                self.pending = (contents, data, job, after)
         else:
             identity = json.dumps([str(self.path), source, pool, definition]).encode()
             job = "watch-" + hashlib.sha256(identity).hexdigest()
-            self.pending = (contents, data, job)
+            self.pending = (contents, data, job, after)
         # Rust owns the content hashes and checks all three again at publication.
         receipt, code, reason = queue(
             "add",
@@ -419,6 +425,7 @@ class Mission:
             require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid_reply", "spool") from None
+        self.pending = None
         self.sent.add(contents)
         self.settled = after
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
