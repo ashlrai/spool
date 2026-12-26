@@ -443,6 +443,11 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(self.service.seen["authorization"], pair(SECRET))
         self.assertEqual(self.ask(Authorization="Basic %%%").status, 400)
 
+    def test_non_ascii_basic_credentials_are_refused(self):
+        reply = self.ask(x_api_key=TICKET, Authorization="Basic é")
+        self.assertEqual((reply.status, b"Authorization" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
     def test_an_unrelated_basic_header_is_not_treated_as_a_key(self):
         reply = self.ask(x_api_key=TICKET, Authorization="Basic ")
         self.assertEqual(reply.status, 200)

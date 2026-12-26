@@ -216,7 +216,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
             # Git and Stripe send the key as half of a name and password.
             try:
                 value = base64.b64decode(rest.strip(), validate=True).decode()
-            except (binascii.Error, UnicodeDecodeError):
+            except (binascii.Error, UnicodeDecodeError, ValueError):
                 raise Refused(400, "the Authorization header is not valid") from None
         units.append((name, value, scheme, basic))
 
