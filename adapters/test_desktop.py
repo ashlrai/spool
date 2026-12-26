@@ -1426,6 +1426,14 @@ class IncludedTests(unittest.TestCase):
         self.read(b" " * (desktop.MAX_BYTES - len(body)) + body, "max", valid=True)
         self.read(b" " * (desktop.MAX_BYTES + 1 - len(body)) + body, "max", error=message)
 
+    def test_demo_envelope_in_stdin_is_named(self):
+        message = (
+            "No reading. The input is a --demo example. "
+            "Send a fresh included balance in the input format shown in --demo."
+        )
+        for plan in desktop.PLANS:
+            self.read(desktop.demo(plan), plan, error=message)
+
     def test_stale_reading_is_named(self):
         message = (
             "No reading. observed_at is not within the last 30 seconds. "

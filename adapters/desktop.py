@@ -233,6 +233,11 @@ def unique(pairs):
 
 
 def normalize(data, plan, now):
+    if isinstance(data, dict) and data.get("demo") is True:
+        raise Failure(
+            "No reading. The input is a --demo example. "
+            "Send a fresh included balance in the input format shown in --demo."
+        )
     require(
         isinstance(data, dict) and data.keys() == {"version", "plan", "observed_at", "included"}
     )
