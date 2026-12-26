@@ -1968,6 +1968,27 @@ class PublishTests(unittest.TestCase):
         path.write_text("# Page\u2028Following text\n", encoding="utf-8")
         self.assertEqual(publish.heading(path), "Page")
 
+    def test_a_docs_title_builds_only_two_line_fragments(self):
+        fragments = []
+        real = re.split
+
+        class Text(str):
+            def splitlines(self, *args, **kwargs):
+                parts = super().splitlines(*args, **kwargs)
+                fragments.append(len(parts))
+                return parts
+
+        def split(*args, **kwargs):
+            parts = real(*args, **kwargs)
+            fragments.append(len(parts))
+            return parts
+
+        with patch.object(Path, "open") as opened, patch.object(publish.re, "split", split):
+            opened.return_value.__enter__.return_value.readline.return_value = Text(
+                "# Page" + "\u2028Following paragraph" * 1000 + "\n")
+            self.assertEqual(publish.heading(self.root / "page.md"), "Page")
+        self.assertEqual(fragments, [2])
+
     def test_an_empty_docs_file_does_not_stop_the_release_notes(self):
         root = self.root / "empty-doc"
         (root / "docs").mkdir(parents=True)

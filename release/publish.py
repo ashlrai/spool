@@ -455,7 +455,7 @@ def entry_for(path, tag):
 def heading(path):
     """The title of a docs page, without the rest of it."""
     with path.open(encoding="utf-8") as text:
-        return (text.readline().splitlines() or [""])[0][2:]
+        return re.split(r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", text.readline(), maxsplit=1)[0][2:]
 
 
 def written(before, changes):
