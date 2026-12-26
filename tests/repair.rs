@@ -1037,7 +1037,10 @@ fn disabled_resource_before_unknown_resources_still_reports_unknown_resources() 
     for id in ["ghost-a", "ghost-b"] {
         assert_eq!(error.matches(id).count(), 1, "{error}");
     }
-    assert!(error.contains("choose an enabled resource: rule"), "{error}");
+    assert!(
+        error.contains("choose an enabled resource: rule"),
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
