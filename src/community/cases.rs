@@ -387,7 +387,7 @@ impl Challenge {
                  cheapest available call. Only B can run until its slot is occupied, then only A."
             ),
             Grant => format!(
-                "A costs more than B and B costs at least two units. A spends first from c \
+                "A costs more than B (a > b) and B costs at least two units (b >= 2). A spends first from c \
                  expiring credits. B uses the remaining shared units. Increasing c by one must \
                  give A one more call and cost B exactly {n} calls. Both still run at least once."
             ),

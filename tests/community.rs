@@ -1999,3 +1999,14 @@ fn rule_inputs_skips_impossible_combinations_across_all_kinds() {
         "inputs still walks the full Cartesian product"
     );
 }
+
+#[test]
+fn expiring_credit_prompts_state_the_cost_inequalities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "grant-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("A costs more than B (a > b) and B costs at least two units (b >= 2)."),
+        "{prompt}"
+    );
+}
