@@ -252,6 +252,23 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(which.call_count, 1)
         self.assertEqual(normpath.call_count, 1)
 
+    def test_path_normalization_stops_at_the_first_command(self):
+        entries = [str(self.root / f"bin-{index}") for index in range(100)]
+        os.environ["PATH"] = os.pathsep.join(entries)
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=os.path.join(entries[0], name)) as which,
+            patch("grok.os.path.normpath", wraps=os.path.normpath) as normpath,
+            patch("grok.local_command", return_value=b"grok 1.0.0"),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "ok")
+        which.assert_called_once_with(os.path.join(entries[0], name))
+        normalized = [call.args[0] for call in normpath.call_args_list if call.args[0] in entries]
+        self.assertEqual(normalized, entries[:1])
+
     def test_plain_path_entries_skip_path_parsing(self):
         os.environ["PATH"] = os.pathsep.join(
             str(self.root / f"bin-{index}") for index in range(100)

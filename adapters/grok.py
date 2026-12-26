@@ -285,17 +285,21 @@ def inventory(usage):
         return info
 
     try:
-        entries = list(
-            dict.fromkeys(
-                os.path.normpath(entry)
-                for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-                if os.path.isabs(entry)
-                and (os.pardir not in entry or os.pardir not in Path(entry).parts)
-            )
-        )
         name = "grok.exe" if WINDOWS else "grok"
-        candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
-        binary = next(filter(None, candidates), None)
+        binary = None
+        seen = set()
+        for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep)):
+            if not os.path.isabs(entry):
+                continue
+            if os.pardir in entry and os.pardir in Path(entry).parts:
+                continue
+            entry = os.path.normpath(entry)
+            if entry in seen:
+                continue
+            seen.add(entry)
+            binary = shutil.which(os.path.join(entry, name))
+            if binary:
+                break
         if not binary:
             return unavailable("missing")
         require(os.path.isabs(binary))
