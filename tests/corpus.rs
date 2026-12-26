@@ -777,6 +777,12 @@ fn empty_examples_error_says_what_happened_and_what_to_do() {
 }
 
 #[test]
+#[should_panic(expected = "empty range; pass a positive upper bound to below")]
+fn an_empty_range_names_the_bound_to_correct() {
+    odd::Odd::new(1).below(0);
+}
+
+#[test]
 fn odd_text_generates_pieces_when_given_no_valid_examples() {
     let mut rng = odd::Odd::new(1);
     let empty: &[&[u8]] = &[];
