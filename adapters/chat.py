@@ -633,10 +633,11 @@ class Email:
         for item in reversed(data or []):
             try:
                 value = int(item.split(None, 1)[0] if isinstance(item, (bytes, str)) else item)
-                if value > 0:
-                    return value
             except (IndexError, TypeError, ValueError):
                 continue
+            if value <= 0:
+                raise Trouble("offline")
+            return value
         raise Trouble("offline")
 
     def sync(self, box):

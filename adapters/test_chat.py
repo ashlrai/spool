@@ -1964,6 +1964,19 @@ class ChatTests(unittest.TestCase):
                 self.trouble("offline", lambda: list(box.read()))
             self.assertEqual(mail.left, 1, bad)
 
+    def test_non_positive_newest_mail_generation_does_not_fall_back_to_an_older_one(self):
+        for bad in (b"0", b"-1"):
+            box = chat.Email(dict(EMAIL, cursor="8:4"))
+            mail = self.mailbox(8, 20, {})
+            mail.left = 0
+            mail.logout = lambda m=mail: setattr(m, "left", m.left + 1)
+            mail.response = lambda _name, v=bad: ("OK", [b"9", v])
+            with patch.object(box, "inbox", return_value=mail):
+                self.trouble("offline", lambda: list(box.read()))
+            self.assertEqual(box.validity, 8, bad)
+            self.assertEqual(box.after, 4, bad)
+            self.assertEqual(mail.left, 1, bad)
+
     def test_a_rebuilt_mailbox_clears_old_fetch_misses(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         old = self.mailbox(8, 6, {5: None})
