@@ -810,7 +810,14 @@ class Storage:
                 return 0
             if row.build and os.path.lexists(name + ".json"):
                 os.unlink(name + ".json")
-            clear(aside)
+            try:
+                clear(aside)
+            except OSError as error:
+                self.complete = False
+                self.refused[row.path] = (
+                    f"was not removed in full ({error.strerror}), what is left is in {os.path.join(parent, aside)}, "
+                    "check that it can be removed and clean again")
+                return 0
             row.freed = row.bytes
         except OSError:
             return 0

@@ -1545,6 +1545,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(told.refused, {str(folder): "was still being measured when time ran out, so it was left alone, "
                                        "clean again with more seconds"})
 
+    def test_a_removal_that_fails_halfway_says_where_the_rest_lies(self):
+        folder = self.target()
+        with patch.object(storage.shutil, "rmtree", side_effect=OSError(5, "Input/output error")):
+            report = self.sweep("--free", "all")
+        aside, = (self.work / "app").iterdir()
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["refused"], {
+            str(folder): f"was not removed in full (Input/output error), what is left is in {aside}, "
+                         "check that it can be removed and clean again"})
+
     def test_a_disk_error_marks_a_measurement_incomplete(self):
         folder = self.target()
         told = storage.Storage(60)
