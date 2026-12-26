@@ -667,7 +667,7 @@ def publish(given, every=0, at_once=False):
         tag, release, at, begun, active = "v" + new, None, None, None, False
     if not ready:
         release = None
-    sent = None
+    sent = seen = None
     if not (at or release or active):
         if failed := red():
             require(every, f"main is red: {failed}. Open the link, repair the cause, then run this again.")
@@ -684,9 +684,12 @@ def publish(given, every=0, at_once=False):
         # The source says what is new before its packages are built.
         text = "" if found else given or entry(tag, before)
         newest = newest_main()
-        # Something from outside can land while an agent writes.
-        if newest != head and not at_once and (why := held(tag, sent := outside(before, newest))):
-            return say(why)
+        # Something from the loop or from outside can land while an agent writes.
+        if newest != head:
+            if seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{newest}"):
+                return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
+            if not at_once and (why := held(tag, sent := outside(before, newest))):
+                return say(why)
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")

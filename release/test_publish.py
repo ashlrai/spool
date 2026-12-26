@@ -399,6 +399,18 @@ class PublishTests(unittest.TestCase):
             self.assertIsNone(self.run_all())
         self.assertFalse([d for d in self.did if "commit" in d or "workflow" in d])
 
+    def test_what_lands_from_the_loop_while_an_agent_writes_waits_too(self):
+        last, late = f"v{self.now}", "d" * 40
+        self.rows, self.tags = [self.draft(last, False)], {last: OLD}
+        self.merges = [NEW, late]
+
+        def write(*_):
+            self.unread = "abc1234"
+            return "New."
+        with patch.dict(publish.os.environ, SPOOL_COMMIT=OLD), patch.object(publish, "entry", write):
+            self.assertIsNone(self.run_all())
+        self.assertFalse([d for d in self.did if "commit" in d or "workflow" in d])
+
     def test_the_page_names_who_sent_something_and_not_their_words(self):
         last = f"v{self.now}"
         self.rows, self.tags = [self.draft(last, False)], {last: OLD}
