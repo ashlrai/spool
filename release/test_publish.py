@@ -1092,8 +1092,11 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(publish.wait("the checks", look, 90), row)
             look.reset_mock()
             look.side_effect = lost
-            with self.assertRaisesRegex(publish.ReleaseError, "gh api failed"):
+            with self.assertRaises(publish.ReleaseError) as stopped:
                 publish.wait("the checks", look, 90)
+            self.assertEqual(str(stopped.exception),
+                             "Could not check GitHub for the checks after 15 tries. gh api failed\n"
+                             "Check that gh can reach GitHub and is signed in, then run this again.")
             self.assertEqual(look.call_count, 15)
 
     def test_a_wait_that_is_too_long_says_how_to_carry_on(self):

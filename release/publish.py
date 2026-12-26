@@ -128,11 +128,12 @@ def wait(what, look, minutes):
     while time.monotonic() < end:
         try:
             row, failed = look(), 0
-        except (OSError, ValueError, ReleaseError, subprocess.SubprocessError):
+        except (OSError, ValueError, ReleaseError, subprocess.SubprocessError) as error:
             # One lost answer does not end a long wait. Many in a row do.
             row, failed = None, failed + 1
             if failed == 15:
-                raise
+                raise ReleaseError(f"Could not check GitHub for {what} after {failed} tries. {error}\n"
+                                   "Check that gh can reach GitHub and is signed in, then run this again.") from error
         if row and row["status"] == "completed":
             require(row["conclusion"] == "success",
                     f"{what} ended with {row['conclusion']}: {row['html_url']}. "
