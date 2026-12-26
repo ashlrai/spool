@@ -592,6 +592,19 @@ print(commands[tuple(sys.argv[2:])])
         result = self.invoke(["cloud"])
         self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
 
+    def test_a_cloud_key_removed_after_metadata_is_reported_as_missing(self):
+        metadata = grok.metadata
+
+        def snapshot():
+            info = metadata()
+            os.environ.pop(grok.KEY)
+            return info
+
+        with patch("grok.metadata", side_effect=snapshot):
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("missing", []))
+        self.network.assert_not_called()
+
     def test_an_invalid_build_key_is_named_without_a_request(self):
         os.environ[grok.KEY] = "key with space"
         row = self.invoke(["cloud"])

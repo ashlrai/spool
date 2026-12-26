@@ -472,7 +472,7 @@ def cloud():
                     require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
-        if str(exc) in ("unauthorized", "invalid_key", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):
+        if str(exc) in ("missing", "unauthorized", "invalid_key", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):
             info["state"] = str(exc)
     except Exception:
         pass
