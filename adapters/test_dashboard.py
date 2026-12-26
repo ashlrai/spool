@@ -918,6 +918,28 @@ class Dashboard(unittest.TestCase):
         self.assertIn("could not be written to standard output", raised.exception.code)
         self.assertNotIn("Check the focused page", raised.exception.code)
 
+    def test_short_stdout_write_is_never_reported_as_success(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        class ShortWrite:
+            def write(self, text):
+                return len(text) - 1
+
+            def flush(self):
+                pass
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch.object(D["sys"], "stdout", ShortWrite()), \
+                self.assertRaises(D["ObservationUnwritten"]):
+            D["main"]()
+
     def test_closed_stdout_is_never_reported_as_success(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
         argv = [

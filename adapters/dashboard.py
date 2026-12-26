@@ -514,7 +514,9 @@ def main():
     try:
         # print() silently does nothing when standard output was closed at startup.
         require(sys.stdout is not None)
-        print(observation, flush=True)
+        output = observation + "\n"
+        require(sys.stdout.write(output) == len(output))
+        sys.stdout.flush()
     except (OSError, ValueError):
         raise ObservationUnwritten()
 
