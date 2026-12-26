@@ -513,6 +513,14 @@ class PublishTests(unittest.TestCase):
             self.assertIsNone(publish.red())
         self.assertEqual(len(read), 5)
 
+    def test_fifty_cancelled_runs_do_not_hide_failed_checks(self):
+        cancelled = dict(workflow_runs=[dict(conclusion="cancelled", html_url="u")] * 5)
+        failed = dict(workflow_runs=[dict(conclusion="failure", html_url="failed")])
+        with patch.object(publish, "api", side_effect=[cancelled] * 10 + [failed]) as read:
+            self.assertEqual(publish.red(), "failed")
+        self.assertEqual(read.call_count, 11)
+        self.assertTrue(read.call_args[0][0].endswith("&page=11"))
+
     def test_checks_that_need_action_or_could_not_start_make_main_red(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         for conclusion in ("action_required", "startup_failure"):
