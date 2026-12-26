@@ -2037,15 +2037,7 @@ fn status_and_stop_name_and_quote_another_pool_in_their_hints() {
     assert_eq!(
         words(begin),
         [
-            "--pool",
-            pool,
-            "service",
-            "start",
-            "queue",
-            "work",
-            "--all-in",
-            "--live",
-            "--learn"
+            "--pool", pool, "service", "start", "queue", "work", "--all-in", "--live", "--learn"
         ]
     );
 
