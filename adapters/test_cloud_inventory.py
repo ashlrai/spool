@@ -810,6 +810,14 @@ class InventoryTests(unittest.TestCase):
                         cloud.write_report({})
                 self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_read_only_output_destination_says_how_to_retry(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EROFS, "PRIVATE_destination")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "choose an output destination you can write to and run it again") as error:
+                cloud.write_report({})
+        self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_output_file_size_limit_says_how_to_retry(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.EFBIG, "PRIVATE_destination")
