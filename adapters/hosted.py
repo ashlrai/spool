@@ -28,6 +28,7 @@ PAGES = {"claude": "https://claude.ai/code", "codex": "https://chatgpt.com/codex
 CLAUDE, CLAUDE_KEY = "api.anthropic.com", "CLAUDE_ROUTINE_TOKEN"
 DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
+LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e\x85]")
 
 
 if not globals().get("READY"):
@@ -185,7 +186,7 @@ def codex_start(args, job):
     except BrokenPipeError:
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
-    over, pending, signed_out, last, delay = False, b"", False, "nothing", 0.2
+    over, pending, signed_out, last, delay = False, bytearray(), False, "nothing", 0.2
     with codex_read(path) as log:
         while True:
             over, got = run.poll() is not None, False
@@ -200,9 +201,12 @@ def codex_start(args, job):
                     if not pending:
                         break
                 got = True
+                ending = pending.endswith((b"\r", b"\v", b"\f", b"\x1c", b"\x1d", b"\x1e", b"\x85"))
                 pending += chunk
-                lines = pending.splitlines(True)
-                pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
+                scan = ending or (over and not chunk) or LINE_ENDS.search(chunk)
+                lines = pending.splitlines(True) if scan else []
+                if lines:
+                    pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
                 signed_out = signed_out or any(b"Not logged in" in line for line in lines)
                 for line in reversed(lines):
                     if line.strip():

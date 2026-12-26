@@ -399,6 +399,54 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(said["id"], "0199-synthetic")
         self.assertEqual(sum(read), path.stat().st_size)
 
+    def test_codex_start_scans_a_long_unfinished_line_once(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        noise = b"x" * (4 << 20)
+        split, real = [], Path.open
+
+        class Counted(bytes):
+            def splitlines(self, *open_args):
+                split.append(len(self))
+                return [Counted(line) for line in super().splitlines(*open_args)]
+
+            def __add__(self, other):
+                return Counted(bytes(self) + bytes(other))
+
+            def __radd__(self, other):
+                return Counted(bytes(other) + bytes(self))
+
+        class Buffer(bytearray):
+            def splitlines(self, *open_args):
+                split.append(len(self))
+                return super().splitlines(*open_args)
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+                file.read = lambda *most: Counted(inner(*most))
+            return file
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(noise)
+            stdout.flush()
+            return FakeRun()
+
+        def wait(_):
+            with real(path, "ab") as log:
+                log.write(b'\n{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(Path, "open", opened), patch.object(hosted, "bytearray", Buffer, create=True):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+        self.assertTrue(0 < sum(split) < len(noise) + (1 << 16), sum(split))
+
     def test_a_refused_codex_start_reads_a_long_log_once_in_chunks(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
