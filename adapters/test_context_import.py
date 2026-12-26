@@ -518,6 +518,15 @@ class Import(unittest.TestCase):
         self.note.write_bytes(("é" * 2048).encode())
         self.assertEqual(self.convert(*self.args("markdown", self.note))["memories"][0]["bytes"], 4096)
 
+    def test_oversized_archive_member_asks_for_a_smaller_file(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("long.md", "x" * (converter.TEXT_LIMIT + 1))]))
+        args = self.args("claude-memory", bundle, "--member", "long.md")
+        with self.assertRaisesRegex(converter.Refused, "^source_size_select_smaller_file$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_size_select_smaller_file")
+        self.assertFalse(self.output.exists())
+
     def test_oversized_source_asks_for_a_smaller_file(self):
         self.note.write_bytes(b"x" * (converter.TEXT_LIMIT + 1))
         args = self.args("markdown", self.note)
