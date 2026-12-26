@@ -1704,6 +1704,21 @@ fn absolute_peer_model_path_names_the_missing_peer_port() {
 }
 
 #[test]
+fn invalid_peer_model_preserves_the_peer_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &["init", "kit", "--model", "writer", "--peer", "cedar@8000=bad!"],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(text.contains("--peer cedar@8000=MODEL"), "{text}");
+    assert!(!text.contains("--port"), "{text}");
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
 fn invalid_peer_port_names_the_peer_and_valid_range() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
