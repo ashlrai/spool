@@ -1069,7 +1069,7 @@ pub(crate) fn brief(state: &Path) -> Result<Vec<Value>> {
         .collect();
     // Later readings win ties; the stable sort keeps each reader's order.
     let mut readings = BTreeMap::new();
-    for (n, f) in news.findings.iter().enumerate() {
+    for (n, f) in open.iter().enumerate() {
         readings.insert((f.found_at, &f.reading), n);
     }
     open.sort_by_key(|f| std::cmp::Reverse((f.found_at, readings[&(f.found_at, &f.reading)])));
