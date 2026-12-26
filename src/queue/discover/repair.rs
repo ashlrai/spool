@@ -181,17 +181,28 @@ impl Options {
             (&self.write, "--write", "writable"),
             (&self.context, "--context", "context"),
         ] {
+            let mut overlaps = BTreeSet::new();
             let mut duplicates = BTreeSet::new();
             for (index, name) in list.iter().enumerate() {
                 let path = root.join(name);
-                ensure!(
-                    flag != "--context" || !has_file(&self.write, &path),
-                    "file {name:?} is listed in both --write and --context; remove it from --context"
-                );
+                if flag == "--context" && has_file(&self.write, &path) {
+                    overlaps.insert(name);
+                    continue;
+                }
                 if has_file(&list[..index], &path) {
                     duplicates.insert(name);
                 }
             }
+            if overlaps.len() == 1 {
+                anyhow::bail!(
+                    "file {:?} is listed in both --write and --context; remove it from --context",
+                    overlaps.first().unwrap()
+                );
+            }
+            ensure!(
+                overlaps.is_empty(),
+                "files {overlaps:?} are listed in both --write and --context; remove them from --context"
+            );
             if duplicates.len() == 1 {
                 anyhow::bail!(
                     "duplicate {flag} file {:?}; list each {kind} file once",

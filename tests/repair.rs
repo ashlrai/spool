@@ -1260,6 +1260,36 @@ fn one_refusal_names_all_duplicate_repair_files() {
 }
 
 #[test]
+fn one_refusal_names_all_overlapping_repair_files() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("shared-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for file in &files {
+        r.write(file, "data\n");
+        args.extend(["--write", file.as_str(), "--context", file.as_str()]);
+    }
+    args.extend(["--context", files[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("--write") && error.contains("--context"),
+        "{error}"
+    );
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert_eq!(
+        error.matches("remove them from --context").count(),
+        1,
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn duplicate_or_overlapping_repair_files_are_named_before_checking() {
     let r = Repo::new();
     let dup_write = r.repair(&["--write", "./src/quota.py"], 2);
