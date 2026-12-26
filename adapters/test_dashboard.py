@@ -290,6 +290,23 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(D["ResetDue"]):
                 D["normalize"]("grok", rows, ZONE, due + second, ["weekly=plan"])
 
+    def test_command_says_to_refresh_a_page_whose_reset_has_passed(self):
+        rows = [["weekly", "1% used", "Resets Dec 31, 2029 (UTC)"]]
+        argv = [
+            "dashboard.py", "grok", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "weekly=plan",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("shown reset has passed", raised.exception.code)
+        self.assertIn("Refresh the page after that reset and run again", raised.exception.code)
+
     def test_grok_reads_the_mapped_meter_beside_unmapped_meters(self):
         rows = [
             ["5-hour limit", "100% used", "Resets Jan 2, 2030 (UTC)"],

@@ -307,7 +307,7 @@ class UnclearDeadline(ValueError):
 
 
 class ResetDue(ValueError):
-    """A meter resets this minute, so its reading may be from either window."""
+    """A meter's reset is due or past, so its reading may be from an old window."""
 
 
 class GrantMissing(ValueError):
@@ -496,7 +496,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 )
                 require(match)
                 end = date_time(match[1], ZoneInfo("UTC"))
-                if end // 60 == now // 60:
+                if end // 60 <= now // 60:
                     raise ResetDue()
                 require(now < end <= now + 7 * 86400)
                 bps = claude_meter(value)
@@ -670,8 +670,8 @@ if __name__ == "__main__":
                     "Refresh the page after the clock change and run again."
                 ),
                 ResetDue: (
-                    "The page was read, but a meter resets this minute. "
-                    "Refresh the page after a minute and run again."
+                    "The page was read, but a meter resets this minute or its shown reset has passed. "
+                    "Refresh the page after that reset and run again."
                 ),
                 GrantMissing: (
                     "The grant table was read, but no API grant named {0!r} is visible. "
