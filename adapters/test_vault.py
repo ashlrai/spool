@@ -103,6 +103,11 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("X Note", "one")
             self.end_headers()
             return
+        if self.path == "/bad-reason":
+            self.send_response(200, "OK\x01")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/folded-header":
             self.send_response(200)
             self.send_header("X-Note", "one\r\n two")
@@ -1002,6 +1007,12 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/unparsed-header", Authorization=TICKET)
         self.assertEqual(reply.status, 502)
         self.assertIn(b"invalid header name", reply.read())
+
+    def test_control_bytes_in_an_answer_status_message_are_refused(self):
+        reply = self.ask(f"/{self.host}/bad-reason", Authorization=TICKET)
+        self.assertEqual(reply.status, 502)
+        self.assertIn(b"status message with control characters", reply.read())
+        self.assertNotIn("\x01", reply.reason)
 
     def test_a_folded_answer_header_goes_no_further(self):
         reply = self.ask(f"/{self.host}/folded-header", Authorization=TICKET)

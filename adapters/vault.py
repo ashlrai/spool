@@ -480,6 +480,8 @@ class Door(BaseHTTPRequestHandler):
                 upstream.close()
 
     def back(self, answer, host, extra=()):
+        if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in (answer.reason or "")):
+            raise Refused(502, "the service sent a status message with control characters or line breaks")
         if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in answer.headers.defects):
             raise Refused(502, "the service sent an invalid header name")
         empty = self.command == "HEAD" or answer.status in (204, 304)
