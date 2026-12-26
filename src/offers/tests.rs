@@ -2535,6 +2535,47 @@ fn older_browser_captures_do_not_open_a_ledger_change() {
 }
 
 #[test]
+fn unchanged_captures_check_duet_tracking_once_each() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+    let key = hash(&p).unwrap();
+    let capture = || {
+        run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some(key.clone()),
+                all_in: false,
+            },
+            payload.as_slice(),
+        )
+        .unwrap()
+    };
+
+    DUET_TRACKING_CHECKS.with(|count| count.set(0));
+    assert_eq!(capture()["state"], "unmatched");
+    let first = DUET_TRACKING_CHECKS.with(|count| count.get());
+    assert!(first > 0);
+    DUET_TRACKING_CHECKS.with(|count| count.set(0));
+    for _ in 0..20 {
+        assert_eq!(capture()["state"], "unmatched");
+    }
+    assert_eq!(DUET_TRACKING_CHECKS.with(|count| count.get()), 20 * first);
+}
+
+#[test]
 fn repeated_unchanged_captures_do_not_rewrite_the_ledger() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();
