@@ -142,10 +142,8 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
         if (hidden(el) || blank.get(el)) return false;
         const r = el.getBoundingClientRect();
         if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return false;
-        const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
-        const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
-        if (right <= left || bottom <= top) return false;
-        const hit = document.elementFromPoint((left+right)/2, (top+bottom)/2);
+        if (r.right <= r.left || r.bottom <= r.top) return false;
+        const hit = document.elementFromPoint((r.left+r.right)/2, (r.top+r.bottom)/2);
         return !!hit && el.contains(hit);
     }
     const clean = s => (s || '').trim().replace(/\s+/g, ' ');
