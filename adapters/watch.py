@@ -273,7 +273,6 @@ class Mission:
                     require(mark[2] <= remaining and mark[5] == 1)
                     if path not in self.cache or self.cache[path][0] != mark:
                         entry = fingerprint(path, None, mark)
-                        require(entry[0][5] == 1)
                         updates[path] = entry
                     else:
                         entry = self.cache[path]
