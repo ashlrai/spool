@@ -61,6 +61,17 @@ def codex_thread(path):
     return path.with_name(path.name + ".thread")
 
 
+def codex_read(path):
+    if path.is_symlink():
+        raise OSError("The file is a symbolic link.")
+    return path.open("rb")
+
+
+def codex_read_text(path):
+    with codex_read(path) as file:
+        return file.read().decode()
+
+
 def codex_note_thread(path, event):
     thread = identity(event["thread_id"])
     try:
@@ -101,10 +112,10 @@ def codex_start(args, job):
         log = path.open("xb")  # A second session for a job ends here.
     except FileExistsError:
         try:
-            return started("codex", json.loads(codex_thread(path).read_text()))
+            return started("codex", json.loads(codex_read_text(codex_thread(path))))
         except (OSError, ValueError, TypeError):
             pass
-        with path.open("rb") as old:
+        with codex_read(path) as old:
             for event in codex_events(old, "thread.started"):
                 return started("codex", codex_note_thread(path, event))
         raise
@@ -127,7 +138,7 @@ def codex_start(args, job):
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
     over, pending, signed_out, last, delay = False, b"", False, "nothing", 0.2
-    with path.open("rb") as log:
+    with codex_read(path) as log:
         while True:
             over, got = run.poll() is not None, False
             while True:
@@ -177,7 +188,7 @@ def codex_look(args, job):
     path = codex_log(job)
     mark = codex_mark(path)
     try:
-        old = json.loads(mark.read_text())
+        old = json.loads(codex_read_text(mark))
         at, ended = old["at"], old["end"]
         if type(at) is not int or at < 0 or type(ended) is not bool:
             raise ValueError
@@ -195,13 +206,13 @@ def codex_look(args, job):
         at = seen = max(0, size - (1 << 16))
     fresh = b""
     if seen < size:
-        with path.open("rb") as log:
+        with codex_read(path) as log:
             log.seek(seen)
             fresh = log.read()
     if fresh and fresh.splitlines() != [fresh]:
         data = fresh
         if at < seen:
-            with path.open("rb") as log:
+            with codex_read(path) as log:
                 log.seek(at)
                 data = log.read(seen - at) + fresh
         lines = data.splitlines(True)

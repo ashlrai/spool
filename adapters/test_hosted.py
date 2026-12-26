@@ -403,6 +403,16 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(other.read_text(), "keep this")
         self.assertTrue(json.loads(hosted.codex_mark(path).read_text())["end"])
 
+    def test_a_second_codex_start_does_not_read_a_symlinked_log(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        other = self.root / "other-job"
+        other.write_text('{"type": "thread.started", "thread_id": "thread-1"}\n')
+        path.symlink_to(other)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with self.assertRaises(OSError):
+            hosted.codex_start(args, self.job)
+
     def test_codex_rejects_a_job_id_that_escapes_its_folder(self):
         (self.root / "cloud").mkdir()
         (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')
