@@ -1121,6 +1121,18 @@ class Integrations(unittest.TestCase):
                 scan.executable("codex")
         find.assert_not_called()
 
+    def test_unusable_search_path_preserves_python_inventory(self):
+        with (
+            patch.dict(os.environ, {"PATH": ""}),
+            patch("integrations.os.defpath", os.pathsep.join(["", ".", "bin"])),
+            patch("integrations.python_sdks", return_value=scan.sdks(["openai"])),
+        ):
+            result = scan.inventory(False)
+        self.assertEqual(result["sources"]["python_sdks"], scan.sdks(["openai"]))
+        self.assertEqual(result["sources"]["node_sdks"], scan.source("failed"))
+        for key in ("codex_apps", "codex_plugins", "codex_mcp", "claude_plugins"):
+            self.assertEqual(result["sources"][key], scan.source("failed"))
+
     def test_inventory_filters_the_path_once_for_all_tool_lookups(self):
         fixed = os.path.abspath(os.sep)
         entries = [fixed, ".", "bin", ""]

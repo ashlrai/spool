@@ -545,7 +545,10 @@ def scan(cli, binary, keys, deadline, path=None):
 
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
-    path = search_path()
+    try:
+        path = search_path()
+    except ValueError:
+        path = None
     sources = {}
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
