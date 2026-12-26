@@ -900,6 +900,15 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 self.assertEqual(str(held.exception), state)
 
+    def test_missing_channel_membership_names_the_next_step(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":false,"error":"not_in_channel"}'
+            with self.assertRaisesRegex(bus.Hold, "not_in_channel") as held:
+                bus.api(TOKEN, "conversations.info", {"channel": ROUTE["target"]})
+        self.assertEqual(held.exception.details, {"next": "join_channel"})
+
     def test_missing_scopes_name_the_credential_and_next_step(self):
         with patch.object(bus.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value

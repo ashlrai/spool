@@ -166,7 +166,9 @@ def api(token, method, params):
                         and _matches(r"[a-z][a-z0-9:._-]{0,63}(?:,[a-z][a-z0-9:._-]{0,63}){0,15}", needed)):
                     details["needed_scope"] = needed
                 raise Hold(code, **details)
-            raise Hold(code if code in ("not_in_channel", "channel_not_found",
+            if code == "not_in_channel":
+                raise Hold(code, next="join_channel")
+            raise Hold(code if code in ("channel_not_found",
                                         "service_unavailable") else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
