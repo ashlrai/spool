@@ -6,7 +6,7 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
     for (code, message) in [
         (
             41,
-            "Claude reader reported missing Accessibility for its launcher.",
+            "Claude reader reported missing Accessibility for its launcher. Allow the launcher in System Settings > Privacy & Security > Accessibility and retry.",
         ),
         (
             42,
@@ -94,8 +94,15 @@ fn a_failed_reset_submission_keeps_the_accessibility_repair_instructions() {
     );
     assert_eq!(
         swift_failure(&["--reload"], Some(41), None),
-        "Claude reader reported missing Accessibility for its launcher."
+        "Claude reader reported missing Accessibility for its launcher. Allow the launcher in System Settings > Privacy & Security > Accessibility and retry."
     );
+}
+
+#[test]
+fn missing_accessibility_says_where_to_restore_access() {
+    let error = swift_error(&["--reload"], Some(41), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(why.contains("Privacy & Security > Accessibility and retry"), "{why}");
 }
 
 #[test]
