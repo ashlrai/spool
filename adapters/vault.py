@@ -434,7 +434,6 @@ class Door(BaseHTTPRequestHandler):
                 if not reused or self.command not in ("GET", "HEAD", "OPTIONS"):
                     raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
                 upstream.close()
-                self.sent = False
                 upstream = connect(host)
                 upstream.connect()
                 try:

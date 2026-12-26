@@ -1286,6 +1286,25 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
+    def test_a_failed_reconnect_keeps_the_first_send_uncertain(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Sent(http.client.HTTPConnection):
+            def endheaders(self, *args, **kwargs):
+                super().endheaders(*args, **kwargs)
+                raise BrokenPipeError
+
+        pooled = Sent(self.host, timeout=10)
+        pooled.sock = left
+        self.door.pool[self.host] = [pooled]
+        with patch.object(vault, "connect", side_effect=ConnectionRefusedError):
+            reply = self.ask(Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("check whether it acted before trying again", error)
+
     def test_a_stale_pooled_connection_is_not_retried_for_a_post(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
