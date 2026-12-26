@@ -1820,6 +1820,25 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label("Model" + separator + "Other"))
             self.assertEqual(m.label("Model" + separator), "Model")
 
+    def test_label_rejects_many_words_without_splitting_all_of_them(self):
+        counts = []
+
+        class Text(str):
+            def strip(self):
+                return Text(super().strip())
+
+            def split(self, *args):
+                parts = super().split(*args)
+                counts.append(len(parts))
+                return parts
+
+        self.assertIsNone(m.label(Text("word " * 1000)))
+        self.assertEqual(counts, [41])
+        self.assertEqual(m.label("a" + " " * 200 + "b"), "a b")
+        self.assertEqual(m.label(" ".join(["a"] * 40)), " ".join(["a"] * 40))
+        self.assertIsNone(m.label(" ".join(["a"] * 41)))
+        self.assertIsNone(m.label("a", limit=0))
+
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")
         self.assertIsNone(m.label("MacBook Pro\nsecret-value"))

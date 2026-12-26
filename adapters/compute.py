@@ -194,12 +194,16 @@ BLANK = re.compile(
 
 def label(text, limit=80):
     # A name a person knows. Anything that looks private is dropped whole.
-    if not isinstance(text, str):
+    if not isinstance(text, str) or limit < 1:
         return None
     text = text.strip()
     if any(separator in text for separator in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
         return None
-    text = " ".join(text.split())
+    most = (limit + 1) // 2
+    parts = text.split(None, most)
+    if len(parts) > most:
+        return None
+    text = " ".join(parts)
     if (not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text)
             or not text.isprintable()):
         return None
