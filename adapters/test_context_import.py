@@ -293,6 +293,25 @@ class Import(unittest.TestCase):
         self.assertTrue(opened)
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
 
+    def test_ambiguous_archive_member_stops_after_two_filename_reads(self):
+        class Entry:
+            reads = 0
+
+            @property
+            def filename(self):
+                Entry.reads += 1
+                return "summary.md"
+
+        for size in (20, 200):
+            Entry.reads = 0
+            with self.subTest(size=size), \
+                    mock.patch.object(converter, "archive_entries", return_value=None), \
+                    mock.patch.object(converter.zipfile, "ZipFile") as opened:
+                opened.return_value.__enter__.return_value.infolist.return_value = [Entry() for _ in range(size)]
+                with self.assertRaisesRegex(converter.Refused, "^select_one_member$"):
+                    converter.archive_member(io.BytesIO(), "summary.md", converter.TEXT_LIMIT)
+            self.assertEqual(Entry.reads, 2)
+
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("note.md", ANS)]))
