@@ -1114,7 +1114,11 @@ class CommandTests(unittest.TestCase):
         for error in None, OSError("cannot detach"):
             with self.subTest(error=error), patch("os.open", return_value=17), \
                     patch("fcntl.ioctl", side_effect=error), patch("os.close") as close, patch("fence.aside"):
-                fence.on_mac({}, ["true"])
+                if error:
+                    with self.assertRaises(OSError):
+                        fence.on_mac({}, ["true"])
+                else:
+                    fence.on_mac({}, ["true"])
             close.assert_called_once_with(17)
 
     def test_macos_ends_options_before_the_program(self):

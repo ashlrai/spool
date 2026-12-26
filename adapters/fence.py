@@ -164,8 +164,12 @@ def on_mac(folders, program, local=False):
     for number, folder in enumerate(folders):
         rules += FOLDER.format(f"FOLDER{number}")
         settings += ["-D", f"FOLDER{number}={folder}"]
-    with suppress(OSError):  # It could type into the terminal that this was started from.
+    # It could type into the terminal that this was started from.
+    try:
         terminal = os.open("/dev/tty", os.O_RDWR)
+    except OSError:
+        pass
+    else:
         try:
             fcntl.ioctl(terminal, termios.TIOCNOTTY)
         finally:
