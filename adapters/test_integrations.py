@@ -1019,6 +1019,18 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["claude_plugins"], scan.source("failed"))
         self.assertEqual(cli.call_count, 2)
 
+    def test_refresh_with_absolute_home_skips_account_home_expansion(self):
+        home = os.path.abspath(os.sep)
+        with (
+            patch.dict(os.environ, {"HOME": home}),
+            patch("integrations.os.path.expanduser", side_effect=OSError(PRIVATE)) as expand,
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        expand.assert_not_called()
+        self.assertEqual(cli.call_args[0][2]["HOME"], home)
+
     def test_refresh_without_home_uses_the_account_home(self):
         home = os.path.abspath(os.sep)
         with (
