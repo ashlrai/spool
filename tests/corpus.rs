@@ -235,6 +235,24 @@ fn five_alternating_examples_reuse_fingerprints() {
 }
 
 #[test]
+fn many_alternating_examples_are_fingerprinted_once_each() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let letters: Vec<u8> = (0..100).collect();
+    let examples: Vec<&[u8]> = letters.chunks(1).cycle().take(5_000).collect();
+    let (bytes, ranges, runs) = odd::pack_with(examples, |text| {
+        calls.set(calls.get() + 1);
+        [text[0] as u64, 0]
+    });
+    assert_eq!(calls.get(), 100);
+    assert_eq!(runs, 100);
+    assert_eq!(ranges.len(), 5_000);
+    for (i, range) in ranges.iter().enumerate() {
+        assert_eq!(&bytes[range.clone()], &letters[i % 100..][..1]);
+    }
+}
+
+#[test]
 fn odd_text_has_up_to_three_changes() {
     use std::sync::{
         Arc,

@@ -638,8 +638,8 @@ fn pack_until<S: AsRef<[u8]>>(
     let mut bytes = Vec::new();
     let mut unique: Vec<(Range<usize>, usize)> = Vec::new();
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut packed = HashMap::new();
-    let mut recent: Vec<(usize, usize, [u64; 2], usize)> = Vec::new();
+    let mut packed: HashMap<[u64; 2], usize> = HashMap::new();
+    let mut addresses: HashMap<(usize, usize), usize> = HashMap::new();
     let mut position = 0usize;
     for text in valid {
         if stopped.is_some_and(|stop| stop.load(Ordering::Acquire)) {
@@ -663,13 +663,11 @@ fn pack_until<S: AsRef<[u8]>>(
             *end = position;
             continue;
         }
-        let address = text.as_ptr() as usize;
-        if let Some(&(_, _, _, id)) = recent.iter().find(|&&(address_before, len, key, id)| {
-            address_before == address
-                && len == text.len()
-                && packed.get(&key) == Some(&id)
-                && &bytes[unique[id].0.clone()] == text
-        }) {
+        // An address can be used again for other text, so compare the bytes too.
+        let address = (text.as_ptr() as usize, text.len());
+        if let Some(&id) = addresses.get(&address)
+            && &bytes[unique[id].0.clone()] == text
+        {
             runs.push((id, position));
             continue;
         }
@@ -689,10 +687,7 @@ fn pack_until<S: AsRef<[u8]>>(
         }
         let id = unique.len();
         packed.insert(key, id);
-        if recent.len() == 5 {
-            recent.remove(0);
-        }
-        recent.push((address, text.len(), key, id));
+        addresses.insert(address, id);
         let start = bytes.len();
         bytes.extend_from_slice(text);
         unique.push((start..bytes.len(), position));
