@@ -113,8 +113,10 @@ def codex_escaped(line, need):
 
 def codex_events(lines, *kinds):
     need = tuple(kind.encode() for kind in kinds)
+    typed = re.compile(rb'"type"\s*:\s*"(?:' + b"|".join(re.escape(part) for part in need) + rb')"') if need else None
     for line in lines:
-        if need and not any(part in line for part in need) and not codex_escaped(line, need):
+        # An escaped key or event name can still match after JSON decoding.
+        if typed and not typed.search(line) and not codex_escaped(line, (b"type", *need)):
             continue
         for part in line.decode("utf-8", "replace").splitlines():
             try:
