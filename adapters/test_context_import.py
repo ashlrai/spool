@@ -965,6 +965,16 @@ class Import(unittest.TestCase):
         self.note.write_text("You said: ship weekly.\nyou\nyou: " + ANS)
         self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
 
+    def test_bold_said_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("**User** said: PRIVATE_QUESTION\n**Assistant** said: " + ANS,
+                             encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^select_one_note$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        chosen = self.write([*args, "--lines", "2-2"])
+        self.assertEqual(chosen["text"], "**Assistant** said: " + ANS)
+
     def test_copied_gemini_transcript_requires_a_single_selected_answer(self):
         for mark in ("", "##### "):
             self.note.write_text(mark + "You said\nPRIVATE_QUESTION\n" + mark + "Gemini said\n" + ANS)
