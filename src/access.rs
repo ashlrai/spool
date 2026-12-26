@@ -111,25 +111,13 @@ fn refresh_host(
     let failed = path.with_extension("failed");
     fleet::check_file(&failed)?;
     // An unreadable or far-future report must not look newer than this scan.
-    let previous = match Access::open(path) {
-        Ok(Some(row)) => {
-            let observed = if row.observed_at.saturating_sub(now()) <= 300 {
-                row.observed_at
-            } else {
-                u64::MAX
-            };
-            *saved = Some(Some(row));
-            observed
-        }
-        Ok(None) => {
-            *saved = Some(None);
-            0
-        }
-        Err(_) => {
-            *saved = Some(None);
-            u64::MAX
-        }
+    let report = Access::open(path);
+    let previous = match &report {
+        Ok(Some(row)) if row.observed_at.saturating_sub(now()) <= 300 => row.observed_at,
+        Ok(None) => 0,
+        _ => u64::MAX,
     };
+    *saved = Some(report.ok().flatten());
     save(&failed, &previous)?;
     let programs: Vec<_> = agents::programs()
         .map(|(_, name)| name.to_owned())
