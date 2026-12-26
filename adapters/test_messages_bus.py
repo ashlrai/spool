@@ -56,6 +56,19 @@ class PacketTests(unittest.TestCase):
         with patch.object(bus.subprocess, "run", return_value=output):
             self.assertEqual(bus.packet(self.args, "preview"), self.row)
 
+    def test_unknown_fields_are_rejected_before_dictionary_construction(self):
+        row = dict(self.row)
+        row["address"] = row.pop("target")
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus, "dict", wraps=dict, create=True) as constructed:
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                bus.packet(self.args, "preview")
+        self.assertEqual(sum(len(call.args[0]) for call in constructed.call_args_list), 0)
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+        with patch.object(bus.subprocess, "run", return_value=output):
+            self.assertEqual(bus.packet(self.args, "preview"), self.row)
+
     def test_blank_check_scans_the_body_without_stripping_a_copy(self):
         class Counted(str):
             calls = []
