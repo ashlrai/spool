@@ -25,9 +25,8 @@ function story(canvas) {
   const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
   const type = (size, weight = 500) => { ctx.font = `${weight} ${size}px system-ui, sans-serif` }
 
-  /* A bead is a small disc with a mark on it. Each is drawn once, and copied. The marks are
-     vectors and take long, so they come a few at a time, and nothing has to wait for them. */
-  let round = 0
+  /* Paint a few beads at a time. Keep the last picture on screen until all marks are ready. */
+  let round = 0, painted = 0
   async function paint() {
     const style = getComputedStyle(document.documentElement), turn = ++round
     color = Object.fromEntries(['paper', 'ink', 'soft', 'line', 'dye', 'behind', 'bead'].map(n => [n, style.getPropertyValue('--' + n).trim()]))
@@ -62,10 +61,10 @@ function story(canvas) {
       }
       c.drawImage(cell, x * CELL, y * CELL)
       if (i % 4 < 3) continue
-      ask()
       await new Promise(requestAnimationFrame)
       if (turn !== round) return
     }
+    painted = turn
     measure()
   }
 
@@ -317,6 +316,7 @@ function story(canvas) {
 
   function draw(now) {
     asked = 0
+    if (painted !== round) return
     if (fresh.length) fit(fresh.shift()) // One for each frame, because a phone is slow.
     let alive = fresh.length > 0
     if (wide) {

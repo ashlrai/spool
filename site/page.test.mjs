@@ -220,13 +220,17 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect.poll(() => page.evaluate(() => window.beadTrace.atlas.toDataURL() === window.beadTrace.before)).toBe(true)
     }
     for (const event of ['pageshow', 'visibilitychange', 'contextrestored', 'film-contextrestored']) await damageAndRestore(event)
+    // A moving film keeps requesting frames while the next sheet is being painted.
+    await page.getByRole('button', { name: 'Show it moving' }).click()
+    await damageAndRestore('pageshow')
+    assert.equal(await page.evaluate(() => window.beadTrace.partial), false, 'never draw a partly painted sheet')
     await page.goto('/docs')
     await page.goBack()
     await ready()
     await page.reload()
     await ready()
   }, `const draw = CanvasRenderingContext2D.prototype.drawImage
-    window.beadTrace = { vectors: 0, crops: 0, last: 0 }
+    window.beadTrace = { vectors: 0, crops: 0, last: 0, partial: false }
     CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
       const trace = window.beadTrace
       if (source instanceof HTMLImageElement) {
@@ -237,8 +241,10 @@ describe('site pages', { concurrency: 6 }, () => {
       if (source instanceof HTMLCanvasElement && source.width === 128 && source.height === 128 && this.canvas.width === 1024 && args.length === 2) {
         trace.atlas = this.canvas
         const last = document.querySelectorAll('[data-mark]').length - 1
-        if (args[0] === last % 8 * 128 && args[1] === Math.floor(last / 8) * 128) trace.last++
+        trace.painting = args[0] !== last % 8 * 128 || args[1] !== Math.floor(last / 8) * 128
+        if (!trace.painting) trace.last++
       }
+      if (source === trace.atlas && trace.painting) trace.partial = true
       return draw.call(this, source, ...args)
     }`))
 
