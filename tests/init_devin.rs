@@ -2031,6 +2031,42 @@ fn starter_check_counts_the_expected_length_once_for_short_reads() {
 }
 
 #[test]
+fn starter_check_retries_an_interrupted_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "code = open(sys.argv[1], 'rb').read()\n",
+        "read = os.read\n",
+        "calls = []\n",
+        "def interrupted(fd, size):\n",
+        "    calls.append(size)\n",
+        "    if len(calls) == 1: raise InterruptedError()\n",
+        "    return read(fd, size)\n",
+        "os.read = interrupted\n",
+        "try:\n",
+        "    exec(compile(code, sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(calls))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args(["-I", "-S", "-c", probe, verify.last().unwrap().as_str().unwrap()])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0 2");
+}
+
+#[test]
 fn starter_check_accepts_a_complete_repair_after_a_short_read() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

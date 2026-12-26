@@ -126,7 +126,10 @@ try:
         changed = info.st_ctime_ns
         offset = 0
         while offset < size:
-            chunk = os.read(fd, size + 1 - offset)
+            try:
+                chunk = os.read(fd, size + 1 - offset)
+            except InterruptedError:
+                continue
             if not chunk or not expected.startswith(chunk, offset):
                 mismatch()
             offset += len(chunk)
