@@ -1588,6 +1588,17 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, message)
         self.assertEqual(self.args, [])
 
+    def test_inventory_checks_repeated_path_entry_once(self):
+        entry = str(self.scratch)
+        path = os.pathsep.join([str(self.home)] + [entry] * 100)
+        with (
+            patch.dict(os.environ, {"PATH": path}),
+            patch.object(devin, "Path", wraps=type(self.home)) as path_check,
+        ):
+            report, _ = devin.inventory()
+        self.assertEqual(report["plan"], "max")
+        self.assertEqual(sum(call.args == (entry,) for call in path_check.call_args_list), 1)
+
     def test_inventory_drops_relative_path_entries(self):
         seen = []
         original = self.command

@@ -222,7 +222,7 @@ def inventory(included_only=False):
     home = env_path("USERPROFILE", "HOME") if os.name == "nt" else env_path("HOME")
     entries = [
         entry
-        for entry in os.getenv("PATH", os.defpath).split(os.pathsep)
+        for entry in dict.fromkeys(os.getenv("PATH", os.defpath).split(os.pathsep))
         if entry and Path(entry).is_absolute()
     ]
     env = {"HOME": home, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
