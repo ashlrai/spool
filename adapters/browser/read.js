@@ -91,7 +91,8 @@ function readDashboard(source, account, labels, offers) {
       for (const b of nodes) {
         if (b.matches("button") && item[0].contains(b) &&
             !inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
-            (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset")) {
+            (text(b) === "Reset for free" ||
+             (!text(b) && b.getAttribute("aria-label") === "Reset for free Weekly reset"))) {
           if (controls.push(b) > 1) break;
         }
       }

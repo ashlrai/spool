@@ -502,6 +502,19 @@ test("offer capture skips reset text without exactly one usable button", () => {
   }
 });
 
+test("offer capture does not take expiry text from a reset button", () => {
+  const p = panel();
+  const control = element("button", { "aria-label": "Reset for free Weekly reset" },
+    [], "Expires Dec 25, 2:59 AM EST");
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [control], "Expires Dec 25, 2:59 AM EST");
+  reset.parentElement = p;
+  p.children.push(reset);
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "");
+  control.innerText = "";
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "Dec 25, 2:59 AM EST");
+});
+
 test("offer capture ignores reset buttons inside nested dialogs", () => {
   for (const nested of [false, true]) {
     const p = panel([week]);
