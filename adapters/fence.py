@@ -238,7 +238,7 @@ def enter(folders, program, local):
 class Call:
     """A command in the fence, until all that it started is gone."""
 
-    def __init__(self, request, folders, room, command, seconds):
+    def __init__(self, request, folders, room, command, seconds, running=()):
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
         self.size, self.kept, self.length = 0, deque(), 0
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
@@ -250,8 +250,16 @@ class Call:
             raise
         if not self.pid:
             try:
-                for stream, file in enumerate((os.open(os.devnull, os.O_RDONLY), theirs, theirs)):
+                for call in running:
+                    with suppress(OSError):
+                        os.close(call.output)
+                with suppress(OSError):
+                    os.close(self.output)
+                null = os.open(os.devnull, os.O_RDONLY)
+                for stream, file in enumerate((null, theirs, theirs)):
                     os.dup2(file, stream)
+                with suppress(OSError):
+                    os.close(null)
                 os.chdir(room)
                 enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True)
             except Exception as error:
@@ -360,7 +368,7 @@ def serve(folders, room):
                 text = f'Unknown tool {name!r}. Call "run" instead.'
             elif name == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
-                    call = Call(frame["id"], folders, room, command, seconds)
+                    call = Call(frame["id"], folders, room, command, seconds, calls)
                     calls.add(call)
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))

@@ -364,13 +364,15 @@ class CommandTests(unittest.TestCase):
                 os.fstat(end)
 
     def test_the_command_runs_in_a_shell_inside_one_that_holds_the_output_open(self):
+        other = Mock(output=30)
         with patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
-                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), \
+                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), patch("os.close") as close, \
                 patch("fence.enter") as enter, patch("os._exit", side_effect=SystemExit(69)):
             with self.assertRaises(SystemExit):
-                fence.Call(1, {}, ".", "echo x", 1)
+                fence.Call(1, {}, ".", "echo x", 1, [other])
         self.assertEqual(enter.call_args[0], (
             {}, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", "echo x"], True))
+        self.assertEqual({closed.args[0] for closed in close.call_args_list}, {30, 10, 12})
 
     def test_a_call_without_an_object_for_its_arguments_is_answered(self):
         for given in "true", ["true"], 7:
