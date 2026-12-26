@@ -1545,6 +1545,14 @@ class VisibleTests(unittest.TestCase):
                     "and retry\\.$"):
                 visible.capture_dashboard("safari", "claude")
 
+    def test_malformed_dashboard_json_does_not_retain_private_data(self):
+        self.read.return_value = PRIVATE.encode() + b"\n"
+        with self.assertRaises(ValueError) as caught:
+            visible.capture_dashboard("safari", "claude")
+        self.assertNotIn(PRIVATE, repr(caught.exception))
+        self.assertIsNone(caught.exception.__context__)
+        self.assertIsNone(caught.exception.__cause__)
+
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
                 ["This week", "39% used", "Resets Tuesday 3:30 PM"]]
