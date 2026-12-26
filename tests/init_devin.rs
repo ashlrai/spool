@@ -398,7 +398,10 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
     check(
         "kit",
         file.to_str().unwrap(),
-        &format!("{} is a file; choose an empty directory trusted by Devin", file.display()),
+        &format!(
+            "{} is a file; choose an empty directory trusted by Devin",
+            file.display()
+        ),
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
     check("kit", root.to_str().unwrap(), "must be empty");
