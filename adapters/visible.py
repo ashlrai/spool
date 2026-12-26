@@ -370,6 +370,8 @@ def _read(browser, script, url, limit, *extra):
                 try:
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                         data += chunk
+                        if len(data) > utf8_limit:
+                            process.kill()
                 except OSError as error:
                     errors.append(error)
 
@@ -386,11 +388,14 @@ def _read(browser, script, url, limit, *extra):
                 raise subprocess.TimeoutExpired(argv, 5)
             if errors:
                 raise errors[0]
-            if status != 0:
+            if status != 0 and len(data) <= utf8_limit:
                 raise _ReadFailed()
     except OSError:
         raise _ReadFailed() from None
-    require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
+    if len(data) > utf8_limit:
+        raise _Problem("The browser read returned more output than this reader allows. "
+                       "Check the front tab and retry.")
+    require(data.endswith(b"\n") and data.count(b"\n") == 1)
     try:
         result = data[:-1].decode("utf-8")
     except UnicodeDecodeError:
