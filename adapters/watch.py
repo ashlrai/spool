@@ -54,22 +54,27 @@ def contained(parent, name, kind, cache):
     candidate = parent / name
     key = (parent, candidate)
     try:
-        resolved = candidate.resolve()
-    except PermissionError:
-        raise Refused("unreadable", kind) from None
-    except (OSError, RuntimeError):
-        raise Refused("missing", kind) from None
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        try:
+            resolved = candidate.resolve()
+        except PermissionError:
+            raise Refused("unreadable", kind) from None
+        except (OSError, RuntimeError):
+            raise Refused("missing", kind) from None
+        if resolved.is_relative_to(parent):
+            reason = "unreadable" if isinstance(error, PermissionError) else "missing"
+            raise Refused(reason, kind) from None
     if not resolved.is_relative_to(parent):
         raise Refused("invalid", "mission",
                       action="keep root and verify_files inside the mission directory, then restart watch")
     if cache.get(key) == resolved:
         return candidate, resolved
-    require((found := locate(candidate, kind)).is_relative_to(parent))
-    if any(part.lower() == ".git" for path in (candidate, found) for part in path.parts):
+    if any(part.lower() == ".git" for path in (candidate, resolved) for part in path.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .git, then restart watch")
-    cache[key] = found
-    return candidate, found
+    cache[key] = resolved
+    return candidate, resolved
 
 
 def event(name, **fields):

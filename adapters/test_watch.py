@@ -1254,6 +1254,20 @@ class WatchTests(unittest.TestCase):
             ["queued"] * 50,
         )
 
+    def test_existing_contained_inputs_are_resolved_once(self):
+        real_resolve = Path.resolve
+        paths = []
+
+        def count(path, strict=False):
+            paths.append(path)
+            return real_resolve(path, strict=strict)
+
+        with patch.object(Path, "resolve", count):
+            watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(paths.count(self.source.parent), 1)
+        self.assertEqual(paths.count(self.guard), 2)
+        self.assertEqual(len(paths), 4)
+
     def test_idle_ticks_do_not_resolve_pinned_paths(self):
         real_resolve = Path.resolve
         resolves = 0
@@ -1270,8 +1284,8 @@ class WatchTests(unittest.TestCase):
             with patch.object(watch, "time", clock), patch.object(Path, "resolve", count):
                 with self.assertRaises(StopIteration):
                     watch.main()
-        # 8 startup resolves. Every tick used to add 5: spool, pool, mission, guard and root.
-        self.assertEqual(resolves, 8)
+        # 6 startup resolves. Every tick used to add 5: spool, pool, mission, guard and root.
+        self.assertEqual(resolves, 6)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
@@ -1315,7 +1329,7 @@ class WatchTests(unittest.TestCase):
         ):
             with patch.object(subprocess, "run", run), patch.object(Path, "resolve", count):
                 self.assertEqual(watch.main(), 0)
-        self.assertEqual(resolves, 623)
+        self.assertEqual(resolves, 612)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()],
             ["queued"] * 50,
@@ -1770,8 +1784,8 @@ class WatchTests(unittest.TestCase):
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
             with patch.object(Path, "resolve", count):
                 self.assertEqual(watch.main(), 0)
-        # 8 startup resolves; no Pins.check() (tick, after inspect, after add) or source resolves.
-        self.assertEqual(resolves, 8)
+        # 6 startup resolves; no Pins.check() (tick, after inspect, after add) or source resolves.
+        self.assertEqual(resolves, 6)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
