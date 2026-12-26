@@ -164,20 +164,18 @@ def newest_build(tag, sha=None, legacy=False):
 
 def red():
     """The last checks of main, if they failed. A run that was stopped says nothing."""
-    last = None
     page, size = 1, 5
     while True:
         rows = api("/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed"
                    f"&per_page={size}&page={page}")["workflow_runs"]
         last = next((r for r in rows if r["conclusion"] != "cancelled"), None)
         if last or len(rows) < size:
-            break
+            return last["html_url"] if last and last["conclusion"] != "success" else None
         if size == 5:
             # Begin again with full pages so no run falls between page sizes.
             page, size = 1, 100
         else:
             page += 1
-    return last["html_url"] if last and last["conclusion"] != "success" else None
 
 
 def newest_main():
