@@ -890,6 +890,33 @@ class WatchTests(unittest.TestCase):
                     [json.loads(x)["event"] for x in output.getvalue().splitlines()], expected
                 )
 
+    @unittest.skipUnless(hasattr(errno, "ETXTBSY"), "executable busy error")
+    def test_busy_spool_is_retried(self):
+        real = subprocess.run
+        attempts = 0
+
+        def run(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError(errno.ETXTBSY, "PRIVATE")
+            return real(*args, **kwargs)
+
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(
+            [json.loads(line)["event"] for line in output.getvalue().splitlines()],
+            ["inspect_failed", "queued"],
+        )
+        self.assertEqual(self.calls.read_text().splitlines(), [
+            f"inspect {self.mission.name}", f"add {self.mission.name}",
+        ])
+
     def test_spool_start_permission_error_is_explained(self):
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):

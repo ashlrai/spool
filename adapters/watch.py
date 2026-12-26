@@ -331,9 +331,12 @@ class Mission:
             except OSError as error:
                 if error.errno in (errno.ENOEXEC, errno.ENOENT, errno.EACCES):
                     raise Refused("not_executable", "spool") from None
-                # Process, memory and descriptor limits are transient. The next tick can retry.
-                limits = (errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.EINTR)
-                if not isinstance(error, BlockingIOError) and error.errno not in limits:
+                # Retry temporary failures to launch Spool on the next tick.
+                transient = (
+                    errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.EINTR,
+                    getattr(errno, "ETXTBSY", errno.EAGAIN),
+                )
+                if not isinstance(error, BlockingIOError) and error.errno not in transient:
                     raise
                 return None, EX_TEMPFAIL, "resource_limit"
             finally:
