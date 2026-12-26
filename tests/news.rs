@@ -2313,6 +2313,31 @@ fn an_empty_deepwiki_answer_says_what_to_try_next() {
 
 #[test]
 #[cfg(unix)]
+fn a_deepwiki_answer_loses_invisible_characters() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Factory::new();
+    let shim = f.root().join("python3");
+    let page = json!({"answer":"Cl\u{200b}ean\nanswer\u{202e}\u{1b}"});
+    fs::write(
+        &shim,
+        format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{page}'\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let answer = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["wiki", "owner/repo", "Why?"])
+        .output()
+        .unwrap();
+    assert!(answer.status.success());
+    let answer: Value = serde_json::from_slice(&answer.stdout).unwrap();
+    assert_eq!(answer["answer"], "Clean\nanswer");
+}
+
+#[test]
+#[cfg(unix)]
 fn a_deepwiki_error_is_cleaned_and_cut_before_it_is_shown() {
     use std::os::unix::fs::PermissionsExt;
 
