@@ -1921,7 +1921,13 @@ fn starter_check_counts_the_expected_length_once_for_short_reads() {
         "    print(e.code, builtins.len(counts))\n",
     );
     let out = Command::new(verify[0].as_str().unwrap())
-        .args(["-I", "-S", "-c", probe, verify.last().unwrap().as_str().unwrap()])
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
         .current_dir(&kit)
         .output()
         .unwrap();
