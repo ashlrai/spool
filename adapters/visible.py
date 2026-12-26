@@ -243,7 +243,7 @@ _METERS = r"""
 _JXA = r"""
 ObjC.import('AppKit');
 function run(argv) {
-    const scripts = FIXED_PROGRAMS;
+    const page = FIXED_PAGE, allowed = FIXED_URLS;
     const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
@@ -259,13 +259,14 @@ function run(argv) {
         const tab = chrome ? win.activeTab : win.currentTab;
         if (!tab) return null;
         const url = tab.url();
-        if (!foreground() || !urls.includes(url)) return null;
+        if (!foreground() || !urls.includes(url) || !allowed.includes(url)) return null;
         return {tab, url, window:win.id(), index:chrome ? tab.id() : tab.index()};
     }
     const before = current();
     if (!before) return '';
-    const text = chrome ? before.tab.execute({javascript:scripts[before.url]}) :
-                          app.doJavaScript(scripts[before.url], {in:before.tab});
+    const script = page.replace('EXPECTED_URL', () => JSON.stringify(before.url));
+    const text = chrome ? before.tab.execute({javascript:script}) :
+                          app.doJavaScript(script, {in:before.tab});
     const after = current();
     if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index ||
         typeof text !== 'string' || !text || text.length > 8192) return '';
@@ -289,8 +290,9 @@ _ROWS = r"""
     return JSON.stringify(data.rows);
 """
 def _program(result, page, urls):
-    return _JXA.replace("PROJECT_RESULT", result).replace("FIXED_PROGRAMS", json.dumps(
-        {u: page.replace("EXPECTED_URL", json.dumps(u)) for u in urls}))
+    return (_JXA.replace("PROJECT_RESULT", result)
+                .replace("FIXED_PAGE", json.dumps(page))
+                .replace("FIXED_URLS", json.dumps(list(urls))))
 
 
 _SCRIPT = _program(_MATCH, _CAPTURE, PAGES)

@@ -1244,6 +1244,13 @@ class VisibleTests(unittest.TestCase):
         self.assertGreater(self.child.wait.call_args.kwargs["timeout"], 0)
         self.assertLessEqual(self.child.wait.call_args.kwargs["timeout"], 5)
 
+    def test_jxa_program_embeds_page_script_once_across_urls(self):
+        urls = [f"https://example.com/page/{i}" for i in range(20)]
+        program = visible._program(visible._MATCH, visible._CAPTURE, urls)
+        self.assertEqual(program.count("createTreeWalker"), 1)
+        self.assertEqual(visible._SCRIPT.count("createTreeWalker"), 1)
+        self.assertEqual(visible._PROGRAMS["claude", False].count("aria-valuetext"), 1)
+
     def test_untrusted_label_never_reaches_the_browser_command(self):
         for label in ("", " credits", "Promotional credits\n", "a" * 97,
                       "credits;rm"):
