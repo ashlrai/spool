@@ -87,6 +87,7 @@ def integer(text):
     return int(text)
 
 
+@lru_cache(maxsize=64)
 def decimal(text):
     # Bound exact conversion work for provider-supplied decimal balances.
     require(len(text) <= 256)
