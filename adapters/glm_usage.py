@@ -48,6 +48,7 @@ CUT_SHORT = "The quota response was cut short. Check your connection and try aga
 RETRY_FETCH = "Pipe in the original JSON response or try again with --fetch."
 MISSING_FIELD = "The quota response is missing a required field. " + RETRY_FETCH
 TOO_LARGE = "The quota response is too large. " + RETRY_FETCH
+PLAN_KEY_GUIDANCE = "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -105,13 +106,9 @@ def fetch(connections=None, *, key=None):
     if key is None:
         key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
     if not key:
-        raise QuotaError(
-            "ZAI_CODING_PLAN_KEY is not set. Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
-        )
+        raise QuotaError("ZAI_CODING_PLAN_KEY is not set. " + PLAN_KEY_GUIDANCE)
     if not (len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
-        raise QuotaError(
-            "ZAI_CODING_PLAN_KEY is not valid. Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
-        )
+        raise QuotaError("ZAI_CODING_PLAN_KEY is not valid. " + PLAN_KEY_GUIDANCE)
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
