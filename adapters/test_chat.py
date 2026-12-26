@@ -826,6 +826,27 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(chat.Email.fresh(text), "status")
         self.assertLess(Counted.copies, len(text) // 10)
 
+    def test_a_crlf_line_is_not_copied_to_drop_its_carriage_return(self):
+        class Counted(str):
+            copies = 0
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                if not isinstance(key, slice):
+                    return part
+                Counted.copies += len(part)
+                return Counted(part)
+
+            def replace(self, old, new, count=-1):
+                Counted.copies += len(self)
+                return Counted(super().replace(old, new, count))
+
+        words = "word " * 1000
+        text = Counted(words + "\r\n")
+        Counted.copies = 0
+        self.assertEqual(chat.Email.fresh(text), words.strip())
+        self.assertLessEqual(Counted.copies, len(text))
+
     def test_a_long_quoted_line_is_not_searched(self):
         class Counted(str):
             searched = 0

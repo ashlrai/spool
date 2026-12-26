@@ -742,7 +742,10 @@ class Email:
                     if "\r" not in piece:
                         kept.append(piece)
                         break
-            line = text[start:cut]
+            stop = cut
+            if stop > start and text[stop - 1] == "\r":
+                stop -= 1
+            line = text[start:stop]
             if "\r" in line:
                 line = line.replace("\r", "")
             # Mail apps wrap a long "On ... wrote:" onto a second line.
