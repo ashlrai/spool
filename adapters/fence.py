@@ -276,11 +276,10 @@ def end_inheritance():
     except OSError:
         names = map(str, range(3, os.sysconf("SC_OPEN_MAX")))
     for name in names:
-        with suppress(ValueError):
+        with suppress(ValueError, OSError):
             fd = int(name)
             if fd > 2:
-                with suppress(OSError):
-                    os.set_inheritable(fd, False)
+                os.set_inheritable(fd, False)
 
 
 def enter(folders, program, local, environment=None):
