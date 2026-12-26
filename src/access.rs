@@ -356,8 +356,14 @@ fn scan_with_hash(
                 Ok((row, finished))
             })
             .map(|(row, finished)| (row, None, (!finished).then(|| reason.to_owned())))
-            .unwrap_or_else(|_| {
-                let reason = match dir_error {
+            .unwrap_or_else(|error| {
+                let detail = dir_error.or_else(|| {
+                    let text = error.to_string();
+                    (text.starts_with("invalid inventory file:")
+                        || text.starts_with("invalid inventory directory:"))
+                    .then_some(text)
+                });
+                let reason = match detail {
                     Some(error) => format!("saved sign-in report could not be read: {error}"),
                     None => "saved sign-in report could not be read".to_owned(),
                 };

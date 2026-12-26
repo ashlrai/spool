@@ -3935,6 +3935,45 @@ fn invalid_inventory_path_names_the_path_type_and_fix() {
     }
 }
 
+#[test]
+fn offline_sign_in_report_names_an_invalid_cache_file_and_fix() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&["access"]);
+    let local = &report["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    let error = local["scan_error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!(
+            "invalid inventory file: {name} is a directory, expected a regular file; remove or replace it"
+        )),
+        "{error}"
+    );
+    fs::remove_dir(&path).unwrap();
+    #[cfg(unix)]
+    {
+        let target = p.root().join("outside.json");
+        write(&target, sign_ins(p.now).to_string());
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let report = p.ok(&["access"]);
+        let local = &report["machines"]["local"];
+        assert_eq!(local["scan_failed"], true);
+        let error = local["scan_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid inventory file: {name} is a symlink, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    write(&path, sign_ins(p.now).to_string());
+    let report = p.ok(&["access"]);
+    assert_eq!(report["machines"]["local"]["fresh"], true);
+}
+
 #[cfg(unix)]
 #[test]
 fn routing_cache_keeps_only_routing_hints_for_crowded_machines() {
