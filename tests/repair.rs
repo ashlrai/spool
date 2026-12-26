@@ -1200,6 +1200,22 @@ fn one_refusal_names_all_missing_repair_files() {
 }
 
 #[test]
+fn one_refusal_names_all_invalid_existing_repair_files() {
+    let r = Repo::new();
+    let dirs: Vec<_> = (0..12).map(|i| format!("invalid-{i:02}")).collect();
+    let mut args = Vec::new();
+    for dir in &dirs {
+        fs::create_dir(r.root().join(dir)).unwrap();
+        args.extend(["--context", dir.as_str()]);
+    }
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert_eq!(dirs.iter().filter(|dir| error.matches(dir.as_str()).count() == 1).count(), 12, "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn invalid_existing_file_before_missing_files_still_reports_all_missing_files() {
     let r = Repo::new();
     let outside = r.0.path().join("outside.txt");

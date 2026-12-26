@@ -173,7 +173,9 @@ impl Options {
             missing_files.is_empty(),
             "missing repair files {missing_files:?}; restore the files or correct --write or --context"
         );
+        let mut file_errors = Vec::new();
         for (name, result) in resolved_files {
+            let checked = (|| -> Result<()> {
             let path = result.with_context(|| {
                 format!(
                     "invalid repair file {name:?}; restore the file or correct --write or --context"
@@ -199,6 +201,17 @@ impl Options {
                 "repair file {rel:?} contains a literal backslash"
             );
             *name = rel.replace('\\', "/");
+            Ok(())
+            })();
+            if let Err(error) = checked {
+                file_errors.push(error);
+            }
+        }
+        if file_errors.len() == 1 {
+            return Err(file_errors.remove(0));
+        }
+        if !file_errors.is_empty() {
+            anyhow::bail!("{}", file_errors.iter().map(|e| format!("{e:#}")).collect::<Vec<_>>().join("; "));
         }
         // Option order has no meaning and must not fund the same repair twice.
         self.write.sort();
