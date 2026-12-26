@@ -162,6 +162,9 @@ impl Options {
         let mut missing_files = BTreeSet::new();
         let mut resolved_files = Vec::with_capacity(self.write.len() + self.context.len());
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
+            if missing_files.contains(name.as_str()) {
+                continue;
+            }
             match root.join(name.as_str()).canonicalize() {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     missing_files.insert(name.clone());

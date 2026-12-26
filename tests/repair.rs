@@ -2881,4 +2881,42 @@ char *realpath(const char *path, char *resolved) {
             .contains("counted-arg-missing-1")
     );
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+
+    let _ = fs::remove_file(&log);
+    let mut args = vec![
+        "--pool",
+        "repo in space/pool.json",
+        "queue",
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/quota.py",
+        "--pin",
+        "check script.py",
+        "--failure-line",
+        "PRIVATE_FAILURE",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Check quota",
+    ];
+    for _ in 0..12 {
+        args.extend(["--write", "counted-arg-missing-1"]);
+        args.extend(["--context", "counted-arg-missing-1"]);
+    }
+    args.extend(["--", PYTHON]);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&r.0)
+        .env(preload, &lib)
+        .env("SPOOL_REALPATH_LOG", &log)
+        .args(&args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(error["error"].as_str().unwrap().contains("counted-arg-missing-1"));
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
 }
