@@ -292,7 +292,7 @@ def codex_look(args, job):
         size = checked.st_size
     except FileNotFoundError:
         raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
-    if seen is not None and seen > size:
+    if seen is not None and (seen > size or old.get("dev") != checked.st_dev or old.get("ino") != checked.st_ino):
         at, ended, seen = None, False, None
     if ended:
         return dict(state="ended")
@@ -317,7 +317,8 @@ def codex_look(args, job):
                     if lines:
                         lines.pop(0)
                     if any(codex_events(lines, "turn.completed", "turn.failed")):
-                        codex_write_json(mark, dict(at=size, end=True, seen=size))
+                        codex_write_json(mark, dict(at=size, end=True, seen=size,
+                                                    dev=checked.st_dev, ino=checked.st_ino))
                         return dict(state="ended")
                 log.seek(seen)
                 fresh = log.read(tail - seen) + sample
@@ -344,7 +345,8 @@ def codex_look(args, job):
                 whole = data if end == len(data) else data[:end]
                 ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
             at += end
-    codex_write_json(mark, dict(at=at, end=ended, seen=seen + len(fresh)))
+    codex_write_json(mark, dict(at=at, end=ended, seen=seen + len(fresh),
+                                dev=checked.st_dev, ino=checked.st_ino))
     return dict(state="ended" if ended else "working")
 
 

@@ -850,6 +850,19 @@ class CodexTests(unittest.TestCase):
         with self.assertRaisesRegex(hosted.InvalidReply, "job log is missing"):
             hosted.codex_look(None, self.job)
 
+    def test_codex_look_rechecks_completion_after_log_replacement(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        for event in (b'{"type":"turn.started"}\n', b'{"type":"turn.completed"}\n'):
+            with self.subTest(event=event):
+                path.write_bytes(event)
+                expected = "ended" if b"completed" in event else "working"
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state=expected))
+                other = path.with_name("replacement.jsonl")
+                other.write_bytes(b"x" * len(event))
+                other.replace(path)
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+
     def test_codex_look_rechecks_completion_after_log_truncation(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
