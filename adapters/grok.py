@@ -429,7 +429,7 @@ def cloud():
             require(isinstance(model, str))
             if model not in seen:
                 seen.add(model)
-                if re.fullmatch(MODEL, model):
+                if model.startswith(("grok-", "composer-")) and re.fullmatch(MODEL, model):
                     found.add(model)
                     require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))

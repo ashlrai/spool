@@ -1029,6 +1029,16 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(match.call_count, 10)
         client.request.assert_called_once()
 
+    def test_unrelated_cloud_model_prefixes_skip_the_model_regex(self):
+        items = [{"id": f"other-{index}"} for index in range(100)]
+        client = self.reply(200, items)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", []))
+        uses = [call for call in match.call_args_list if call.args[0] == grok.MODEL]
+        self.assertEqual(len(uses), 0)
+        client.request.assert_called_once()
+
     def test_duplicate_unmatched_cloud_models_are_scanned_once(self):
         client = self.reply(200, [{"id": "claude-4.6-sonnet-thinking"}] * 100)
         with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
