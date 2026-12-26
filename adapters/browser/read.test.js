@@ -886,6 +886,15 @@ test("Claude usage counts only nearby ancestors of a deep meter card", () => {
   assert.equal(looks, 7);
 });
 
+test("Claude usage rejects a card containing a progress bar", () => {
+  const p = panel();
+  const card = p.children[1];
+  const progress = element("div", { role: "progressbar" }, [], week[2]);
+  progress.parentElement = card;
+  card.children.push(progress);
+  assert.equal(run("claude", [p]), null);
+});
+
 test("Claude usage rejects a reset supplied by a nested dialog", () => {
   const p = panel();
   const card = p.children[1];
