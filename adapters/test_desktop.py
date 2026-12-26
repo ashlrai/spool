@@ -409,6 +409,14 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(desktop.read_rows(), [WEEK])
         self.child.wait.assert_called_with(timeout=1)
 
+    def test_reader_times_out_when_eof_uses_remaining_time(self):
+        self.monotonic.side_effect = [0, 0, 14, 15]
+        self.read.side_effect = [json.dumps([WEEK]).encode(), b""]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            desktop.read_rows()
+        self.child.wait.assert_not_called()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_reader_timeout_is_named(self):
         self.child.wait.return_value = 1
         for step in (self.tools, self.child.wait):
