@@ -414,6 +414,31 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(copied, [worker])
         self.assertGreaterEqual(len(args), 10 * len(copied))
 
+    def test_ps_process_scan_copies_only_arguments_before_a_match(self):
+        copied = []
+        original = peer.re.finditer
+
+        class Arguments(bytes):
+            def split(self):
+                parts = super().split()
+                copied.extend(parts)
+                return parts
+
+        def scan(pattern, data):
+            for match in original(pattern, data):
+                copied.append(match.group())
+                yield match
+
+        worker = b"spool-home/worker.py"
+        args = [worker] + [b"other.py"] * 20
+        result = subprocess.CompletedProcess([], 0, Arguments(b" ".join(args) + b"\n"))
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=result), \
+                patch.object(peer.re, "finditer", side_effect=scan):
+            self.assertTrue(self.works())
+        self.assertEqual(copied, [worker])
+        self.assertGreaterEqual(len(args), 10 * len(copied))
+
     def test_linux_process_scan_bounds_process_arguments(self):
         class Cmdline(io.BytesIO):
             def fileno(self):
