@@ -327,6 +327,26 @@ class UpkeepTests(unittest.TestCase):
                 u.public("downloads.claude.ai", "/claude-code-releases/stable")
             http.return_value.close.assert_called_once()
 
+    def test_public_stops_a_read_that_does_not_return(self):
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u, "Timer") as timer,
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = None
+
+            def read(size):
+                timer.call_args.args[1]()
+                response.fp.raw._sock.shutdown.assert_called_once_with(u.socket.SHUT_RDWR)
+                raise TimeoutError()
+
+            response.read.side_effect = read
+            with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                u.public("downloads.claude.ai", "/claude-code-releases/stable")
+            timer.return_value.cancel.assert_called_once()
+            http.return_value.close.assert_called_once()
+
     def test_public_refuses_a_late_end_of_response(self):
         clock = {"now": 0.0}
 

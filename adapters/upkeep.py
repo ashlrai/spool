@@ -24,12 +24,13 @@ import platform
 import plistlib
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
-from threading import Lock
+from threading import Lock, Timer
 import time
 import unicodedata
 from urllib.parse import unquote, urlsplit
@@ -156,16 +157,27 @@ def public(host, path):
         response = get(conn, path)
         deadline = time.monotonic() + 20
         raw = bytearray()
-        while len(raw) <= LIMIT:
-            require(time.monotonic() < deadline, "release_unavailable")
-            block = online(response.read, LIMIT + 1 - len(raw))
-            require(time.monotonic() < deadline, "release_unavailable")
-            if not block:
-                break
-            raw += block
-        require(len(raw) <= LIMIT, "release_unavailable")
-        require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
-        return bytes(raw)
+
+        def stop():
+            with suppress(OSError):
+                response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+
+        timer = Timer(max(0, deadline - time.monotonic()), stop)
+        timer.daemon = True
+        timer.start()
+        try:
+            while len(raw) <= LIMIT:
+                require(time.monotonic() < deadline, "release_unavailable")
+                block = online(response.read, LIMIT + 1 - len(raw))
+                require(time.monotonic() < deadline, "release_unavailable")
+                if not block:
+                    break
+                raw += block
+            require(len(raw) <= LIMIT, "release_unavailable")
+            require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
+            return bytes(raw)
+        finally:
+            timer.cancel()
 
 
 def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=False, package_files=False):
