@@ -1092,6 +1092,10 @@ test("a person reads why their plan has no reading and what to do", async () => 
   const plan = (...limits) => (e) => (e.usage_report.rate_limits.limits = limits);
   assert.match(await why(plan(week, short)), /with claude-cli-dual in place of claude-cli\./);
   assert.match(await why(plan(week), { dual: true }), /with claude-cli in place of claude-cli-dual\./);
+  assert.match(
+    await why(plan(week, scoped), { dual: true, fable: true }),
+    /no limit for a few hours\..*with claude-cli in place of claude-cli-dual\./,
+  );
   assert.match(await why(plan(week), { fable: true }), /without fable\./);
 });
 

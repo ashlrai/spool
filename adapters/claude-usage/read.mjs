@@ -121,7 +121,7 @@ export function observation(report, options, now) {
   }
   if (options.dual && !windows["claude-short"]) {
     throw told(
-      `Your plan has only a limit for the week. ${AGAIN} with claude-cli in place of claude-cli-dual.`,
+      `Your plan has no limit for a few hours. ${AGAIN} with claude-cli in place of claude-cli-dual.`,
     );
   }
   if (options.fable && !windows.fable) {
