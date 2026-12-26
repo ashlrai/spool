@@ -280,6 +280,7 @@ thread_local! {
     static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn update_duet(pool: &Pool, l: &mut Ledger, at: u64, p: &Panel) -> bool {
@@ -662,13 +663,15 @@ fn reserve(
         claim.status = "review".into();
     } else {
         save(&path, &claim)?;
+        prune(dir, at);
     }
-    prune(dir, at);
     e.claim = Some(claim);
     Ok((!old).then_some(end))
 }
 
 fn prune(dir: &Path, at: u64) {
+    #[cfg(test)]
+    RECEIPT_SCANS.with(|count| count.set(count.get() + 1));
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return;
     }

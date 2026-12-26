@@ -721,6 +721,26 @@ fn an_out_of_order_reading_explains_what_happened_and_what_to_do() {
 }
 
 #[test]
+fn repeated_reservations_do_not_scan_receipts_again() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let ready = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+
+    RECEIPT_SCANS.with(|count| count.set(0));
+    let mut first = ready.clone();
+    assert_eq!(reserve(&l, d.path(), &view, &mut first, 131).unwrap(), Some(1200));
+    for _ in 0..20 {
+        let mut repeated = ready.clone();
+        assert_eq!(reserve(&l, d.path(), &view, &mut repeated, 131).unwrap(), None);
+        assert_eq!(repeated.state(131), "review");
+    }
+    assert_eq!(RECEIPT_SCANS.with(|count| count.get()), 1);
+}
+
+#[test]
 fn reserve_prunes_expired_receipts_and_keeps_recent_ones() {
     let (p, _, mut v) = fixture();
     v.duet.clear();
