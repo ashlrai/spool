@@ -57,7 +57,7 @@ def result(state="unknown", evidence="unavailable"):
 
 
 def path_listings():
-    cache, lock = {}, Lock()
+    cache, locks, lock = {}, {}, Lock()
 
     class Listing:
         def __init__(self, entries):
@@ -91,6 +91,10 @@ def path_listings():
 
     def entries(parent):
         with lock:
+            if parent not in locks:
+                locks[parent] = Lock()
+            parent_lock = locks[parent]
+        with parent_lock:
             if parent not in cache:
                 try:
                     cache[parent] = Listing(os.listdir(parent))

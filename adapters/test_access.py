@@ -928,6 +928,37 @@ class Readiness(unittest.TestCase):
             self.assertIn("other", listed)
             self.assertEqual(len(acquired), 1)
 
+    def test_a_slow_path_folder_does_not_delay_listings_of_other_folders(self):
+        first, second = self.root / "first", self.root / "second"
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def listdir(parent):
+            if Path(parent) == first:
+                entered.set()
+                release.wait()
+            return []
+
+        def scan():
+            entered.wait(2)
+            entries(second)
+            finished.set()
+
+        entries = access.path_listings()
+        slow = threading.Thread(target=entries, args=(first,))
+        fast = threading.Thread(target=scan)
+        with patch.object(access.os, "listdir", side_effect=listdir):
+            slow.start()
+            fast.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(finished.wait(2))
+            finally:
+                release.set()
+                slow.join(2)
+                fast.join(2)
+        self.assertFalse(slow.is_alive())
+        self.assertFalse(fast.is_alive())
+
     def test_path_listings_casefold_only_entries_of_matching_length(self):
         folded = []
 
