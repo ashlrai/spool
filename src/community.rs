@@ -117,11 +117,16 @@ fn render(catalog: &Catalog) -> String {
         .filter_map(|(c, v)| Some((c, (*v)?)))
         .collect();
     solved.sort_by_key(|(c, _)| c.position());
-    let lines: Vec<_> = solved
-        .into_iter()
-        .map(|(c, values)| format!("  \"{}\": {values:?}", c.id()))
-        .collect();
-    format!("{{\n{}\n}}\n", lines.join(",\n"))
+    use std::fmt::Write as _;
+    let mut text = String::from("{\n");
+    for (i, (c, values)) in solved.into_iter().enumerate() {
+        if i != 0 {
+            text.push_str(",\n");
+        }
+        write!(text, "  \"{}\": {values:?}", c.id()).unwrap();
+    }
+    text.push_str("\n}\n");
+    text
 }
 
 fn parse(text: &str) -> Result<Catalog> {

@@ -1160,6 +1160,21 @@ fn demo_checks_the_catalog_before_an_explicit_challenge() {
 }
 
 #[test]
+fn rendering_does_not_allocate_a_string_per_solved_case() {
+    let source = include_str!("../src/community.rs");
+    let render = source
+        .split_once("fn render(catalog: &Catalog) -> String {")
+        .unwrap()
+        .1
+        .split_once("\nfn parse(")
+        .unwrap()
+        .0;
+    let allocations = render.matches("format!(").count();
+    assert_eq!(allocations, 0, "allocated temporary strings in render");
+    assert_eq!(render.matches("write!(text,").count(), 1);
+}
+
+#[test]
 fn patch_generation_renders_the_growing_catalog_once() {
     let source = include_str!("../src/community.rs");
     let diff = source
