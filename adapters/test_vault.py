@@ -1176,6 +1176,14 @@ class VaultTests(unittest.TestCase):
                 self.assertNotIn(SECRET, reply.read().decode())
         self.assertFalse(hasattr(self.service, "seen"))
 
+    def test_a_websocket_upgrade_says_how_to_proceed(self):
+        reply = self.ask(Upgrade="websocket", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 501)
+        self.assertIn("configure the client to use HTTP requests instead", error)
+        self.assertFalse(self.mark.exists())
+        self.assertFalse(hasattr(self.service, "seen"))
+
     def test_only_this_computer_is_reached_without_tls(self):
         for host in ("api.example.com", "localhost.evil.example", "127.0.0.1.evil.example"):
             self.assertIsInstance(vault.connect(host), http.client.HTTPSConnection)

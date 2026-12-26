@@ -385,7 +385,7 @@ class Door(BaseHTTPRequestHandler):
         if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for value in self.headers.values() for c in value):
             raise Refused(400, "header values must not contain control characters or line breaks")
         if "websocket" in self.headers.get("Upgrade", "").lower():
-            raise Refused(501, "WebSockets are not supported")
+            raise Refused(501, "WebSockets are not supported; configure the client to use HTTP requests instead")
         # A query may follow the host at once, as in a rewritten Location.
         host, rest = re.match(r"([^/?]*)/?(.*)", self.path[1:]).groups()
         host = host.lower()
