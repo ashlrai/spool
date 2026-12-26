@@ -754,6 +754,21 @@ test("hooks, tools, tasks, persisted files and streamed replies are never skippe
   }
 });
 
+test("read no subtype for non-system display events", async () => {
+  let reads = 0;
+  const other = {
+    type: "another",
+    get subtype() {
+      reads++;
+      return "ui_invalidate";
+    },
+  };
+  const data = [...Array(256).fill(other), ...events()];
+  const sample = await collect(mock([builtin], data, {}), {}, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(reads, 0);
+});
+
 test("stop reading after too many display events without a result", async () => {
   const [init, usage, result] = events();
   const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };

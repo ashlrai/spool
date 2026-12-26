@@ -217,8 +217,10 @@ const CHECKED_EVENTS = new Set([
   "stream_event",
 ]);
 
-function showsOnly({ type, subtype }) {
+function showsOnly(event) {
+  const { type } = event;
   if (type === "system") {
+    const { subtype } = event;
     return typeof subtype === "string" && subtype.length > 0 && !SYSTEM_EVENTS.has(subtype);
   }
   return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
