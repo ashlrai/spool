@@ -274,6 +274,22 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(suffixes, [b"/"])
         self.assertGreaterEqual(len(args), 10 * len(suffixes))
 
+    def test_linux_process_scan_normalizes_only_possible_worker_arguments(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        worker = b"/home/me/spool-home//worker.py"
+        args = b"python\0" + b"/tmp/./other.py\0" * 20 + worker
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", return_value=Cmdline(args)), \
+                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
+            self.assertTrue(self.works())
+        normalize.assert_called_once_with(worker)
+
     def test_missing_process_table_is_unsafe_not_changed(self):
         with patch.object(peer, "works", self.works):
             with patch.object(peer.sys, "platform", "linux"), \
