@@ -2062,6 +2062,23 @@ fn duplicate_findings_in_a_reading_are_counted_once() {
 
 #[cfg(unix)]
 #[test]
+fn a_repeated_undated_entry_takes_only_one_place_on_the_first_check() {
+    let f = Factory::new();
+    let rows = [("a", "v3"), ("a", "v3"), ("b", "v2"), ("c", "v1")];
+    let mut page: Value = serde_json::from_str(&changelog(&rows)).unwrap();
+    for entry in page["sources"]["ollama"]["entries"].as_array_mut().unwrap() {
+        entry["at"] = Value::Null;
+    }
+    serve_changelog(f.root(), &page.to_string());
+    assert_eq!(check_news(&f)["unread"], 2);
+    let news = saved_news(&f);
+    assert!(news["entries"]["a"]["text"].is_string());
+    assert!(news["entries"]["b"]["text"].is_string());
+    assert!(news["entries"]["c"].get("text").is_none());
+}
+
+#[cfg(unix)]
+#[test]
 fn undated_entries_do_not_accumulate_on_their_page() {
     let f = Factory::new();
     let names: Vec<_> = (0..700).map(|n| format!("v{n}")).collect();

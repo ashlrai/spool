@@ -322,7 +322,7 @@ impl News {
 
     fn merge(&mut self, fetched: Fetched) {
         let at = now();
-        for (id, page) in fetched.sources {
+        for (id, mut page) in fetched.sources {
             if known(&id).is_none() {
                 continue;
             }
@@ -339,7 +339,8 @@ impl News {
                 last => last.saturating_sub(DAY),
             };
             feed.read_at = at;
-            let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
+            let mut standing = BTreeSet::new();
+            page.entries.retain(|row| standing.insert(row.id.clone()));
             // Without dates, only what stands above a known entry is new. When none
             // is known, the page is new or was rewritten, and the newest two will do.
             let fresh = page
