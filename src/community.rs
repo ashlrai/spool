@@ -379,9 +379,9 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
     let meta = meta?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
         ensure!(
-            !meta.file_type().is_socket(),
+            !meta.file_type().is_socket() && meta.nlink() == 1,
             "expected a regular case file"
         );
     }

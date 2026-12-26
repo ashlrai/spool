@@ -893,6 +893,9 @@ fn verification_refuses_a_symlinked_answer() {
     std::os::unix::fs::symlink(&outside, &fixture).unwrap();
     let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
     assert_eq!(refusal(&work, &args), "expected a regular case file");
+    fs::remove_file(&fixture).unwrap();
+    fs::hard_link(&outside, &fixture).unwrap();
+    assert_eq!(refusal(&work, &args), "expected a regular case file");
 }
 
 #[cfg(unix)]
