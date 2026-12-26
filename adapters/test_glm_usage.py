@@ -493,6 +493,16 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--map", "5h=../../" + PRIVATE)
         self.assertEqual(glm_usage.parse_arguments.cache_info().currsize, 0)
 
+    def test_rejected_map_preserves_cached_valid_arguments(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.addCleanup(glm_usage.parse_arguments.cache_clear)
+        glm_usage.parse_arguments(MAPS)
+        with self.assertRaises(glm_usage.QuotaError):
+            glm_usage.parse_arguments(("--map", "daily=short"))
+        self.assertEqual(glm_usage.parse_arguments.cache_info().currsize, 1)
+        glm_usage.parse_arguments(MAPS)
+        self.assertEqual(glm_usage.parse_arguments.cache_info().hits, 1)
+
     def test_rejected_map_explains_the_argument_not_the_response(self):
         for args in (
             ("--map", "daily=short"),
