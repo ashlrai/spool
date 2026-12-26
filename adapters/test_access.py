@@ -387,7 +387,7 @@ class Readiness(unittest.TestCase):
 
         with patch.object(access.re, "search", side_effect=search):
             self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
-        self.assertEqual(len(searches), 2)
+        self.assertEqual(len(searches), 1)
 
     def test_devin_status_strips_log_warnings_in_one_pass(self):
         lines = ["Warning: could not open log file PRIVATE: Operation not permitted (os error 1).",

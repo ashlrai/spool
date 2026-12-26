@@ -300,12 +300,12 @@ def classify(tool, code, text):
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if rest:
             body = "\n".join(rest)
-            require(not re.search(r"\b(?:logged in|(?:un)?authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
-            require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
+            require(not re.search(r"\b(?:logged in|(?:un)?authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden"
+                                  r"|failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
                                   r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
