@@ -472,7 +472,7 @@ impl News {
                         .len()
                             + 1
                     } else {
-                        e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200
+                        text.len().min(excerpt(room)) + e.title.len().max(200)
                     };
                     if size <= left && out.len() < 480 {
                         left -= size;
