@@ -490,7 +490,12 @@ class Door(BaseHTTPRequestHandler):
                 send(b"0\r\n\r\n")
             answer = upstream.getresponse()
             # A service may quote any key it knows, not only the one it was sent.
-            self.back(answer, host, pairs)
+            try:
+                self.back(answer, host, pairs)
+            except Refused as error:
+                # The service answered, so asking again could repeat work.
+                why = f"{error}; the service may still have acted on the request; check whether it acted before trying again"
+                raise Refused(error.status, why) from None
             keep = not gone and not answer.will_close and answer.isclosed()
         except ssl.SSLCertVerificationError as error:
             why = f"the certificate of {host} was not accepted ({error.verify_message}), so nothing was sent"
