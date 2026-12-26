@@ -444,8 +444,7 @@ def html_text(raw):
         def handle_data(self, data):
             if not self.hidden:
                 self.parts.append(data)
-                if data.strip():
-                    self.kept += len(" ".join(data.split()))
+                self.kept += len(" ".join(data.split()))
 
         def handle_starttag(self, tag, attrs):
             if tag in self.void:
