@@ -845,6 +845,14 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_exhausted_disk_quota_says_how_to_retry(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EDQUOT, "PRIVATE_device")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "free space on the output device and run it again") as error:
+                cloud.write_report({})
+        self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
             with self.subTest(windows=windows, code=code):

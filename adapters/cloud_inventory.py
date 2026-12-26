@@ -458,7 +458,7 @@ def write_report(data):
             sys.exit("cloud inventory could not write its report; choose an output destination you can write to and run it again")
         if isinstance(error, OSError) and error.errno == errno.EFBIG:
             sys.exit("cloud inventory could not write its report; choose an output destination with a higher file size limit and run it again")
-        if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
             sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
         # Windows can report a closed pipe as an invalid argument on flush.
         if isinstance(error, ValueError):
