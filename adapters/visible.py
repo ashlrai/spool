@@ -223,7 +223,7 @@ _METERS = r"""
             .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
-    if (dialog.closest('[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
+    if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
         if (meter.closest('[role="dialog"]') !== dialog || !visible(meter)) continue;
         const percent = clean(meter.getAttribute('aria-valuetext') || '');
