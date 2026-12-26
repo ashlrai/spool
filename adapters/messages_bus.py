@@ -164,11 +164,10 @@ def bridge(args):
             return 0, dict(result, shortcut="completed")
     except (Exception, KeyboardInterrupt):
         pass
-    result["next"] = ("The claim was written, but the Shortcut did not confirm completion, "
+    return 2, dict(result, check_local_receipt=True, next=("The claim was written, but the Shortcut did not confirm completion, "
                       "so the message may or may not have been sent. Do not submit again. "
                       "Check the local receipt with SPOOL --pool POOL bus status, then look in Messages for a copy of "
-                      "the reviewed text sent after the claim was written; queue it as a new message only if no such copy is present.")
-    return 2, dict(result, check_local_receipt=True)
+                      "the reviewed text sent after the claim was written; queue it as a new message only if no such copy is present."))
 
 
 def main(argv=None):
