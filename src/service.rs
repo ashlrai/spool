@@ -1150,9 +1150,11 @@ impl<'a> Keeper<'a> {
             let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
             self.order_checks = self.order_checks.max(runs.len());
             for (name, run) in &mut runs {
-                let same = self.book.commands.get(name).is_some_and(|kept| {
-                    !kept.stopped && kept.order == run.order
-                });
+                let same = self
+                    .book
+                    .commands
+                    .get(name)
+                    .is_some_and(|kept| !kept.stopped && kept.order == run.order);
                 if last || !same {
                     run.child.stdin = None;
                 }
