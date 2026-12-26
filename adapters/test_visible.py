@@ -599,6 +599,32 @@ if (replacements !== 20) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_source_whitespace_inside_a_line_reads_as_one_space(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(...texts) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = texts.map(data => ({data, length:data.length, parentElement:root}));
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+const read = '[["Promotional credits","$5"]]';
+if (capture("Promotional\n    credits: $5") !== read) process.exit(1);
+if (capture("Promotional\u00a0credits", "$5") !== read) process.exit(2);
+// A second copy must be counted, or the first passes for the only one.
+if (JSON.parse(capture("Promotional credits: $5", "Promotional  credits: $9")).length !== 2) process.exit(3);
+"""
+        self.node(harness, body)
+
     def test_spaced_colon_label_on_its_own_line_is_trimmed(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

@@ -85,7 +85,8 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
-        const el = node.parentElement, line = node.data.trim();
+        // Layout usually shows source line breaks and runs of spaces as one space.
+        const el = node.parentElement, line = node.data.trim().split(/\s+/).join(' ');
         if (!el || !line) continue;
         const overlong = line.length > 160;
         const possibleAmount = !overlong && amountPattern.test(line);
