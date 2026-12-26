@@ -1257,7 +1257,7 @@ pub fn init(options: Options) -> Result<Value> {
         .map(|(id, _)| id.as_str())
         .collect();
     let mut summary = match enabled.as_slice() {
-        [] => "Your factory is ready. No agent may work yet.".to_owned(),
+        [] => "Your factory is ready. No agent may work yet. To use an installed Ollama model, run `spool init NEW-DIR --model MODEL` with a new directory and its model name.".to_owned(),
         ids => format!(
             "Your factory is ready and may use {}. Nobody was contacted.",
             ids.join(", ")

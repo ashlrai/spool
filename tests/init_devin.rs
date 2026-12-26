@@ -1008,6 +1008,16 @@ fn setup_contacts_the_local_model_once_with_or_without_a_team() {
     }
 }
 
+#[test]
+fn empty_kit_says_how_to_enable_a_local_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(tmp.path(), &["init", "kit"], 0);
+    let summary = kit["summary"].as_str().unwrap();
+    assert!(summary.contains("No agent may work yet."), "{summary}");
+    assert!(summary.contains("spool init NEW-DIR --model MODEL"), "{summary}");
+    assert!(summary.contains("with a new directory and its model name"), "{summary}");
+}
+
 #[cfg(unix)]
 fn install_devin_double(home: &Path) {
     use std::os::unix::fs::{PermissionsExt, symlink};
