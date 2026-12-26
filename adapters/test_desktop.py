@@ -1316,6 +1316,13 @@ class IncludedTests(unittest.TestCase):
             desktop.unique(pairs())
         self.assertEqual(seen, 2)
 
+    def test_unique_reads_length_once_per_key(self):
+        pairs = [(f"k{i}", i) for i in range(100)]
+        with patch("desktop.len", wraps=len, create=True) as length:
+            result = desktop.unique(iter(pairs))
+        self.assertEqual(result, dict(pairs))
+        self.assertEqual(length.call_count, 100)
+
     def test_unique_hashes_each_new_key_once(self):
         hashes = []
 

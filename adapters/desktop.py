@@ -222,8 +222,7 @@ def reject_constant(value):
 
 def unique(pairs):
     obj = {}
-    for key, value in pairs:
-        size = len(obj)
+    for size, (key, value) in enumerate(pairs):
         obj.setdefault(key, value)
         if len(obj) == size:
             raise Failure(
