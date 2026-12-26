@@ -964,6 +964,20 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(calls, ["pro", "max"])
 
+    def test_demo_mutation_does_not_reach_later_output(self):
+        with patch.dict(desktop.DEMOS, {}, clear=True), patch.dict(desktop.DEMO_JSON, {}, clear=True):
+            first = desktop.demo("max")
+            first["input"]["included"]["weekly"]["remaining_bps"] = 0
+            second = desktop.demo("max")
+            second["output"]["windows"]["devin-max-week"]["remaining_bps"] = 0
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin", "--plan", "max", "--demo"]), 0)
+            self.assertEqual(err.getvalue(), "")
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["input"]["included"]["weekly"]["remaining_bps"], 6300)
+            self.assertEqual(result["output"]["windows"]["devin-max-week"]["remaining_bps"], 6300)
+
     def test_demo_cli_reuses_serialized_json(self):
         calls = []
         real_dumps = desktop.json.dumps

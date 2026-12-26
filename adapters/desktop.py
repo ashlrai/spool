@@ -21,6 +21,7 @@ refreshed. It performs no navigation or sign-in. Rounded reset text is
 display-only and cannot authorize work through spool observe.
 """
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -252,7 +253,7 @@ DEMO_JSON = {}
 def demo(plan):
     cached = DEMOS.get(plan)
     if cached is not None:
-        return cached
+        return copy.deepcopy(cached)
     # Use a fixed historical clock and an envelope rejected by spool observe.
     now = 1_700_000_000
     example = {
@@ -265,7 +266,7 @@ def demo(plan):
         example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
     result = {"demo": True, "input": example, "output": normalize(example, plan, now)}
     DEMOS[plan] = result
-    return result
+    return copy.deepcopy(result)
 
 
 def main(argv):
