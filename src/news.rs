@@ -1193,8 +1193,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             fs::create_dir_all(state)?;
             let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
             let mut news = News::load(state)?;
-            news.finding(&id)?.dismissed = true;
-            save(&state.join("news.json"), &news)?;
+            let finding = news.finding(&id)?;
+            if !finding.dismissed {
+                finding.dismissed = true;
+                save(&state.join("news.json"), &news)?;
+            }
             Ok(news.view(pool))
         }
     }

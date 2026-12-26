@@ -1751,6 +1751,30 @@ fn entries_that_grew_too_old_do_not_accumulate_on_their_page() {
 }
 
 #[test]
+fn dismissing_a_finding_again_does_not_rewrite_the_news() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A fix.")]);
+    f.answer(json!([{"change":0,"kind":"fix","summary":"A fix.","advice":"Use it.","spool":false}]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    let id = read["findings"][0]["id"].as_str().unwrap();
+    let args = ["news", "dismiss", id];
+    assert_eq!(f.json(&args)["findings"], json!([]));
+    let path = f.root().join(".spool/news.json");
+    let saved = fs::read_to_string(&path).unwrap();
+    let mut writes = 0;
+    for n in 1..=3 {
+        // Extra whitespace survives a read but disappears on a save.
+        let marked = format!("{}{saved}", " ".repeat(n));
+        fs::write(&path, &marked).unwrap();
+        assert_eq!(f.json(&args)["findings"], json!([]));
+        if fs::read_to_string(&path).unwrap() != marked {
+            writes += 1;
+        }
+    }
+    assert_eq!(writes, 0);
+}
+
+#[test]
 fn an_unknown_finding_says_which_id_and_where_to_look() {
     let f = Factory::new();
     let out = f.run(&["news", "dismiss", "missing"]);
