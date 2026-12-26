@@ -1246,7 +1246,13 @@ fn starter_check_does_not_read_an_oversized_file() {
         "    print(e.code, len(reads))\n",
     );
     let out = Command::new(verify[0].as_str().unwrap())
-        .args(["-I", "-S", "-c", probe, verify.last().unwrap().as_str().unwrap()])
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
         .current_dir(&kit)
         .output()
         .unwrap();
