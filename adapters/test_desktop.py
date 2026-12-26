@@ -1889,6 +1889,19 @@ class IncludedTests(unittest.TestCase):
         ):
             self.read(dict(reading, included=included), "pro", error=message)
 
+    def test_noninteger_reset_is_named(self):
+        for reset in (str(NOW + 3600), float(NOW + 3600), True, None):
+            with self.subTest(reset=reset):
+                week = dict(remaining_bps=6300, reset_at=reset)
+                obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+                self.read(
+                    obj, "max",
+                    error=(
+                        "No reading. The weekly reset_at must be integer Unix seconds. "
+                        "Send exact reset_at seconds in the input format shown in --demo."
+                    ),
+                )
+
     def test_reset_beyond_quota_period_is_named(self):
         message = (
             "No reading. The weekly reset_at is later than its quota period allows. "
