@@ -172,10 +172,15 @@ def wait_for_the_rest(status, ours):
     The first process in there is the last to go. The kernel sees to that."""
     os.close(ours)
     with open(status) as said:  # One JSON object for each line, until bubblewrap ends.
-        first = json.loads(said.readline() or "{}").get("child-pid")
+        try:
+            first = json.loads(said.readline() or "{}").get("child-pid")
+        except (AttributeError, ValueError):
+            first = None
         said.read()
+    if not first:
+        return
     pidfd = None
-    if first and hasattr(os, "pidfd_open"):
+    if hasattr(os, "pidfd_open"):
         with suppress(OSError):
             pidfd = os.pidfd_open(first)
     if pidfd is not None:
@@ -274,7 +279,8 @@ class Call:
 
     def stop(self):
         if self.ends != float("inf"):
-            os.kill(self.pid, signal.SIGKILL)
+            with suppress(ProcessLookupError):
+                os.kill(self.pid, signal.SIGKILL)
             self.ends = float("inf")
 
     def result(self):

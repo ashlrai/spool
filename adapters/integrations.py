@@ -238,10 +238,9 @@ def codex_plugins(result):
         require(isinstance(plugins, list))
         total += len(plugins)
         require(total <= MAX_ROWS)
-    if len(markets) == 1:
-        rows = markets[0]["plugins"]
-    else:
-        rows = [row for market in markets for row in market["plugins"]]
+    rows = markets[0]["plugins"] if len(markets) == 1 else [
+        row for market in markets for row in market["plugins"]
+    ]
 
     def project(row):
         require(row["installed"] is True and isinstance(row["name"], str))
@@ -339,7 +338,7 @@ def node_sdks(path=None):
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
         appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata):
+        if appdata and os.path.isabs(appdata) and real_directory(appdata):
             roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}

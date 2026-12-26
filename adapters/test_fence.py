@@ -699,6 +699,14 @@ class CommandTests(unittest.TestCase):
             fence.Call.stop(call)
         kill.assert_called_once_with(20, signal.SIGKILL)
 
+    def test_stopping_a_call_that_has_already_exited(self):
+        call = Mock(pid=20, ends=1)
+        with patch("os.kill", side_effect=ProcessLookupError) as kill:
+            fence.Call.stop(call)
+            fence.Call.stop(call)
+        kill.assert_called_once_with(20, signal.SIGKILL)
+        self.assertEqual(call.ends, float("inf"))
+
     def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
         call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])
         with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
@@ -846,6 +854,14 @@ class CommandTests(unittest.TestCase):
         read_text.assert_not_called()
         opened.assert_called_once_with(7)
         waiting.assert_called_once_with([pidfd], [], [])
+
+    def test_waiting_for_the_last_process_ignores_broken_status_json(self):
+        for broken in b"{\n", b"[]\n":
+            status, ours = os.pipe()
+            os.write(ours, broken)
+            with self.subTest(broken), patch.object(Path, "read_text") as read_text:
+                fence.wait_for_the_rest(status, ours)
+            read_text.assert_not_called()
 
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")

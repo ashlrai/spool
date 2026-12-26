@@ -191,9 +191,9 @@ function readDashboard(source, account, labels, offers) {
     let count = 0;
     const owners = new Map();
     for (const b of controls) {
-      if (!rendered(b)) continue;
       const container = b.closest("form,table");
       if (!container) {
+        if (!rendered(b)) continue;
         const label = text(b);
         if (tableButtons && turnsPage(b, label)) return false;
         if (label === wanted && (!tableButtons || b.matches(button)) && !b.querySelector(unsafe)) count++;
@@ -212,7 +212,7 @@ function readDashboard(source, account, labels, offers) {
         }
         if (tables) {
           for (const t of tables) tableButtons.push([t, b]);
-        } else if (turnsPage(b)) return false;
+        } else if (rendered(b) && turnsPage(b)) return false;
       }
     }
     return count === 1;
@@ -260,7 +260,7 @@ function readDashboard(source, account, labels, offers) {
         table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
           rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el))) ||
-        tableButtons.some(([owner, b]) => owner === table && turnsPage(b))) return null;
+        tableButtons.some(([owner, b]) => owner === table && rendered(b) && turnsPage(b))) return null;
     const rows = [];
     const deadlines = new Set();
     let positive = false;

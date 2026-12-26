@@ -304,6 +304,14 @@ impl Options {
                 self.verify[0]
             );
         }
+        #[cfg(unix)]
+        for name in &self.write {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                root.join(name).metadata()?.nlink() == 1,
+                "repair writable file {name:?} has multiple hard links"
+            );
+        }
         for arg in &self.verify[1..] {
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
                 continue;

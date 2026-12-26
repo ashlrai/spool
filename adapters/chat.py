@@ -311,14 +311,16 @@ class Discord:
         while True:
             rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=100")
             start, found = self.after, []
+            after = start
             stamped = ((int(m["id"]), m) for m in rows)
             for snowflake, m in sorted(stamped, key=lambda pair: pair[0]):
-                self.after = max(self.after, snowflake)
+                after = max(after, snowflake)
                 if m["author"]["id"] == self.person and m.get("content"):
                     found.append(dict(
                         id=m["id"], sender=self.person, chat=room,
                         at=((snowflake >> 22) + self.epoch) // 1000,
-                        text=m["content"], cursor=str(self.after)))
+                        text=m["content"], cursor=str(after)))
+            self.after = after
             yield from messages_or_cursor(found, str(self.after), self.after != start)
             if len(rows) < 100 or self.after == start:
                 break
@@ -397,7 +399,9 @@ class Slack:
             after = ts
             if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
                 # Slack escapes exactly these three.
-                text = m["text"].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                text = re.sub(r"&lt;|&gt;|&amp;", lambda match: {
+                    "&lt;": "<", "&gt;": ">", "&amp;": "&"
+                }[match.group()], m["text"])
                 found.append(dict(
                     id=m["ts"], sender=self.person, chat=self.room,
                     at=int(ts), text=text, cursor=self.after))

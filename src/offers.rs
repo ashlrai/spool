@@ -122,9 +122,7 @@ impl Panel {
 fn marker_age(state: &Path) -> Option<u64> {
     let marker = fs::symlink_metadata(state.join(OWN)).ok()?;
     // The clock can have been set back since.
-    if !marker.file_type().is_file() {
-        return None;
-    }
+    marker.file_type().is_file().then_some(())?;
     Some(marker.modified().ok()?.elapsed().ok()?.as_secs())
 }
 
@@ -162,7 +160,7 @@ pub(crate) struct Missed {
     pub why: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Evidence {
     pool_sha256: String,
     observed_at: u64,
@@ -179,7 +177,7 @@ pub(crate) struct Evidence {
     #[serde(default)]
     claim: Option<Claim>,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Claim {
     requested_at: u64,
     expires_at: u64,
@@ -373,7 +371,7 @@ fn decide(
     let week = current_week(pool, l, at);
     let coupled = week
         .is_some_and(|(reset_at, bps)| reset_at == p.reset_at && bps == u64::from(p.remaining_bps));
-    let mut claim = l.claude_offer.as_ref().and_then(|e| e.claim.clone());
+    let mut claim = saved.and_then(|e| e.claim.clone());
     // A claim made under another pool still spends its offer, but can never
     // restore a balance in this one.
     if old.is_none()
@@ -565,11 +563,23 @@ fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
     }
 }
 
+fn same_missed(prev: Option<&Missed>, at: u64, why: &str) -> bool {
+    prev.is_some_and(|m| m.why == why && at.checked_sub(m.at).is_some_and(|ago| ago < VALID))
+}
+
+fn same_panel(e: &Evidence, key: &str, p: &Panel, native: bool) -> bool {
+    e.pool_sha256 == key
+        && e.observed_at == p.observed_at
+        && e.remaining_bps == p.remaining_bps
+        && e.reset_at == p.reset_at
+        && e.weekly_expires_at == p.weekly_expires_at
+        && e.boost_until == p.boost_until
+        && e.holiday_weekly == p.holiday_weekly
+        && e.source == if native { "macos" } else { "browser" }
+}
+
 fn record_missed(state: &Path, at: u64, why: String) -> Result<()> {
-    if let Some(prev) = Ledger::load(state)?.claude_page
-        && prev.why == why
-        && at.checked_sub(prev.at).is_some_and(|ago| ago < VALID)
-    {
+    if same_missed(Ledger::load(state)?.claude_page.as_ref(), at, &why) {
         return Ok(());
     }
     #[cfg(test)]
@@ -666,6 +676,20 @@ fn prune(dir: &Path, at: u64) {
     }
 }
 
+fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
+    let path = state.join("offers.lock");
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.file_type().is_file(),
+            "offer lock path {} is not a regular file; remove it and retry",
+            path.display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    Ok(path)
+}
+
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
     run_with(pool, state, options, std::io::stdin())
 }
@@ -715,11 +739,13 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             let p = capture(input)?;
             check_panel(&p, now())?;
             fs::create_dir_all(state)?;
-            let guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+            let lock_path = offer_lock_path(state)?;
+            let guard = lock(&lock_path).context("offer check in progress")?;
             (p, guard)
         } else {
             fs::create_dir_all(state)?;
-            let guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+            let lock_path = offer_lock_path(state)?;
+            let guard = lock(&lock_path).context("offer check in progress")?;
             if redeem {
                 touch(state)?;
             }
@@ -740,22 +766,48 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             (parsed, guard)
         };
         let mut requested = None;
-        change_ledger(state, |ledger| {
+        if !redeem {
+            let mut ledger = Ledger::load(state)?;
             let at = now();
-            let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
-            if observed.duet {
-                ledger.claude_page = None;
-            } else if tracks_duet(pool) {
-                let why = unread(&p, &observed, updated || current).into();
-                ledger.claude_page = Some(Missed { at, why });
+            if let Some(prev) = ledger.claude_offer.as_ref()
+                && same_panel(prev, &key, &p, options.refresh)
+                && !(prev.duet && tracks_duet(pool) && p.duet_valid(at))
+            {
+                let prev = prev.clone();
+                let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
+                if !observed.duet
+                    // A rejected reading can still contribute to the usage history.
+                    && ledger.heard.is_empty()
+                    && observed == prev
+                    && (!tracks_duet(pool)
+                        || same_missed(
+                            ledger.claude_page.as_ref(),
+                            at,
+                            unread(&p, &observed, updated || current),
+                        ))
+                {
+                    saved = Some(observed);
+                }
             }
-            if redeem {
-                requested = reserve(ledger, state, &p, &mut observed, at)?;
-            }
-            saved = Some(observed.clone());
-            ledger.claude_offer = Some(observed);
-            Ok(())
-        })?;
+        }
+        if saved.is_none() {
+            change_ledger(state, |ledger| {
+                let at = now();
+                let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
+                if observed.duet {
+                    ledger.claude_page = None;
+                } else if tracks_duet(pool) {
+                    let why = unread(&p, &observed, updated || current).into();
+                    ledger.claude_page = Some(Missed { at, why });
+                }
+                if redeem {
+                    requested = reserve(ledger, state, &p, &mut observed, at)?;
+                }
+                saved = Some(observed.clone());
+                ledger.claude_offer = Some(observed);
+                Ok(())
+            })?;
+        }
         if let Some(end) = requested {
             // The same scoped group and the same offer must still be visible.
             // An unconfirmed outcome remains charged against this one-shot offer.

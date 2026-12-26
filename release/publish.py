@@ -260,9 +260,7 @@ def website(release):
     if None in apps.values():
         return None  # Somebody made it by hand.
     # People get the disk image of a Mac app. The zip is for updates.
-    images = {target: files.get(app["name"].replace(".app.zip", ".dmg")) for target, app in apps.items()}
-    if None not in images.values():
-        apps = images
+    apps = {target: files.get(app["name"].replace(".app.zip", ".dmg"), app) for target, app in apps.items()}
     text = json.dumps({
         "version": release["tag_name"][1:],
         "date": release["published_at"][:10],
@@ -351,7 +349,7 @@ def merged(since):
         own += [change(row[0], row[3], row[4], 120) for row in inside if row[2] == "Spool"]
         if others and sha in told:
             # Its commits are the way there. Its own words say what came of it.
-            others = [(sha, "", "", told[sha]["title"], told[sha]["body"])]
+            others = [(sha, "", "", told[sha]["title"], told[sha]["body"] or "")]
         sent += [change(row[0], row[3], row[4], 1500) for row in others]
     return sent, own
 
@@ -375,6 +373,8 @@ def entry_for(path, tag):
     """One entry of the changelog, without reading what follows it."""
     parts = []
     prefix = f"## {tag} "
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+    wanted = tuple(map(int, match.groups())) if match else None
     with path.open(encoding="utf-8") as text:
         while line := text.readline():
             if line.startswith(prefix) or line.rstrip() == f"## {tag}":
@@ -383,13 +383,16 @@ def entry_for(path, tag):
                 if line.startswith("## "):
                     break
                 parts.append(line)
+            elif wanted and (seen := re.match(r"## v(\d+)\.(\d+)\.(\d+)(?:\s|$)", line)):
+                if tuple(map(int, seen.groups())) < wanted:
+                    break
     return changelog.find("".join(parts), tag) if parts else None
 
 
 def heading(path):
     """The title of a docs page, without the rest of it."""
     with path.open(encoding="utf-8") as text:
-        return text.readline().splitlines()[0][2:]
+        return (text.readline().splitlines() or [""])[0][2:]
 
 
 def written(before, changes):

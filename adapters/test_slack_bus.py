@@ -465,6 +465,21 @@ class SlackTests(unittest.TestCase):
                 bus.publish(local, TOKEN, "issue", packet["expect"], USER)
             api.assert_not_called()
 
+    def test_publish_escapes_post_text_only_once(self):
+        text = "PRIVATE_<HANDOFF>"
+        escaped = "PRIVATE_&lt;HANDOFF&gt;"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=text, expect="2" * 64)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
+                                data if action == "deliver" else packet)
+        sent = dict(user=USER, ts="1700000000.000001", text=escaped)
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api", return_value=response), \
+                patch.object(bus.html, "escape", wraps=bus.html.escape) as escape:
+            receipt = bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+        self.assertEqual(receipt["text"], text)
+        self.assertEqual(escape.call_count, 1)
+
     def test_unencodable_post_text_is_an_invalid_receipt_that_must_reconcile(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
         local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:

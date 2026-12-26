@@ -207,8 +207,7 @@ def named(model, chip):
 
 
 def read_label(path):
-    text = optional(Path(path).read_text, "utf-8", "replace")
-    return label(text)
+    return label(optional(Path(path).read_text, "utf-8", "replace"))
 
 
 def linux_processor(raw):
@@ -358,6 +357,8 @@ def linux_cpu(raw, selected=None):
     # Linux accounts guest time in user/nice. Include steal time as unavailable
     # capacity. I/O wait is idle CPU time, not additional user/system time.
     wanted = {"cpu"} if selected is None else {f"cpu{n}" for n in selected}
+    if not wanted:
+        return None
     work = idle = 0
     lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
     for line in lines:

@@ -35,8 +35,8 @@ REFUSALS = {
 
 
 class Refused(ValueError):
-    def __init__(self, reason, component=None):
-        self.fields = dict(reason=reason, action=REFUSALS[reason])
+    def __init__(self, reason, component=None, *, action=None):
+        self.fields = dict(reason=reason, action=REFUSALS[reason] if action is None else action)
         if component is not None:
             self.fields["component"] = component
 
@@ -58,8 +58,9 @@ def contained(parent, name, kind, cache):
     if cache.get(key) == resolved:
         return candidate, resolved
     require((found := locate(candidate, kind)).is_relative_to(parent))
-    if any(part.lower() == ".git" for part in found.relative_to(parent).parts):
-        raise Refused("invalid", "mission")
+    if any(part.lower() == ".git" for part in found.parts):
+        raise Refused("invalid", "mission",
+                      action="use a mission and its inputs outside .git, then restart watch")
     cache[key] = found
     return candidate, found
 

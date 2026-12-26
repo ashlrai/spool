@@ -253,19 +253,17 @@ fn starter_pool(
     devin_workspace: Option<&str>,
 ) -> Pool {
     let mut groups = Map::new();
-    for (billing, names) in [
-        ("local", &["here", "mini", "studio"][..]),
+    for (billing, limit, names) in [
+        ("local", 100, &["here", "mini", "studio"][..]),
         (
             "subscription",
+            5,
             &["codex", "claude", "grok", "agy", "devin", "glm"][..],
         ),
-        ("credit", &["openai", "anthropic"][..]),
+        ("credit", 5, &["openai", "anthropic"][..]),
     ] {
         for name in names {
-            groups.insert(
-                (*name).into(),
-                group(billing, if billing == "local" { 100 } else { 5 }),
-            );
+            groups.insert((*name).into(), group(billing, limit));
         }
     }
 

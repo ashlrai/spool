@@ -214,7 +214,7 @@ def local_process(binary, args, cwd, env, deadline, consume):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         raise Problem("missing") from None
 
     def read():
@@ -389,7 +389,7 @@ def exchange(path):
             require(content_type.split(";")[0].strip().lower() == "application/json")
             size = response.length
             require(size is None or 0 < size <= LIMIT)
-            raw = response.read(LIMIT + 1)
+            raw = response.read(size + 1 if size is not None else LIMIT + 1)
             require(size is None or size == len(raw))
             try:
                 return decode(raw)

@@ -87,6 +87,14 @@ class PacketTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                 bus.packet(self.args, "preview")
 
+    def test_hangul_fillers_are_rejected_before_the_shortcut(self):
+        for text in ["approve\u115fnow", "approve\u1160now", "approve\u3164now", "approve\uffa0now"]:
+            data = json.dumps(dict(self.row, text=text)).encode()
+            output = SimpleNamespace(returncode=0, stdout=data)
+            with patch.object(bus.subprocess, "run", return_value=output):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
+
     def test_variation_selectors_are_rejected_before_the_shortcut(self):
         for text in ["approve\ufe00 now", "approve\ufe0f now",
                      "approve\U000e0100 now", "approve\U000e01ef now"]:
@@ -127,6 +135,22 @@ class PacketTests(unittest.TestCase):
                     else:
                         self.assertEqual(bus.packet(self.args, "preview")["text"], text)
             self.assertEqual(counted.call_count, 1)
+
+    def test_category_checks_collect_only_non_ascii_characters(self):
+        text = "".join(chr(index) for index in range(32, 127)) + "\u00a0" * 10
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        collected = []
+
+        def counting_set(items=()):
+            kept = set(items)
+            collected.append(len(kept))
+            return kept
+
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus, "set", counting_set, create=True):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(collected, [1])
 
     def test_printable_non_ascii_text_skips_unicode_category_lookup(self):
         text = "".join(chr(0x400 + index) for index in range(64)) * 2
@@ -823,6 +847,22 @@ class PacketTests(unittest.TestCase):
         result = {"state": "submitted", "text": "PRIVATE"}
         with os.fdopen(output_write, "w") as stdout, \
                 os.fdopen(error_write, "w", buffering=1) as stderr, \
+                redirect_stdout(stdout), redirect_stderr(stderr), \
+                patch.object(bus, "bridge", return_value=(0, result)):
+            self.assertEqual(bus.main(cmd), 2)
+            self.assertTrue(stdout.closed)
+            self.assertTrue(stderr.closed)
+
+    def test_closed_block_buffered_error_pipe_is_closed_before_exit(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        output_read, output_write = os.pipe()
+        error_read, error_write = os.pipe()
+        os.close(output_read)
+        os.close(error_read)
+        result = {"state": "submitted", "text": "PRIVATE"}
+        with os.fdopen(output_write, "w") as stdout, \
+                os.fdopen(error_write, "w") as stderr, \
                 redirect_stdout(stdout), redirect_stderr(stderr), \
                 patch.object(bus, "bridge", return_value=(0, result)):
             self.assertEqual(bus.main(cmd), 2)

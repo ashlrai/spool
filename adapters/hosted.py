@@ -39,6 +39,10 @@ class Refused(Exception):
     """Nothing was started, so the job can still go to somebody else."""
 
 
+class InvalidReply(Exception):
+    """The request succeeded, but its response cannot establish what happened."""
+
+
 def repository(remote):
     found = re.fullmatch(
         r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
@@ -199,9 +203,9 @@ def codex_look(args, job):
                 log.seek(at)
                 data = log.read(seen - at) + fresh
         lines = data.splitlines(True)
-        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
         if lines and not lines[-1].endswith((b"\n", b"\r")):
-            data = data[:-len(lines[-1])]
+            data = data[:-len(lines.pop())]
+        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
         at += len(data)
     try:
         mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
@@ -218,7 +222,7 @@ def identity(text):
 
 def token(name):
     key = os.environ.get(name, "")
-    return key if re.fullmatch(r"[\w.-]{8,512}", key) else None
+    return key if re.fullmatch(r"[\w.-]{8,512}", key, re.ASCII) else None
 
 
 def api(host, name, method, path, body=None, headers=None):
@@ -245,18 +249,21 @@ def api(host, name, method, path, body=None, headers=None):
                       "plan has left.")
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
-    return json.loads(raw.strip() or b"{}")
+    try:
+        return json.loads(raw.strip() or b"{}")
+    except (ValueError, TypeError):
+        raise InvalidReply(f"{host} returned invalid JSON.") from None
 
 
 def pull_request(items, field, remote):
     if not isinstance(items, list) or not items:
         return
-    own = repository(remote)
+    own = repository(remote).casefold()
     for item in items:
         link = item.get(field) if isinstance(item, dict) else None
         found = isinstance(link, str) and re.fullmatch(
             r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
-        if found and found[1].casefold() == own.casefold():
+        if found and found[1].casefold() == own:
             return link
 
 
@@ -423,8 +430,9 @@ def answer(args):
             return act(args, job)
         except Refused as no:
             return dict(state="refused", why=str(no))
-        except Exception:
-            return dict(state="unclear", why=f"{args.maker} did not say whether it started a session. "
+        except Exception as failed:
+            detail = f"{failed} " if isinstance(failed, InvalidReply) else ""
+            return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
         if act:

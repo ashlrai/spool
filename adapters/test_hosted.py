@@ -240,6 +240,15 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
+    def test_codex_look_waits_for_a_completion_line_to_end(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.started"}\n{"type":"turn.completed"}')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write(b"\n")
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_codex_look_ignores_a_completion_split_by_a_unicode_line_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -775,7 +784,7 @@ class ServiceTests(unittest.TestCase):
             (hosted.DEVIN_KEY, self.DEVIN),
             (hosted.GROK_KEY, ["grok"]),
         ]:
-            for bad in ("short", "bad key"):
+            for bad in ("short", "bad key", "synthetic-é-key"):
                 with self.subTest((key, bad)), patch.dict(os.environ, {key: bad}):
                     self.assertEqual(self.say(*args, "--probe"),
                                      dict(version=1, state="unavailable", evidence="settings_missing"))
@@ -828,6 +837,20 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(self.say("grok", "look"), dict(version=1, state="working", pull_request=None))
         self.assertEqual(scan.call_count, 0)
 
+    def test_pull_request_folds_the_repository_once(self):
+        class Repository(str):
+            calls = 0
+
+            def casefold(self):
+                self.calls += 1
+                return super().casefold()
+
+        own = Repository("ashlrai/spool")
+        items = [dict(pr_url="https://github.com/a/b/pull/1")] * 20 + [dict(pr_url=PULL)]
+        with patch.object(hosted, "repository", return_value=own):
+            self.assertEqual(hosted.pull_request(items, "pr_url", self.job["remote"]), PULL)
+        self.assertEqual(own.calls, 1)
+
     def test_look_skips_non_dict_pull_request_entries(self):
         wrong = "https://github.com/a/b/pull/1"
         self.replies = [(200, dict(status="exit", pull_requests=[None, "bad", dict(pr_url=wrong), dict(pr_url=PULL)]))]
@@ -869,6 +892,31 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(200, dict(latestRunId="run-1")),
                         (200, dict(status="FINISHED", git=dict(branches=123)))]
         self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+
+    def test_a_malformed_successful_start_remains_unclear(self):
+        for maker, options in (("claude", ["claude", "--routine", ROUTINE]),
+                               ("devin", self.DEVIN), ("grok", ["grok"])):
+            for status, raw in ((200, b"not json"), (201, b"\xff")):
+                with self.subTest(maker=maker, status=status):
+                    self.replies = [(status, raw)]
+                    before = len(self.asked)
+                    said = self.say(*options, "start")
+                    self.assertEqual(said["state"], "unclear")
+                    self.assertIn("returned invalid JSON", said["why"])
+                    self.assertIn(hosted.PAGES[maker], said["why"])
+                    self.assertEqual(len(self.asked), before + 1)
+                    self.assertEqual(self.asked[-1][0], "POST")
+
+    def test_a_malformed_refusal_still_refuses(self):
+        self.replies = [(403, b"not json")]
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("status 403", said["why"])
+
+    def test_a_malformed_look_or_stop_remains_unconfirmed(self):
+        self.replies = [(200, b"not json"), (200, b"not json")]
+        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
+        self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="by_hand"))
 
     def test_stop_accepts_a_whitespace_only_reply(self):
         self.replies = [(204, b" \n")]

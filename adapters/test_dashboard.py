@@ -567,6 +567,24 @@ class Dashboard(unittest.TestCase):
             D["grants"]("openai", rows, ZONE, NOW, None)
         self.assertEqual(scans, 2)
 
+    def test_shared_grant_amounts_are_parsed_once_per_table(self):
+        calls = []
+        real_dollars = D["dollars"]
+
+        def counted(value):
+            calls.append(value)
+            return real_dollars(value)
+
+        rows = [
+            [f"Nov {day}, 2029", "Inactive", f"${day} / $120", "-"]
+            for day in range(1, 21)
+        ]
+        with mock.patch.dict(D["grants"].__globals__, {"dollars": counted}), \
+                self.assertRaises(D["NoEligibleGrant"]):
+            D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(len(calls), 21)
+        self.assertEqual(calls.count("$120"), 1)
+
     def test_shared_grant_scopes_are_parsed_once_per_table(self):
         splits = 0
 
@@ -633,6 +651,8 @@ class Dashboard(unittest.TestCase):
                     self.assertRaises(SystemExit) as raised:
                 run(path, run_name="__main__")
             self.assertIn(message, raised.exception.code)
+            if row == closed:
+                self.assertIn("Select an account or grant with available credit, then run again", raised.exception.code)
             self.assertEqual(output.getvalue(), "")
 
     def test_command_says_when_its_own_options_are_wrong(self):
@@ -1488,3 +1508,8 @@ class Dashboard(unittest.TestCase):
         for label in ("Resets at \uff19:08 AM", "Resets Tuesday 12:\uff100 PM"):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 D["next_reset"](label, ZONE, NOW)
+
+    def test_claude_duplicate_mapped_meter_is_reported_before_later_rows(self):
+        row = ["This week", "0% used", "Resets Thursday 6:00 PM"]
+        with self.assertRaises(D["DuplicateMeter"]):
+            D["normalize"]("claude", [row, row, None], ZONE, NOW, ["This week=main"])

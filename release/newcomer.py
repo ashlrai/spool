@@ -148,8 +148,9 @@ class Person:
             # Every desktop does this by itself once a day.
             need("sudo", "apt-get", "update")
 
-    def install(self, line):
-        return start(*self.inside, *self.shell, line, **self.at)
+    def install(self, line, program):
+        code, _, log = start(*self.inside, *self.shell, line, **self.at)
+        return code, None if code else self.look(program), log
 
     def spool(self, words):
         return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
@@ -181,13 +182,20 @@ def proven(out):
         return False
 
 
+def after_failed_repeat(person, program):
+    """Best-effort inspection must not discard the failed installer's log."""
+    try:
+        return person.look(program)
+    except (OSError, RuntimeError) as error:
+        return f"Unknown: {error}"
+
+
 def attempt(person, newest):
     """Each step that fails, with its log."""
     failed = {}
-    code, _, log = person.install(person.line)
+    code, first, log = person.install(person.line, person.program)
     if code:
         return {"install": log}
-    first = person.look(person.program)
     # A shell calls it a success when curl gave it nothing to run.
     if not first:
         log += f"It exited 0, and nothing is at {person.program}. The line has to put the program there.\n"
@@ -198,8 +206,9 @@ def attempt(person, newest):
     code, _, log = person.verify(first[0])
     if code:
         failed["origin"] = log
-    code, _, log = person.install(person.line)
-    second = None if code else person.look(person.program)
+    code, second, log = person.install(person.line, person.program)
+    if code:
+        second = after_failed_repeat(person, person.program)
     if code or second != first:
         failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
     code, out, log = person.spool("up spool-demo")
@@ -208,11 +217,12 @@ def attempt(person, newest):
             log += 'It exited 0, without JSON having "status": "verified" and "promoted": true.\n'
         failed["demo"] = log
     if person.app:
-        code, _, log = person.install(person.app_line)
-        first = second = None if code else person.look(person.app)
+        code, first, log = person.install(person.app_line, person.app)
+        second = first
         if not code and first:
-            code, _, log = person.install(person.app_line)
-            second = None if code else person.look(person.app)
+            code, second, log = person.install(person.app_line, person.app)
+            if code:
+                second = after_failed_repeat(person, person.app)
         if code or not first or second != first:
             if not code and not first:
                 log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"

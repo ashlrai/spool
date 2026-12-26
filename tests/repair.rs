@@ -701,6 +701,21 @@ fn duplicate_repair_file_hard_links_are_refused_before_checking() {
 }
 
 #[test]
+#[cfg(unix)]
+fn writable_file_with_another_hard_link_is_refused_before_checking() {
+    let r = Repo::new();
+    fs::hard_link(r.root().join("src/quota.py"), r.root().join("alias.txt")).unwrap();
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("src/quota.py") && error.contains("hard links"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn duplicate_repair_hint_is_named_before_checking() {
     let r = Repo::new();
     let hints = ["--hint", "tuple-assert=foo", "--hint", "tuple-assert=bar"];

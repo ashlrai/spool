@@ -226,63 +226,54 @@ fn path_name(path: &Path) -> String {
         .unwrap_or_else(|| "path".to_owned())
 }
 
+fn check_meta(path: &Path, meta: &fs::Metadata, is_dir: bool) -> Result<()> {
+    let (ok, label, expected) = if is_dir {
+        (meta.file_type().is_dir(), "directory", "a directory")
+    } else {
+        (meta.file_type().is_file(), "file", "a regular file")
+    };
+    ensure!(
+        ok,
+        "invalid inventory {label}: {} is a {}, expected {expected}; remove or replace it",
+        path_name(path),
+        path_kind(meta)
+    );
+    Ok(())
+}
+
+fn check_entry(path: &Path, is_dir: bool) -> Result<Option<fs::Metadata>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    check_meta(path, &meta, is_dir)?;
+    Ok(Some(meta))
+}
+
 pub(crate) fn check_dir(path: &Path) -> Result<bool> {
     let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(true);
     };
-    if let Some(state) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        match fs::symlink_metadata(state) {
-            Ok(meta) => ensure!(
-                meta.file_type().is_dir(),
-                "invalid inventory directory: {} is a {}, expected a directory; remove or replace it",
-                path_name(state),
-                path_kind(&meta)
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
-        }
+    if let Some(state) = dir.parent().filter(|p| !p.as_os_str().is_empty())
+        && check_entry(state, true)?.is_none()
+    {
+        return Ok(false);
     }
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            ensure!(
-                meta.file_type().is_dir(),
-                "invalid inventory directory: {} is a {}, expected a directory; remove or replace it",
-                path_name(dir),
-                path_kind(&meta)
-            );
-            Ok(true)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
+    Ok(check_entry(dir, true)?.is_some())
 }
 
 pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
     if !check_dir(path)? {
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
-        let meta = fs::symlink_metadata(dir)?;
-        ensure!(
-            meta.file_type().is_dir(),
-            "invalid inventory directory: {} is a {}, expected a directory; remove or replace it",
-            path_name(dir),
-            path_kind(&meta)
-        );
+        check_meta(dir, &fs::symlink_metadata(dir)?, true)?;
     }
     Ok(())
 }
 
 pub(crate) fn check_file(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => ensure!(
-            meta.file_type().is_file(),
-            "invalid inventory file: {} is a {}, expected a regular file; remove or replace it",
-            path_name(path),
-            path_kind(&meta)
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    check_entry(path, false)?;
     Ok(())
 }
 
@@ -307,17 +298,9 @@ pub trait Snapshot: Serialize + DeserializeOwned {
         if !check_dir(path)? {
             return Ok(None);
         }
-        let meta = match fs::symlink_metadata(path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let Some(meta) = check_entry(path, false)? else {
+            return Ok(None);
         };
-        ensure!(
-            meta.file_type().is_file(),
-            "invalid inventory file: {} is a {}, expected a regular file; remove or replace it",
-            path_name(path),
-            path_kind(&meta)
-        );
         ensure!(meta.len() <= 1024 * 1024, "invalid inventory size");
         let row: Self = read(path)?;
         row.validate()?;

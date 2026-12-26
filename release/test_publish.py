@@ -612,12 +612,12 @@ class PublishTests(unittest.TestCase):
             with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
                 publish.website(release)
             endings = {target: ending for target, (_, ending) in publish.PLATFORMS.items()}
-            if with_image == macs:
-                endings |= dict.fromkeys(macs, ".dmg")
+            endings |= dict.fromkeys(with_image, ".dmg")
             self.assertEqual({target: app["url"] for target, app in self.site()["apps"].items()},
                              {target: f"https://example.com/v9.8.7/Spool-v9.8.7-{target}{ending}"
                               for target, ending in endings.items()})
-            self.assertEqual({self.site()["apps"][mac]["size"] == 7 for mac in macs}, {with_image == macs})
+            for mac in macs:
+                self.assertEqual(self.site()["apps"][mac]["size"] == 7, mac in with_image)
 
     def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
         before = self.site()
@@ -1113,6 +1113,24 @@ class PublishTests(unittest.TestCase):
         self.assertEqual([change["title"] for change in sent], ["Change"])
         self.assertEqual(own, [])
 
+    def test_a_pull_request_without_a_body_is_used_for_release_notes(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(repo, "tag", "v0.1.0")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Change")
+        sha = git(repo, "rev-parse", "HEAD").strip()
+        pulls = [dict(mergeCommit=dict(oid=sha), title="Change", body=None, isCrossRepository=False)]
+
+        def run(*argv, **_):
+            return json.dumps(pulls) if argv[0] == "gh" else git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run):
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(sent, [dict(commit=sha[:8], title="Change", text="")])
+        self.assertEqual(own, [])
+
     def test_release_notes_read_only_the_pull_requests_since_the_last_release(self):
         repo, read = self.root / "repo", []
         repo.mkdir()
@@ -1206,6 +1224,69 @@ class PublishTests(unittest.TestCase):
             page = publish.notes("v0.1.50", "v0.1.49", self.draft("v0.1.50"))
         self.assertIn("Entry 50", page)
         self.assertLess(consumed * 10, len(history))
+
+    def test_a_missing_changelog_entry_does_not_read_the_whole_changelog(self):
+        history = "# Changelog\n\n" + "".join(
+            f"## v0.1.{number} (2026-01-01)\n\nEntry {number} {'x' * 90}.\n\n" for number in range(50, 0, -1))
+        path = self.root / publish.CHANGELOG
+        path.write_text(history, encoding="utf-8")
+        consumed = 0
+        real_open = Path.open
+
+        def opening(target, *args, **kwargs):
+            file = real_open(target, *args, **kwargs)
+            if target != path:
+                return file
+
+            class Counted:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return file.__exit__(*args)
+
+                def read(self, *args, **kwargs):
+                    nonlocal consumed
+                    text = file.read(*args, **kwargs)
+                    consumed += len(text)
+                    return text
+
+                def readline(self, *args, **kwargs):
+                    nonlocal consumed
+                    text = file.readline(*args, **kwargs)
+                    consumed += len(text)
+                    return text
+
+            return Counted()
+
+        with patch.object(Path, "open", opening):
+            self.assertIsNone(publish.entry_for(path, "v0.1.51"))
+        self.assertLess(consumed * 10, len(history))
+        self.assertEqual(publish.entry_for(path, "v0.1.49"), f"Entry 49 {'x' * 90}.")
+
+    def test_a_docs_title_stops_at_a_unicode_line_separator(self):
+        path = self.root / "page.md"
+        path.write_text("# Page\u2028Following text\n", encoding="utf-8")
+        self.assertEqual(publish.heading(path), "Page")
+
+    def test_an_empty_docs_file_does_not_stop_the_release_notes(self):
+        root = self.root / "empty-doc"
+        (root / "docs").mkdir(parents=True)
+        (root / publish.CHANGELOG).write_text("# Changelog\n\n## v0.1.0 (2026-01-01)\n\nOld.\n", encoding="utf-8")
+        (root / "docs" / "empty.md").write_text("", encoding="utf-8")
+        (root / "docs" / "page.md").write_text("# Page\n", encoding="utf-8")
+
+        def run(*argv, **_):
+            if argv[1] == "factories":
+                return json.dumps({"factories": [dict(pool=str(root / "pool.json"), state="working")]})
+            if "patch" in argv:
+                return '{"edits": {"entry.md": "Better."}}'
+            if "status" in argv:
+                return json.dumps({"status": "verified"})
+            return "{}"
+
+        with patch.multiple(publish, ROOT=root, run=run), patch.object(publish.time, "sleep"):
+            self.assertEqual(publish.written("v0.1.0", []), "Better.")
 
 
 if __name__ == "__main__":

@@ -195,7 +195,7 @@ def reset_time(milliseconds, now, period):
     # second and reject timestamps outside this plan window.
     if type(milliseconds) is int:
         seconds = milliseconds // 1000
-        if now < seconds <= now + DURATIONS[period]:
+        if now < seconds and milliseconds <= (now + DURATIONS[period]) * 1000:
             return seconds
     return None
 

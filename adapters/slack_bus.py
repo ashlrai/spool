@@ -248,7 +248,7 @@ class Local:
         return item
 
 
-def proof(packet, row, reply=False, senders=None):
+def proof(packet, row, reply=False, senders=None, escaped=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or not row.get("edited"))
           and row.get("team", packet["workspace"]) == packet["workspace"]
@@ -260,7 +260,7 @@ def proof(packet, row, reply=False, senders=None):
           and not row.get("files") and not row.get("attachments"))
     message = row.get("text")
     # Slack returns &, < and > as entities. Only our own exact text is restored.
-    if not reply and message == html.escape(packet["text"], quote=False):
+    if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
     check(isinstance(message, str) and message.strip()
           and all(sign.isprintable() or sign in "\n\t" for sign in message)
@@ -318,7 +318,7 @@ def publish(local, token, msg, digest, sender):
         sent = response.get("message")
         check(response.get("channel") == packet["target"] and isinstance(sent, dict)
               and sent.get("ts") == response.get("ts") and sent.get("user") == user)
-        return local.call("deliver", msg, digest, proof(packet, sent))
+        return local.call("deliver", msg, digest, proof(packet, sent, escaped=text))
     except Hold as err:
         err.details["next"] = "reconcile"
         raise

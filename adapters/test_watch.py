@@ -492,6 +492,19 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_git_contained_input_names_the_relevant_action(self):
+        # No filesystem lookup: a synthetic resolved path exercises the existing refusal.
+        parent = self.root
+        found = parent / ".git" / "src"
+        with patch.object(Path, "resolve", return_value=found), patch.object(watch, "locate", return_value=found):
+            with self.assertRaises(watch.Refused) as refused:
+                watch.contained(parent, "src", "source_root", {})
+        self.assertEqual(refused.exception.fields, {
+            "reason": "invalid", "component": "mission",
+            "action": "use a mission and its inputs outside .git, then restart watch",
+        })
+        self.assertFalse(self.calls.exists())
+
     def test_incomplete_mission_is_named(self):
         for spec in (
             {},
@@ -1418,6 +1431,19 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_mission_inside_git_cannot_use_its_source_root(self):
+        git = self.root / ".git"
+        (git / "src").mkdir(parents=True)
+        (git / "src" / "a b").write_text("ok")
+        (git / "guard.py").write_bytes(self.guard.read_bytes())
+        mission = git / "mission.json"
+        mission.write_bytes(self.mission.read_bytes())
+        self.mission = mission
+        (refusal,) = self.once(code=2)
+        self.assertEqual(refusal["reason"], "invalid")
+        self.assertEqual(refusal["component"], "mission")
+        self.assertFalse(self.calls.exists())
+
     def test_source_root_cannot_reach_git_metadata(self):
         spec = json.loads(self.mission.read_text())
         git = self.root / ".git"
@@ -1435,7 +1461,7 @@ class WatchTests(unittest.TestCase):
                         event="refused",
                         reason="invalid",
                         component="mission",
-                        action="correct its JSON or version, then restart watch",
+                        action="use a mission and its inputs outside .git, then restart watch",
                     ),
                 )
         self.assertFalse(self.calls.exists())
@@ -1457,7 +1483,7 @@ class WatchTests(unittest.TestCase):
                         event="refused",
                         reason="invalid",
                         component="mission",
-                        action="correct its JSON or version, then restart watch",
+                        action="use a mission and its inputs outside .git, then restart watch",
                     ),
                 )
         self.assertFalse(self.calls.exists())

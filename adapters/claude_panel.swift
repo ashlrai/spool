@@ -380,6 +380,8 @@ func grokRows<Element>(
     return (panel,[["weekly",used,reset]])
 }
 
+func allDistinct<Row: Hashable>(_ rows: [Row]) -> Bool { Set(rows).count == rows.count }
+
 // Only the two organization dashboards expose table data. Collect metadata
 // before reading any rows. Never descend into forms, inputs or invoice bodies.
 func grantRows<Element: Equatable>(
@@ -526,17 +528,16 @@ func grantRows<Element: Equatable>(
             try check((1...256).contains(label.count) && !matches(label.lowercased(),#"…|\.{3}|\Aloading\z"#))
             data.append(label)
         }
-        try check(!result.contains(data) && matches(data[openAI ? 0 : 4],date))
+        try check(matches(data[openAI ? 0 : 4],date))
         if openAI { try check(["Active","Inactive","Expired"].contains(data[1])) }
-        if openAI && data[1] != "Active" {
-            try check(data[3] == "-" || (matches(data[3],date) && deadlines.insert([data[3]]).inserted))
-        } else {
+        if !(openAI && data[1] != "Active" && data[3] == "-") {
             try check(matches(data[3],date) && deadlines.insert([data[3]]).inserted)
         }
         result.append(data)
     }
     // dashboard.grants owns exact scope, calendar, expiry and positive-credit
     // checks. Preserve inactive and exhausted rows in the complete table.
+    try check(allDistinct(result))
     return (table,result)
 }
 
@@ -1000,6 +1001,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     let dialogs=try descendants(view.area,findDialogs:true)
     try check(dialogs.count==1 && CFEqual(dialogs[0],view.panel))
     let button=try only(view.buttons)
+    try check(named(button,"Reset for free Weekly reset"))
     try press(button,view.area)
     for _ in 0..<20 {
         Thread.sleep(forTimeInterval:0.2)

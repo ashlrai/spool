@@ -858,32 +858,54 @@ class PersonTests(unittest.TestCase):
             self.assertEqual(list(self.tried()), ["app"])
         self.assertEqual(len(reads), 0)
 
-    def test_a_failed_repeat_install_is_not_read(self):
-        real_start = newcomer.start
-        self.installer = 'if [ -e ~/.local/bin/spool ]; then exit 1; fi; mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
-        reads = []
+    def test_a_failed_repeat_install_reports_the_installed_file(self):
+        changed = hashlib.sha256((PROGRAM + "# changed\n").encode()).hexdigest()
+        self.installer = (
+            'if [ -e ~/.local/bin/spool ]; then echo "# changed" >> ~/.local/bin/spool; exit 1; fi; '
+            'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
+        )
+        failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["again"])
+        self.assertNotIn("After:  None", failed["again"])
+        self.assertIn(changed, failed["again"])
 
-        def counted_program(*argv, **options):
-            if newcomer.LOOK in argv:
-                reads.append(argv)
-            return real_start(*argv, **options)
-
-        with patch.object(newcomer, "start", counted_program):
-            self.assertEqual(list(self.tried(FEDORA)), ["again"])
-        self.assertEqual(len(reads), 1)
-
+        (self.root / ".local/bin/spool").unlink()
         self.installer = 'mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || cp "$PROGRAM" ~/.local/bin/spool'
-        self.app = f"if [ -e {newcomer.MAC} ]; then exit 1; fi; {APP}"
-        app_reads = []
+        self.app = f'if [ -e {newcomer.MAC} ]; then echo "# changed" >> {newcomer.MAC}; exit 1; fi; {APP}'
+        failed = self.tried()
+        self.assertEqual(list(failed), ["app"])
+        self.assertNotIn("After:  None", failed["app"])
+        self.assertIn(changed, failed["app"])
 
-        def counted_app(*argv, **options):
-            if newcomer.LOOK in argv and newcomer.MAC in argv:
-                app_reads.append(argv)
-            return real_start(*argv, **options)
 
-        with patch.object(newcomer, "start", counted_app):
-            self.assertEqual(list(self.tried()), ["app"])
-        self.assertEqual(len(app_reads), 1)
+    def test_failed_repeat_inspection_keeps_install_logs_and_other_failures(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        self.verifies = 1
+        self.installer = (
+            'if [ -e ~/.local/bin/spool ] && [ "$1" != --app ]; then echo "CLI repeat failed" >&2; exit 1; fi; '
+            'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
+        )
+        self.app = f'if [ -e {newcomer.MAC} ]; then echo "app repeat failed" >&2; exit 1; fi; {APP}'
+        real_look = newcomer.Person.look
+        reads = {}
+
+        def look(person, program):
+            reads[program] = reads.get(program, 0) + 1
+            if reads[program] == 2:
+                if program == person.program:
+                    raise RuntimeError("CLI inspection failed")
+                raise PermissionError("app inspection failed")
+            return real_look(person, program)
+
+        with patch.object(newcomer.Person, "look", look):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["version", "origin", "again", "app"])
+        for step, subject in (("again", "CLI"), ("app", "app")):
+            self.assertIn(f"{subject} repeat failed", failed[step])
+            self.assertIn(f"{subject} inspection failed", failed[step])
+            self.assertIn("Before:", failed[step])
+            self.assertNotIn("After:  None", failed[step])
+        self.assertEqual(reads, {newcomer.UNIX[2]: 2, newcomer.MAC: 2})
 
 
 class LookTests(unittest.TestCase):

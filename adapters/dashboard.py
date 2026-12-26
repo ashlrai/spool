@@ -49,8 +49,10 @@ def dollars(value):
     return int(whole.replace(",", "")) * 100 + int(cents or "0")
 
 
-def cents_pair(text, separator):
-    a, b = map(dollars, text.split(separator))
+def cents_pair(text, separator, *, parse=None):
+    if parse is None:
+        parse = dollars
+    a, b = map(parse, text.split(separator))
     require(a <= b > 0)
     return a, b
 
@@ -279,9 +281,11 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     def when(value):
         return date_time(value, zone)
 
+    amount = cache(dollars)
+
     @cache
     def cents(text):
-        return cents_pair(text, " of " if source == "anthropic" else " / ")
+        return cents_pair(text, " of " if source == "anthropic" else " / ", parse=amount)
 
     @cache
     def grant_scopes(text):
@@ -385,18 +389,15 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         for row in rows:
             label = meter_row(row)[0]
             if label in mapped:
-                if source == "grok" and label in by_label:
+                if label in by_label:
                     raise DuplicateMeter(label)
-                by_label[label] = None if label in by_label else row
+                by_label[label] = row
     for key, dest in mapped.items():
         evidence = None
         if source in ("claude", "grok"):
             if key not in by_label:
                 raise MeterMissing(key)
-            row = by_label[key]
-            if row is None:
-                raise DuplicateMeter(key)
-            _, value, reset = row
+            _, value, reset = by_label[key]
             if source == "claude":
                 bps = meter_bps(value)
                 end = resets.get(reset)
@@ -564,7 +565,8 @@ if __name__ == "__main__":
         )
     except NoEligibleGrant:
         sys.exit(
-            "No observation. The grant table was read, but every matching grant is spent, inactive or expired."
+            "No observation. The grant table was read, but every matching grant is spent, inactive or expired. "
+            "Select an account or grant with available credit, then run again."
         )
     except ObservationUnwritten:
         sys.exit(

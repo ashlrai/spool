@@ -200,7 +200,20 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
         fs::write(root.join("input"), changed.to_string()).unwrap();
         invoke(root, &check, 2);
     }
+    let mut unclaimed = record.clone();
+    let object = unclaimed.as_object_mut().unwrap();
+    object.remove("case_sha256");
+    object.remove("evidence");
+    fs::write(root.join("input"), unclaimed.to_string()).unwrap();
+    assert_eq!(cli(root, &check), record);
+    for key in ["case_sha256", "evidence"] {
+        let mut claimed = unclaimed.clone();
+        claimed[key] = json!(null);
+        fs::write(root.join("input"), claimed.to_string()).unwrap();
+        invoke(root, &check, 2);
+    }
     for data in [
+        r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4],"case_sha256":null,"evidence":null}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1,2,1,3]}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4],"values":[1,2,1,4]}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1.0,2,1,4]}"#,

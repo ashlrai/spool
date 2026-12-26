@@ -558,7 +558,14 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     let failed = fetched.sources.iter().filter(|(_, page)| !page.ok);
     let failed: Vec<_> = failed
         .filter_map(|(id, page)| {
-            let (name, why) = (known(id)?.name, page.why.as_deref().unwrap_or("no answer"));
+            let name = known(id)?.name;
+            let why: String = page
+                .why
+                .as_deref()
+                .unwrap_or("no answer")
+                .chars()
+                .filter(|c| !hidden(*c))
+                .collect();
             let site = fixed_host(id);
             let url = safe_link(page.url.clone(), site.as_deref());
             Some(json!({"name":name,"why":why,"url":url}))

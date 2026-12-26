@@ -78,13 +78,13 @@ def packet(args, action, reviewed=None):
     body = row["text"]
     check(isinstance(body, str) and len(body) <= 4096 and body
           and not body.isspace()
-          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u2800\ud800-\udfff\ufe00-\ufe0f\U000e0100-\U000e01ef]", body))
+          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]", body))
     if not body.isascii():
         # Printable characters need no category lookup; the rest are looked up once each.
         check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
         if not body.isprintable() and not body.translate({9: None, 10: None, 13: None}).isprintable():
             check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
-                          for char in set(body) if not char.isascii()))
+                          for char in set(char for char in body if not char.isascii())))
     return row
 
 
@@ -227,7 +227,7 @@ def main(argv=None):
             pass
         try:
             print("Output closed before the result was written (state: %s). Check the local receipt."
-                  % result["state"], file=sys.stderr)
+                  % result["state"], file=sys.stderr, flush=True)
         except OSError:
             try:
                 sys.stderr.close()

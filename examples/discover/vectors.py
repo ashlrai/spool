@@ -51,7 +51,7 @@ TASKS = {
     "glm": (
         "glm_usage.py",
         "Supply [offset_ms,used_thousandths_of_percent]. Choose the last "
-        "millisecond that truncates to the 5-hour reset limit, measured from "
+        "millisecond at the exact 5-hour reset limit, measured from "
         "an exact whole second now. Use a nonzero percentage below 100% "
         "that leaves a positive fraction below one basis point remaining.",
     ),
@@ -190,8 +190,8 @@ def validate(name, data, adapters):
         equal(read["next_reset"](label, zone, int(noon.timestamp())), tomorrow)
     elif name == "glm":
         offset, used = numbers
-        require(offset == 5 * 3600000 + 999 and 99990 < used < 100000)
-        for delta, expected in [(0, NOW + 18000), (1, None)]:
+        require(offset == 5 * 3600000 and 99990 < used < 100000)
+        for delta, expected in [(-1, NOW + 17999), (0, NOW + 18000), (1, None)]:
             raw = (
                 '{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT",'
                 '"unit":3,"number":5,"percentage":%d.%03d,"nextResetTime":%d}]}}'

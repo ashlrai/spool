@@ -293,6 +293,12 @@ class GlmTests(unittest.TestCase):
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
 
+    def test_reset_beyond_period_by_part_of_a_second_is_not_admitted(self):
+        row = dict(SHORT, nextResetTime=(NOW + 5 * 3600) * 1000 + 1)
+        unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
+        self.invoke(envelope(row), expected=unknown)
+        self.invoke(envelope(row), "--map", "5h=short", reason="future reset")
+
     def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
         for reset in (

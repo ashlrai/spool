@@ -952,6 +952,23 @@ test("a client that closes before answering is late, which is no bad report", as
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("a client that closes after answering is late, which is no bad report", async () => {
+  const [init, usage] = events();
+  const withoutReport = { ...usage };
+  delete withoutReport.usage_report;
+  for (const data of [[init, usage], [init, withoutReport]]) {
+    const state = {};
+    const reading = collect(mock([builtin], data, state), {}, {});
+    const end = await reading.catch((e) => e);
+    assert.equal(end.exitCode, 75);
+    assert.match(
+      end.message,
+      /^Claude Code closed the connection before it finished \/usage\./,
+    );
+    assert.deepEqual(state, { sent: "/usage", closed: true });
+  }
+});
+
 test("a client that fails as it closes still returns the reading", async () => {
   const state = {};
   const query = mock([builtin], events(), state);
@@ -1050,7 +1067,6 @@ test("check the result before blaming a missing plan on an answer without a repo
       e[2].session_id = "other";
     },
     (e) => e.splice(2, 0, { type: "assistant", session_id: "s" }),
-    (e) => e.pop(),
   ]) {
     const data = structuredClone(events());
     delete data[1].usage_report;

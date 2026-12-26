@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 PAGES = (
@@ -167,7 +168,10 @@ _TABLE = r"""
     if (tables.length !== 1) return '';
     const table = tables[0];
     if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]') ||
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+    var accountControls;
+    ACCOUNT_CHECK
+    if (accountControls === undefined &&
         document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
     for (const body of Array.from(table.tBodies)) {
         for (const tr of Array.from(body.rows)) {
@@ -182,11 +186,14 @@ _TABLE = r"""
     }
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && total !== String(rows.length + 1)) return '';
-    ACCOUNT_CHECK
 """
 
 _BUTTONS = r"""
-    for (const b of Array.from(document.querySelectorAll('button,[role="button"]'))) {
+    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]'));
+    if (accountControls.some(control => /pagination/i.test(control.getAttribute('aria-label') || '') ||
+        ((control.tagName || '').toUpperCase() === 'A' &&
+         /^(?:next|prev)$/i.test(control.getAttribute('rel') || '')))) return '';
+    for (const b of accountControls) {
         const name = text(b);
         const paging = [name, (b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
@@ -349,19 +356,33 @@ def _read(browser, script, url, limit, *extra):
     try:
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
-            # A legitimate result fits in a single tiny pipe write. A producer
-            # filling the pipe is terminated by the same deadline as a hung one.
+            # Drain the pipe while waiting: a valid result can exceed its capacity.
+            # A producer past the bound is terminated by the same deadline as a hung one.
+            data = b""
+            errors = []
+            stream = process.stdout.fileno()
+            utf8_limit = limit * 3 + 1
+
+            def drain():
+                nonlocal data
+                try:
+                    while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
+                        data += chunk
+                except OSError as error:
+                    errors.append(error)
+
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
             try:
-                if process.wait(timeout=5) != 0:
-                    raise _ReadFailed()
+                status = process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
                 raise
-            data = b""
-            stream = process.stdout.fileno()
-            utf8_limit = limit * 3 + 1
-            while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
-                data += chunk
+            reader.join()
+            if errors:
+                raise errors[0]
+            if status != 0:
+                raise _ReadFailed()
     except OSError:
         raise _ReadFailed() from None
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)

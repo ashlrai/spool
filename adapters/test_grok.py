@@ -266,6 +266,15 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         client.request.assert_called_once()
 
+    def test_known_cloud_response_length_bounds_the_read(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        response.length = len(response.read.return_value)
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+        response.read.assert_called_once_with(response.length + 1)
+        self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
+
     def test_multiple_content_types_are_rejected_as_invalid_response(self):
         client = self.reply(200, [{"id": MODEL}])
         client.getresponse.return_value.getheader.side_effect = lambda h, default="": (
@@ -834,6 +843,17 @@ print(commands[tuple(sys.argv[2:])])
         with (
             patch("grok.shutil.which", return_value=str(self.root / name)),
             patch("grok.subprocess.Popen", side_effect=FileNotFoundError()),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+
+    def test_a_cli_without_execute_permission_is_missing(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=PermissionError()),
         ):
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")

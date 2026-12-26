@@ -268,6 +268,15 @@ class Import(unittest.TestCase):
         self.assertEqual(note, dict(id="ctx-claude-memory-weekly-plan", source="claude-memory",
                                     author="operator", text="# Summary\n" + ANS))
 
+    def test_html_comment_cannot_hide_the_next_section(self):
+        self.note.write_text("# Summary\n" + ANS + "\n<!--\n```\n-->\n# Other\nPRIVATE_OTHER\n",
+                             encoding="utf-8")
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        self.assertFalse(self.output.exists())
+
     def test_inline_code_line_does_not_extend_selected_section(self):
         chosen = "# Summary\n```sh\n# Other\n```\n```spool status``` shows it.\n" + ANS
         self.note.write_text(chosen + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
@@ -593,6 +602,23 @@ class Import(unittest.TestCase):
             with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
                 self.convert(*self.args("markdown", self.note))
         self.assertEqual(matches, 1)
+
+    def test_long_tokens_skip_python_digit_checks(self):
+        checks = 0
+
+        def counted(items):
+            nonlocal checks
+            for item in items:
+                checks += 1
+                if item:
+                    return True
+            return False
+
+        with mock.patch.object(converter, "any", side_effect=counted, create=True):
+            converter.safe_text("g" * 2000)
+        self.assertEqual(checks, 0)
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            converter.safe_text("ghijklmnopqrstuvwxyz0123456789" * 2)
 
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)

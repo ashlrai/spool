@@ -350,7 +350,22 @@ impl Machine {
 }
 
 fn owned(path: &Path, dir: bool, label: &str) -> Result<Option<fs::Metadata>> {
-    match fs::symlink_metadata(path) {
+    owned_with(path, dir, label, |path| fs::symlink_metadata(path))
+}
+
+fn owned_with(
+    path: &Path,
+    dir: bool,
+    label: &str,
+    mut metadata: impl FnMut(&Path) -> std::io::Result<fs::Metadata>,
+) -> Result<Option<fs::Metadata>> {
+    match metadata(path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Err(error)
+        } else {
+            metadata(path)
+        }
+    }) {
         Ok(meta) => {
             let ok = if dir { meta.is_dir() } else { meta.is_file() };
             if ok {
