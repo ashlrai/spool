@@ -587,7 +587,13 @@ fn verification_stops_reading_an_oversized_answer() {
     let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(reply["status"], "failed", "{out:?}");
     fs::remove_file(&fixture).unwrap();
-    assert!(Command::new("mkfifo").arg(&fixture).status().unwrap().success());
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fixture)
+            .status()
+            .unwrap()
+            .success()
+    );
     let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
     assert_eq!(refusal(&work, &args), "expected a regular case file");
 }

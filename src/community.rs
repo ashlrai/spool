@@ -397,10 +397,7 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
             "expected a regular case file"
         );
     }
-    ensure!(
-        meta.is_file(),
-        "expected a regular case file"
-    );
+    ensure!(meta.is_file(), "expected a regular case file");
     // One byte over the limit is enough for `numbers` to refuse the file.
     let mut data = Vec::new();
     fs::File::open(&path)?.take(129).read_to_end(&mut data)?;
