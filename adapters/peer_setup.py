@@ -356,12 +356,10 @@ def setup(worker_sha256, expected, payload_hex):
             with suppress(OSError), os.scandir(folder) as entries:
                 for entry in entries:
                     name = entry.name
-                    stale_stage = name.startswith(".worker-stage-") and TOKEN.fullmatch(name[14:])
-                    old_backup = (previous is not None
-                                  and name != backup_name
-                                  and name.startswith(".worker-") and name.endswith(".bak")
-                                  and DIGEST.fullmatch(name[8:-4]))
-                    if stale_stage or old_backup:
+                    if (name.startswith(".worker-stage-") and TOKEN.fullmatch(name[14:])
+                            or previous is not None and name != backup_name
+                            and name.startswith(".worker-") and name.endswith(".bak")
+                            and DIGEST.fullmatch(name[8:-4])):
                         with suppress(OSError):
                             if entry.is_file(follow_symlinks=False):
                                 os.unlink(name, dir_fd=folder)
