@@ -201,7 +201,10 @@ def prepare(keys):
     """The stand-ins for these keys, and one search for them all."""
     standins = {}
     for key in keys:
-        standins.setdefault(key["ticket"], key)
+        if key["ticket"] in standins:
+            first = standins[key["ticket"]]
+            raise ValueError(f"{first['name']} and {key['name']} share a stand-in")
+        standins[key["ticket"]] = key
     letters = {letter for standin in standins for letter in standin}
     boundary = next((chr(n) for n in range(sys.maxunicode + 1) if chr(n) not in letters), None)
     return standins, tickets(tuple(standins)), boundary
@@ -667,6 +670,9 @@ def main():
         raise SystemExit(1) from None
     try:
         server = serve(keys)
+    except ValueError as error:
+        print(f"Spool vault: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
     except OSError as error:
         print(
             f"Spool vault: could not open a local port ({error}); "
