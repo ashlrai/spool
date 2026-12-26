@@ -1085,6 +1085,14 @@ class ServiceTests(unittest.TestCase):
                 self.replies = replies
                 self.assertEqual(self.say("grok", "start")["state"], state)
 
+    def test_a_failed_connection_says_how_to_retry(self):
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn(f"{hosted.GROK} cannot be reached", said["why"])
+        self.assertIn("No session request was sent", said["why"])
+        self.assertIn("Check the network connection and try again", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_start_says_when_the_maker_does_not_answer(self):
         self.replies = [(None, {})]
         said = self.say("grok", "start")

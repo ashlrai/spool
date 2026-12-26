@@ -298,7 +298,8 @@ def api(host, name, method, path, body=None, headers=None):
         try:
             line.connect()
         except OSError:
-            raise Refused(f"{host} cannot be reached.") from None
+            raise Refused(f"{host} cannot be reached. No session request was sent. "
+                          "Check the network connection and try again.") from None
         line.request(method, path, None if body is None else json.dumps(body).encode(), {
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "Spool",
             **(headers or {})})
