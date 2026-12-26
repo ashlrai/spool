@@ -645,6 +645,7 @@ class Storage:
             while stack:
                 if time.monotonic() >= self.end:
                     self.complete = False
+                    self.refused[root] = "was not scanned in full before time ran out, clean again with more seconds"
                     break
                 path, inside = stack.pop()
                 marker = os.path.normcase(path)

@@ -720,6 +720,14 @@ class StorageTests(unittest.TestCase):
         why = "is not an absolute path, list its full path instead"
         self.assertEqual(report["refused"], {".": why, missing: why})
 
+    def test_a_cache_scan_that_runs_out_of_time_says_how_to_continue(self):
+        told = storage.Storage(0)
+        models = storage.argparse.Namespace(found={})
+        self.assertEqual(list(told.caches(models)), [])
+        self.assertFalse(told.complete)
+        self.assertEqual(told.refused, {
+            str(self.work): "was not scanned in full before time ran out, clean again with more seconds"})
+
     def test_a_cache_root_that_cannot_be_read_is_reported(self):
         scandir = os.scandir
 
