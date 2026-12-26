@@ -494,7 +494,10 @@ def main():
     if args.serve:
         serve(folders, folders[given[0]])
     else:
-        enter(folders, args.program, args.local)
+        try:
+            enter(folders, args.program, args.local)
+        except OSError as error:
+            parser.exit(69, f"Could not start the fence: {error}\n")
 
 
 if __name__ == "__main__":

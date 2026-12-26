@@ -133,6 +133,17 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Could not open a folder to write in", said.getvalue())
         self.assertIn("Permission denied", said.getvalue())
 
+    def test_a_fence_that_cannot_start_exits_with_an_error(self):
+        said = io.StringIO()
+        with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("sys.argv", ["fence.py", "--", "true"]), \
+                patch("fence.enter", side_effect=OSError("the watcher did not start")), \
+                redirect_stderr(said), self.assertRaises(SystemExit) as end:
+            fence.main()
+        self.assertEqual(end.exception.code, 69)
+        self.assertIn("Could not start the fence", said.getvalue())
+        self.assertIn("the watcher did not start", said.getvalue())
+
     def test_an_outer_folder_goes_before_one_inside_it(self):
         with tempfile.TemporaryDirectory() as place:
             outer = os.path.realpath(place)
