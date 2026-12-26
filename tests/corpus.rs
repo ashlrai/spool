@@ -1118,6 +1118,68 @@ fn reader_thread_local_drop_in_a_process_of_its_own() {
 }
 
 #[test]
+fn detached_thread_from_reader_cleanup_does_not_print_the_input() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "detached_reader_cleanup_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-detached-text"), "{log}");
+    assert!(log.contains("its message is hidden"), "{log}");
+}
+
+#[test]
+#[ignore]
+fn detached_reader_cleanup_in_a_process_of_its_own() {
+    use std::{cell::RefCell, sync::mpsc, time::Duration};
+    struct Held {
+        text: Vec<u8>,
+        go: mpsc::Receiver<()>,
+        done: mpsc::Sender<()>,
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let text = std::mem::take(&mut self.text);
+            let go = std::mem::replace(&mut self.go, mpsc::channel().1);
+            let done = self.done.clone();
+            std::thread::spawn(move || {
+                go.recv().unwrap();
+                let _ = std::panic::catch_unwind(|| {
+                    panic!("invalid input: {}", String::from_utf8_lossy(&text));
+                });
+                let _ = done.send(());
+            });
+        }
+    }
+    thread_local! {
+        static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    }
+    let (go, wait) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let mut wait = Some(wait);
+    odd::each(vec!["private-detached-text".to_string()], move |text| {
+        HELD.with(|held| {
+            if let Some(go) = wait.take() {
+                *held.borrow_mut() = Some(Held {
+                    text: text.to_vec(),
+                    go,
+                    done: done.clone(),
+                });
+            }
+        });
+        true
+    });
+    go.send(()).unwrap();
+    finished.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
 fn copying_an_example_does_not_print_its_private_text() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

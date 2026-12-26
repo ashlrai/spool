@@ -240,7 +240,7 @@ fn fingerprint(text: &[u8]) -> [u64; 2] {
     })
 }
 
-/// Readers at work. Threads they start have no flag of their own.
+/// Readers have run. Threads they start can outlive them and have no flag of their own.
 static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 type Outcome = Option<Result<usize, usize>>;
@@ -257,7 +257,6 @@ struct Reading {
 
 impl Drop for Reading {
     fn drop(&mut self) {
-        READING.fetch_sub(1, Ordering::Release);
         if let Some(outcome) = self.outcome.take() {
             let _ = self.done.send(outcome);
         }
@@ -302,7 +301,7 @@ fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
         }));
     });
     READER.with(|reader| reader.set(true));
-    READING.fetch_add(1, Ordering::Release);
+    READING.store(1, Ordering::Release);
     FINISH.with(|finish| {
         *finish.borrow_mut() = Some(Reading {
             done,
