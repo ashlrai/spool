@@ -285,20 +285,37 @@ test("grant duplicate checks do not compare every earlier row", () => {
     { labels: [] }), null);
 });
 
-test("grant cells share one control search per table body", () => {
+test("grant cells share the page control search across table bodies", () => {
   const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
   const t = table(rows, true);
-  const body = t.tBodies[0];
+  const bodies = [t.tBodies[0]];
+  for (let i = 1; i < rows.length; i++) {
+    const extra = element("tbody");
+    extra.parentElement = t;
+    t.children.push(extra);
+    bodies.push(extra);
+  }
+  const moving = [...bodies[0].rows];
+  bodies[0].rows.length = 0;
+  moving.forEach((tr, i) => {
+    const body = bodies[i];
+    body.children.push(tr);
+    body.rows = body.children;
+    tr.parentElement = body;
+  });
+  t.tBodies = bodies;
   const selector = 'button,[role="button"],a[href],[role="link"]';
   let bodySearches = 0, cellSearches = 0, inBody = false;
-  const queryBody = body.querySelectorAll;
-  body.querySelectorAll = function (s) {
-    if (s !== selector) return queryBody.call(this, s);
-    bodySearches++;
-    inBody = true;
-    try { return queryBody.call(this, s); } finally { inBody = false; }
-  };
-  for (const tr of body.rows) for (const cell of tr.cells) {
+  for (const body of t.tBodies) {
+    const queryBody = body.querySelectorAll;
+    body.querySelectorAll = function (s) {
+      if (s !== selector) return queryBody.call(this, s);
+      bodySearches++;
+      inBody = true;
+      try { return queryBody.call(this, s); } finally { inBody = false; }
+    };
+  }
+  for (const body of t.tBodies) for (const tr of body.rows) for (const cell of tr.cells) {
     const queryCell = cell.querySelectorAll;
     cell.querySelectorAll = function (s) {
       if (s === selector && !inBody) cellSearches++;
@@ -306,7 +323,7 @@ test("grant cells share one control search per table body", () => {
     };
   }
   assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
-  assert.equal(bodySearches, 1);
+  assert.equal(bodySearches, 0);
   assert.equal(cellSearches, 0);
 });
 

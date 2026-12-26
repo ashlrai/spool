@@ -197,24 +197,26 @@ function readDashboard(source, account, labels, offers) {
 
   const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
 
-  function matchesAccount(table) {
+  function scanAccountControls(table) {
     const wanted = typeof account === "string" ? clean(account) : "";
-    if (!valid(wanted) || wanted.length > 128) return false;
+    if (!valid(wanted) || wanted.length > 128) return null;
     const button = 'button,[role="button"]';
     const control = table ? button + ',a[href],[role="link"]' : button;
     const paging = '[aria-label*="pagination" i],a[rel]';
     const controls = new Set(document.querySelectorAll(table ? control + "," + paging : control));
+    const inTable = new Set();
     let controlCount = 0;
     let count = 0;
     const owners = new Map();
     for (const b of controls) {
       const isPaging = table && b.matches(paging);
       const isControl = !table || !isPaging || b.matches(control);
-      if (isControl && ++controlCount > 64) return false;
+      if (isControl && ++controlCount > 64) return null;
       if (isPaging && rendered(b) &&
-          (b.matches('[aria-label*="pagination" i]') || pageLink(b))) return false;
+          (b.matches('[aria-label*="pagination" i]') || pageLink(b))) return null;
       if (!isControl) continue;
       const container = b.closest("form,table");
+      if (table && container && table.contains(container)) inTable.add(b);
       if (!container) {
         if (!rendered(b)) continue;
         const label = text(b);
@@ -222,8 +224,8 @@ function readDashboard(source, account, labels, offers) {
         if (label === wanted && (!table || b.matches(button))) {
           const hit = b.querySelector(unsafe + "," + modal + "," + busy + ',[role="progressbar"]') ||
             b.closest(unsafe + "," + modal + "," + busy + ',[role="progressbar"]');
-          if (hit?.closest(busy) || (hit && b.querySelector(busy))) return false;
-          if (!hit && ++count > 1) return false;
+          if (hit?.closest(busy) || (hit && b.querySelector(busy))) return null;
+          if (!hit && ++count > 1) return null;
         }
       } else if (table) {
         if (!owners.has(container)) {
@@ -231,10 +233,14 @@ function readDashboard(source, account, labels, offers) {
           for (let p = container; !owner && p; p = p.parentElement) if (p === table) owner = p;
           owners.set(container, owner);
         }
-        if (owners.get(container) && rendered(b) && turnsPage(b)) return false;
+        if (owners.get(container) && rendered(b) && turnsPage(b)) return null;
       }
     }
-    return count === 1;
+    return count === 1 ? inTable : null;
+  }
+
+  function matchesAccount(table) {
+    return scanAccountControls(table) !== null;
   }
 
   function singleRendered(nodes, label) {
@@ -290,9 +296,19 @@ function readDashboard(source, account, labels, offers) {
     if (columns !== null && columns !== String(headers.length)) return null;
     const index = table.tHead.rows[0].getAttribute("aria-rowindex");
     if (index !== null && index !== "1") return null;
-    if (!matchesAccount(table) || table.closest('[aria-busy="true"]') ||
+    const tableControls = scanAccountControls(table);
+    if (!tableControls || table.closest('[aria-busy="true"]') ||
         table.querySelector(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]')) return null;
     if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
+    const bodies = new Set([...table.tBodies]);
+    const controlsByBody = new Map();
+    for (const control of tableControls) {
+      for (let p = control.parentElement; p && p !== table; p = p.parentElement) {
+        if (!bodies.has(p)) continue;
+        if (!controlsByBody.has(p)) controlsByBody.set(p, []);
+        controlsByBody.get(p).push(control);
+      }
+    }
     const rows = [];
     const seen = new Set();
     const deadlines = new Set();
@@ -300,7 +316,7 @@ function readDashboard(source, account, labels, offers) {
     const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
     for (const body of table.tBodies) {
       const controls = new Map();
-      for (const control of body.querySelectorAll('button,[role="button"],a[href],[role="link"]')) {
+      for (const control of controlsByBody.get(body) || []) {
         const cell = control.closest("td,th");
         if (!controls.has(cell)) controls.set(cell, []);
         controls.get(cell).push(control);
