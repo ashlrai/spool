@@ -1144,7 +1144,10 @@ fn an_unknown_reader_is_offered_no_choice_when_no_worker_can_read() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("no solo action for claude"), "{err}");
-    assert!(err.contains("Enable a worker with a solo action in pool.json"), "{err}");
+    assert!(
+        err.contains("Enable a worker with a solo action in pool.json"),
+        "{err}"
+    );
     assert!(!err.contains("choose from"), "{err}");
 }
 
