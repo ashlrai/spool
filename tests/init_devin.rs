@@ -443,13 +443,23 @@ fn a_fifo_devin_workspace_is_reported_as_not_a_directory() {
     let err = invoke(
         root,
         &[
-            "init", "kit", "--track", "devin-pro", "--all-in", "--connect", "devin",
-            "--devin-workspace", fifo.to_str().unwrap(),
+            "init",
+            "kit",
+            "--track",
+            "devin-pro",
+            "--all-in",
+            "--connect",
+            "devin",
+            "--devin-workspace",
+            fifo.to_str().unwrap(),
         ],
         2,
     );
     let text = err.as_str().unwrap();
-    assert!(text.contains("is not a directory; choose an empty directory trusted by Devin"), "{text}");
+    assert!(
+        text.contains("is not a directory; choose an empty directory trusted by Devin"),
+        "{text}"
+    );
     assert!(!root.join("kit").exists());
 }
 
