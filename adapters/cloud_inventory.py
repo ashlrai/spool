@@ -278,7 +278,7 @@ def help_fields(text, usage):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
     if "\r\n" in plain:
         plain = plain.replace("\r\n", "\n")
-    require(not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", plain))
+    require(not re.search(r"[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]", plain))
     require(usage_pattern(usage, WINDOWS).search(plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False

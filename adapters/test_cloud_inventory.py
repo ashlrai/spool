@@ -253,7 +253,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["evidence"], ["devin_cloud","devin_print"])
 
     def test_help_control_characters_cannot_invent_commands(self):
-        for separator in ("\v", "\f", "\r", "\x1b"):
+        for separator in ("\v", "\f", "\r", "\x1b", "\x85", "\u2028", "\u2029"):
             with self.subTest(separator=repr(separator)):
                 top = ("Options:\n  --single  Description" + separator
                        + "Commands:" + separator + "  cloud  Management")
