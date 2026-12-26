@@ -682,6 +682,26 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertTrue(devin.eligible(report, HIGH, None))
         self.assertEqual(report["families"].reads, 0)
 
+    def test_eligible_stops_at_a_forbidden_preview_family_in_plain_dict_reports(self):
+        class CountingList(list):
+            def __init__(self, items):
+                super().__init__(items)
+                self.reads = 0
+
+            def __iter__(self):
+                for item in super().__iter__():
+                    self.reads += 1
+                    yield item
+
+        uid = "glm-5.3"
+        for name in ("swe", "swe-2", "swe.flash", "swe_high"):
+            families = CountingList(
+                [{"id": name, "tiers": {"free": [uid]}}]
+                + [{"id": f"f{i}", "tiers": {"free": [f"v{i}"]}} for i in range(100)]
+            )
+            self.assertFalse(devin.eligible({"plan": "max", "families": families}, uid, uid))
+            self.assertEqual(families.reads, 1)
+
     def test_eligible_rejects_duplicate_uids_in_plain_dict_reports(self):
         mixed = {
             "plan": "max",
