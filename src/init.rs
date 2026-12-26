@@ -486,6 +486,9 @@ pub(crate) fn cd(root: &Path) -> String {
         .unwrap_or(root);
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"._-/".contains(&b);
     match near.to_str() {
+        Some(name) if name.bytes().all(safe) && !near.is_absolute() && cfg!(unix) => {
+            format!("cd ./{name}")
+        }
         Some(name) if name.bytes().all(safe) => format!("cd {name}"),
         _ if cfg!(windows) => format!("Set-Location -LiteralPath {}", quoted(near)),
         _ => format!("cd {}", quoted(near)),
