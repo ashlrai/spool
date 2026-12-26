@@ -319,10 +319,13 @@ def merged(since):
         told = {}  # The commits say most of it too.
     # Who cannot write here could still change this text after the merge. Their commits stay as they were.
 
+    def plain(text):
+        return " ".join(re.sub(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]", "", text).split())
+
     def change(sha, title, text, most):
         # What follows is for those who check a change, or a tool put it there.
         text = re.split(r"<!--|\U0001f916|^(?:Reviewed by |Spool-Job: |Co-Authored-By: )", text, flags=re.M)[0]
-        return {"commit": sha[:8], "title": title, "text": " ".join(text.split())[:most]}
+        return {"commit": sha[:8], "title": plain(title), "text": plain(text)[:most]}
 
     by_sha = {row[0]: row for row in commits}
     cur, chain = commits[0][0], []

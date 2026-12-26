@@ -816,6 +816,23 @@ class PublishTests(unittest.TestCase):
             with patch.object(publish, "written", return_value="Clear release notes."):
                 self.assertEqual(publish.entry("v0.1.1", "v0.1.0"), "Clear release notes.")
 
+    def test_terminal_controls_in_commit_words_do_not_reach_the_release_notes(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(repo, "tag", "v0.1.0")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Show it\x1b[2K", "-m", "Now\x1b[31m red")
+        sha = git(repo, "rev-parse", "HEAD").strip()
+
+        def run(*argv, **_):
+            return "[]" if argv[0] == "gh" else git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run):
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(sent, [dict(commit=sha[:8], title="Show it[2K", text="Now[31m red")])
+        self.assertEqual(own, [])
+
     def test_malformed_factory_output_does_not_stop_the_release_notes(self):
         answer = json.dumps({"factories": None})
         with patch.object(publish, "run", return_value=answer):
