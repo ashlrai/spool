@@ -26,7 +26,7 @@ if not globals().get("READY"):
 
 ORIGIN = "slack.com"
 LIMIT = 512 * 1024
-_PRINTABLE = str.maketrans("", "", "\n\t")
+_PRINTABLE = str.maketrans("", "", "\n\t\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000")
 STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 SCOPE = r"[0-9a-f]{64}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"

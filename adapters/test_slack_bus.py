@@ -1042,6 +1042,13 @@ class SlackTests(unittest.TestCase):
         for text in ("line one\nline two", "\tindented"):
             self.assertEqual(bus.proof(packet, dict(base, text=text), True)["text"], text)
 
+    def test_replies_with_unicode_spaces_are_received(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
+        for text in ("10\u00a0km", "10\u202fkm", "a\u2009b", "a\u3000b"):
+            with self.subTest(text=text):
+                self.assertEqual(bus.proof(packet, dict(base, text=text), True)["text"], text)
+
     def test_allowed_whitespace_is_normalized_once_during_printable_checks(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
