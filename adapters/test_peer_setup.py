@@ -1122,3 +1122,13 @@ class PeerSetupTests(unittest.TestCase):
                 patch.object(peer.os, "geteuid", wraps=os.geteuid) as geteuid:
             self.assertFalse(self.works())
         self.assertEqual(geteuid.call_count, 1)
+
+    def test_ps_distinguishes_worker_arguments_from_similar_names(self):
+        with patch.object(peer.sys, "platform", "darwin"):
+            for output, busy in ((b"python spool-home/worker.py.bak\n", False),
+                                 (b"python other-spool-home/worker.py\n", False),
+                                 (b"python spool-home/worker.py\n", True),
+                                 (b"python /Users/me/spool-home/worker.py\n", True)):
+                result = subprocess.CompletedProcess([], 0, output)
+                with patch.object(peer.subprocess, "run", return_value=result):
+                    self.assertEqual(self.works(), busy)

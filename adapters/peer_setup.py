@@ -163,18 +163,19 @@ def publish(folder, name, payload, previous, guard):
 def works():
     """Whether an agent is at work here. It reads its files as it goes."""
     name = os.fsencode(f"{FOLDER}/{WORKER}")
+    suffix = b"/" + name
     try:
         if sys.platform != "linux":
-            return name in subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
-                                          capture_output=True, env={}, timeout=20, check=True).stdout
+            args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
+                                  capture_output=True, env={}, timeout=20, check=True).stdout.split()
+            return any(arg == name or arg.endswith(suffix) for arg in args)
         # A small Linux has no ps.
         uid = os.geteuid()
         for number in filter(str.isdecimal, os.listdir("/proc")):
             with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                 if os.fstat(called.fileno()).st_uid == uid:
-                    for arg in called.read().split(b"\0"):
-                        if arg == name or arg.endswith(b"/" + name):
-                            return True
+                    if any(arg == name or arg.endswith(suffix) for arg in called.read().split(b"\0")):
+                        return True
     except FileNotFoundError:
         raise ValueError()
     return False
