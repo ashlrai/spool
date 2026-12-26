@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import stat
 import sys
@@ -151,7 +152,15 @@ def read_rows():
         TOOLS_READY = True
         require(code == 0)
         raw = b""
+        deadline = time.monotonic() + 15
         while len(raw) <= 512:
+            ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
+            if not ready:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                raise subprocess.TimeoutExpired(child.args, 15)
             chunk = os.read(child.stdout.fileno(), 513 - len(raw))
             if not chunk:
                 break

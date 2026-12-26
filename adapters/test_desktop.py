@@ -98,6 +98,7 @@ class DesktopTests(unittest.TestCase):
         self.child = self.launch.return_value.__enter__.return_value
         self.child.wait.return_value = 0
         self.read = self.mock("desktop.os.read")
+        self.select = self.mock("desktop.select.select", return_value=([1], [], []))
         self.killpg = self.mock("desktop.os.killpg")
         self.mock("desktop.TOOLS_READY", False)
 
@@ -348,6 +349,16 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("timed out", err.getvalue())
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.read.assert_not_called()
+
+    def test_open_helper_pipe_times_out(self):
+        self.select.return_value = ([], [], [])
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("timed out", err.getvalue())
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.read.assert_not_called()
 
