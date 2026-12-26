@@ -269,8 +269,11 @@ class Local:
 
 
 def _scoped_row(packet, row):
+    profile = row.get("user_profile")
     return (row.get("team", packet["workspace"]) == packet["workspace"]
             and all(row.get(key) in (None, packet["workspace"]) for key in ("source_team", "user_team"))
+            and (profile is None or isinstance(profile, dict)
+                 and profile.get("team") in (None, packet["workspace"]))
             and row.get("channel", packet["target"]) == packet["target"])
 
 
