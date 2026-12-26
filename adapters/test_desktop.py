@@ -1023,34 +1023,71 @@ class IncludedTests(unittest.TestCase):
             self.assertEqual(err.getvalue(), expected)
 
     def test_open_stdin_pipe_times_out(self):
-        class OpenInput:
+        import threading
+
+        for name in ("posix", "nt"):
+            gate = threading.Event()
+
+            class OpenInput:
+                buffer = None
+
+                def __init__(self):
+                    self.buffer = self
+
+                def fileno(self):
+                    return 1
+
+                def read(self, _limit):
+                    gate.wait()
+                    return b""
+
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with (
+                    patch("desktop.sys.stdin", OpenInput()),
+                    patch("threading.Thread.join"),
+                    patch("desktop.os.name", name),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+            finally:
+                gate.set()
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(
+                err.getvalue(),
+                "No reading. Standard input did not finish within 15 seconds. "
+                "Close it after the included balance shown in --demo.\n",
+            )
+
+    def test_high_fd_stdin_is_read(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+
+        class HighFdInput:
             buffer = None
 
             def __init__(self):
                 self.buffer = self
+                self.chunks = iter((payload, b""))
 
             def fileno(self):
-                return 1
+                return 2000
 
             def read(self, _limit):
-                raise AssertionError("open input must not be read")
+                return next(self.chunks, b"")
 
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch("desktop.sys.stdin", OpenInput()),
-            patch("desktop.select.select", return_value=([], [], [])),
-            patch("desktop.time.monotonic", return_value=0),
-            patch("desktop.os.name", "posix"),
+            patch("desktop.sys.stdin", HighFdInput()),
+            patch("desktop.time.time", return_value=NOW),
             redirect_stdout(out),
             redirect_stderr(err),
         ):
-            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
-        self.assertEqual(out.getvalue(), "")
-        self.assertEqual(
-            err.getvalue(),
-            "No reading. Standard input did not finish within 15 seconds. "
-            "Close it after the included balance shown in --demo.\n",
-        )
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
 
     def test_unique_stops_at_first_duplicate_key(self):
         seen = 0

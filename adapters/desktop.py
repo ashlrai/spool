@@ -290,31 +290,33 @@ def main(argv):
                     output = json.dumps(demo(plan), separators=(",", ":"))
                     DEMO_JSON[plan] = output
             elif argv[3] == "--stdin":
+                import threading
+
                 try:
                     raw = bytearray()
                     stream = sys.stdin.buffer
-                    try:
-                        fd = stream.fileno()
-                    except (AttributeError, OSError, ValueError):
-                        fd = None
-                    selectable = fd is not None and os.name != "nt"
-                    deadline = time.monotonic() + 15
-                    while len(raw) <= MAX_BYTES:
-                        if selectable:
-                            ready, _, _ = select.select(
-                                [fd], [], [], max(0, deadline - time.monotonic())
-                            )
-                            if not ready:
-                                raise Failure(
-                                    "No reading. Standard input did not finish within 15 seconds. "
-                                    "Close it after the included balance shown in --demo."
-                                )
-                            chunk = os.read(fd, MAX_BYTES + 1 - len(raw))
-                        else:
-                            chunk = stream.read(MAX_BYTES + 1 - len(raw))
-                        if not chunk:
-                            break
-                        raw.extend(chunk)
+                    error = [None]
+
+                    def read_stdin():
+                        try:
+                            while len(raw) <= MAX_BYTES:
+                                chunk = stream.read(MAX_BYTES + 1 - len(raw))
+                                if not chunk:
+                                    break
+                                raw.extend(chunk)
+                        except BaseException as exc:
+                            error[0] = exc
+
+                    reader = threading.Thread(target=read_stdin, daemon=True)
+                    reader.start()
+                    reader.join(15)
+                    if reader.is_alive():
+                        raise Failure(
+                            "No reading. Standard input did not finish within 15 seconds. "
+                            "Close it after the included balance shown in --demo."
+                        )
+                    if error[0] is not None:
+                        raise error[0]
                 except Failure:
                     raise
                 except (AttributeError, OSError, ValueError):
