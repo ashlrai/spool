@@ -406,6 +406,8 @@ def main(argv):
         return report(options.folder)
     try:
         newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+        if not newest:
+            raise RuntimeError("GitHub returned no tag for the latest release. Check that the latest release has a tag, then run try again.")
         failed = attempt(Person(*SYSTEMS[options.system]), newest)
     except (OSError, RuntimeError) as error:
         # Without this, the issue could not say why there is no result.

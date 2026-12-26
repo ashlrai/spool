@@ -770,6 +770,14 @@ class PersonTests(unittest.TestCase):
         self.assertEqual(list(failed), ["result"])
         self.assertIn("No space left on device", failed["result"])
 
+    def test_an_empty_release_tag_stops_the_install(self):
+        with patch.object(newcomer, "need", return_value=""), patch.object(newcomer, "Person") as person:
+            failed = self.tried()
+        person.assert_not_called()
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("GitHub returned no tag for the latest release.", failed["result"])
+        self.assertIn("Check that the latest release has a tag", failed["result"])
+
     def test_a_missing_command_is_reported_instead_of_crashing(self):
         with patch.object(newcomer.subprocess, "run",
                           side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
