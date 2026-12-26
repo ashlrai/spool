@@ -1194,6 +1194,7 @@ fn an_unknown_reader_is_offered_no_choice_when_no_worker_can_read() {
 #[test]
 fn a_reader_with_too_little_input_is_told_what_to_choose() {
     let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A change.")]);
     let path = f.root().join("pool.json");
     let pool = fs::read_to_string(&path).unwrap();
     fs::write(path, pool.replace("32768", "8192")).unwrap();
@@ -1205,6 +1206,17 @@ fn a_reader_with_too_little_input_is_told_what_to_choose() {
         err.contains("at least 12,000 bytes of input context"),
         "{err}"
     );
+}
+
+#[test]
+fn no_news_needs_no_reader_input_capacity() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("32768", "8192")).unwrap();
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["status"], "nothing_new");
+    assert!(f.asked().is_empty());
 }
 
 #[test]

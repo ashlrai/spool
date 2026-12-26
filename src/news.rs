@@ -814,6 +814,11 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news-read.lock")).context("a worker is already reading")?;
     let news = News::load(state)?;
+    if !news.entries.values().any(|e| e.text.is_some()) {
+        let mut view = news.view(pool);
+        view["status"] = json!("nothing_new");
+        return Ok(view);
+    }
     // Every chosen worker must be able to take over with the same input. Leave
     // room for the goal and for escaping.
     let limit = active
