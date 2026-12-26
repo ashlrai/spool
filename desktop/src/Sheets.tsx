@@ -3,7 +3,7 @@ import { Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, Laye
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, allWork, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { ConnectSheet, CreditSheet } from './Connect'
 import { OfferSheet } from './Offers'
@@ -164,7 +164,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   })
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
   const s=app.snapshot!, question=!outdated(s,j)&&!j.cancels?heldQuestion(s,j,app.now,app.readError):null,
-    says=question&&question.state!=='confirmed'?'The job receipt says held; the current question and decision owner are unconfirmed.':jobSays(s,j), why=named(j.why??'',s)
+    says=question&&question.state!=='confirmed'?'The job receipt says held; the current question and decision owner are unconfirmed.':jobSays(s,j),
+    why=!waits.includes(j.status)&&assignmentWhy(s,j)
   return <Modal app={app} own title={jobTitle(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
@@ -177,6 +178,11 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <button disabled={!j.binding} aria-pressed={tab==='trace'} onClick={()=>setTab('trace')}>Trace</button>
         {j.status==='verified'&&<button aria-pressed={tab==='diff'} onClick={()=>setTab('diff')}><FileDiff size={16}/>Patch</button>}
       </div>
+      {waits.includes(j.status)&&<div className="waitReading">
+        {staleQueue(s,app.readError)&&<span className="warn" role="status">Last reading only. Current status unknown.</span>}
+        <span>Job receipt from {j.pool_sha256!==s.pool_sha256?'an earlier pool':j.updated_at>0&&j.updated_at<=s.as_of?elapsed(j.updated_at,app.now).toLowerCase():'an unknown time'}</span>
+        <button className="link" onClick={()=>void app.pull()}>Refresh job status</button>
+      </div>}
       {says&&<p className="hint">{says}{j.pending&&(outdated(s,j)||j.status==='uncertain'&&!j.until)&&<> Once its agent has stopped, <code>spool settle {j.run} --workers-stopped</code> gives it up.</>}</p>}
       {question&&<section aria-label="Decision evidence">
         {question.state==='confirmed'?<>
@@ -200,7 +206,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <Detail label="Kind of work">{details.family}</Detail>
         <Detail label="May change">{details.writable.join(', ')}</Detail>
         <Detail label="Agents">{details.resources?.length?<WorkerNames ids={details.resources}/>:'Any that can do it'}</Detail>
-        {why&&!waits.includes(j.status)&&<Detail label="Why this agent">{why}</Detail>}
+        {why&&<Detail label="Why this agent">{why}</Detail>}
         <Detail label="Budget">{j.units} of {count(details.budget,'unit')}, up to {count(details.attempts,'attempt')}</Detail>
         <Detail label="Updated">{absolute(j.updated_at)}</Detail>
         {j.candidate_sha256&&<Detail label="Hash of the change"><code>{j.candidate_sha256}</code></Detail>}

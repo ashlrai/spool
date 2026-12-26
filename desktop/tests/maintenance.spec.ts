@@ -733,7 +733,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','It was approved for the pool as it was, so nobody takes it.']])await expect(row(id)).toContainText(why)
   // Those that wait stand under what they wait for, and all of it is a word away.
   for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],
-    ['nobody','for an agent that may do this work','No agent may or can take it now.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
+    ['nobody','because no route qualified','No route qualified for this job.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
     ['no-sign-in','for you to sign in','An agent that could take it is signed out.'],
     ['cut-off','since the queue stopped in the middle','The queue stopped in the middle.']]){
     await expect(page.getByRole('table',{name:'Waiting '+on,exact:true}).getByRole('row').filter({hasText:id})).toHaveAttribute('title',new RegExp('^'+why))
@@ -785,6 +785,33 @@ test('each state of a job says what it means and what to do',async({page,fixture
   await page.setViewportSize({width:480,height:800})
   await expect(row('old').locator('td:visible')).toHaveText(['old','Verified',/ago|now/])
   expect(await page.locator('.tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
+})
+
+test('inspecting a blocked job only reads status and keeps the last reason when a read fails',async({page,fixture})=>{
+  const {snapshot:s,calls}=fixture
+  const why='Input too large on every considered route: writer minimum request 210 bytes, largest rejected limit 200 bytes. Split into smaller jobs with the same checks.'
+  s.queue.jobs=[{id:'waiting-job',run:'q-waiting-job',priority:0,status:'blocked',action:null,writer:null,handoffs:0,units:0,
+    submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:'no_eligible_route',why,pool_sha256:pool}]
+  s.queue.counts=s.queue.all_counts={blocked:1}
+  await page.goto('/')
+  const waits=page.getByRole('region',{name:'Waiting',exact:true})
+  await expect(waits).toContainText('1 route eligible before mission checks')
+  await waits.getByRole('button',{name:/Show 1 job/}).click()
+  await button(waits,'waiting-job').click()
+  const sheet=page.getByRole('dialog'),refresh=button(sheet,'Refresh job status')
+  fixture.readLost=true
+  await refresh.click()
+  await expect(sheet).toContainText('Last reading only. Current status unknown.')
+  await expect(sheet).toContainText('210 bytes')
+  await expect(sheet).not.toContainText('Private synthetic read failure')
+  fixture.readLost=false
+  s.queue.jobs[0].why=null
+  await refresh.click()
+  await expect(sheet).toContainText('The specific reason is unknown.')
+  await expect(sheet).not.toContainText(/210 bytes|Current status unknown/)
+  // Include the usual background reads. No live probe, approval or write is needed.
+  expect(calls.filter(c=>c.op==='snapshot'||c.op==='compute'?c.refresh:c.op==='outside'?c.on!==undefined:
+    !['bootstrap','history','describe','notes'].includes(c.op))).toEqual([])
 })
 
 test('a failed passive ledger read labels cached work as not current until a successful read',async({page,fixture})=>{

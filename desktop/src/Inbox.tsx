@@ -187,9 +187,9 @@ function Decided({app}:{app:App}){
     {row.why&&<p className="caption">{row.why}</p>}
   </div>)}</div>
 }
-/** For a page on which nothing waits. */
-export function Calm({app,children}:{app:App;children?:ReactNode}){
-  return <><News app={app}/><p className="ibCalm"><b>Nothing needs you.</b> <Own app={app}/></p>{children}<Decided app={app}/></>
+/** An empty Inbox can still have work waiting in the queue. */
+export function Calm({app,children,blocked}:{app:App;children?:ReactNode;blocked?:boolean}){
+  return <><News app={app}/><p className="ibCalm"><b>{blocked?'No Inbox requests.':'Nothing needs you.'}</b> <Own app={app}/></p>{children}<Decided app={app}/></>
 }
 
 /** The question that the menu bar asks for. Its page may open only after that. */
