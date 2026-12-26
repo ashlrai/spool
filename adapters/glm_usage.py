@@ -270,20 +270,15 @@ class Parser(argparse.ArgumentParser):
         )
 
 
-def _parser():
-    parser = Parser(
-        description=__doc__,
-        allow_abbrev=False,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
-    mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
-    return parser
-
-
-PARSER = _parser()
+PARSER = Parser(
+    description=__doc__,
+    allow_abbrev=False,
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+)
+PARSER.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
+mode = PARSER.add_mutually_exclusive_group()
+mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
+mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
 
 
 def parse_arguments(argv):
