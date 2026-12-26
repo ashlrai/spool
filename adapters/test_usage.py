@@ -965,6 +965,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         window["usedPercent"] = 100
         self.check({"rateLimits": {"primary": window}}, *CODEX, short=0)
 
+    def test_codex_plan_block_requires_an_explicit_exhausted_window(self):
+        window = {"usedPercent": 99.999, "resetsAt": RESET}
+        data = {"rateLimits": {"limitId": "codex", "primary": window},
+                "ordinaryUsageAllowed": False}
+        self.reject(data, *CODEX)
+        self.reject(data, *CODEX_INVENTORY)
+        window["usedPercent"] = 100
+        self.check(data, *CODEX, short=0)
+        self.assertEqual(self.codex_inventory(data)["primary"]["remaining_bps"], 0)
+
     def test_a_used_up_codex_plan_shows_nothing_left_and_when_it_returns(self):
         used = {"windowDurationMins": 10080, "usedPercent": 100, "resetsAt": RESET}
         limit = {"limitId": "codex", "primary": used, "secondary": None, "rateLimitReachedType": "rate_limit_reached"}

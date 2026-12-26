@@ -145,11 +145,14 @@ def codex_out(record):
     return allowed is False or record.get("rateLimitReachedType") is not None
 
 
-def require_codex_reason(data, views, readings):
+def require_codex_reason(data, views, sources):
     """A plan that is used up has to show the window with nothing left. Only
     that one tells when it comes back."""
     out = [codex_out(view) for view in (data.get("result", data), *views) if view is not None]
-    require(not any(out) or any(reading["remaining_bps"] == 0 for reading in readings))
+    require(not any(out) or any(
+        isinstance(view.get(source), dict) and view[source].get("usedPercent") == 100
+        for view in views if view is not None for source in sources
+    ))
 
 
 def codex_limits(data, limit_id):
@@ -231,7 +234,7 @@ def codex_inventory(data, now):
         report[source] = {"remaining_bps": remaining, "reset_at": reset}
         if duration is not None:
             report[source]["duration_minutes"] = duration
-    require_codex_reason(data, (limits, alias), [report[source] for source in sources])
+    require_codex_reason(data, (limits, alias), sources)
     return report
 
 
@@ -393,7 +396,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
     if provider == "codex":
-        require_codex_reason(data, (limits, alias), windows.values())
+        require_codex_reason(data, (limits, alias), mappings)
     result = {"version": 1, "observed_at": observed, "windows": windows}
     if disabled:
         # Only a simultaneous explicit zero in the same group justifies
