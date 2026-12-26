@@ -987,6 +987,14 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         window["usedPercent"] = 100
         self.check({"rateLimits": {"primary": window}}, *CODEX, short=0)
 
+    def test_codex_errors_never_authorize_work(self):
+        window = {"usedPercent": 0, "resetsAt": RESET}
+        limit = {"limitId": "codex", "primary": window}
+        for bad in (dict(limit, error=PRIVATE), dict(limit, primary=dict(window, error=PRIVATE))):
+            data = {"rateLimits": bad}
+            self.reject(data, *CODEX)
+            self.reject(data, *CODEX_INVENTORY)
+
     def test_codex_window_reads_each_balance_once(self):
         reads = []
 
