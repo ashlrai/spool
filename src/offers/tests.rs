@@ -2032,7 +2032,12 @@ fn padded_receipt_names_skip_number_parsing() {
 fn oversized_receipt_numbers_skip_parsing() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..20 {
-        fs::write(d.path().join(format!("claude-week-10000000000000000000{i}.json")), "{}").unwrap();
+        fs::write(
+            d.path()
+                .join(format!("claude-week-10000000000000000000{i}.json")),
+            "{}",
+        )
+        .unwrap();
     }
     let canonical = d.path().join("claude-week-100.json");
     fs::write(&canonical, "{}").unwrap();
