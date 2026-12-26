@@ -445,15 +445,35 @@ fn verifier_directory_without_worker_files_is_refused_before_checking() {
     for arg in ["unused", unused.to_str().unwrap()] {
         let refused = r.call(
             &[
-                "repair", "--root", "repo in space", "--write", "src/quota.py",
-                "--pin", "check script.py", "--failure-line", "FAIL",
-                "--resource", "rule", "--budget", "2", "--goal", "Fix quota",
-                "--", PYTHON, "-I", "-S", "check script.py", arg,
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "check script.py",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                "check script.py",
+                arg,
             ],
             2,
         );
         let error = refused["error"].as_str().unwrap();
-        assert!(error.contains("has no worker files") && error.contains("--context"), "{error}");
+        assert!(
+            error.contains("has no worker files") && error.contains("--context"),
+            "{error}"
+        );
     }
     assert!(!r.root().join("count").exists());
 }
