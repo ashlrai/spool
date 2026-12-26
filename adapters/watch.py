@@ -282,11 +282,10 @@ class Mission:
                 if entry is None:
                     mark = stamp(path)
                     require(mark[2] <= remaining and mark[5] == 1)
-                    if path not in self.cache or self.cache[path][0] != mark:
+                    if (entry := self.cache.get(path)) is None or entry[0] != mark:
                         entry = fingerprint(path, None, mark)
                         updates[path] = entry
                     else:
-                        entry = self.cache[path]
                         seen[path] = entry
                 remaining -= entry[0][2]
                 require(remaining >= 0 and entry[0][5] == 1)
