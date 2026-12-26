@@ -1705,6 +1705,23 @@ fn an_unreadable_changelog_record_is_named() {
     assert!(err.contains("news.json"), "{err}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_dangling_changelog_record_is_not_treated_as_missing() {
+    use std::os::unix::fs::symlink;
+
+    let f = Factory::new();
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    let path = f.root().join(".spool/news.json");
+    symlink("missing.json", &path).unwrap();
+    let out = f.run(&["news", "status"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("cannot read changelog record"), "{err}");
+    assert!(err.contains("target is missing"), "{err}");
+    assert_eq!(fs::read_link(&path).unwrap(), Path::new("missing.json"));
+}
+
 #[test]
 fn a_truncated_changelog_record_is_named_and_left_untouched() {
     let f = Factory::new();

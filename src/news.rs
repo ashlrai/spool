@@ -312,10 +312,18 @@ impl News {
                 serde_json::from_value(value)
                     .with_context(|| format!("invalid changelog record in {}", path.display()))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
-                version: 1,
-                ..Default::default()
-            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match fs::symlink_metadata(&path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                        version: 1,
+                        ..Default::default()
+                    }),
+                    Ok(_) => anyhow::bail!("cannot read changelog record in {}: target is missing", path.display()),
+                    Err(e) => Err(e).with_context(|| {
+                        format!("cannot read changelog record in {}", path.display())
+                    }),
+                }
+            },
             Err(e) => Err(e)
                 .with_context(|| format!("cannot read changelog record in {}", path.display())),
         }
