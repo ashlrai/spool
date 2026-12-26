@@ -298,13 +298,34 @@ def codex_look(args, job):
         return dict(state="ended")
     if size == seen:
         return dict(state="working")
-    if seen is None:
+    first = seen is None
+    if first:
         at = seen = max(0, size - (1 << 16))
     fresh = data = b""
     if seen < size:
         with codex_read(path, checked) as log:
-            log.seek(seen)
-            fresh = log.read()
+            if first and seen:
+                tail = size - (1 << 12)
+                log.seek(tail)
+                sample = log.read(1 << 12)
+                possible = TURN_ENDS.search(sample) or codex_escaped(
+                    sample, (b"type", b"turn.completed", b"turn.failed"))
+                if possible:
+                    lines = sample.splitlines(True)
+                    if lines and not LINE_ENDS.search(lines[-1][-1:]):
+                        lines.pop()
+                    if lines:
+                        lines.pop(0)
+                    if any(codex_events(lines, "turn.completed", "turn.failed")):
+                        codex_write_json(mark, dict(at=size, end=True, seen=size))
+                        return dict(state="ended")
+                log.seek(seen)
+                fresh = log.read(tail - seen) + sample
+                log.seek(size)
+                fresh += log.read()
+            else:
+                log.seek(seen)
+                fresh = log.read()
             if LINE_ENDS.search(fresh):
                 data = fresh
                 if at < seen:
