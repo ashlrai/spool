@@ -3,7 +3,7 @@ function readDashboard(source, account, labels, offers) {
   "use strict";
   const dialog = '[role="dialog"]';
   const meter = 'div[role="meter"]';
-  const unsafe = "input,textarea,select,[contenteditable],form,table,iframe";
+  const unsafe = 'input,textarea,select,[contenteditable],[role="textbox"],form,table,iframe';
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const busy = '[aria-busy="true"]';
   const group = 'div[role="group"]';

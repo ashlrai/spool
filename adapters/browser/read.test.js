@@ -229,6 +229,15 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
 });
 
+test("reject grant names supplied by a custom text box", () => {
+  const t = table([["private note", ...promo.slice(1)]], true);
+  const name = t.tBodies[0].rows[0].cells[0];
+  const editor = element("div", { role: "textbox" }, [], name.innerText);
+  editor.parentElement = name;
+  name.children.push(editor);
+  assert.equal(run("anthropic", [button(), t]), null);
+});
+
 test("reject grant scopes outside the fixed API names", () => {
   for (const scope of ["API, private note", "private note", "API access"]) {
     const row = [promo[0], promo[1], scope, promo[3], promo[4]];
