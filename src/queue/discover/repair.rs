@@ -269,6 +269,10 @@ impl Options {
         };
         if let Some(exe) = &exe {
             ensure!(
+                exe.is_file(),
+                "repair verifier executable {exe_arg:?} is not a file"
+            );
+            ensure!(
                 !has_file(&files, exe),
                 "repair verifier executable cannot be a worker file: {exe_arg:?}"
             );

@@ -1596,6 +1596,7 @@ fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
             "invalid repair verifier executable",
         ),
         (".", "is not a file"),
+        ("src", "is not a file"),
         ("./src", "is not a file"),
         (root_abs.to_str().unwrap(), "is not a file"),
     ] {
