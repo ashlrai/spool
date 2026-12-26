@@ -180,8 +180,10 @@ fn hold(name: &str) -> Value {
     json!({"state": name, "check_local_receipt": true})
 }
 
-fn post_hold(preview: &Value, review: &Review) -> Option<Value> {
-    if preview["expect"] != review.expect {
+fn post_hold(preview: &Value, action: &Action) -> Option<Value> {
+    if let Action::Post(review) = action
+        && preview["expect"] != review.expect
+    {
         Some(hold("preview_changed"))
     } else if preview["text"]
         .as_str()
@@ -448,8 +450,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             return Ok(hold("local_hold"));
         }
         if let Ok(preview) = delivery::preview(pool, &state, opts.id.clone())
-            && let Action::Post(ref review) = opts.action
-            && let Some(held) = post_hold(&preview, review)
+            && let Some(held) = post_hold(&preview, &opts.action)
         {
             return Ok(held);
         }
@@ -502,9 +503,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let held = if unclaimed_only {
         match delivery::preview(pool, &state, opts.id.clone()) {
             Ok(preview) => {
-                if let Action::Post(ref review) = opts.action
-                    && let Some(held) = post_hold(&preview, review)
-                {
+                if let Some(held) = post_hold(&preview, &opts.action) {
                     return Ok(held);
                 }
                 false

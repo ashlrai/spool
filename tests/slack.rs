@@ -1510,4 +1510,37 @@ sys.exit(code)
         assert!(!f.root.path().join("runtime/methods").exists());
         f.unclaimed();
     }
+
+    #[test]
+    fn an_overlong_message_check_is_held_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        f.write(
+            "team send --from operator --to room --id long",
+            json!({"text": "x".repeat(4001)}),
+        );
+        assert_eq!(
+            receipt(f.slack_for("long", "check"), 1),
+            hold("message_too_long")
+        );
+        for i in 0..10 {
+            let action = if i % 2 == 0 {
+                "check"
+            } else {
+                "check --labels"
+            };
+            assert_eq!(
+                f.call_for("long", action, "ok", 1),
+                hold("message_too_long")
+            );
+        }
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
+        let methods = fs::read_to_string(f.root.path().join("runtime/methods"))
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
+        assert_eq!(starts, 0);
+        assert_eq!(methods, 0);
+        f.unclaimed();
+    }
 }
