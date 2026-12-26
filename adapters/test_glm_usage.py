@@ -1057,6 +1057,16 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(names.fullmatch.call_count, 2)
         self.assertEqual(self.stdin.buffer.read.call_count, 10)
 
+    def test_unrelated_allowances_explain_how_to_fetch_model_quota(self):
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(
+                    envelope(MCP),
+                    *args,
+                    reason="Set ZAI_CODING_PLAN_KEY to the key under Plan Overview",
+                )
+                self.invoke(envelope(MCP), *args, reason="try again with --fetch")
+
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):

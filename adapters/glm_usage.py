@@ -279,7 +279,7 @@ def readings(rows, now, *, summary=False):
         if summary:
             windows[period]["state"] = summary_state(row, used, reset, now, period)
     if not windows:
-        raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
+        raise QuotaError("No model quota found. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again with --fetch.")
     if summary:
         return {period: windows.get(period, {"state": "missing"}) for period in DURATIONS}
     return windows
