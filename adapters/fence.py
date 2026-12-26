@@ -227,12 +227,15 @@ def on_linux(folders, program, local=False):
     ]
 
 
-def enter(folders, program, local):
+def enter(folders, program, local, environment=None):
     """Become this program, in the fence."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     argv = (on_mac if sys.platform == "darwin" else on_linux)(folders, program, local)
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores it, and `| head` relies on it.
-    os.execv(argv[0], argv)
+    if environment is None:
+        os.execv(argv[0], argv)
+    else:
+        os.execve(argv[0], argv, environment)
 
 
 class Call:
@@ -261,7 +264,9 @@ class Call:
                 with suppress(OSError):
                     os.close(null)
                 os.chdir(room)
-                enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True)
+                inherit = "HOME", "LANG", "LC_ALL", "LC_CTYPE", "PATH", "TERM", "TMPDIR", "TZ", "USER", "LOGNAME"
+                environment = {key: os.environ[key] for key in inherit if key in os.environ}
+                enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True, environment=environment)
             except Exception as error:
                 print(error, file=sys.stderr, flush=True)
             finally:

@@ -389,6 +389,17 @@ class CommandTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(end)
 
+    def test_a_command_inherits_no_secret_environment(self):
+        with patch.dict(os.environ, {"PATH": "/bin", "AWS_SECRET_ACCESS_KEY": "secret"}, clear=True), \
+                patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
+                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), patch("os.close"), \
+                patch("fence.enter") as enter, patch("os._exit", side_effect=SystemExit(69)):
+            with self.assertRaises(SystemExit):
+                fence.Call(1, {}, ".", "true", 1)
+        environment = enter.call_args[1]["environment"]
+        self.assertEqual(environment["PATH"], "/bin")
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", environment)
+
     def test_the_command_runs_in_a_shell_inside_one_that_holds_the_output_open(self):
         other = Mock(output=30)
         with patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
