@@ -664,7 +664,9 @@ fn copying_an_example_does_not_print_its_private_text() {
     assert!(output.status.success());
     let log = String::from_utf8_lossy(&output.stderr);
     assert!(!log.contains("private-example-text"));
-    assert!(log.contains("preparing examples"));
+    assert!(log.contains("panic while preparing examples"), "{log}");
+    assert!(log.contains("check how each example supplies its bytes"), "{log}");
+    assert!(!log.contains("fix the reader"), "{log}");
 }
 
 #[test]

@@ -324,6 +324,9 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     );
                 }
             }
+            Ok(None) if given.lock().unwrap().0 == 0 => panic!(
+                "panic while preparing examples; check how each example supplies its bytes and run again"
+            ),
             Ok(None) | Err(_) => panic!(
                 "the reader panicked before answering {}; fix the reader and run again",
                 last()
