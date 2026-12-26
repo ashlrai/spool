@@ -236,6 +236,18 @@ impl Kept {
         format!("spool {}", self.order.args.join(" "))
     }
 
+    fn pool_flag(&self) -> String {
+        let pool = match self.order.pool.strip_prefix(&self.order.folder) {
+            Ok(rel) if rel == Path::new("pool.json") => None,
+            Ok(rel) => Some(rel),
+            Err(_) if self.order.pool.as_os_str().is_empty() => None,
+            Err(_) => Some(self.order.pool.as_path()),
+        };
+        pool.map_or_else(String::new, |path| {
+            format!("--pool {} ", quote(&path.to_string_lossy()))
+        })
+    }
+
     fn row(&self, alive: bool) -> Value {
         json!({
             "status":self.status(alive), "command":self.command(), "starts":self.starts,
@@ -268,26 +280,7 @@ impl Kept {
         }
         lines.push(self.command());
         if self.status(alive) == "failed" {
-            let quote = |text: &str| {
-                if !text.is_empty()
-                    && text
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
-                {
-                    text.to_owned()
-                } else {
-                    format!("'{}'", text.replace('\'', "'\\''"))
-                }
-            };
-            let pool = match self.order.pool.strip_prefix(&self.order.folder) {
-                Ok(rel) if rel == Path::new("pool.json") => None,
-                Ok(rel) => Some(rel),
-                Err(_) if self.order.pool.as_os_str().is_empty() => None,
-                Err(_) => Some(self.order.pool.as_path()),
-            };
-            let pool = pool.map_or_else(String::new, |path| {
-                format!("--pool {} ", quote(&path.to_string_lossy()))
-            });
+            let pool = self.pool_flag();
             let args: Vec<_> = with_time(&self.order.args, self.order.seconds)
                 .iter()
                 .map(|arg| quote(arg))
@@ -567,8 +560,10 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     row["version"] = json!(1);
     row["name"] = json!(name);
     row["summary"] = json!(format!(
-        "{}\n{again}{linger}\nTo end it: spool service stop {name}",
-        kept.text(name, name.len(), alive)
+        "{}\n{again}{linger}\nTo end it: spool {}service stop {}",
+        kept.text(name, name.len(), alive),
+        kept.pool_flag(),
+        quote(name)
     ));
     Ok(row)
 }
@@ -1324,6 +1319,18 @@ fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
             |text| text.chars().take(500).collect(),
         )
     })
+}
+
+fn quote(text: &str) -> String {
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
+    {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 /// 10 seconds at first, then twice as long each time.

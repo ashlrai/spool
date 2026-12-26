@@ -1989,3 +1989,24 @@ fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
     assert!(!place.at("touched").exists());
     place.end();
 }
+
+#[test]
+fn start_names_and_quotes_another_pool_in_its_stop_hint() {
+    let place = Place::new();
+    let pool = "other ' $HOME.json";
+    fs::copy(place.at("pool.json"), place.at(pool)).unwrap();
+    let row = place.json(&["--pool", pool, "service", "start", "usage", "--watch", "60"]);
+    let line = row["summary"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("To end it: "))
+        .unwrap();
+    let script = format!("spool() {{ printf '%s\\n' \"$@\"; }}; {line}");
+    let out = Command::new("sh").args(["-c", &script]).output().unwrap();
+    assert!(out.status.success(), "{line}");
+    let words = String::from_utf8(out.stdout).unwrap();
+    let words: Vec<_> = words.lines().collect();
+    assert_eq!(words, ["--pool", pool, "service", "stop", "usage"]);
+    place.end();
+}
