@@ -441,7 +441,7 @@ def main(argv):
     try:
         Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
     except OSError as error:
-        return f"Cannot write result.json: {error}"
+        return f"Cannot write result.json: {error}. Fix the filesystem error, then run try again from a writable directory."
     return "It fails: " + ", ".join(failed) if failed else None
 
 

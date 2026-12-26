@@ -813,6 +813,8 @@ class MainTests(unittest.TestCase):
             message = newcomer.main(["try", FEDORA])
         self.assertIn("Cannot write result.json", message)
         self.assertIn("No space left on device", message)
+        self.assertIn("Fix the filesystem error", message)
+        self.assertIn("then run try again from a writable directory", message)
 
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
