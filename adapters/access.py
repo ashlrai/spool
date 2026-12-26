@@ -211,11 +211,10 @@ def run(exe, tool, args, folder, deadline):
                         pieces.append(piece)
                         received += len(piece)
                         delay = 0.1
-                    elif child.poll() is not None:
-                        if not selector.select(0):
-                            break
-                    else:
+                    elif child.poll() is None:
                         delay *= 3
+                    elif not selector.select(0):
+                        break
                 body = b"".join(pieces)
         else:
             reader = background(read)
