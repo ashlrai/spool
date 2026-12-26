@@ -1956,6 +1956,41 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_mission_inputs_cannot_reach_spool_metadata(self):
+        spec = json.loads(self.mission.read_text())
+        name = ".spool/queue/jobs/other/source/a b"
+        source = self.root / name
+        source.parent.mkdir(parents=True)
+        source.write_text("PRIVATE")
+        for patch_spec, action in (
+            (
+                dict(
+                    root=".spool/queue/jobs/other/source",
+                    files=["a b"],
+                    writable=["a b"],
+                ),
+                "use a mission and its inputs outside .spool, then restart watch",
+            ),
+            (
+                dict(root=".", files=[name], writable=[name]),
+                "correct its JSON or version, then restart watch",
+            ),
+        ):
+            with self.subTest(patch_spec=patch_spec):
+                self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action=action,
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_symlinked_git_metadata_cannot_be_a_source_root(self):
         spec = json.loads(self.mission.read_text())
         gitdir = self.root / "gitdir"
