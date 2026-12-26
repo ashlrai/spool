@@ -304,8 +304,10 @@ def run(exe, tool, args, folder, deadline):
 
 
 def unique(pairs):
-    value = dict(pairs)
-    require(len(pairs) == len(value))
+    value = {}
+    for key, item in pairs:
+        require(key not in value)
+        value[key] = item
     return value
 
 

@@ -127,6 +127,22 @@ class Readiness(unittest.TestCase):
             with patch.object(access, "SSH", True):
                 self.assertEqual(access.classify("agy", code, text), expected)
 
+    def test_duplicate_status_fields_stop_after_two_pairs(self):
+        consumed = []
+
+        class Pairs(list):
+            def __iter__(self):
+                for pair in super().__iter__():
+                    consumed.append(pair)
+                    yield pair
+
+        pairs = Pairs([("loggedIn", True)] * 40)
+        with self.assertRaises(access.Unavailable):
+            access.unique(pairs)
+        self.assertEqual(len(consumed), 2)
+        self.assertEqual(access.unique([("loggedIn", True), ("authMethod", "oauth")]),
+                         {"loggedIn": True, "authMethod": "oauth"})
+
     def test_a_sign_in_tells_from_when_on_it_can_end(self):
         said = '{"loggedIn":true,"loginExpiresAt":%s}'
         # The maker asks for a new one three days before the last moment.
