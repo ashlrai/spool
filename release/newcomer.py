@@ -412,6 +412,8 @@ def report(folder):
             github(route, "--method", method, "--input", "-", input=json.dumps(fields))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         detail = getattr(error, "stderr", None)
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", "replace")
         detail = detail.strip() if isinstance(detail, str) else ""
         return f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
 
