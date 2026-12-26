@@ -1304,9 +1304,12 @@ class ComputeTests(unittest.TestCase):
         counters = m.Performance(physical=1_000_000, available=300_000, limit=900_000,
                                  committed=900_001, page_size=4096)
         report = m.windows_memory(counters, (100_000, 100))
-        self.assertEqual(report["memory_pressure"], "critical")
+        self.assertEqual(report["memory_pressure"], "normal")
         self.assertIsNone(report["commit_used_bytes"])
         self.assertEqual(report["swap_used_bytes"], 100 * 4096)
+        near = m.Performance(physical=1_000_000, available=300_000, limit=900_000,
+                             committed=899_999, page_size=4096)
+        self.assertEqual(m.windows_memory(near, (100_000, 100))["memory_pressure"], "critical")
 
     def test_memory_pressure_thresholds_and_cpu_saturation(self):
         self.assertEqual(m.memory_signal(8 * m.GIB, None), "unknown")

@@ -607,8 +607,8 @@ def windows_memory(stats, pagefiles):
     total, available, limit, used = (pages(count, stats.page_size) for count in
                                      (stats.physical, stats.available, stats.limit, stats.committed))
     signal = memory_signal(total, available)
-    if limit and used is not None:
-        signal = strongest(signal, memory_signal(limit, max(0, limit - used)))
+    if limit and used is not None and used <= limit:
+        signal = strongest(signal, memory_signal(limit, limit - used))
     # A dynamic commit limit can change during the read. Preserve the
     # remaining observations if the pair is temporarily inconsistent.
     if used is not None and (limit is None or used > limit):
