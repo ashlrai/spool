@@ -991,6 +991,34 @@ fn verification_checks_answer_size_before_opening_it() {
     assert!(verify.find("meta.len() > 128").unwrap() < verify.find("fs::File::open").unwrap());
 }
 
+#[cfg(unix)]
+#[test]
+fn verification_explains_an_unreadable_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let work = root.join("work");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
+    let fixture = work.join("case-alias-1.json");
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut command = Command::new(&verify[0]);
+    support::like_anyone(&mut command);
+    let out = command.current_dir(&work).args(&verify[1..]).output().unwrap();
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(reply["error"], "could not read community answer");
+}
+
 #[test]
 fn verification_reports_a_missing_answer_as_failed() {
     let tmp = tempfile::tempdir().unwrap();

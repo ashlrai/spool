@@ -424,7 +424,13 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
     } else {
         // One byte over the limit is enough for `numbers` to refuse the file.
         let mut data = Vec::new();
-        fs::File::open(&path)?.take(129).read_to_end(&mut data)?;
+        fs::File::open(&path)
+            .ok()
+            .context("could not read community answer")?
+            .take(129)
+            .read_to_end(&mut data)
+            .ok()
+            .context("could not read community answer")?;
         if let Some(values) = numbers(&data) {
             c.replay(values)?.is_some()
         } else {
