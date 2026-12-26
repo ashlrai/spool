@@ -584,6 +584,24 @@ class ComputeTests(unittest.TestCase):
             (battery / "status").write_text("Discharging\n")
             self.assertIs(host.on_battery(), True)
 
+    def test_linux_stops_listing_supplies_at_a_discharging_battery(self):
+        visited = []
+
+        def supplies():
+            for number in range(100):
+                visited.append(number)
+                yield Path("BAT" + str(number))
+
+        def read(path):
+            return {"type": "Battery", "scope": "System", "status": "Discharging"}[path.name]
+
+        host = m.Linux.__new__(m.Linux)
+        host.supplies = Mock()
+        host.supplies.iterdir.side_effect = supplies
+        with patch.object(m.Path, "read_text", read):
+            self.assertIs(host.on_battery(), True)
+        self.assertEqual(visited, [0])
+
     def test_a_missing_power_supply_directory_is_not_on_battery(self):
         host = m.Linux.__new__(m.Linux)
         with tempfile.TemporaryDirectory() as root:

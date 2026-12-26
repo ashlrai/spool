@@ -466,20 +466,19 @@ class Linux:
         # The battery of a mouse has the scope Device.
         unknown = False
         try:
-            entries = list(self.supplies.iterdir())
+            for supply in self.supplies.iterdir():
+                kind = told(supply, "type")
+                if kind is None:
+                    unknown = True
+                if kind != "Battery" or told(supply, "scope") == "Device":
+                    continue
+                status = told(supply, "status")
+                if status == "Discharging":
+                    return True
+                if status not in ("Charging", "Full", "Not charging"):
+                    unknown = True
         except FileNotFoundError:
             return False
-        for supply in entries:
-            kind = told(supply, "type")
-            if kind is None:
-                unknown = True
-            if kind != "Battery" or told(supply, "scope") == "Device":
-                continue
-            status = told(supply, "status")
-            if status == "Discharging":
-                return True
-            if status not in ("Charging", "Full", "Not charging"):
-                unknown = True
         return None if unknown else False
 
     def identity(self):
