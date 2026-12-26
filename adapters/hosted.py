@@ -263,6 +263,10 @@ def codex_look(args, job):
     # The log is only added to. An unfinished line is read again only when
     # its end arrives.
     path = codex_log(job)
+    try:
+        codex_check_folder(path.parent)
+    except FileNotFoundError:
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
     mark = codex_mark(path)
     try:
         old = json.loads(codex_read_text(mark))
@@ -277,7 +281,6 @@ def codex_look(args, job):
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
     try:
-        codex_check_folder(path.parent)
         checked = codex_stat(path)
         size = checked.st_size
     except FileNotFoundError:

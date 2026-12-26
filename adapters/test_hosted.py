@@ -635,6 +635,17 @@ class CodexTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "log folder is a symbolic link"):
             hosted.codex_look(None, self.job)
 
+    def test_codex_look_rejects_a_symlinked_folder_before_reading_an_ended_mark(self):
+        path = hosted.codex_log(self.job)
+        other = self.root / "other-folder"
+        other.mkdir()
+        hosted.codex_mark(other / path.name).write_text(json.dumps(dict(at=0, end=True, seen=0)))
+        path.parent.symlink_to(other, target_is_directory=True)
+        with patch.object(hosted, "codex_read", wraps=hosted.codex_read) as opened:
+            with self.assertRaisesRegex(OSError, "log folder is a symbolic link"):
+                hosted.codex_look(None, self.job)
+        opened.assert_not_called()
+
     def test_codex_read_checks_file_metadata_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
