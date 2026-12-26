@@ -464,12 +464,17 @@ impl News {
         while !by.is_empty() {
             by.retain(|_, rows| {
                 if let Some((id, e)) = rows.pop() {
-                    let size = e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200;
-                    if size <= left && out.len() < 48 {
+                    let size = if e.title.is_empty() && e.text.as_deref() == Some("") {
+                        json!({"change":out.len(),"source":e.source,"title":e.title,
+                            "published":date(e.at),"text":""}).to_string().len() + 1
+                    } else {
+                        e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200
+                    };
+                    if size <= left && out.len() < 480 {
                         left -= size;
                         out.push((id, e));
                     }
-                    return !rows.is_empty() && out.len() < 48;
+                    return !rows.is_empty() && out.len() < 480;
                 }
                 false
             });
