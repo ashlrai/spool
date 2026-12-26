@@ -1480,7 +1480,8 @@ class ComputeTests(unittest.TestCase):
                 patch.object(m, "collect", return_value={"version": 1}):
             self.assertEqual(m.main(), 1)
         self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
-                                         "because the reader closed the pipe.\n")
+                                         "because the reader closed the pipe. Try again with a "
+                                         "reader that stays open until the report is written.\n")
 
     def test_output_io_error_explains_how_to_retry(self):
         output = Mock()

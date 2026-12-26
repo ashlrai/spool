@@ -852,7 +852,8 @@ def main(argv=()):
         sys.stdout.flush()
     except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
-            reason = "the reader closed the pipe"
+            reason = ("the reader closed the pipe. Try again with a reader that stays open "
+                      "until the report is written")
         elif getattr(error, "errno", None) == errno.ENOSPC:
             reason = "the output device is full. Free space on that device and try again"
         elif getattr(error, "errno", None) in (errno.EACCES, errno.EPERM):
