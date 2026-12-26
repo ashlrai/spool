@@ -118,7 +118,7 @@ def real(path, own=False):
     if os.path.realpath(path) != os.path.abspath(path):
         raise FileNotFoundError(path)
     info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or (own and not ours(info)):
+    if not stat.S_ISREG(info.st_mode) or (own and (not ours(info) or info.st_nlink != 1)):
         raise FileNotFoundError(path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     file = os.fdopen(os.open(path, flags), "rb")

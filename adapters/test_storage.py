@@ -429,6 +429,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), set())
         self.assertTrue(all((path / "debug/deps/libapp.rlib").exists() for path in kept))
 
+    @unittest.skipUnless(POSIX, "hard links")
+    def test_a_tag_linked_from_outside_does_not_mark_a_cache(self):
+        folder = self.target(tag=None)
+        outside = self.file(self.root / storage.TAG, SIGNED)
+        os.link(outside, folder / storage.TAG)
+        self.assertFalse(storage.tagged(str(folder)))
+        self.assertEqual(self.freed("--free", "all"), set())
+        self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
+        self.assertEqual(outside.read_bytes(), SIGNED)
+
     def test_a_cache_in_use_stays_and_an_idle_one_inside_it_goes(self):
         # Somebody builds here, and somebody else works in a checkout there.
         busy, shared = self.target("busy"), self.target("shared")
