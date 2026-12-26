@@ -297,20 +297,20 @@ struct Row {
 
 impl News {
     fn load(state: &Path) -> Result<Self> {
-        match fs::read(state.join("news.json")) {
+        let path = state.join("news.json");
+        match fs::read(&path) {
             Ok(raw) => {
-                let news: Self = transport::object(&raw).with_context(|| {
-                    format!(
-                        "invalid changelog record in {}",
-                        state.join("news.json").display()
-                    )
-                })?;
-                ensure!(
-                    news.version == 1,
-                    "unsupported changelog record version in {}; update Spool to read it",
-                    state.join("news.json").display()
-                );
-                Ok(news)
+                let value: Value = transport::object(&raw)
+                    .with_context(|| format!("invalid changelog record in {}", path.display()))?;
+                if let Some(version) = value.get("version").and_then(Value::as_u64) {
+                    ensure!(
+                        version == 1,
+                        "unsupported changelog record version in {}; update Spool to read it",
+                        path.display()
+                    );
+                }
+                serde_json::from_value(value)
+                    .with_context(|| format!("invalid changelog record in {}", path.display()))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
                 version: 1,
