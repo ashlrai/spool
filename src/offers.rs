@@ -726,6 +726,10 @@ fn reserve(
     Ok(old.is_none().then_some(end))
 }
 
+fn prune_single_link(metadata: impl FnOnce() -> std::io::Result<fs::Metadata>) -> bool {
+    !cfg!(unix) || metadata().is_ok_and(|m| single_link(&m))
+}
+
 fn prune(dir: &Path, at: u64) {
     #[cfg(test)]
     RECEIPT_SCANS.with(|count| count.set(count.get() + 1));
@@ -764,7 +768,7 @@ fn prune(dir: &Path, at: u64) {
         };
         if at.saturating_sub(end) >= 86_400
             && entry.file_type().is_ok_and(|t| t.is_file())
-            && entry.metadata().is_ok_and(|m| single_link(&m))
+            && prune_single_link(|| entry.metadata())
         {
             let _ = fs::remove_file(entry.path());
         }

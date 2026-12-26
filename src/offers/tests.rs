@@ -2070,6 +2070,17 @@ fn oversized_receipt_numbers_skip_parsing() {
 }
 
 #[test]
+fn prune_checks_metadata_only_when_links_can_be_checked() {
+    let called = std::cell::Cell::new(false);
+    let allowed = prune_single_link(|| {
+        called.set(true);
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    });
+    assert_eq!(called.get(), cfg!(unix));
+    assert_eq!(allowed, !cfg!(unix));
+}
+
+#[test]
 fn prune_only_removes_canonical_receipt_files_in_a_real_directory() {
     let d = tempfile::tempdir().unwrap();
     let expired = d.path().join("claude-week-100.json");
