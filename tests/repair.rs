@@ -2497,6 +2497,12 @@ fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
                 "{error}"
             );
         }
+        if expected == "is not a file" {
+            assert!(
+                error.contains("correct the verifier command to name an executable file"),
+                "{error}"
+            );
+        }
     }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
