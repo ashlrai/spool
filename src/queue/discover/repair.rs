@@ -385,7 +385,7 @@ impl Options {
             Some(
                 root.join(exe_arg)
                     .canonicalize()
-                    .with_context(|| format!("invalid repair verifier executable {exe_arg:?}"))?,
+                    .with_context(|| format!("invalid repair verifier executable {exe_arg:?}; restore the executable or correct the verifier command"))?,
             )
         } else if on_path(exe_arg) {
             None

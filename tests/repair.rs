@@ -2114,6 +2114,12 @@ fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
             error.contains(expected) && error.contains(&format!("{exe:?}")),
             "{exe}: {error}"
         );
+        if exe == "./missing.sh" {
+            assert!(
+                error.contains("restore the executable or correct the verifier command"),
+                "{error}"
+            );
+        }
     }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
