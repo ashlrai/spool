@@ -151,6 +151,8 @@ def open_source(path, limit):
         fd = os.open(path, flags)
     except FileNotFoundError:
         raise Refused("source_changed")
+    except PermissionError:
+        raise Refused("source_not_readable_check_permissions")
     except OSError as exc:
         if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", None)):
             raise Refused("source_changed")
@@ -437,6 +439,8 @@ def write_packet(path, packet):
         fd = os.open(path, flags, 0o600)
     except FileExistsError:
         raise Refused("output_exists_choose_new_path")
+    except PermissionError:
+        raise Refused("output_not_writable_check_permissions")
     try:
         with os.fdopen(fd, "wb") as target:
             raw = packet + b"\n"

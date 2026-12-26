@@ -1177,6 +1177,15 @@ class Import(unittest.TestCase):
                         with self.assertRaisesRegex(converter.Refused, "source_changed"):
                             self.convert(*args)
 
+    def test_permission_errors_say_what_to_check(self):
+        args = self.args("markdown", self.note)
+        with mock.patch.object(converter.os, "open", side_effect=PermissionError):
+            with self.assertRaisesRegex(converter.Refused, "^source_not_readable_check_permissions$"):
+                self.convert(*args)
+            with self.assertRaisesRegex(converter.Refused, "^output_not_writable_check_permissions$"):
+                converter.write_packet(self.output, converter.encode({"version": 1}))
+        self.assertFalse(self.output.exists())
+
     def test_source_disappearing_before_inspection_reports_source_changed(self):
         args = self.args("markdown", self.note)
         real = converter.resolve_exact
