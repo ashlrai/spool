@@ -504,7 +504,9 @@ def written(before, changes):
                     row = spool("--pool", pool, "queue", "status", job)
                     status = row["status"]
                     if status == "verified":
-                        return spool("--pool", pool, "queue", "patch", job, "--json")["edits"]["entry.md"]
+                        text = spool("--pool", pool, "queue", "patch", job, "--json")["edits"]["entry.md"]
+                        require(isinstance(text, str) and text.strip(), "The release note job returned no text.")
+                        return text
                     if status == "unanswered":
                         break
                     if status not in ("queued", "running", "paused") and not (

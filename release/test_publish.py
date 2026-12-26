@@ -1121,6 +1121,21 @@ class PublishTests(unittest.TestCase):
             read.assert_not_called()
             run.assert_called_once_with("spool", "factories", "--json")
 
+    def test_malformed_job_text_leaves_release_notes_to_the_fallback(self):
+        for text in (42, " \n\t"):
+            with self.subTest(text=text):
+                def run(*argv, **_):
+                    if argv[1] == "factories":
+                        return json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]})
+                    if "status" in argv:
+                        return '{"status": "verified"}'
+                    if "patch" in argv:
+                        return json.dumps({"edits": {"entry.md": text}})
+                    return "{}"
+
+                with patch.multiple(publish, ROOT=self.root, run=run), patch.object(publish.time, "sleep"):
+                    self.assertIsNone(publish.written("v0.1.0", []))
+
     def test_a_factory_command_timeout_does_not_stop_the_release_notes(self):
         with patch.object(publish, "run", side_effect=subprocess.TimeoutExpired("spool", 60)):
             self.assertIsNone(publish.written("v0.1.0", []))
