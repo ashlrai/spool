@@ -792,9 +792,10 @@ def main():
     if args.require_complete:
         require_args(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
-        # agy lists only Gemini models here. Another group's limits do not cover them.
+        # The model lists go with agy's Gemini group and Codex's codex bucket, not other limits.
         data, models = fetch(args.provider, args.timeout or 30,
-                             want_models=not args.inventory and group in (None, "Gemini Models"))
+                             want_models=not args.inventory and group in (None, "Gemini Models")
+                             and selected in (None, "codex"))
     else:
         try:
             raw = sys.stdin.buffer.read(MAX_BYTES + 1)

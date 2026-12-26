@@ -245,6 +245,20 @@ if asked:
         said = json.loads(self.invoke(*args).stdout)
         self.assertEqual(said["models"], {"codex": {"gpt-6.2-sol": other, "gpt-6.3-astra": new, "default": new}})
 
+    def test_another_codex_bucket_never_carries_the_models(self):
+        report = {"rateLimitsByLimitId": {"other": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}}
+        row = {"model": "gpt-6.3-astra", "isDefault": True, "defaultReasoningEffort": "medium"}
+        self.fake_cli("codex", """
+input()
+print(json.dumps({"id":1, "result":{}}), flush=True)
+input(); input()
+print(json.dumps({"id":2,"result":%r}), flush=True)
+if sys.stdin.readline():
+    print(json.dumps({"id":3,"result":{"data":[%r]}}), flush=True)
+""" % (report, row))
+        self.env["SPOOL_MODELS"] = "1"
+        self.check(PRIVATE, *CODEX, "--limit-id", "other", "--fetch", short=4500)
+
     def test_what_is_left_of_metas_plan_is_asked_for_without_a_prompt(self):
         # The frames follow the protocol that Meta publishes. Nobody here has an account.
         used = {"observedAtMs": int(time.time()) * 1000 + 900, "tier": PRIVATE,
