@@ -507,9 +507,10 @@ async function main() {
     // A user that the computer does not know leaves only what the operator passed.
   }
   if (!username) {
+    const name = windows ? "USER or USERNAME" : "USER";
     throw told(
-      "Claude Code needs the name of your user in USER, and this computer does not know it. " +
-        "Set USER, and include it in env for this collector in pool.json.",
+      `Claude Code needs the name of your user in ${name}, and this computer does not know it. ` +
+        `Set ${name}, and include it in env for this collector in pool.json.`,
     );
   }
   const env = { HOME, PATH: directories.join(delimiter), USER: username };
@@ -520,7 +521,7 @@ async function main() {
           "Include SYSTEMROOT in env for this collector in pool.json.",
       );
     }
-    Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
+    Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME, USERNAME: username });
   }
   const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(() => {
     throw told(

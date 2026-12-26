@@ -235,6 +235,53 @@ test("a Windows user name in USERNAME is enough when the computer cannot look it
   assert.match(JSON.parse(end.stdout).reason, /npm ci --prefix/);
 });
 
+test("pass USERNAME to Claude Code and name it when missing on Windows", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-win-username-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(root, "claude.exe"), "", { mode: 0o700 });
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query({prompt, options}) {
+      if (options.env.USERNAME !== "someone" || options.env.USER !== "someone") {
+        throw new Error("missing username");
+      }
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+        close() {},
+      };
+    }
+  `);
+  const preload =
+    "import os from'node:os';" +
+    "import{syncBuiltinESMExports}from'node:module';" +
+    "Object.defineProperty(process,'platform',{value:'win32'});" +
+    "os.userInfo=()=>{throw new Error('no user')};syncBuiltinESMExports()";
+  const base = {
+    PATH: root,
+    HOME: root,
+    USERPROFILE: root,
+    TMPDIR: root,
+    TEMP: root,
+    TMP: root,
+    SYSTEMROOT: process.platform === "win32" ? process.env.SYSTEMROOT : root,
+  };
+  const run = (extra) => spawnSync(
+    process.execPath,
+    ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, join(root, "read.mjs")],
+    { cwd: root, env: { ...base, ...extra }, timeout: 5000, encoding: "utf8" },
+  );
+  const missing = run({});
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(JSON.parse(missing.stdout).reason, /USER or USERNAME.*Set USER or USERNAME/);
+  const ok = run({ USERNAME: "someone" });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).windows["claude-week"].remaining_bps, 3998);
+});
+
 test("without a full HOME or PATH it says what is missing instead of blaming Claude Code", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-env-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
