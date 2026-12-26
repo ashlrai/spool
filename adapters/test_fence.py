@@ -952,6 +952,13 @@ class CommandTests(unittest.TestCase):
         self.assertIn('(allow network-outbound (remote tcp4 "localhost:*")', rules)
         self.assertNotIn("(deny network-outbound )", rules)
 
+    def test_macos_closes_the_terminal_even_when_detaching_fails(self):
+        for error in None, OSError("cannot detach"):
+            with self.subTest(error=error), patch("os.open", return_value=17), \
+                    patch("fcntl.ioctl", side_effect=error), patch("os.close") as close, patch("fence.aside"):
+                fence.on_mac({}, ["true"])
+            close.assert_called_once_with(17)
+
     def test_macos_ends_options_before_the_program(self):
         with patch("os.open", side_effect=OSError), patch("fence.aside"):
             argv = fence.on_mac({}, ["-p", "(version 1)(allow default)", "true"])
