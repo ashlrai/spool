@@ -444,6 +444,21 @@ class InventoryTests(unittest.TestCase):
                 cloud.environment(self.root)
         self.assertEqual(len(validations), 1)
 
+    def test_expired_environment_setup_does_not_start_a_cli(self):
+        clock = [0.0]
+
+        def environment(folder):
+            clock[0] = 5.0
+            return {}
+
+        with patch.object(cloud.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(cloud, "environment", environment), \
+                patch.object(cloud, "MAC", False), \
+                patch.object(subprocess, "Popen") as popen:
+            with self.assertRaises(TimeoutError):
+                cloud.run("never", ["--help"], self.root, 5.0)
+        popen.assert_not_called()
+
     def test_bounded_subprocess_reader_and_invalid_arguments(self):
         together.outside(self, "Another one")
         for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),
