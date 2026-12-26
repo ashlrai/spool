@@ -286,6 +286,7 @@ export async function collect(query, options, config) {
     let skipped = 0;
     for await (const event of stream) {
       if (showsOnly(event)) {
+        check(!Object.hasOwn(event, "usage_report") && !Object.hasOwn(event, "total_cost_usd"));
         check(++skipped <= 256);
         continue;
       }
