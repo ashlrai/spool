@@ -303,9 +303,9 @@ def describe(failing, link):
             key = (step, log)
             if key in shown:
                 parts.append(f"    The same log as for {shown[key]} above.")
-            else:
+            elif snippet := tail(log, most):
                 shown[key] = names
-                parts.append(tail(log, most))
+                parts.append(snippet)
     return "\n\n".join(part for part in parts if part)
 
 

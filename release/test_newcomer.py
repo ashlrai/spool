@@ -198,6 +198,14 @@ class IssueTests(unittest.TestCase):
         for system in newcomer.SYSTEMS:
             self.assertIn(system, visible)
 
+    def test_an_empty_log_is_not_referenced_as_shown_above(self):
+        failing = {
+            FEDORA: {"demo": "", "install": "no curl"},
+            DEBIAN: {"demo": "", "install": "no git"},
+        }
+        visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
+        self.assertNotIn("The same log as for", visible)
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category
