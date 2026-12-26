@@ -292,8 +292,7 @@ def demo(plan):
         }
         if plan == "pro":
             example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
-        cached = {"demo": True, "input": example, "output": normalize(example, plan, now)}
-        DEMOS[plan] = cached
+        cached = DEMOS[plan] = {"demo": True, "input": example, "output": normalize(example, plan, now)}
     return copy.deepcopy(cached)
 
 
