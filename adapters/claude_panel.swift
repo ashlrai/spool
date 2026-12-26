@@ -93,14 +93,18 @@ func permitted(_ n: AXUIElement, site: UsageSite = .claude) -> Bool {
     guard let url = address(n) else { return false }
     return permitted(url,site:site)
 }
+func windowList<Element>(_ windows: [Element]?) throws -> [Element] {
+    let windows = try windows.unwrap()
+    try check(windows.count <= 32)
+    return windows
+}
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     try check(AXIsProcessTrusted(), .accessibility)
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier:"com.google.Chrome")
     let app = try oneChrome(apps)
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.45)
-    var todo = attr(root, "AXWindows") as? [AXUIElement] ?? []
-    try check(todo.count <= 32)
+    var todo = try windowList(attr(root, "AXWindows") as? [AXUIElement])
     var matches = [AXUIElement]()
     for _ in 0..<3000 {
         guard let n = todo.popLast() else { return matches }

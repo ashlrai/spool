@@ -210,6 +210,9 @@ precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("G
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
 precondition((try? oneChrome([7])) == 7)
+precondition((try? windowList(Optional<[Int]>.none)) == nil)
+precondition((try? windowList([Int]())) == [])
+precondition((try? windowList(Array(repeating: 1, count: 33))) == nil)
 do {
     _ = try oneChrome([7,8])
     preconditionFailure("Expected a second Chrome to be refused")
