@@ -893,7 +893,11 @@ fn a_repeated_source_is_requested_once_per_check() {
         .args(["news", "check", "--source", "ollama,codex,ollama,codex"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let followed = fs::read_to_string(f.root().join("followed")).unwrap();
     assert_eq!(followed.lines().collect::<Vec<_>>(), ["ollama", "codex"]);
 }

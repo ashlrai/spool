@@ -534,7 +534,10 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         used(pool).into_iter().map(String::from).collect()
     } else {
         let mut seen = BTreeSet::new();
-        source.into_iter().filter(|id| seen.insert(id.clone())).collect()
+        source
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .collect()
     };
     ensure!(!ids.is_empty(), "no followed tools, use --all or --source");
     let script = transport::with_runtime(SCRIPT);
