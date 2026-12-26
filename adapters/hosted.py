@@ -490,7 +490,10 @@ def grok_start(args, job):
 
 def grok_run(job):
     agent = "/" + identity(job["id"])
-    return f"{agent}/runs/" + identity(grok("GET", agent)["latestRunId"])
+    try:
+        return f"{agent}/runs/" + identity(grok("GET", agent)["latestRunId"])
+    except (KeyError, TypeError, ValueError):
+        raise InvalidReply(f"{GROK} did not return a usable latest run identity.") from None
 
 
 def grok_look(args, job):

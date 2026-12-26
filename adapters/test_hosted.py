@@ -1509,6 +1509,15 @@ class ServiceTests(unittest.TestCase):
                 self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status=bad))]
                 self.assertEqual(self.say("grok", "look"), dict(version=1, state="unknown"))
 
+    def test_a_grok_answer_without_a_usable_latest_run_is_explained(self):
+        for action, state in (("look", "unknown"), ("stop", "by_hand")):
+            for body in ({}, dict(latestRunId=None), dict(latestRunId="../odd")):
+                with self.subTest(action=action, body=body):
+                    self.replies = [(200, body)]
+                    said = self.say("grok", action)
+                    self.assertEqual(said["state"], state)
+                    self.assertIn("latest run", said["why"])
+
     def test_a_failed_grok_run_has_ended(self):
         self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="FAILED"))]
         self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
