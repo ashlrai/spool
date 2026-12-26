@@ -2265,6 +2265,10 @@ class WatchTests(unittest.TestCase):
                 watch.Mission(self.mission, watch.Pins(), {})
         self.assertEqual(raised.exception.fields["reason"], "invalid")
         self.assertEqual(raised.exception.fields["component"], "mission")
+        self.assertEqual(
+            raised.exception.fields["action"],
+            "reduce the mission JSON to 2097152 bytes or fewer, then restart watch",
+        )
         self.assertEqual(read_bytes, 0)
         self.assertFalse(self.calls.exists())
 

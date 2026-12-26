@@ -187,7 +187,10 @@ class Pins:
         try:
             before = stamp(target)
             if kind == "mission" and before[2] > MAX:
-                raise Refused("invalid", "mission")
+                raise Refused(
+                    "invalid", "mission",
+                    action=f"reduce the mission JSON to {MAX} bytes or fewer, then restart watch",
+                )
             if kind == "verify_file" and before[5] != 1:
                 raise Refused(
                     "invalid",
