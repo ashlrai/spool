@@ -1405,6 +1405,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check({"rateLimits": {"primary": dict(window, ordinaryUsageAllowed=False)}},
                    *CODEX, short=0)
 
+    def test_codex_rejects_invalid_limit_ids(self):
+        window = {"usedPercent": 0, "resetsAt": RESET}
+        for limit_id in (True, 0, 7, ""):
+            with self.subTest(limit_id=limit_id):
+                self.reject(
+                    {"rateLimits": {"limitId": limit_id, "primary": window}}, *CODEX
+                )
+        self.check({"rateLimits": {"primary": window}}, *CODEX, short=10000)
+
     def test_codex_errors_never_authorize_work(self):
         window = {"usedPercent": 0, "resetsAt": RESET}
         limit = {"limitId": "codex", "primary": window}
