@@ -2200,14 +2200,31 @@ fn missing_bare_verifier_explains_how_to_recover() {
     let r = Repo::new();
     let refused = r.call(
         &[
-            "repair", "--root", "repo in space", "--write", "src/quota.py",
-            "--pin", "expected.txt", "--failure-line", "FAIL", "--resource", "rule",
-            "--budget", "2", "--goal", "Fix quota", "--", "spool-missing-verifier-73f92b",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            "spool-missing-verifier-73f92b",
         ],
         2,
     );
     let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("install it or correct the verifier command"), "{error}");
+    assert!(
+        error.contains("install it or correct the verifier command"),
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
