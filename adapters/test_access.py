@@ -353,6 +353,14 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
         self.assertEqual(len(scans), 1)
 
+    def test_grok_failed_status_skips_scanning_the_model_list(self):
+        lines = ["You are logged in with PRIVATE.",
+                 *[f"Model {i}: PRIVATE" for i in range(40)]]
+        with patch.object(access.re, "finditer", wraps=access.re.finditer) as finditer:
+            with self.assertRaises(access.Unavailable):
+                access.classify("grok", 1, "\n".join(lines))
+            finditer.assert_not_called()
+
     def test_grok_repeated_status_stops_after_two_claims(self):
         real = access.re.finditer
         for claim in ("You are not authenticated.", "You are using XAI_API_KEY.",

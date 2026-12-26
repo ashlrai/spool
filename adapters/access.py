@@ -288,6 +288,7 @@ def classify(tool, code, text):
         warnings = rf"(?:WARNING: (?![^\r\n]*\b(?:error|failed|denied|locked|unavailable|timeout)\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (r"Logged in using (?=[^\r\n]*\S)[^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
+        require(code == 0)
         said, error = [], False
         for found in re.finditer(
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with (?=[^\r\n]*\S[ \t]*\.\r?$)[^\r\n]{1,512})\.\r?$"
@@ -297,7 +298,7 @@ def classify(tool, code, text):
                 said.append(found.group(1))
             else:
                 error = True
-        require(code == 0 and len(said) == 1)
+        require(len(said) == 1)
         signed_in = said != ["not authenticated"]
         # An error can be why it found no sign-in.
         require(signed_in or not error)
