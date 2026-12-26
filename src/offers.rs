@@ -766,30 +766,23 @@ fn prune(dir: &Path, at: u64) {
         return;
     };
     for entry in entries.flatten() {
-        let Some(end) = entry
+        if !entry
             .file_name()
             .to_str()
             .and_then(|name| name.strip_prefix("claude-week-"))
             .and_then(|rest| rest.strip_suffix(".json"))
-            .and_then(|digits| {
-                if digits.is_empty()
-                    || digits.len() > 20
-                    || (digits.len() > 1 && digits.starts_with('0'))
-                    || !digits.bytes().all(|b| b.is_ascii_digit())
-                    || digits.len() > cutoff.len()
-                    || (digits.len() == cutoff.len() && digits > cutoff.as_str())
-                {
-                    return None;
-                }
-                #[cfg(test)]
-                RECEIPT_PARSES.with(|count| count.set(count.get() + 1));
-                digits.parse::<u64>().ok()
+            .is_some_and(|digits| {
+                !digits.is_empty()
+                    && digits.len() <= 20
+                    && (digits.len() == 1 || !digits.starts_with('0'))
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+                    && (digits.len() < cutoff.len()
+                        || (digits.len() == cutoff.len() && digits <= cutoff.as_str()))
             })
-        else {
+        {
             continue;
-        };
-        if at.saturating_sub(end) >= 86_400
-            && entry.file_type().is_ok_and(|t| t.is_file())
+        }
+        if entry.file_type().is_ok_and(|t| t.is_file())
             && prune_single_link(|| entry.metadata())
         {
             let _ = fs::remove_file(entry.path());
