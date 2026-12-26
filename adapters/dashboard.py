@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 import errno
 import fcntl
 from fractions import Fraction
-from functools import cache
+from functools import cache, lru_cache
 import hashlib
 import io
 import json
@@ -433,7 +433,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         today = None
         require(isinstance(rows, (list, tuple)))
         previous = None
-        check = cache(require_text)
+        check = lru_cache(maxsize=32)(require_text)
         for row in rows:
             if row is not previous or not isinstance(row, tuple):
                 label = meter_row(row, check)[0]

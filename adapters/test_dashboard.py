@@ -2066,3 +2066,23 @@ class Dashboard(unittest.TestCase):
             for kwargs in ({"grant": "Promo"}, {"account": "Example"}):
                 with self.subTest(source=source, **kwargs), self.assertRaises(ValueError):
                     D["normalize"](source, [row], ZONE, NOW, [mapping], **kwargs)
+
+    def test_claude_normalize_bounds_unmapped_cell_cache(self):
+        rows = [["This week", "0% used", "Resets Thursday 6:00 PM"]] + [
+            [f"Unused meter {i}", f"{i} used", f"Resets {i}"]
+            for i in range(1000)
+        ]
+        D["normalize"]("claude", rows[:1], ZONE, NOW, ["This week=main"])
+        was_tracing = tracemalloc.is_tracing()
+        if not was_tracing:
+            tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            before, _ = tracemalloc.get_traced_memory()
+            result = D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        self.assertLess(peak - before, 20000)
