@@ -862,6 +862,24 @@ class DevinCatalogTests(unittest.TestCase):
                 self.assertTrue(devin.eligible(report, uid, uid))
         self.assertEqual(calls, 100)
 
+    def test_eligible_counts_plain_tier_matches_without_python_uid_reads(self):
+        class CountingList(list):
+            def __init__(self, items):
+                super().__init__(items)
+                self.reads = 0
+
+            def __iter__(self):
+                for item in super().__iter__():
+                    self.reads += 1
+                    yield item
+
+        for tier, copies, expected in (("free", 1, True), ("free", 2, False), ("low", 1, False)):
+            names = CountingList([f"v{i}" for i in range(100 - copies)] + [HIGH] * copies)
+            report = {"plan": "max", "families": [{"id": "swe", "tiers": {tier: names}}]}
+            with self.subTest(tier=tier, copies=copies):
+                self.assertEqual(devin.eligible(report, HIGH, None), expected)
+                self.assertEqual(names.reads, 0)
+
     def test_eligible_rejects_duplicate_uids_in_plain_dict_reports(self):
         mixed = {
             "plan": "max",
