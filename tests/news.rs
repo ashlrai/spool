@@ -1783,6 +1783,17 @@ fn many_empty_entries_share_one_reading() {
 }
 
 #[test]
+fn short_entries_share_one_reading_with_a_smaller_context() {
+    let f = Factory::new();
+    f.arrive(&vec![("glm", "Release", "x"); 100]);
+    f.answer(json!([]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["read"]["entries"], 100, "{read}");
+    assert_eq!(read["unread"], 0, "{read}");
+    assert_eq!(f.asked().len(), 1);
+}
+
+#[test]
 fn short_entries_share_one_reading() {
     let f = Factory::new();
     let path = f.root().join("pool.json");
