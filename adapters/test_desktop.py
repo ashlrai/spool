@@ -642,6 +642,27 @@ class DesktopTests(unittest.TestCase):
                         self.display([WEEK])
         self.assertEqual(reads, ["lstat", "lstat"])
 
+    def test_refused_helper_skips_ancestor_lstat_walk(self):
+        calls = []
+        real_lstat = os.lstat
+
+        def note_lstat(path, *args, **kwargs):
+            if os.fspath(path) != os.fspath(desktop.HELPER):
+                calls.append(path)
+            return real_lstat(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for i in range(10):
+                folder = folder / f"d{i}"
+            folder.mkdir(parents=True)
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o666)
+            with patch("desktop.HELPER", helper), patch("desktop.os.lstat", side_effect=note_lstat):
+                self.display([WEEK])
+        self.assertEqual(calls, [])
+
     def test_report_reuses_compiled_patterns(self):
         calls = []
         real_fullmatch = desktop.re.fullmatch
