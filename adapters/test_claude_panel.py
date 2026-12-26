@@ -1297,6 +1297,16 @@ func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
     page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[main])
     return (try? View(at:UsageSite.claude.urls[0]))?.rows.sorted { $0[0] > $1[0] }
 }
+var patternCache = [String:NSRegularExpression](), patternCompiles = 0
+for value in Array(repeating:"Resets Friday 6:00 PM",count:100) {
+    precondition(regexMatches(value,#"^Resets [A-Za-z]+ [0-9]+:[0-9]+ [AP]M$"#,cache:&patternCache) { pattern in
+        patternCompiles += 1
+        return try NSRegularExpression(pattern:pattern)
+    })
+}
+precondition(patternCompiles == 1)
+precondition(!regexMatches("other",#"^Resets [A-Za-z]+ [0-9]+:[0-9]+ [AP]M$"#,cache:&patternCache))
+precondition(!regexMatches("anything","[",cache:&patternCache))
 var resetChecks = 0
 let resetCandidates = Array(repeating:"Unrelated label",count:100) + ["Resets Friday 6:00 PM"]
 let foundResets = resetLabels(resetCandidates) { value, pattern in

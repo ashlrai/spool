@@ -57,7 +57,19 @@ func oneChrome<T>(_ apps: [T]) throws -> T {
     try check(apps.count == 1, .chromeCopies)
     return apps[0]
 }
-func matches(_ value: String, _ pattern: String) -> Bool { value.range(of:pattern,options:.regularExpression) != nil }
+var knownPatterns = [String:NSRegularExpression]()
+func regexMatches(_ value: String, _ pattern: String, cache: inout [String:NSRegularExpression],
+                  compile: (String) throws -> NSRegularExpression = { try NSRegularExpression(pattern:$0) }) -> Bool {
+    let expression: NSRegularExpression
+    if let known = cache[pattern] { expression = known }
+    else {
+        guard let compiled = try? compile(pattern) else { return false }
+        cache[pattern] = compiled
+        expression = compiled
+    }
+    return expression.firstMatch(in:value,range:NSRange(value.startIndex...,in:value)) != nil
+}
+func matches(_ value: String, _ pattern: String) -> Bool { regexMatches(value,pattern,cache:&knownPatterns) }
 func children(_ n: AXUIElement) throws -> [AXUIElement] {
     let raw = try attr(n, "AXChildren").unwrap()
     let nodes = try (raw as? [AXUIElement]).unwrap()
