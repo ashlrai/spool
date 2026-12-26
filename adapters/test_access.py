@@ -618,6 +618,12 @@ class Readiness(unittest.TestCase):
                 access.environment(self.root, False)
         self.assertEqual(len(joins), 1)
 
+    def test_join_search_path_preserves_iterator_entries(self):
+        search = (self.root / "first", self.root / "second")
+        expected = os.pathsep.join(map(str, search))
+        self.assertEqual(access.join_search_path(iter(search)), expected)
+        self.assertEqual(access.join_search_path(iter(search)), expected)
+
     def test_join_search_path_recomputes_after_a_cached_list_is_mutated(self):
         first, second = self.root / "first", self.root / "second"
         search = [first]

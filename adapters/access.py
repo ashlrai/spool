@@ -94,7 +94,11 @@ def cached(fn, key=lambda *args: args):
     return call
 
 
-join_search_path = cached(lambda search: os.pathsep.join(map(str, search)), tuple)
+_join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
+
+
+def join_search_path(search):
+    return _join_search_path(tuple(search))
 
 
 def executable(name):
