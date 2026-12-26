@@ -471,6 +471,29 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_symlink_in_writable_helper_ancestor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "folder"
+            folder.mkdir()
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            folder.chmod(0o700)
+            shared = root / "shared"
+            shared.mkdir()
+            (shared / "link").symlink_to(folder)
+            shared.chmod(0o777)
+            try:
+                with patch("desktop.HELPER", shared / "link" / "nested" / "desktop.swift"):
+                    (folder / "nested").mkdir()
+                    (folder / "nested" / "desktop.swift").write_text('print("[]")\n')
+                    self.display([WEEK])
+            finally:
+                shared.chmod(0o700)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_other_user_helper_or_folder_is_refused(self):
         real_lstat = Path.lstat
         other_uid = os.geteuid() + 1

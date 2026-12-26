@@ -85,10 +85,10 @@ def regular_file(path):
         return False
     writable = stat.S_IWGRP | stat.S_IWOTH
     owners = (0, os.geteuid())
-    ancestor = os.path.dirname(os.path.realpath(path.parent))
+    ancestor = os.path.abspath(os.path.dirname(path.parent))
     while True:
         try:
-            info_ancestor = os.stat(ancestor)
+            info_ancestor = os.lstat(ancestor)
         except OSError:
             return False
         if (not stat.S_ISDIR(info_ancestor.st_mode) or info_ancestor.st_uid not in owners
