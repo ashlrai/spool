@@ -1222,6 +1222,19 @@ class Import(unittest.TestCase):
         self.note.write_text("PyPI API tokens use the pypi- prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_digitalocean_tokens_without_label_are_refused(self):
+        args = self.args("markdown", self.note)
+        for prefix in ("dop_v1_", "doo_v1_", "dor_v1_"):
+            self.note.write_text("Cloud uses " + prefix + "a" * 64, encoding="utf-8")
+            with self.subTest(prefix=prefix):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("DigitalOcean tokens use dop_v1_, doo_v1_ and dor_v1_ prefixes.",
+                             encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_npm_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Registry uses npm_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ", encoding="utf-8")
