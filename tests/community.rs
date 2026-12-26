@@ -269,6 +269,19 @@ fn oversized_case_is_rejected_before_reading_contents() {
 }
 
 #[test]
+fn oversized_case_is_rejected_before_opening_it() {
+    let source = include_str!("../src/community.rs");
+    let inspect = source
+        .split_once("fn inspect(file: &Path) -> Result<Self> {")
+        .unwrap()
+        .1
+        .split_once("\n    fn diff(")
+        .unwrap()
+        .0;
+    assert!(inspect.find("meta.len() <= LIMIT").unwrap() < inspect.find("fs::File::open").unwrap());
+}
+
+#[test]
 fn empty_case_files_explain_how_to_fill_the_case() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

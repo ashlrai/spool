@@ -239,14 +239,14 @@ impl Packet {
                 "case file has multiple hard links. Make a separate copy and check that copy."
             );
         }
-        let mut input = Vec::new();
-        let f = fs::File::open(file)
-            .ok()
-            .context("could not read community case file")?;
         ensure!(
             meta.len() <= LIMIT,
             "case exceeds 4096 bytes. Remove extra whitespace and try again."
         );
+        let mut input = Vec::new();
+        let f = fs::File::open(file)
+            .ok()
+            .context("could not read community case file")?;
         f.take(LIMIT + 1)
             .read_to_end(&mut input)
             .ok()
