@@ -407,7 +407,8 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(json!({"status":"failed"}));
         }
-        result => result?,
+        Ok(meta) => meta,
+        Err(_) => bail!("could not inspect community answer"),
     };
     #[cfg(unix)]
     {

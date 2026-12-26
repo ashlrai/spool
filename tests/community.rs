@@ -1037,6 +1037,19 @@ fn verification_explains_an_unreadable_answer() {
 }
 
 #[test]
+fn verification_explains_metadata_errors() {
+    let source = include_str!("../src/community.rs");
+    let verify = source
+        .split_once("fn verify(c: Challenge, expected: &str) -> Result<Value> {")
+        .unwrap()
+        .1
+        .split_once("\nfn search(")
+        .unwrap()
+        .0;
+    assert!(verify.contains("Err(_) => bail!(\"could not inspect community answer\")"));
+}
+
+#[test]
 fn verification_reports_a_missing_answer_as_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
