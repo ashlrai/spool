@@ -430,6 +430,7 @@ impl News {
                         && !standing.contains(key)
                         && e.text.as_ref().is_some_and(|old| {
                             !old.is_empty()
+                                && e.title.len() < 200
                                 && !e.url.is_empty()
                                 && newer.iter().any(|(title, url, text)| {
                                     **title == e.title

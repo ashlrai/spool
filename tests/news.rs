@@ -1925,6 +1925,24 @@ fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
 
 #[cfg(unix)]
 #[test]
+fn different_long_titles_do_not_cover_unread_entries() {
+    let f = Factory::new();
+    let prefix = "x".repeat(200);
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["title"] = json!(format!("{prefix} one"));
+    page["sources"]["ollama"]["entries"][0]["text"] = json!("A fix.");
+    serve_changelog(f.root(), &page.to_string());
+    assert_eq!(check_news(&f)["unread"], 1);
+    page["sources"]["ollama"]["entries"][0]["id"] = json!("b");
+    page["sources"]["ollama"]["entries"][0]["title"] = json!(format!("{prefix} two"));
+    page["sources"]["ollama"]["entries"][0]["text"] = json!("A fix. Another fix.");
+    serve_changelog(f.root(), &page.to_string());
+    assert_eq!(check_news(&f)["unread"], 2);
+    assert_eq!(saved_news(&f)["entries"]["a"]["text"], "A fix.");
+}
+
+#[cfg(unix)]
+#[test]
 fn unread_text_beyond_a_reading_excerpt_is_not_covered() {
     let f = Factory::new();
     let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();
