@@ -124,6 +124,20 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
         self.assertEqual(rows.visits, len(rows))
 
+    def test_chatgpt_retains_only_two_ambiguous_matches(self):
+        rows = [conversation()] * 8192
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with mock.patch.object(converter, "decode", return_value=rows), \
+                mock.patch.object(converter, "only", wraps=converter.only) as selected:
+            with self.assertRaisesRegex(converter.Refused, "^select_one_conversation$"):
+                self.convert(*args)
+        selected.assert_called_once()
+        self.assertEqual(len(selected.call_args[0][0]), 2)
+        rows[-1] = None
+        with mock.patch.object(converter, "decode", return_value=rows):
+            with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+                self.convert(*args)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
