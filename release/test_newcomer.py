@@ -1001,6 +1001,24 @@ class LookTests(unittest.TestCase):
         self.assertGreater(len(data), 10 * 2**16)
         self.assertEqual([size for size in sizes if not 0 < size <= 2**16], [])
 
+    def test_a_replacement_with_the_same_time_stamp_is_still_a_change(self):
+        def look(path):
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["look", str(path)]), contextlib.redirect_stdout(out):
+                exec(newcomer.LOOK, {})
+            return json.loads(out.getvalue())
+
+        with tempfile.TemporaryDirectory() as room:
+            path = Path(room) / "spool"
+            path.write_text("same bytes", encoding="utf-8")
+            stat = path.stat()
+            first = look(path)
+            path.unlink()
+            path.write_text("same bytes", encoding="utf-8")
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            second = look(path)
+        self.assertNotEqual(first, second)
+
 
 class WorkflowTests(unittest.TestCase):
     def test_it_tries_every_system_and_only_the_report_can_write(self):
