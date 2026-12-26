@@ -367,7 +367,7 @@ def _read(browser, script, url, limit, *extra):
                               stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
-            data = b""
+            data = bytearray()
             errors = []
             stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
@@ -382,7 +382,7 @@ def _read(browser, script, url, limit, *extra):
                 nonlocal data
                 try:
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
-                        data += chunk
+                        data.extend(chunk)
                         if len(data) > utf8_limit:
                             stop()
                 except OSError as error:

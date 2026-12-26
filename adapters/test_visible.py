@@ -1674,6 +1674,23 @@ class VisibleTests(unittest.TestCase):
         self.child.wait.side_effect = wait
         self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
 
+    def test_dashboard_chunks_are_appended_without_copying_prior_output(self):
+        rows = [["This week", "13% used", "Resets Saturday 4:15 AM"]]
+        payload = (json.dumps(rows).ljust(1999) + "\n").encode()
+        chunks = iter(bytes([value]) for value in payload)
+        appended = []
+
+        class Buffer(bytearray):
+            def extend(self, chunk):
+                appended.append(len(chunk))
+                super().extend(chunk)
+
+        self.mock("visible.bytearray", Buffer, create=True)
+        self.read.side_effect = lambda fd, count: next(chunks, b"")
+        self.assertEqual(visible.capture_dashboard("safari", "claude"), rows)
+        self.assertEqual(len(appended), 2000)
+        self.assertEqual(sum(appended), len(payload))
+
     def test_dashboard_times_out_if_stdout_stays_open(self):
         started, release, finished = threading.Event(), threading.Event(), threading.Event()
 
