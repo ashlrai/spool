@@ -534,14 +534,18 @@ def entry(tag, before):
     return (written(before, sent + own) or changelog.titles(sent + own, before, tag)).strip()
 
 
+def read_workers():
+    try:
+        return (ROOT / WORKERS).read_text(encoding="utf-8")
+    except OSError as error:
+        detail = error.strerror or error
+        raise ReleaseError(f"Cannot read {WORKERS}: {detail}. Restore it, then run this again.") from error
+
+
 def unlisted(known=None):
     """What goes out now and later versions would not know, for each list."""
     if known is None:
-        try:
-            known = (ROOT / WORKERS).read_text(encoding="utf-8")
-        except OSError as error:
-            detail = error.strerror or error
-            raise ReleaseError(f"Cannot read {WORKERS}: {detail}. Restore it, then run this again.") from error
+        known = read_workers()
     sent = {}
     for name, file in SENT.items():
         try:
@@ -563,7 +567,7 @@ def unlisted(known=None):
 def state(tag, text):
     """Write a version everywhere, its worker, and what is new in it."""
     bump(ROOT, tag[1:])
-    known = (ROOT / WORKERS).read_text(encoding="utf-8")
+    known = read_workers()
     missing = unlisted(known)
     if missing:
         path = ROOT / WORKERS
