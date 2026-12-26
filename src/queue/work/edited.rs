@@ -38,12 +38,16 @@ impl<'a> Source<'a> {
 
     pub(super) fn refresh(path: &'a Path, opts: &'a Options) -> Result<(Self, Pool)> {
         let mut source = Self::empty(path, opts);
-        let seen = PoolStamp::read(path);
-        let raw = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        crate::io_counts::read(raw.len());
-        let pool = source.load(&raw)?;
-        (source.seen, source.raw) = (seen, raw);
-        Ok((source, pool))
+        if let Some(pool) = source.edited()? {
+            return Ok((source, pool));
+        }
+        eprintln!("Waiting for a readable queue pool.");
+        loop {
+            thread::sleep(Duration::from_millis(75));
+            if let Some(pool) = source.edited()? {
+                return Ok((source, pool));
+            }
+        }
     }
 
     /// Whether the shift has what the file says.
@@ -54,10 +58,12 @@ impl<'a> Source<'a> {
     /// The new pool, once it can be read and may be used.
     pub(super) fn edited(&mut self) -> Result<Option<Pool>> {
         let seen = PoolStamp::read(self.path);
-        let new = fs::read(self.path).map_err(Into::into).and_then(|raw| {
-            crate::io_counts::read(raw.len());
-            Ok((self.load(&raw)?, raw))
-        });
+        let new = fs::read(self.path)
+            .with_context(|| format!("read {}", self.path.display()))
+            .and_then(|raw| {
+                crate::io_counts::read(raw.len());
+                Ok((self.load(&raw)?, raw))
+            });
         match new {
             Ok((pool, raw)) => {
                 let same = raw == self.raw;

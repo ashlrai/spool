@@ -163,6 +163,55 @@ fn standby_review_discovery_uses_the_pool_at_takeover() {
 }
 
 #[test]
+fn standby_retries_a_torn_pool_after_takeover() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 1);
+    let work = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args(["queue", "work"]);
+        cmd
+    };
+    let mut primary = work()
+        .args(["--coordinator", "primary", "--for-seconds", "30"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|v| v["consumer_active"] == true);
+    let log = d.0.path().join("standby.log");
+    let mut standby = work()
+        .args(["--coordinator", "standby", "--feed", "one=one"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut wait_for = |message: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = fs::read_to_string(&log).unwrap();
+            assert!(standby.try_wait().unwrap().is_none(), "{output}");
+            if output.contains(message) {
+                break;
+            }
+            assert!(Instant::now() < end, "{output}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for("Waiting for the queue coordinator.");
+    let pool_path = d.0.path().join("pool.json");
+    let pool = fs::read_to_string(&pool_path).unwrap();
+    d.write("pool.json", "{");
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    wait_for("Waiting for a readable queue pool.");
+    d.write("pool.json", &pool);
+    let out = standby.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", fs::read_to_string(log).unwrap());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["counts"], json!({"verified":1}));
+    assert_eq!(result["feeds"]["one"]["jobs"], 1);
+}
+
+#[test]
 fn all_authority_is_checked_before_any_checker_or_existing_work() {
     let d = Fixture::new();
     d.profile("one", &["a"], 2);

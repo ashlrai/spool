@@ -980,15 +980,14 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     } else {
         None
     };
-    let (consumer, stops, refreshed, source) = {
+    let source = opts
+        .coordinator
+        .is_none()
+        .then(|| Source::new(pool_path, opts, pool))
+        .transpose()?;
+    let (consumer, stops) = {
         let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary)? else {
             return Ok(json!({"version":1,"status":"stopped","finished":0}));
-        };
-        let (source, refreshed) = if opts.coordinator.is_some() {
-            let (source, current) = Source::refresh(pool_path, opts)?;
-            (source, Some(current))
-        } else {
-            (Source::new(pool_path, opts, pool)?, None)
         };
         queue.init_active()?;
         queue.forget_dead_shifts();
@@ -1003,7 +1002,13 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         if progress.try_exists()? {
             fs::remove_file(progress)?;
         }
-        (guard, stops, refreshed, source)
+        (guard, stops)
+    };
+    let (source, refreshed) = if let Some(source) = source {
+        (source, None)
+    } else {
+        let (source, current) = Source::refresh(pool_path, opts)?;
+        (source, Some(current))
     };
     let pool = refreshed.as_ref().unwrap_or(pool);
     // Whoever runs a newer Spool beside this one can write what it wants.
