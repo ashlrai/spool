@@ -1397,6 +1397,26 @@ fn changed_file_map_formats_each_name_once() {
 }
 
 #[test]
+fn changed_file_text_reuses_names_in_numeric_order() {
+    let source = include_str!("../src/community/cases.rs");
+    let text = source
+        .split_once("let text = (1..=a)")
+        .unwrap()
+        .1
+        .split_once("let edited")
+        .unwrap()
+        .0;
+    assert_eq!(text.matches("name(k)").count(), 0);
+    assert_eq!(text.matches(".zip(names)").count(), 1);
+    let tmp = tempfile::tempdir().unwrap();
+    let case = json!({"version":1,"challenge":"checks-50","values":[150,2,99,100]});
+    fs::write(tmp.path().join("case.json"), case.to_string()).unwrap();
+    let record = cli(tmp.path(), &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([50, 100]));
+    assert_eq!(record["evidence"]["after"], json!([100, 50]));
+}
+
+#[test]
 fn changed_file_fixtures_import_only_files_that_exist() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);

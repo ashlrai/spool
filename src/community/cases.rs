@@ -708,16 +708,19 @@ impl Challenge {
 fn runs([a, b, c, d]: Numbers) -> [[u64; 2]; 2] {
     let [a, b] = [a, b].map(usize::from);
     let name = |k: usize| format!("file{k}.py");
+    let mut names = Vec::with_capacity(a);
     let files: checks::Files = (1..=a)
         .map(|k| {
             let file = name(k);
+            names.push(file.clone());
             (file.clone(), (file, String::new()))
         })
         .collect();
     let text = (1..=a)
-        .map(|k| {
+        .zip(names)
+        .map(|(k, file)| {
             let import = (k + b <= a).then(|| format!("import file{}\n", k + b));
-            (name(k), import.unwrap_or_default().into_bytes())
+            (file, import.unwrap_or_default().into_bytes())
         })
         .collect();
     let edited = [name(c.into()), name(d.into())];
