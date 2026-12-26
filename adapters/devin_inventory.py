@@ -290,7 +290,7 @@ def inventory(included_only=False):
                 except subprocess.TimeoutExpired:
                     raise TimeoutError(TIMEOUT_MESSAGE) from None
                 except TimeoutError:
-                    raise
+                    raise TimeoutError(TIMEOUT_MESSAGE) from None
                 except OSError:
                     raise FailedCommand(
                         "Could not start the Devin CLI; "

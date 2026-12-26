@@ -1355,6 +1355,22 @@ class DevinCommandTests(unittest.TestCase):
             devin.inventory()
         self.assertEqual(str(stopped.exception), message)
 
+    def test_transport_timeout_details_do_not_enter_logs(self):
+        with (
+            patch("subprocess.run", side_effect=TimeoutError(PRIVATE)),
+            self.assertRaises(TimeoutError) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(str(stopped.exception), devin.TIMEOUT_MESSAGE)
+        rendered = "".join(
+            traceback.format_exception(
+                type(stopped.exception),
+                stopped.exception,
+                stopped.exception.__traceback__,
+            )
+        )
+        self.assertNotIn(PRIVATE, rendered)
+
     def test_timeout_is_reported_apart_from_other_failures(self):
         message = "Devin did not answer within 20 seconds; check the connection and try again"
         for slow in (
