@@ -97,6 +97,14 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/cookies":
+            self.send_response(200)
+            self.send_header("Set-Cookie", "session=one; Path=/")
+            self.send_header("Set-Cookie", "session=two; Path=/api.other.dev/")
+            self.send_header("X-Kept", "2")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/unparsed-header":
             self.send_response(200)
             self.send_header("Content-Length", "0")
@@ -1042,6 +1050,12 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 502)
         self.assertIsNone(reply.headers["X-Note"])
         self.assertIn(b"line breaks", reply.read())
+
+    def test_service_cookies_cannot_reach_other_jobs(self):
+        reply = self.ask(f"/{self.host}/cookies", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b""))
+        self.assertIsNone(reply.headers.get_all("Set-Cookie"))
+        self.assertEqual(reply.headers["X-Kept"], "2")
 
     def test_an_answer_header_for_one_connection_goes_no_further(self):
         reply = self.ask(f"/{self.host}/hop", Authorization=TICKET)
