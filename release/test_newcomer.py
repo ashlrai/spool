@@ -193,6 +193,13 @@ class IssueTests(unittest.TestCase):
             all_bad = {s: dict.fromkeys(newcomer.STEPS, log) for s in newcomer.SYSTEMS}
             self.assertLess(len(newcomer.describe(all_bad, LINK)), 65536)
 
+    def test_a_log_is_not_read_again_once_the_shown_lines_are_there(self):
+        log = "".join(f"line {i}\r\n" for i in range(1000))
+        with patch.object(newcomer, "visible", wraps=newcomer.visible) as cleaned:
+            shown = newcomer.tail(log, 2000)
+        self.assertEqual(shown.splitlines(), [f"    line {i}" for i in range(980, 1000)])
+        self.assertEqual(cleaned.call_count, 1)
+
     def test_identical_failures_on_every_system_are_described_once(self):
         same = {system: {"demo": "no Python anywhere"} for system in newcomer.SYSTEMS}
         issue = newcomer.describe(same, LINK)

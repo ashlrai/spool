@@ -283,7 +283,8 @@ def tail(log, most):
                 break
             start = esc
         part = visible(ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")).strip()
-        if len(part) >= most or not start:
+        # Only 20 lines are shown. With one more, the first of them is whole.
+        if len(part) >= most or not start or part.count("\n") >= 20:
             break
         start = max(0, end - 2 * (end - start))
     # Indented, a line stays code whatever it holds. A fence could be closed.
