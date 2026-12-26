@@ -286,6 +286,18 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
 }
 
 #[test]
+fn a_change_in_holiday_scope_starts_reset_confirmation_over() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    view.holiday_weekly = false;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(131), "confirming");
+    assert_eq!(e.ready_since, Some(131));
+}
+
+#[test]
 fn a_lower_second_reading_starts_reset_confirmation_over() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());

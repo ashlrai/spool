@@ -401,6 +401,7 @@ fn decide(
                         && e.source == "macos"
                         && e.reset_at == p.reset_at
                         && e.weekly_expires_at == p.weekly_expires_at
+                        && e.holiday_weekly == p.holiday_weekly
                         && e.remaining_bps == p.remaining_bps
                 })
                 .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
