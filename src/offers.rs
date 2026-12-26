@@ -131,20 +131,24 @@ fn marker_age(state: &Path) -> Option<u64> {
     Some(marker.modified().ok()?.elapsed().ok()?.as_secs())
 }
 
+fn meta(path: &Path) -> Result<Option<fs::Metadata>> {
+    match path.symlink_metadata() {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
 fn touch(state: &Path) -> Result<()> {
     if marker_age(state).is_some_and(|ago| ago < 3_600) {
         return Ok(());
     }
     let path = state.join(OWN);
-    match path.symlink_metadata() {
-        Ok(meta) => ensure!(
-            !meta.is_dir(),
-            "reset marker path {} is a directory; remove it and retry",
-            path.display()
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
+    ensure!(
+        meta(&path)?.is_none_or(|m| !m.is_dir()),
+        "reset marker path {} is a directory; remove it and retry",
+        path.display()
+    );
     #[cfg(test)]
     MARKER_WRITES.with(|count| count.set(count.get() + 1));
     tempfile::NamedTempFile::new_in(state)?
@@ -637,20 +641,16 @@ fn reserve(
         status: "unconfirmed".into(),
     };
     let dir = path.parent().unwrap();
-    match dir.symlink_metadata() {
-        Ok(meta) => ensure!(
-            meta.is_dir(),
+    if let Some(m) = meta(dir)? {
+        ensure!(
+            m.is_dir(),
             "offer receipt path {} is not a real directory; remove or replace it and retry",
             dir.display()
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(dir)?,
-        Err(err) => return Err(err.into()),
+        );
+    } else {
+        fs::create_dir_all(dir)?;
     }
-    let old = match path.symlink_metadata() {
-        Ok(_) => true,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => return Err(err.into()),
-    };
+    let old = meta(&path)?.is_some();
     if old {
         claim.status = "review".into();
     } else {
@@ -691,15 +691,11 @@ fn prune(dir: &Path, at: u64) {
 
 fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
     let path = state.join("offers.lock");
-    match path.symlink_metadata() {
-        Ok(meta) => ensure!(
-            meta.file_type().is_file(),
-            "offer lock path {} is not a regular file; remove it and retry",
-            path.display()
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
+    ensure!(
+        meta(&path)?.is_none_or(|m| m.file_type().is_file()),
+        "offer lock path {} is not a regular file; remove it and retry",
+        path.display()
+    );
     Ok(path)
 }
 
