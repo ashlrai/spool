@@ -86,7 +86,7 @@ def packet(args, action, reviewed=None):
         check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
         if not body.isprintable() and not body.translate({9: None, 10: None, 13: None}).isprintable():
             check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
-                          for char in set(char for char in body if not char.isascii() and not char.isprintable())))
+                          for char in set(char for char in dict.fromkeys(body) if not char.isascii() and not char.isprintable())))
     return row
 
 

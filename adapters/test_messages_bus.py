@@ -172,6 +172,25 @@ class PacketTests(unittest.TestCase):
                         self.assertEqual(bus.packet(self.args, "preview")["text"], text)
             self.assertEqual(counted.call_count, 1)
 
+    def test_repeated_characters_are_checked_once_each_before_category_lookup(self):
+        calls = []
+
+        class Char(str):
+            def isascii(self):
+                calls.append(self)
+                return super().isascii()
+
+        class Body(str):
+            def __iter__(self):
+                return map(Char, str.__iter__(self))
+
+        row = dict(self.row, text=Body("a" * 4000 + "\u00a0" * 40))
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus.json, "loads", return_value=row):
+            self.assertEqual(bus.packet(self.args, "preview"), row)
+        self.assertEqual(len(calls), 2)
+
     def test_category_checks_collect_only_non_ascii_characters(self):
         text = "".join(chr(index) for index in range(32, 127)) + "\u00a0" * 10
         data = json.dumps(dict(self.row, text=text)).encode()
