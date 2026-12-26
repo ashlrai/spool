@@ -1040,6 +1040,33 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(written({}, "verified", factories=[(name, "working") for name in folders]), "Better.")
             self.assertEqual({argv[2] for argv in asked[1:]}, {f"{here}/pool.json"})
 
+    def test_empty_change_text_is_not_copied_to_fit_long_titles(self):
+        slices, captured = [], {}
+
+        class Text(str):
+            def __getitem__(self, key):
+                slices.append(key)
+                return super().__getitem__(key)
+
+        changes = [dict(commit="1" * 8, title="T" * 200, text=Text("")) for _ in range(800)]
+
+        def run(*argv, **_):
+            if argv[1] == "factories":
+                return json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]})
+            if "add" in argv:
+                captured["changes"] = (Path(argv[5]).parent / "changes.json").read_text(encoding="utf-8")
+            if "status" in argv:
+                return '{"status": "verified"}'
+            if "patch" in argv:
+                return '{"edits": {"entry.md": "Better."}}'
+            return "{}"
+
+        with patch.multiple(publish, ROOT=self.root, run=run), patch.object(publish.time, "sleep"):
+            self.assertEqual(publish.written("v0.1.0", changes), "Better.")
+        self.assertEqual(len(slices), 0)
+        self.assertLessEqual(len(captured["changes"].encode("utf-8")), 110_000)
+        self.assertEqual(json.loads(captured["changes"]), changes[:400])
+
     def test_a_lost_answer_does_not_end_the_wait_but_many_in_a_row_do(self):
         row = dict(status="completed", conclusion="success", html_url="u")
         lost = publish.ReleaseError("gh api failed")

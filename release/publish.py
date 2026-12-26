@@ -424,6 +424,8 @@ def written(before, changes):
                    if Path(path).parent in (ROOT, *ROOT.parents) else 0)
         # All of it has to fit in one request, with room for what else is in it. The more there is, the less each one says.
         changes, most = changes[:800], 1500
+        if not any(change["text"] for change in changes):
+            most = 0
         payload = json.dumps(changes, indent=0, ensure_ascii=False)
         while len(payload.encode("utf-8")) > 110_000 and (most or changes):
             if most:
