@@ -195,7 +195,7 @@ class SlackTests(unittest.TestCase):
         root, answer = (f"1700000000.00000{n}" for n in "12")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
                       text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
-        for profile in ({"team": "T9999999999"}, "T9999999999"):
+        for profile in ({"team": "T9999999999"}, "T9999999999", None):
             for rows in (
                 [dict(ts=root, text=BODY, user_profile=profile),
                  dict(ts=answer, thread_ts=root, text="answer")],
