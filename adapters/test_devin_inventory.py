@@ -1682,6 +1682,17 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(self.args[-1][:3], ["models", "list", "--format"])
             self.assertNotIn(PRIVATE, str(stopped.exception.code))
 
+    def test_deeply_nested_catalog_is_reported_as_unusable(self):
+        self.catalog = "[" * 500_000
+        with self.assertRaises(devin.UnusableCatalog) as stopped:
+            devin.inventory()
+        self.assertEqual(
+            str(stopped.exception),
+            "Devin returned an unusable model catalog; "
+            "update the Devin CLI and try again",
+        )
+        self.assertEqual(len(self.args), 3)
+
     def test_signaled_help_stops_inventory_and_names_its_signal(self):
         def cli(argv, **options):
             self.args.append(argv[1:])

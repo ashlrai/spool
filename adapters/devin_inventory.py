@@ -369,7 +369,7 @@ def inventory(included_only=False):
             return project(call("models", "list", "--format", "json", *mode), plan), modern
         except FailedCommand:
             raise
-        except ValueError:
+        except (ValueError, RecursionError):
             raise UnusableCatalog(
                 "Devin returned an unusable model catalog; "
                 "update the Devin CLI and try again"
