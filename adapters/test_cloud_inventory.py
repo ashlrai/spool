@@ -136,6 +136,19 @@ class InventoryTests(unittest.TestCase):
             self.assertIn("claude_agents_json", row["evidence"])
             self.assertEqual(self.calls.count(ACTIVE), 1)
 
+    def test_symlinked_claude_profile_is_counted_after_resolution(self):
+        target = self.root / "target-claude"
+        target.mkdir()
+        (self.root / ".claude").rmdir()
+        (self.root / ".claude").symlink_to(target, target_is_directory=True)
+        row = self.inspect("claude", "Commands:\n  agents [options]  Agents", {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n"
+                                 "  --setting-sources <list>",
+            ACTIVE: "[]",
+        })
+        self.assertEqual(row["active_local"], 0)
+        self.assertIn(ACTIVE, self.calls)
+
     def test_missing_count_protocol_or_profile_never_falls_back_to_history(self):
         top = "Commands:\n  agents [options]"
         for flags in ("  --all", "  --json", "  --json-schema <spec>\n  --setting-sources <sources>"):

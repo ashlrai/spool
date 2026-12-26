@@ -384,7 +384,8 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = user_home() / ".claude"
-                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
+                if local_path(profile) and (stat.S_ISDIR(profile.lstat().st_mode)
+                                            or stat.S_ISDIR(profile.stat().st_mode)):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile, text=False)
                     active = active_count(body)
