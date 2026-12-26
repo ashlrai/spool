@@ -274,7 +274,9 @@ class Mission:
             files, checks = spec["files"], spec.get("verify_files", [])
             require(isinstance(files, list) and isinstance(checks, list) and 1 <= len(files) <= 512)
             paths = [spec["root"], *files, *checks]
-            require(all(isinstance(p, str) and "\x00" not in p for p in paths))
+            for p in paths:
+                require(isinstance(p, str) and "\x00" not in p)
+                os.fsencode(p)
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root", pins.contained)

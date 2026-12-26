@@ -1943,6 +1943,7 @@ class WatchTests(unittest.TestCase):
             ".git\\index",
             "./a b",
             "a//b",
+            "a\ud800b",
         ):
             with self.subTest(name=name):
                 self.mission.write_text(json.dumps(dict(spec, files=[name])))
