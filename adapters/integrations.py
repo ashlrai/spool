@@ -380,7 +380,7 @@ def node_sdks(path=None):
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
         appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata):
+        if appdata and absolute_entry(appdata):
             appdata = Path(appdata)
             if real_directory(appdata):
                 roots.add(appdata / "npm")
@@ -544,19 +544,19 @@ def scan(cli, binary, keys, deadline, path=None):
         if home is None:
             with suppress(OSError):
                 home = os.path.expanduser("~")
-        if not home or not os.path.isabs(home):
+        if not home or not absolute_entry(home):
             if WINDOWS:
                 home = os.environ.get("USERPROFILE")
             else:
                 import pwd
 
                 home = pwd.getpwuid(os.getuid()).pw_dir
-        require(home and os.path.isabs(home))
+        require(home and absolute_entry(home))
         # Relative or empty entries resolve against the scratch directory below.
         env = {"HOME": home, "PATH": path if path is not None else search_path()}
         if WINDOWS:
             systemroot = os.environ.get("SYSTEMROOT")
-            require(systemroot and os.path.isabs(systemroot))
+            require(systemroot and absolute_entry(systemroot))
             env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
         scratch = tempfile.TemporaryDirectory(prefix="spool-integrations-")
         try:

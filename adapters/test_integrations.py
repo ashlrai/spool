@@ -1636,6 +1636,41 @@ class Integrations(unittest.TestCase):
         ):
             self.assertEqual(scan.search_path(), "C:/bin")
 
+    def test_windows_folders_without_a_drive_are_never_used(self):
+        def legacy_isabs(entry):
+            return ntpath.splitdrive(entry)[1].replace("\\", "/").startswith("/")
+
+        good = {"HOME": "/home", "USERPROFILE": "C:/Users/me", "SYSTEMROOT": "C:/Windows"}
+        for change, state in (
+            ({}, "unsupported"),
+            ({"USERPROFILE": "/Users/me"}, "failed"),
+            ({"SYSTEMROOT": "/Windows"}, "failed"),
+        ):
+            fake_os = SimpleNamespace(environ=dict(good, **change), path=ntpath)
+            with (
+                patch("integrations.WINDOWS", True),
+                patch("integrations.os", fake_os),
+                patch.object(ntpath, "isabs", side_effect=legacy_isabs),
+                patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+            ):
+                result = scan.scan("codex", "/binary", ["codex_plugins"], 1, path="C:/bin")
+            self.assertEqual(result["codex_plugins"], scan.source(state))
+            if state == "failed":
+                cli.assert_not_called()
+            else:
+                self.assertEqual(cli.call_args[0][2]["HOME"], "C:/Users/me")
+
+        fake_os = SimpleNamespace(environ={"APPDATA": "/data"}, path=ntpath)
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.os", fake_os),
+            patch.object(ntpath, "isabs", side_effect=legacy_isabs),
+            patch("integrations.executable", return_value="C:/node/node.exe"),
+            patch("integrations.real_directory", return_value=False) as check,
+        ):
+            self.assertEqual(scan.node_sdks(), scan.sdks(()))
+        self.assertNotIn(Path("/data"), [call[0][0] for call in check.call_args_list])
+
     def test_cli_falls_back_to_default_path_when_no_absolute_entries_remain(self):
         fixed = os.path.abspath(os.sep)
         for path in ("", os.pathsep.join([".", "bin", ""])):
