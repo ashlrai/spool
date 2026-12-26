@@ -650,6 +650,9 @@ def main():
             for key in keys
         ):
             raise TypeError
+    except OSError:
+        print("Spool vault: could not read startup input; check the input pipe and try again", file=sys.stderr)
+        raise SystemExit(1) from None
     except (ValueError, KeyError, TypeError):
         print(
             "Spool vault: expected one line of JSON with a keys list; "
