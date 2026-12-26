@@ -987,15 +987,18 @@ precondition(comparisons.value == 496)
 comparisons.value = 0
 precondition(allDistinct(distinct) && comparisons.value < 49)
 precondition(!allDistinct(distinct + [distinct[0]]))
-var paginationCache = [String:Bool](), paginationChecks = 0
-for name in Array(repeating:"export csv",count:100) + Array(repeating:"next page",count:100) {
-    let found = pagination(name,cache:&paginationCache) { value, pattern in
+var paginationCache = [String:Bool](), paginationChecks = 0, normalizations = 0
+for name in Array(repeating:" Export  CSV ",count:100) + Array(repeating:" Next\npage ",count:100) {
+    let found = pagination(name,cache:&paginationCache,normalize:{ value in
+        normalizations += 1
+        return text(value).lowercased()
+    }) { value, pattern in
         paginationChecks += 1
         return matches(value,pattern)
     }
-    precondition(found == (name == "next page"))
+    precondition(found == (name == " Next\npage "))
 }
-precondition(paginationChecks == 2)
+precondition(paginationChecks == 2 && normalizations == 2)
 var headerReads = 0, rowCountReads = [String:Int]()
 let counted = try grantRows(area,site:site,account:label,field:{ node, key in
     if node === table && ["AXRowCount","AXARIARowCount"].contains(key) {

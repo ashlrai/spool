@@ -422,9 +422,11 @@ func grokRows<Element>(
 
 func allDistinct<Row: Hashable>(_ rows: [Row]) -> Bool { Set(rows).count == rows.count }
 
-func pagination(_ name: String, cache: inout [String:Bool], matching: (String, String) -> Bool = matches) -> Bool {
+func pagination(_ name: String, cache: inout [String:Bool],
+                normalize: (String) -> String = { text($0).lowercased() },
+                matching: (String, String) -> Bool = matches) -> Bool {
     if let known = cache[name] { return known }
-    let found = matching(name,#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#)
+    let found = matching(normalize(name),#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#)
     cache[name] = found
     return found
 }
@@ -485,8 +487,7 @@ func grantRows<Element: Equatable>(
             } else {
                 for name in [title,description] where !name.isEmpty {
                     try check(name.utf8.count <= 1024)
-                    let normalized = text(name).lowercased()
-                    if pagination(normalized,cache:&paginationCache) {
+                    if pagination(name,cache:&paginationCache) {
                         partial = true
                     }
                 }
