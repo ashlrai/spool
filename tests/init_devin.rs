@@ -2002,3 +2002,57 @@ fn model_names_and_paths_cannot_be_urls_or_network_paths() {
         assert!(!root.join("kit").exists());
     }
 }
+
+#[test]
+fn starter_check_skips_buffering_and_extra_fstat_on_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "with open(sys.argv[1], 'rb') as f:\n",
+        "    code = f.read()\n",
+        "fstat = os.fstat\n",
+        "fstats, buffers = 0, 0\n",
+        "def counted_fstat(fd):\n",
+        "    global fstats\n",
+        "    fstats += 1\n",
+        "    return fstat(fd)\n",
+        "def counted_bytearray(*args, **kwargs):\n",
+        "    global buffers\n",
+        "    buffers += 1\n",
+        "    return bytearray(*args, **kwargs)\n",
+        "os.fstat = counted_fstat\n",
+        "try:\n",
+        "    exec(\n",
+        "        compile(code, sys.argv[1], 'exec'),\n",
+        "        {'__name__': '__main__', 'bytearray': counted_bytearray},\n",
+        "    )\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, fstats, buffers)\n",
+    );
+    let run = || {
+        let out = Command::new(verify[0].as_str().unwrap())
+            .args([
+                "-I",
+                "-S",
+                "-c",
+                probe,
+                verify.last().unwrap().as_str().unwrap(),
+            ])
+            .current_dir(&kit)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(run(), "1 1 0");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, fixed).unwrap();
+    assert_eq!(run(), "0 2 0");
+}

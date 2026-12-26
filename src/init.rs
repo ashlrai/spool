@@ -118,16 +118,12 @@ try:
         info = os.fstat(fd)
         if (info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
             raise SystemExit(1)
-        actual = bytearray()
-        while len(actual) < len(expected):
-            chunk = os.read(fd, len(expected) + 1 - len(actual))
-            if not chunk or not expected.startswith(chunk, len(actual)):
-                break
-            actual.extend(chunk)
-        else:
-            chunk = b""
-        if chunk:
-            actual.extend(chunk)
+        offset = 0
+        while offset < len(expected):
+            chunk = os.read(fd, len(expected) + 1 - offset)
+            if not chunk or not expected.startswith(chunk, offset):
+                raise SystemExit(1)
+            offset += len(chunk)
         if os.fstat(fd).st_size != len(expected):
             raise SystemExit(1)
     finally:
@@ -135,7 +131,7 @@ try:
 except OSError as error:
     os.write(2, ("cannot read slots.py: " + str(error) + "\n").encode())
     raise SystemExit(2)
-raise SystemExit(0 if actual == expected else 1)
+raise SystemExit(0)
 "#;
 
 struct Peer<'a> {
