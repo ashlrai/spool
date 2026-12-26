@@ -978,6 +978,8 @@ test("reject non-string command names and aliases before submitting /usage", asy
     [builtin, { name: { value: "usage" } }],
     [builtin, { name: "other", aliases: [{ name: "usage" }] }],
     [builtin, { name: "other", aliases: [null] }],
+    [builtin, { name: "other", aliases: null }],
+    [{ ...builtin, aliases: null }],
     [builtin, { name: "other", aliases: sparse }],
     [{ ...builtin, aliases: "other" }],
     [{ ...builtin, aliases: [null] }],
