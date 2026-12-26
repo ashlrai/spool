@@ -1360,6 +1360,22 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(len(uses), 0)
         client.request.assert_called_once()
 
+    def test_unrelated_cloud_models_keep_no_deduplication_entries(self):
+        retained = []
+
+        def tracked_set():
+            values = set()
+            retained.append(values)
+            return values
+
+        client = self.reply(200, [{"id": f"other-{index}"} for index in range(100)])
+        with patch("grok.set", side_effect=tracked_set, create=True):
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", []))
+        self.assertEqual(len(retained), 2)
+        self.assertEqual(sum(len(values) for values in retained), 0)
+        client.request.assert_called_once()
+
     def test_duplicate_unmatched_cloud_models_are_scanned_once(self):
         client = self.reply(200, [{"id": "claude-4.6-sonnet-thinking"}] * 100)
         with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
