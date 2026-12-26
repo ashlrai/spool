@@ -584,6 +584,24 @@ class CommandTests(unittest.TestCase):
         running.stop.assert_called_once_with()
         self.assertEqual(said.getvalue(), "")
 
+    def test_an_id_that_cannot_be_frozen_starts_no_command(self):
+        class Nested(dict):
+            def items(self):
+                raise RecursionError("request ID is too deep")
+
+        frame = dict(id=Nested(), method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        running = Mock(request=frame["id"], ends=float("inf"), read=Mock(return_value=b""))
+        said = io.StringIO()
+        with patch("json.loads", side_effect=[frame, dict(id=2, method="ping")]), \
+                patch("fence.Call", return_value=running) as start, \
+                patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[b"call\nping\n", b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        start.assert_not_called()
+        failed, pong = map(json.loads, said.getvalue().splitlines())
+        self.assertEqual((failed["id"], failed["error"]["code"]), (None, -32700))
+        self.assertEqual(pong, {"jsonrpc": "2.0", "id": 2, "result": {}})
+
     def test_a_request_id_is_frozen_once_for_a_call(self):
         scans = 0
 

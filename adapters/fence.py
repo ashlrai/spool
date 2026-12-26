@@ -336,6 +336,7 @@ def serve(folders, room):
         elif method == "tools/list":
             result = {"tools": [RUN]}
         elif method == "tools/call":
+            key = frozen(frame["id"])
             words = given.get("arguments")
             words = words if isinstance(words, dict) else {}  # Or the agent would wait for an answer to this call.
             command, seconds = words.get("command"), words.get("seconds", 120)
@@ -349,7 +350,7 @@ def serve(folders, room):
                     calls.add(call)
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))
-                    call.key = key = frozen(call.request)
+                    call.key = key
                     by_id.setdefault(key, set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
