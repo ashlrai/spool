@@ -552,6 +552,9 @@ fn pack_until<S: AsRef<[u8]>>(
             example.store(position, Ordering::Release);
         }
         let text = text.as_ref();
+        if stopped.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+            break;
+        }
         if let Some(prepared) = prepared {
             prepared.fetch_add(1, Ordering::Release);
         }

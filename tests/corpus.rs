@@ -1068,6 +1068,71 @@ fn timed_out_preparation_does_not_read_further_examples() {
 }
 
 #[test]
+fn timed_out_preparation_does_not_copy_the_blocked_example() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--test-threads=1",
+            "timed_out_example_copy_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore]
+fn timed_out_example_copy_in_a_process_of_its_own() {
+    use std::{
+        sync::{Arc, Condvar, Mutex, mpsc},
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    struct Example {
+        bytes: Vec<u8>,
+        gate: Arc<(Mutex<bool>, Condvar)>,
+        live: Arc<AtomicUsize>,
+        done: mpsc::Sender<()>,
+    }
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            let (lock, wake) = &*self.gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+            &self.bytes
+        }
+    }
+    impl Drop for Example {
+        fn drop(&mut self) {
+            self.live.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+            let _ = self.done.send(());
+        }
+    }
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let live = Arc::new(AtomicUsize::new(0));
+    let (done, dropped) = mpsc::channel();
+    let example = Example {
+        bytes: vec![b'x'; 16_000_000],
+        gate: gate.clone(),
+        live: live.clone(),
+        done,
+    };
+    let before = LIVE.load(Ordering::Relaxed);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        odd::each_within(vec![example], |_| true, Duration::from_millis(200));
+    }));
+    assert!(failed.is_err());
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    dropped.recv_timeout(Duration::from_secs(5)).unwrap();
+    let added = live.load(Ordering::Relaxed).saturating_sub(before);
+    assert!(added < 8_000_000, "copied {added} bytes after timeout");
+}
+
+#[test]
 fn a_reader_panic_names_the_odd_text_after_duplicate_examples() {
     let failed = std::panic::catch_unwind(|| {
         odd::each_from(vec!["[1]", "[1]", "[2]"], |text| {
