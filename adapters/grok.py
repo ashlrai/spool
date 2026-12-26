@@ -254,9 +254,7 @@ def local_scan(binary, args, cwd, env, deadline, scan):
             if scan.done():
                 # The matched line is the evidence. Stop the CLI there.
                 return True
-        if child.wait(timeout=max(0, deadline - time.monotonic())) != 0:
-            return False
-        return scan.end()
+        return child.wait(timeout=max(0, deadline - time.monotonic())) == 0 and scan.end()
 
     return local_process(binary, args, cwd, env, deadline, consume)
 
