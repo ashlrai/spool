@@ -199,11 +199,10 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
             continue;
         };
         let (host, port) = if let Some((host, raw)) = alias.split_once('@') {
-            let port = if raw.bytes().all(|b| b.is_ascii_digit()) {
-                raw.parse::<u16>().ok().filter(|&port| port > 0)
-            } else {
-                None
-            };
+            let port = raw
+                .parse::<u16>()
+                .ok()
+                .filter(|&port| port > 0 && raw.bytes().all(|b| b.is_ascii_digit()));
             let Some(port) = port else {
                 errors.push(format!(
                     "invalid peer port in {spec}; use ALIAS@PORT=MODEL with port 1 through 65535"
