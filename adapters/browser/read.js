@@ -172,7 +172,7 @@ function readDashboard(source, account, labels, offers) {
         pending = !resets.length;
         if (pending) continue;
         const value = clean(bar.getAttribute("aria-valuetext") || "");
-        const pct = /^(\d{1,3}(?:\.\d{1,6})?)% used$/.exec(value);
+        const pct = /^((?:0|[1-9]\d{0,2})(?:\.\d{1,6})?)% used$/.exec(value);
         if (pct ? Number(pct[1]) > 100 :
             !value.endsWith(" USD used") || balance(value.slice(0, -9), " / ") === null) return null;
         if (!/^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M$/.test(resets[0])) return null;
