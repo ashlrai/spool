@@ -173,8 +173,16 @@ def works():
         if sys.platform != "linux":
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
                                   capture_output=True, env={}, timeout=20, check=True).stdout
-            return any(arg == name or arg.endswith(suffix)
-                       for arg in map(os.path.normpath, (arg for arg in args.split() if basename in arg)))
+            cached = (None, None)
+            for arg in args.split():
+                if basename not in arg:
+                    continue
+                if arg != cached[0]:
+                    cached = arg, os.path.normpath(arg)
+                arg = cached[1]
+                if arg == name or arg.endswith(suffix):
+                    return True
+            return False
         # A small Linux has no ps.
         uid = os.geteuid()
         def expired(signum, frame):

@@ -1074,6 +1074,17 @@ class PeerSetupTests(unittest.TestCase):
             self.assertTrue(self.works())
         normalize.assert_called_once_with(worker)
 
+    def test_ps_process_scan_reuses_the_last_normalized_argument(self):
+        commands = [(b"python", b"other-spool-home/worker.py")] * 30
+        commands.append((b"python", b"/home/me/spool-home//worker.py"))
+        args = b"\n".join(b" ".join(command) for command in commands) + b"\n"
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, args)), \
+                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
+            self.assertTrue(self.works())
+        self.assertEqual(normalize.call_count, 2)
+        self.assertGreaterEqual(len(commands), 10 * normalize.call_count)
+
     def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
         line = b"python " + b"x" * 200 + b" spool-home/worker.py\n"
 
