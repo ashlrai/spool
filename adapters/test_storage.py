@@ -1111,6 +1111,25 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(scanned), 0)
         self.assertTrue((folder / "report.txt").exists())
 
+    def test_a_linux_scan_only_stats_its_own_working_directory(self):
+        def entries(path):
+            count = 20 if path == "/proc/42/fd" else 1
+            return contextlib.nullcontext(iter([
+                storage.argparse.Namespace(path=f"{path}/{n}") for n in range(count)
+            ]))
+
+        def info(path):
+            inode = {".": 1, "/proc/42/cwd": 1, "/proc/43/fd/0": 2}.get(path, 3)
+            return storage.argparse.Namespace(st_dev=1, st_ino=inode)
+
+        with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", False), \
+                patch.object(storage.os, "getpid", return_value=42), \
+                patch.object(storage.os, "listdir", return_value=["42", "43"]), \
+                patch.object(storage.os, "scandir", entries), patch.object(storage.os, "stat", side_effect=info) as read:
+            self.assertEqual(self.opened(), {(1, 2), (1, 3)})
+        own = [path for (path,), _ in read.call_args_list if path.startswith("/proc/42/")]
+        self.assertEqual(own, ["/proc/42/cwd"])
+
     def test_a_failed_lsof_with_a_partial_list_is_treated_as_unknown(self):
         disk, inode = storage.key(os.stat("."))
         output = f"p{os.getpid()}\nD{disk:x}\ni{inode}\n".encode()

@@ -193,12 +193,18 @@ def open_on_mac():
 
 
 def open_on_linux():
+    own = str(os.getpid())
     for pid in filter(str.isdigit, os.listdir("/proc")):
+        names = [f"/proc/{pid}/cwd"]
         try:
-            files = [file.path for file in os.scandir(f"/proc/{pid}/fd")]
+            with os.scandir(f"/proc/{pid}/fd") as files:
+                # This program's working directory is enough to check the list.
+                if pid != own:
+                    names.append(f"/proc/{pid}/exe")
+                    names.extend(file.path for file in files)
         except OSError:
             continue  # Another user's, or it just ended.
-        for name in (f"/proc/{pid}/cwd", f"/proc/{pid}/exe", *files):
+        for name in names:
             try:
                 yield pid, key(os.stat(name))
             except OSError:
