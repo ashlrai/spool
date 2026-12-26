@@ -122,7 +122,8 @@ def end_the_rest(name, *starters):
     """End what is left in the fence called NAME when one of these processes is
     gone. A program can leave its group and its parent, but not its fence."""
     events = [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT) for pid in starters]
-    select.kqueue().control(events, 1)
+    with suppress(ProcessLookupError):  # A starter that is already gone needs cleanup now.
+        select.kqueue().control(events, 1)
     ask = ctypes.CDLL(None).sandbox_check
     ask.argtypes = ctypes.c_int, ctypes.c_char_p, ctypes.c_int
     own, other = ctypes.c_char_p(name.encode()), ctypes.c_char_p((name + "-").encode())
