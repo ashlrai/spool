@@ -843,6 +843,47 @@ fn cyclic_verifier_argument_is_named_before_checking() {
 }
 
 #[test]
+#[cfg(unix)]
+fn non_file_verifier_arguments_reach_the_checker() {
+    let r = Repo::new();
+    r.write(
+        "check script.py",
+        "import pathlib, sys\nif len(sys.argv) != 2 or sys.argv[1] not in ('x' * 256, 'private.txt/child'):\n    sys.exit(2)\nwith (pathlib.Path(__file__).parent / 'count').open('a') as log:\n    print('check', file=log)\n",
+    );
+    let long = "x".repeat(256);
+    for arg in [long.as_str(), "private.txt/child"] {
+        let report = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "check script.py",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                "check script.py",
+                arg,
+            ],
+            0,
+        );
+        assert_eq!(report["state"], "clean");
+    }
+    assert_eq!(r.read("count").lines().count(), 2);
+}
+
+#[test]
 fn one_refusal_names_all_unpinned_verifier_files() {
     let r = Repo::new();
     let files: Vec<_> = (0..12).map(|i| format!("data-{i:02}.txt")).collect();

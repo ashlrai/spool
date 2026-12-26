@@ -609,7 +609,14 @@ impl Options {
             let original = arg.clone();
             let path = match root.join(arg.as_str()).canonicalize() {
                 Ok(path) => path,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound
+                            | std::io::ErrorKind::NotADirectory
+                            | std::io::ErrorKind::InvalidFilename
+                    ) =>
+                {
                     missing.insert(arg.clone());
                     continue;
                 }
