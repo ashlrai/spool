@@ -286,6 +286,10 @@ class ReadingsMalformed(ValueError):
     """The page reader returned rows outside the provider's format."""
 
 
+class TimeZoneUnreadable(ValueError):
+    """The local time zone database could not be read."""
+
+
 class MeterMissing(ValueError):
     """A mapped meter label does not appear on the focused page."""
 
@@ -570,9 +574,7 @@ def main():
     except OSError as error:
         if error.errno in (errno.EMFILE, errno.ENFILE):
             raise
-        raise InvalidCommand(
-            f"--timezone {args.timezone!r} is not a valid IANA time zone"
-        )
+        raise TimeZoneUnreadable()
     except Exception:
         raise InvalidCommand(
             f"--timezone {args.timezone!r} is not a valid IANA time zone"
@@ -650,6 +652,10 @@ if __name__ == "__main__":
                 ReadingsMalformed: (
                     "The page was read, but its rows do not match the provider's format. "
                     "Check the focused page, account, grant and displayed time zone."
+                ),
+                TimeZoneUnreadable: (
+                    "The page was not read because the local time zone database "
+                    "could not be read. Restore the system time zone data, then run again."
                 ),
                 MeterMissing: (
                     "The page was read, but no meter labeled {0} is visible. "
