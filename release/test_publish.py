@@ -1543,6 +1543,16 @@ class PublishTests(unittest.TestCase):
                 with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
                     publish.checksums(bad)
 
+    def test_a_malformed_checksum_cannot_reach_the_homebrew_formula(self):
+        tag = "v1.0.0"
+        name = publish.names(tag, publish.BREW[0][2])[0]
+        for bad in ('a"#{system("id")}"', "a\n  system 'id'", "not-a-sha256", 123):
+            sums = self.sums(tag)
+            sums[name] = bad
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(publish.ReleaseError, f"invalid checksum for {re.escape(name)}"):
+                    publish.formula_text(tag, sums)
+
     def test_malformed_pull_request_output_does_not_stop_the_release_notes(self):
         repo = self.root / "repo"
         repo.mkdir()

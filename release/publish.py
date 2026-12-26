@@ -266,8 +266,11 @@ def formula_text(tag, sums):
                 continue
             name = names(tag, target)[0]
             require(name in sums, f"{tag} has no checksum for {name}.")
+            digest = sums[name]
+            require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
+                    f"{tag} has an invalid checksum for {name}.")
             url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
-            rows.append(f'    on_{cpu} do\n      url "{url}"\n      sha256 "{sums[name]}"\n    end')
+            rows.append(f'    on_{cpu} do\n      url "{url}"\n      sha256 "{digest}"\n    end')
         return f"  on_{system} do\n" + "\n".join(rows) + "\n  end"
 
     return f"""class Spool < Formula
