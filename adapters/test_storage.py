@@ -528,6 +528,24 @@ class StorageTests(unittest.TestCase):
         inside = [path for path in scanned if path == walked or path.startswith(walked + os.sep)]
         self.assertEqual(inside, [])
 
+    def test_measuring_with_no_open_files_does_not_make_keys_for_each_file(self):
+        folder = self.work / "plain"
+        for n in range(40):
+            self.file(folder / f"parts/{n}")
+        self.file(folder / storage.TAG, SIGNED)
+        calls = []
+        key = storage.key
+
+        def counting(info):
+            calls.append(1)
+            return key(info)
+
+        told = storage.Storage(60)
+        with patch.object(storage, "key", counting):
+            row = told.look(storage.Row("caches", str(folder), storage.tagged))
+        self.assertIsNotNone(row)
+        self.assertEqual(len(calls), 1)
+
     def test_dates_of_a_copy_and_the_last_reading_count(self):
         # An archive unpacks with the dates of its files, and a build reads old ones.
         copied, reading = self.target("copied"), self.target("reading")

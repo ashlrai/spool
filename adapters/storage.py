@@ -505,6 +505,7 @@ class Storage:
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):
             return
+        any_open = bool(busy)
         stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], {}
         while stack:
             if time.monotonic() >= self.end:
@@ -528,7 +529,7 @@ class Storage:
                     if not folder and (row.kind == "leftovers" or row.kind == "caches" and item.name != TAG):
                         row.used = max(row.used, s.st_atime)
                     row.used = max(row.used, s.st_mtime, s.st_ctime)
-                    row.active = row.active or key(s) in busy
+                    row.active = row.active or any_open and key(s) in busy
                     if moved and (row.active or since is not None and row.used > since):
                         return
                     size = s.st_size if WINDOWS else s.st_blocks * 512
