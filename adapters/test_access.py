@@ -1476,6 +1476,21 @@ class Readiness(unittest.TestCase):
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
 
+    def test_a_truly_closed_stderr_still_exits_with_controlled_statuses(self):
+        source = Path(access.__file__).read_text()
+        for args, code in (([access.__file__, "--help"], 1), ([access.__file__, "PRIVATE"], 2)):
+            with self.subTest(args=args):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                stdout.close()
+                stderr.close()
+                with patch.object(sys, "argv", args), \
+                        patch.object(sys, "stdout", stdout), \
+                        patch.object(sys, "stderr", stderr):
+                    with self.assertRaises(SystemExit) as ended:
+                        exec(compile(source, access.__file__, "exec"),
+                             {"__name__": "__main__"})
+                self.assertEqual(ended.exception.code, code)
+
     def test_invalid_arguments_with_a_closed_stderr_still_exit_with_status_two(self):
         class Closed(io.StringIO):
             def write(self, s):

@@ -467,7 +467,7 @@ def observe(names=COMMANDS):
 
 if __name__ == "__main__":
     def closed_pipe(kind, why="standard output is closed"):
-        with suppress(OSError):
+        with suppress(OSError, ValueError):
             print(f"access.py could not write its {kind}: {why or 'output failed'}. Run it again with a writable output.",
                   file=sys.stderr)
         with suppress(OSError):
@@ -498,7 +498,7 @@ if __name__ == "__main__":
         if helping:
             write("usage", lambda: usage)
             raise SystemExit(0)
-        with suppress(OSError):
+        with suppress(OSError, ValueError):
             print("No programs were checked: names must start with a lowercase letter and contain "
                   "only lowercase letters, digits or hyphens, up to 32 characters.", file=sys.stderr)
             print(usage, file=sys.stderr)
