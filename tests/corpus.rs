@@ -992,6 +992,26 @@ fn odd_each_duplicate_memory_in_a_process_of_its_own() {
     let kept = kept.load(Ordering::Relaxed);
     assert!(kept > 0 && kept < 4096 * 4096 / 10, "kept {kept} bytes");
 
+    // Alternating examples still need only two copies of their bytes.
+    let before = LIVE.load(Ordering::Relaxed);
+    let kept = Arc::new(AtomicUsize::new(0));
+    let seen = kept.clone();
+    let failed = std::panic::catch_unwind(move || {
+        let valid = [&[b'x'; 4096][..], &[b'y'; 4096][..]].repeat(2048);
+        odd::each_from(valid, move |text| {
+            seen.store(
+                LIVE.load(Ordering::Relaxed).saturating_sub(before),
+                Ordering::Relaxed,
+            );
+            text[0] == b'x'
+        });
+    });
+    let error = failed.expect_err("the second example was lost");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(error.contains("example 2 in the supplied list"), "{error}");
+    let kept = kept.load(Ordering::Relaxed);
+    assert!(kept > 0 && kept < 4096 * 4096 / 10, "kept {kept} bytes");
+
     // Each position needs a slice, but the whole run needs one fingerprint.
     let examples = 131_072;
     let before = LIVE.load(Ordering::Relaxed);

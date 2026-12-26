@@ -224,20 +224,31 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let mut bytes = Vec::new();
     let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
     let mut runs = 0usize;
+    let mut packed = HashMap::new();
     for text in valid {
         let text = text.as_ref();
-        // Keep every position for seeded picks, but share consecutive copies.
+        // Keep every position for seeded picks. Consecutive copies need no hash.
         if let Some(last) = ranges.last() {
             if &bytes[last.clone()] == text {
                 ranges.push(last.clone());
                 continue;
             }
         }
+        let key = fingerprint(text);
+        if let Some(&i) = packed.get(&key) {
+            let range: &Range<usize> = &ranges[i];
+            if &bytes[range.clone()] == text {
+                ranges.push(range.clone());
+                continue;
+            }
+        }
+        packed.insert(key, ranges.len());
         runs += 1;
         let start = bytes.len();
         bytes.extend_from_slice(text);
         ranges.push(start..bytes.len());
     }
+    drop(packed);
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();
