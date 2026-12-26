@@ -259,9 +259,10 @@ def agy_groups(data, wanted=None, *, inventory=False):
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
     require(command.get("disabled", False) is False)
-    require("error" not in command["data"])
-    require(command["data"].get("disabled", False) is False)
-    groups = command["data"]["groups"]
+    report = command["data"]
+    require("error" not in report)
+    require(report.get("disabled", False) is False)
+    groups = report["groups"]
     require(isinstance(groups, list) and len(groups) <= 32)
     if inventory:
         require(groups)

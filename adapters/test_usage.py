@@ -1811,6 +1811,22 @@ print(json.dumps(%r))
         )
         self.reject(data, *AGY)
 
+    def test_agy_reads_command_data_once_per_report(self):
+        reads = []
+
+        class Command(dict):
+            def __getitem__(self, key):
+                if key == "data":
+                    reads.append(key)
+                return super().__getitem__(key)
+
+        for _ in range(64):
+            data = agy()
+            groups = data["command"]["data"]["groups"]
+            data["command"] = Command(data["command"])
+            self.assertEqual(usage.agy_groups(data), groups)
+        self.assertEqual(reads, ["data"] * 64)
+
     def test_agy_reads_each_turn_count_once(self):
         reads = []
 
