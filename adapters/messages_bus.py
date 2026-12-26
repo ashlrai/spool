@@ -233,14 +233,14 @@ def main(argv=None):
         }
     try:
         print(json.dumps(result), flush=True)
-    except OSError:
+    except (OSError, KeyboardInterrupt):
         code = 2
         try:
             sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
         except OSError:
             pass
         try:
-            print("Output closed before the result was written (state: %s). "
+            print("The result could not be written (state: %s). "
                   "Check the local receipt with SPOOL --pool POOL bus status before retrying."
                   % result["state"], file=sys.stderr, flush=True)
         except OSError:

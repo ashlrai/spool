@@ -1174,6 +1174,32 @@ class PacketTests(unittest.TestCase):
             self.assertIn("local alias of 1 to 64 ASCII letters, digits, underscores, or hyphens starting with a letter", result["next"])
             runner.assert_not_called()
 
+    def test_interrupted_output_still_reports_the_outcome(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        result = {"state": "submitted", "text": "PRIVATE"}
+        original_print = print
+        calls = []
+
+        def interrupted(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise KeyboardInterrupt()
+            return original_print(*args, **kwargs)
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(0, result)), \
+                patch.object(bus, "print", interrupted, create=True):
+            try:
+                self.assertEqual(bus.main(cmd), 2)
+            except KeyboardInterrupt:
+                self.fail("interrupted output was not reported")
+            self.assertTrue(stdout.closed)
+        self.assertIn("state: submitted", errors.getvalue())
+        self.assertIn("Check the local receipt", errors.getvalue())
+        self.assertNotIn("PRIVATE", errors.getvalue())
+
     def test_closed_output_pipe_still_reports_the_outcome(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]
