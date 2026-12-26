@@ -31,6 +31,7 @@ GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
 LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e\x85]")
 RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e\x85]")
 TURN_ENDS = re.compile(rb'"type"\s*:\s*"(?:turn\.completed|turn\.failed)"')
+THREAD_STARTS = re.compile(rb'"type"\s*:\s*"(?:thread\.started)"')
 
 
 if not globals().get("READY"):
@@ -138,7 +139,12 @@ def codex_escaped(line, need):
 
 def codex_events(lines, *kinds):
     need = tuple(kind.encode() for kind in kinds)
-    typed = re.compile(rb'"type"\s*:\s*"(?:' + b"|".join(re.escape(part) for part in need) + rb')"') if need else None
+    if kinds == ("thread.started",):
+        typed = THREAD_STARTS
+    elif kinds == ("turn.completed", "turn.failed"):
+        typed = TURN_ENDS
+    else:
+        typed = re.compile(rb'"type"\s*:\s*"(?:' + b"|".join(re.escape(part) for part in need) + rb')"') if need else None
     for line in lines:
         # An escaped key or event name can still match after JSON decoding.
         if typed and not typed.search(line) and not codex_escaped(line, (b"type", *need)):

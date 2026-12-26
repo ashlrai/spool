@@ -840,6 +840,19 @@ class CodexTests(unittest.TestCase):
         self.assertIn("may still start", said["why"])
         self.assertIn(hosted.PAGES["codex"], said["why"])
 
+    def test_codex_reuses_event_patterns_across_log_chunks(self):
+        cases = [(("thread.started",), dict(type="thread.started", thread_id="thread-1")),
+                 (("turn.completed", "turn.failed"), dict(type="turn.completed")),
+                 (("turn.completed", "turn.failed"), dict(type="turn.failed"))]
+        with patch.object(hosted.re, "compile", wraps=hosted.re.compile) as compile:
+            for kinds, event in cases:
+                for _ in range(100):
+                    lines = [b'{"type":"item.completed"}\n', json.dumps(event).encode() + b"\n"]
+                    self.assertEqual(list(hosted.codex_events(lines, *kinds)), [event])
+            self.assertEqual(compile.call_count, 0)
+        event = dict(type="turn.started")
+        self.assertEqual(list(hosted.codex_events([json.dumps(event).encode()], "turn.started")), [event])
+
     def test_codex_only_parses_log_lines_for_needed_events(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
