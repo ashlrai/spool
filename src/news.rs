@@ -305,7 +305,11 @@ impl News {
                         state.join("news.json").display()
                     )
                 })?;
-                ensure!(news.version == 1, "unsupported changelog record version");
+                ensure!(
+                    news.version == 1,
+                    "unsupported changelog record version in {}; update Spool to read it",
+                    state.join("news.json").display()
+                );
                 Ok(news)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {

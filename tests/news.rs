@@ -1663,6 +1663,8 @@ fn a_newer_changelog_record_is_neither_read_nor_overwritten() {
         err.contains("unsupported changelog record version"),
         "{err}"
     );
+    assert!(err.contains("news.json"), "{err}");
+    assert!(err.contains("update Spool"), "{err}");
     assert_eq!(fs::read_to_string(&path).unwrap(), record);
 }
 
