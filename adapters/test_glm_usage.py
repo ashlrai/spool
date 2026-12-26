@@ -1384,6 +1384,31 @@ class GlmTests(unittest.TestCase):
                 self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
         self.assertEqual(decoded.reads, 10)
 
+    def test_success_flag_without_a_code_is_looked_up_once(self):
+        class CountingDict(dict):
+            reads = 0
+
+            def __contains__(self, key):
+                if key == "success":
+                    self.reads += 1
+                return super().__contains__(key)
+
+            def get(self, key, default=None):
+                if key == "success":
+                    self.reads += 1
+                return super().get(key, default)
+
+        decoded = CountingDict(success=True, data={"limits": [SHORT]})
+
+        class Decoder:
+            def decode(self, _):
+                return decoded
+
+        with patch.object(glm_usage, "DECODER", Decoder()):
+            for _ in range(10):
+                self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
+        self.assertEqual(decoded.reads, 10)
+
     def test_json_hooks_do_not_call_require_per_item(self):
         details = [{"modelCode": "search", "usage": count} for count in range(100)]
         raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()

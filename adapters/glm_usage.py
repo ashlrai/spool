@@ -210,15 +210,17 @@ def limits(raw):
     except RecursionError:
         raise QuotaError("The quota response is too deeply nested. " + RETRY_FETCH)
     require(isinstance(data, dict))
+    # Only a reply with a code may omit success. JSON cannot produce Ellipsis.
+    default = ...
     if "code" in data:
         code = data["code"]
         require(type(code) is int)
         refuse(code)
         if code not in (0, 200):
             raise QuotaError(NO_READING)
-    elif "success" not in data:
-        require(False)
-    success = data.get("success", True)
+        default = True
+    success = data.get("success", default)
+    require(success is not ...)
     if success is False:
         raise QuotaError(NO_READING)
     if data.get("error") is not None:
