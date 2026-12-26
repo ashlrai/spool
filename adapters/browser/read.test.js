@@ -499,6 +499,7 @@ test("reject grant tables paginated by a form button or padded aria-label", () =
 test("reject grant tables paginated by a plain link", () => {
   for (const extra of [
     element("a", { href: "#next" }, [], "Next page"),
+    element("span", { role: "link", "aria-label": "Next page" }, [], ">"),
     element("a", { href: "#previous", "aria-label": "Go to previous page" }, [], ">"),
     element("a", { href: "#2", rel: "nofollow next" }, [], "2"),
     element("a", { href: "#2", rel: "NEXT" }, [], "2"),
