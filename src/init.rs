@@ -516,8 +516,8 @@ fn quoted(path: &Path) -> String {
 }
 
 #[cfg(unix)]
-fn setup_command(root: &Path, argv: &[&str]) -> String {
-    format!("(cd {} && {})", quoted(root), argv.join(" "))
+fn setup_command(root: &str, argv: &[&str]) -> String {
+    format!("(cd {root} && {})", argv.join(" "))
 }
 
 #[cfg(windows)]
@@ -552,10 +552,10 @@ fn quoted(root: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn setup_command(root: &Path, argv: &[&str]) -> String {
+fn setup_command(root: &str, argv: &[&str]) -> String {
     format!(
         "& {{ Push-Location -LiteralPath {} -ErrorAction Stop; try {{ {} }} finally {{ Pop-Location }} }}",
-        quoted(root),
+        root,
         argv.join(" ")
     )
 }
@@ -724,10 +724,11 @@ impl Drop for KitCleanup {
 
 fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<'a>> {
     let mut steps = vec![];
+    let directory = quoted(root);
     // The directory is the only user input in a shell command. Keep every
     // argv word fixed by the starter kit, including the local action name.
     let mut add = |id, why, argv: Vec<&'a str>, contacts| {
-        let command = setup_command(root, &argv);
+        let command = setup_command(&directory, &argv);
         steps.push(Step {
             id,
             why,

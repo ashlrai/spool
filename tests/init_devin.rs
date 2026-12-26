@@ -1049,6 +1049,15 @@ fn setup_contacts_the_local_model_once_with_or_without_a_team() {
 }
 
 #[test]
+fn setup_quotes_the_kit_directory_once_for_several_steps() {
+    let source = include_str!("../src/init.rs");
+    assert_eq!(source.matches("quoted(root)").count(), 1);
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(tmp.path(), &["init", "kit", "--track", "claude-cli,codex"], 0);
+    assert_eq!(kit["steps"].as_array().unwrap().len(), 3);
+}
+
+#[test]
 fn empty_kit_says_how_to_enable_a_local_model() {
     let tmp = tempfile::tempdir().unwrap();
     let kit = invoke(tmp.path(), &["init", "kit"], 0);
