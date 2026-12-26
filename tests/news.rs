@@ -935,8 +935,16 @@ fn a_source_cannot_change_another_sources_entry() {
     check_news(&f);
     let before = saved_news(&f)["entries"]["shared"].clone();
 
-    let mut page: Value = serde_json::from_str(&changelog(&[("new", "Codex release"), ("shared", "Collision")])).unwrap();
-    page["sources"]["codex"] = page["sources"].as_object_mut().unwrap().remove("ollama").unwrap();
+    let mut page: Value = serde_json::from_str(&changelog(&[
+        ("new", "Codex release"),
+        ("shared", "Collision"),
+    ]))
+    .unwrap();
+    page["sources"]["codex"] = page["sources"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ollama")
+        .unwrap();
     serve_changelog(f.root(), &page.to_string());
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(f.root())
@@ -944,7 +952,11 @@ fn a_source_cannot_change_another_sources_entry() {
         .args(["news", "check", "--source", "codex"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let news = saved_news(&f);
     assert_eq!(news["entries"]["shared"], before);
     assert_eq!(news["entries"]["new"]["source"], "codex");

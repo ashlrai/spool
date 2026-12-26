@@ -145,7 +145,14 @@ fn alternating_examples_reuse_fingerprints() {
     assert_eq!(calls.get(), 2);
     assert_eq!(runs, 2);
     for (i, range) in ranges.iter().enumerate() {
-        assert_eq!(&bytes[range.clone()], if i % 2 == 0 { &b"first"[..] } else { &b"second"[..] });
+        assert_eq!(
+            &bytes[range.clone()],
+            if i % 2 == 0 {
+                &b"first"[..]
+            } else {
+                &b"second"[..]
+            }
+        );
     }
 }
 

@@ -346,7 +346,9 @@ impl News {
             feed.read_at = at;
             let mut standing = BTreeSet::new();
             page.entries.retain(|row| {
-                self.entries.get(&row.id).is_none_or(|entry| entry.source == id)
+                self.entries
+                    .get(&row.id)
+                    .is_none_or(|entry| entry.source == id)
                     && standing.insert(row.id.clone())
             });
             // Without dates, only what stands above a known entry is new. When none
