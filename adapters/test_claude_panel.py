@@ -1730,6 +1730,31 @@ class ClaudePanel(unittest.TestCase):
     def run_fixture(self, code, *flags, data=b"", source=SOURCE):
         return together.swift(self, "SPOOL_RELOAD_TEST", source + "\n" + code, *flags, data=data)
 
+    def test_moved_reset_button_is_checked_again_before_press(self):
+        native = r"(?s)\nfunc attr\(.*?\n}\n"
+        code = r"""
+var fields = [AXUIElement:[String:Any]]()
+var parentReads = 0
+func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+    if key == "AXParent" { parentReads += 1 }
+    return fields[node]?[key] as CFTypeRef?
+}
+let area = AXUIElementCreateApplication(900100)
+let foreign = AXUIElementCreateApplication(900101)
+let button = AXUIElementCreateApplication(900102)
+fields[area] = ["AXRole":"AXWebArea","AXURL":URL(string:UsageSite.claude.urls[0])!]
+fields[foreign] = ["AXRole":"AXWebArea","AXURL":URL(string:"https://example.com")!]
+fields[button] = ["AXRole":"AXButton","AXEnabled":true,"AXParent":foreign]
+knownParents[button] = area
+ do {
+    try press(button,area)
+    preconditionFailure("Expected moved button to be refused")
+} catch {
+    precondition(parentReads > 0)
+}
+"""
+        self.run_fixture(code, source=re.sub(native, "\n", SOURCE))
+
     def test_exact_reload_and_racing_tabs_without_chrome(self):
         self.assertEqual(self.run_fixture(FIXTURE), b"ok\n")
 
