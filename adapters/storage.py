@@ -913,7 +913,8 @@ def main():
                 while isinstance(path, str) and path not in held:
                     held.add(path)
                     path = os.path.dirname(path)
-            sweep(lambda: [row for row in storage.leftovers() if row.path not in held], args.leftovers)
+            sweep(lambda: [row for row in storage.leftovers() if row.path not in held and not within(row.path, models.found)],
+                  args.leftovers)
     print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
                           busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
                           models=[*models.found.values()])))

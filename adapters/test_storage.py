@@ -1018,6 +1018,14 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(model.exists())
         self.assertFalse(image.exists())
 
+    def test_a_temp_folder_inside_a_model_has_no_leftovers(self):
+        model = self.root / "hub/models--org--name"
+        weights = self.file(model / "blobs/weights", BLOCK * 6)
+        self.given["TEMP"] = str(weights.parent)
+        with patch.dict(os.environ, {"HF_HUB_CACHE": str(model.parent)}):
+            self.assertEqual(self.freed("--free", "all", "--leftovers"), set())
+        self.assertTrue(weights.exists())
+
     def test_leftovers_do_not_each_walk_the_parents_of_every_model(self):
         hub = self.temp / "hub"
         model = hub / "models--org--name"
