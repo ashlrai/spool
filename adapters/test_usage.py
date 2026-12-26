@@ -1148,6 +1148,19 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             with self.subTest(provider=args[0]):
                 self.assertEqual(self.reject({"disabled": False}, *args, why=why), 1)
 
+    def test_missing_mapped_window_says_what_to_check(self):
+        why = "The configured window is not in the usage report. Check the --map source names."
+        cases = (
+            (CLAUDE, {"rate_limits": {}}),
+            (GOOGLE, {"quota": {}}),
+            (CODEX, {"rateLimits": {}}),
+            (("muse", "--map", "window=short"),
+             {"usage": {"observedAtMs": int(time.time()) * 1000}}),
+        )
+        for args, data in cases:
+            with self.subTest(provider=args[0]):
+                self.assertEqual(self.reject(data, *args, why=why), 1)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
@@ -2217,7 +2230,6 @@ print(json.dumps(%r))
     def test_atomic_mapping_and_invalid_inputs_do_not_echo(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         for extra in (
-            ("--map", "seven_day=other"),
             ("--map", "five_hour=second"),
             ("--map", "seven_day=short"),
             ("--limit-id", PRIVATE),
@@ -2225,6 +2237,8 @@ print(json.dumps(%r))
             ("--group", PRIVATE),
         ):
             self.reject(data, *CLAUDE, *extra)
+        self.reject(data, *CLAUDE, "--map", "seven_day=other", why=(
+            "The configured window is not in the usage report. Check the --map source names."))
         self.reject(data, "claude", "--map", "five_hour=../" + PRIVATE)
         self.reject(data, "claude")
         self.reject(
