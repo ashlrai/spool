@@ -462,11 +462,12 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 if label in by_label:
                     raise DuplicateMeter(label)
                 by_label[label] = row
+        missing = [key for key in mapped if key not in by_label]
+        if missing:
+            raise MeterMissing(", ".join(map(repr, missing)))
     for key, dest in mapped.items():
         evidence = None
         if source in ("claude", "grok"):
-            if key not in by_label:
-                raise MeterMissing(key)
             _, value, reset = by_label[key]
             if source == "claude":
                 bps = meter_bps(value)
@@ -648,7 +649,7 @@ if __name__ == "__main__":
                     "Check the focused page, account, grant and displayed time zone."
                 ),
                 MeterMissing: (
-                    "The page was read, but no meter labeled {0!r} is visible. "
+                    "The page was read, but no meter labeled {0} is visible. "
                     "Focus the provider's usage page or correct the LABEL in --map."
                 ),
                 DuplicateMeter: (

@@ -1144,6 +1144,24 @@ class Dashboard(unittest.TestCase):
         self.assertIn("no meter labeled 'This week' is visible", raised.exception.code)
         self.assertNotIn("Check the focused page", raised.exception.code)
 
+    def test_command_names_every_missing_meter_after_one_capture(self):
+        capture = mock.Mock(return_value=[])
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York",
+        ]
+        for i in range(10):
+            argv += ["--map", f"Meter {i}=win_{i}"]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        for i in range(10):
+            self.assertIn(f"'Meter {i}'", raised.exception.code)
+        capture.assert_called_once()
+
     def test_command_names_a_mapped_meter_missing_from_the_page(self):
         rows = [["Unmapped meter", "0% used", "Resets Thursday 6:00 PM"]]
         argv = [
