@@ -420,21 +420,21 @@ impl News {
                 .entries
                 .iter()
                 .filter(|(key, e)| e.source == id && standing.contains(*key))
-                .filter_map(|(_, e)| Some((e.title.clone(), e.url.clone(), e.text.clone()?)))
+                .filter_map(|(_, e)| Some((&e.title, &e.url, e.text.as_ref()?)))
                 .collect();
-            for (key, e) in &mut self.entries {
-                let covered = e.text.as_ref().is_some_and(|old| {
+            let covered: Vec<_> = self.entries.iter().filter_map(|(key, e)| {
+                (e.source == id && !standing.contains(key) && e.text.as_ref().is_some_and(|old| {
                     !old.is_empty()
                         && !e.url.is_empty()
                         && newer.iter().any(|(title, url, text)| {
-                            *title == e.title
-                                && *url == e.url
+                            **title == e.title
+                                && **url == e.url
                                 && text[..floor(text, excerpt(2_000))].contains(old.as_str())
                         })
-                });
-                if covered && e.source == id && !standing.contains(key) {
-                    e.text = None;
-                }
+                })).then(|| key.clone())
+            }).collect();
+            for key in covered {
+                self.entries.get_mut(&key).unwrap().text = None;
             }
             prune(&mut self.entries, &id, since, Some(&standing));
             feed.undated.retain(|key| !self.entries.contains_key(key));

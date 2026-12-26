@@ -1890,6 +1890,19 @@ fn a_long_title_is_cut_to_what_a_reading_can_carry() {
     assert_eq!(news["entries"]["a"]["title"].as_str().unwrap().len(), 200);
 }
 
+#[test]
+fn covering_entries_does_not_copy_their_text() {
+    let source = include_str!("../src/news.rs");
+    let covering = source
+        .split("            let newer: Vec<_> = self")
+        .nth(1)
+        .unwrap()
+        .split("            prune(&mut self.entries")
+        .next()
+        .unwrap();
+    assert_eq!(covering.matches("e.text.clone()").count(), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
