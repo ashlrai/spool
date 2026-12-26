@@ -316,6 +316,10 @@ class Readiness(unittest.TestCase):
             self.assertTrue(access.advertised("\n".join(lines), "codex", "login"))
         self.assertEqual(len(matches), 0)
 
+    def test_indented_examples_do_not_advertise_a_command(self):
+        text = "Usage: codex [OPTIONS]\nCommands:\n  other  Other command\n  Examples:\n  login  Example only"
+        self.assertFalse(access.advertised(text, "codex", "login"))
+
     def test_advertised_matches_command_names_literally(self):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         self.assertFalse(access.advertised(text, "codex", "log.n"))
