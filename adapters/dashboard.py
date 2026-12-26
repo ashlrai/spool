@@ -613,7 +613,8 @@ if __name__ == "__main__":
                     "Narrow the focused page or choose a unique LABEL in --map."
                 ),
                 UnclearDeadline: (
-                    "The page was read, but a clock change makes a displayed deadline ambiguous."
+                    "The page was read, but a clock change makes a displayed deadline ambiguous. "
+                    "Refresh the page after the clock change and run again."
                 ),
                 ResetDue: (
                     "The page was read, but a meter resets this minute. "

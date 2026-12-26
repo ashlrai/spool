@@ -72,6 +72,7 @@ class Dashboard(unittest.TestCase):
                     self.assertRaises(SystemExit) as raised:
                 run(path, run_name="__main__")
             self.assertIn("a clock change makes a displayed deadline ambiguous", raised.exception.code)
+            self.assertIn("Refresh the page after the clock change and run again", raised.exception.code)
 
     def test_finished_dst_transition_does_not_block_next_valid_reset(self):
         for month, day, hour, minute, clock in (
