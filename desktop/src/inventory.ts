@@ -8,10 +8,10 @@ import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, Wor
 // what was only found on a computer. The fleet map draws from the same rows.
 export const kinds={subscription:'Subscription',cli:'CLI',api:'API key',local:'Local model',sdk:'SDK',agent:'Persistent agent',computer:'Computer'} as const
 export type Kind=keyof typeof kinds
-export type Left={share:number|null;text:string;at:number|null;ends?:boolean;title?:string;exact?:string
+export type Left={share:number|null;text:string;at:number|null;ends?:boolean;title?:string;exact?:string;age?:string
   /** Only Spool counts it. It says nothing of what the account has left. */
   own?:boolean
-  /** How old the reading is, where it is too old to go by. */
+  /** Why this number is only a previous reading. */
   old?:string}
 export type Row={
   key:string;name:string;kind:Kind;owner:Owner;mark:string;host:string|null;tool:string;model?:string|null;detail?:string|null
@@ -52,26 +52,28 @@ export function ownLimit(s:Snapshot,id:string){
   return {share:left*100/g.limit,text:formatNum(left)+' of '+formatNum(g.limit)}
 }
 /** The tightest reading of what a worker draws from, or else the last one. Without any, the limit a person set. */
-function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
+function leftOf(s:Snapshot,w:WorkerInfo,now:number):Left|undefined{
   // An old reading that ran past its end says nothing about what comes next.
   if(w.windows.some(id=>s.windows[id]?.expired&&!s.windows[id].error))return {share:0,text:'0%',at:null,title:'Its credit has ended'}
   const [read]=w.windows.flatMap(id=>{
-    const r=s.windows[id],used=r?lastUsed(r,s.as_of):null
-    return used===null?[]:[{id,left:100-used,at:r.reset_at??r.expires_at,ends:isCredit(id,r),old:readingValid(r,s.as_of)?undefined:readAt(r,s.as_of)}]
+    const r=s.windows[id],used=r?lastUsed(r,now):null
+    if(used===null||r.kind==='observed'&&(!r.observed_at||r.observed_at>s.as_of))return []
+    const age=readAt(r,now),old=r.doubt?'Unconfirmed':readingValid(r,now)?undefined:age
+    return [{id,left:100-used,at:r.reset_at??r.expires_at,ends:isCredit(id,r),old,age}]
   }).sort((a,b)=>Number(!!a.old)-Number(!!b.old)||a.left-b.left)
-  if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,title:meterName(read.id)}
-  if(w.windows.length)return {share:null,text:'No reading yet',at:null,old:'Never read'}
+  if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,age:read.age,title:meterName(read.id)}
+  if(w.windows.length)return {share:null,text:'Usage unknown',at:null,old:'No reading'}
   const own=ownLimit(s,w.group)
   return own&&{...own,own:true,at:s.groups[w.group].expires_at,ends:true,title:'Your limit for Spool'}
 }
 
-function workers(s:Snapshot):Row[]{
+function workers(s:Snapshot,now:number):Row[]{
   return [...Object.entries(s.workers),...Object.entries(s.disabled_workers)].map(([id,w])=>{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
     const uses=w.uses??undefined,model=uses?.words??(w.model&&modelName(w.model)),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
     return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.target?targetLabel(on.target):null),
-      mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w),worker:id,disabled:!on,
+      mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w,now),worker:id,disabled:!on,
       words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'']}
   })
 }
@@ -83,7 +85,8 @@ const reasons:[RegExp,string,string?][]=[
   [/^stale observation|^grant check/,'Last reading is too old','It gets no work until the next check.'],
   [/^disabled by provider/,'Waits for another limit'],
   [/^no eligible grant/,'No credit to use now'],
-  [/^quota exhausted in window|paused until/,'Its allowance is used up'],
+  [/^group .* paused until/,'Account paused'],
+  [/^quota exhausted in window/,'Its allowance is used up'],
   [/^quota exhausted/,'Your limit for Spool is used up','That limit does not start over. The pool file sets it.'],
   [/^expired/,'Its credit has ended'],
   [/disk is full/,'Its disk is full','Compute shows what can go.'],
@@ -197,8 +200,8 @@ function computers(s:Snapshot,report:TopologyReport|null):Row[]{
 }
 
 const order=Object.keys(kinds)
-export function inventory(s:Snapshot,report:TopologyReport|null){
-  const rows=[...workers(s),...report?found(s,report):[],...computers(s,report)]
+export function inventory(s:Snapshot,report:TopologyReport|null,now=s.as_of){
+  const rows=[...workers(s,now),...report?found(s,report):[],...computers(s,report)]
   for(const r of rows)r.words=[r.name,r.tool,r.host??'',kinds[r.kind],modes[r.mode],r.state,r.detail??'',owners[r.owner],...r.words].map(w=>w.toLowerCase())
   return rows.sort((a,b)=>Number(!a.worker)-Number(!b.worker)||order.indexOf(a.kind)-order.indexOf(b.kind))
 }
