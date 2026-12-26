@@ -188,7 +188,10 @@ def proven(out):
 
 def repeat(person, line, program, first):
     """Run an installer again and say if it failed or changed the file."""
-    code, second, log = person.install(line, program)
+    try:
+        code, second, log = person.install(line, program)
+    except (OSError, RuntimeError) as error:
+        return f"Cannot inspect the repeated install: {error}"
     if code:
         # Best-effort inspection must not discard the failed installer's log.
         try:
