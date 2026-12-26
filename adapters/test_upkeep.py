@@ -202,6 +202,16 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("Require this target version from --check before --apply", text)
         self.assertIn("Native Claude Code release channel (default: latest)", text)
 
+    def test_help_explains_when_apps_can_restart(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:
+            u.parse(["--help"])
+        self.assertEqual(exc.exception.code, 0)
+        text = " ".join(out.getvalue().split())
+        self.assertIn("Inventory and --check never launch or restart apps.", text)
+        self.assertIn("--apply may restart an app with a downloaded update", text)
+        self.assertIn("--now allows this while it is in use.", text)
+
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
             if tool == "grok":

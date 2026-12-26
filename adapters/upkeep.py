@@ -5,8 +5,9 @@
     python3 -I -S upkeep.py --check --tool codex --tool claude
     python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 
-No model calls, login, app launches, or restarts. See
-docs/integrations.md for the supported managers and update boundaries.
+No model calls or login. Inventory and --check never launch or restart apps.
+--apply may restart an app with a downloaded update; --now allows this while
+it is in use. See docs/integrations.md for supported managers and update boundaries.
 """
 
 from __future__ import annotations
