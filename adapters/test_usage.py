@@ -30,8 +30,8 @@ INVENTORY = ("agy", "--inventory")
 LATE = "The CLI did not answer before the deadline. Check that it is online and signed in."
 NO_READING = ("The CLI stopped or sent no usable reading. Check that it is signed in and up "
               "to date.")
-NO_GROUP = ("The configured agy group is not in the usage report. List the exact group "
-            "names with --inventory.")
+NO_GROUP = ("The configured agy group is not in the usage report. Pipe the same "
+            "snapshot into usage.py agy --inventory to list the exact group names.")
 TWO_LIMITS = ("Your plan has a second limit. Start over in a new folder with codex-dual in "
               "place of codex.")
 ONE_LIMIT = ("Your plan has only one limit. Start over in a new folder with codex in place "
@@ -1235,6 +1235,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.reject(dict(data, num_turns=False), *AGY)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
+
+    def test_missing_agy_group_guidance_includes_the_required_provider(self):
+        data = agy()
+        result = self.invoke(data, "agy", "--group", "No Such Group", "--map", "5h=short")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("usage.py agy --inventory", json.loads(result.stdout)["reason"])
+        listed = self.invoke(data, "agy", "--inventory")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("Gemini Models", [row["name"] for row in json.loads(listed.stdout)["groups"]])
 
     def test_an_absent_agy_group_says_how_to_list_exact_names(self):
         self.reject(
