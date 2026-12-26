@@ -16,6 +16,7 @@ import heapq
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
+import os
 from pathlib import Path
 import re
 import select
@@ -446,9 +447,11 @@ class Door(BaseHTTPRequestHandler):
             for key in {k["mark"]: k for k in used}.values():
                 try:
                     mark = Path(key["mark"])
-                    if not mark.is_symlink():
+                    if mark.is_symlink():
+                        os.utime(mark, None, follow_symlinks=False)
+                    else:
                         mark.touch()
-                except (OSError, ValueError):
+                except (OSError, ValueError, NotImplementedError):
                     pass
             gone = False
 

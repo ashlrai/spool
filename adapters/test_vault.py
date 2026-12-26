@@ -241,8 +241,10 @@ class VaultTests(unittest.TestCase):
         other.write_bytes(b"")
         os.utime(other, (1, 1))
         self.mark.symlink_to(other)
+        os.utime(self.mark, (1, 1), follow_symlinks=False)
         self.ask(Authorization=TICKET).read()
         self.assertEqual(other.stat().st_mtime, 1)
+        self.assertGreater(self.mark.lstat().st_mtime, 1)
 
     def test_a_key_used_twice_in_one_request_is_noted_once(self):
         with patch.object(vault.Path, "touch", autospec=True) as touch:
