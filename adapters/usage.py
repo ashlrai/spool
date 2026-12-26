@@ -145,14 +145,14 @@ def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
     require(isinstance(record, dict) and "error" not in record)
     for flag in ("spendControlReached", "disabled", "permissionDenied"):
-        require(record.get(flag, False) is False)
+        require(record.get(flag) is None or record[flag] is False)
     for flag in ("hasPermission", "enabled"):
-        require(record.get(flag, True) is True)
+        require(record.get(flag) is None or record[flag] is True)
 
 
 def codex_out(record):
-    allowed = record.get("ordinaryUsageAllowed", True)
-    require(type(allowed) is bool)
+    allowed = record.get("ordinaryUsageAllowed")
+    require(allowed is None or type(allowed) is bool)
     return allowed is False or record.get("rateLimitReachedType") is not None
 
 
@@ -169,8 +169,7 @@ def require_codex_reason(data, views, sources):
 def codex_limits(data, limit_id):
     require_codex_access(data)
     result = data.get("result", data)
-    if result is not data:
-        require_codex_access(result)
+    require_codex_access(result)
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
     require(buckets is None or isinstance(buckets, dict))

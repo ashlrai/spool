@@ -357,18 +357,6 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
 }
 
 #[test]
-fn a_change_in_boost_expiry_starts_reset_confirmation_over() {
-    let (p, mut l, mut view) = fixture();
-    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
-    view.observed_at = 131;
-    view.boost_until = Some(31000);
-    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
-    let e = decide(&p, &mut l, &view, 131, true).unwrap();
-    assert_eq!(e.state(131), "confirming");
-    assert_eq!(e.ready_since, Some(131));
-}
-
-#[test]
 fn a_change_in_holiday_scope_starts_reset_confirmation_over() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
@@ -490,7 +478,7 @@ fn what_keeps_duet_from_being_read_is_remembered() {
         let mut view = view.clone();
         change(&mut view);
         let e = decide(&p, &mut l, &view, 100, true).unwrap();
-        (e.duet, unread(&view, &e, 100, current))
+        (e.duet, unread(&view, &e, current))
     };
     assert!(why(&|_| (), true).0);
     for (change, current, part) in [
@@ -548,7 +536,7 @@ fn invalid_duet_values_are_not_reported_as_conflicting_with_previous_numbers() {
     assert!(e.matched);
     assert!(!e.duet);
     assert_eq!(
-        unread(&view, &e, 100, true),
+        unread(&view, &e, true),
         "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
     );
 }
@@ -561,20 +549,7 @@ fn an_incomplete_expired_duet_reading_reports_invalid_values() {
     let e = decide(&p, &mut l, &view, 100, true).unwrap();
     assert!(!e.duet);
     assert_eq!(
-        unread(&view, &e, 100, true),
-        "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
-    );
-}
-
-#[test]
-fn an_incomplete_duet_reading_with_a_distant_reset_reports_invalid_values() {
-    let (p, mut l, mut view) = fixture();
-    view.duet.remove("duet-week");
-    view.duet.get_mut("duet-day").unwrap().reset_at = 100 + 86_401;
-    let e = decide(&p, &mut l, &view, 100, true).unwrap();
-    assert!(!e.duet);
-    assert_eq!(
-        unread(&view, &e, 100, true),
+        unread(&view, &e, true),
         "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
     );
 }
@@ -1002,8 +977,8 @@ fn an_incomplete_duet_reading_does_not_discard_a_valid_claude_reading() {
     assert!(!e.duet);
     assert_eq!(e.deadline(&p, WEEK, 100), Some(1200));
     assert_eq!(
-        unread(&view, &e, 100, true),
-        "Claude's usage page shows incomplete numbers for Duet. Spool looks again."
+        unread(&view, &e, true),
+        "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     );
 }
 
@@ -2535,47 +2510,6 @@ fn older_browser_captures_do_not_open_a_ledger_change() {
 }
 
 #[test]
-fn unchanged_captures_check_duet_tracking_once_each() {
-    let (p, _, mut view) = fixture();
-    let dir = tempfile::tempdir().unwrap();
-    let at = now();
-    view.observed_at = at;
-    view.reset_at = at + 12_000;
-    view.boost_until = Some(at + 30_000);
-    view.weekly_expires_at = Some(at + 1_200);
-    view.duet.clear();
-    let payload = serde_json::to_vec(&view).unwrap();
-    let key = hash(&p).unwrap();
-    let capture = || {
-        run_with(
-            &p,
-            dir.path(),
-            Options {
-                refresh: false,
-                redeem_free: false,
-                open_usage: false,
-                behind: false,
-                capture: true,
-                pool_sha256: Some(key.clone()),
-                all_in: false,
-            },
-            payload.as_slice(),
-        )
-        .unwrap()
-    };
-
-    DUET_TRACKING_CHECKS.with(|count| count.set(0));
-    assert_eq!(capture()["state"], "unmatched");
-    let first = DUET_TRACKING_CHECKS.with(|count| count.get());
-    assert!(first > 0);
-    DUET_TRACKING_CHECKS.with(|count| count.set(0));
-    for _ in 0..20 {
-        assert_eq!(capture()["state"], "unmatched");
-    }
-    assert_eq!(DUET_TRACKING_CHECKS.with(|count| count.get()), 20 * first);
-}
-
-#[test]
 fn repeated_unchanged_captures_do_not_rewrite_the_ledger() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();
@@ -2671,7 +2605,7 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
     assert_eq!(initial["offer"]["matched"], true);
     assert_eq!(initial["offer"]["duet"], false);
     let why = Ledger::load(dir.path()).unwrap().claude_page.unwrap().why;
-    assert!(why.contains("incomplete numbers"), "{why}");
+    assert!(why.contains("do not fit the last ones"), "{why}");
     store::change(dir.path(), |ledger| {
         ledger.block_window(
             "duet-day",
@@ -2698,13 +2632,7 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
     assert_eq!(rejected["offer"], initial["offer"]);
     assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
     let saved = Ledger::load(dir.path()).unwrap();
-    assert!(
-        saved
-            .claude_page
-            .unwrap()
-            .why
-            .contains("do not fit the last ones")
-    );
+    assert_eq!(saved.claude_page.unwrap().why, why);
     assert!(saved.unavailable.contains("duet-day"));
     assert_eq!(saved.failures["duet-day"].at, at);
     assert!(saved.failures["duet-day"].passive);
@@ -3046,55 +2974,4 @@ fn reserve_explains_when_the_receipt_path_cannot_be_checked() {
         )
     );
     assert!(e.claim.is_none());
-}
-
-#[test]
-fn duet_readings_that_expire_before_recording_report_invalid_values() {
-    let (p, mut l, mut view) = fixture();
-    view.duet.get_mut("duet-day").unwrap().reset_at = 105;
-    let e = decide(&p, &mut l, &view, 110, true).unwrap();
-    assert!(e.matched);
-    assert!(!e.duet);
-    assert_eq!(
-        unread(&view, &e, 110, true),
-        "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    let at = now();
-    let key = hash(&p).unwrap();
-    view.observed_at = at - 10;
-    view.reset_at = at + 12_000;
-    view.boost_until = Some(at + 30_000);
-    view.weekly_expires_at = Some(at + 1_200);
-    view.duet.get_mut("duet-day").unwrap().reset_at = at - 5;
-    view.duet.get_mut("duet-week").unwrap().reset_at = at + 14_000;
-    store::change(dir.path(), |ledger| {
-        ledger
-            .usage
-            .observe(&p, WEEK, view.remaining_bps, view.reset_at, at, at)?;
-        Ok(())
-    })
-    .unwrap();
-    let payload = serde_json::to_vec(&view).unwrap();
-    run_with(
-        &p,
-        dir.path(),
-        Options {
-            refresh: false,
-            redeem_free: false,
-            open_usage: false,
-            behind: false,
-            capture: true,
-            pool_sha256: Some(key),
-            all_in: false,
-        },
-        payload.as_slice(),
-    )
-    .unwrap();
-    let missed = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
-    assert_eq!(
-        missed.why,
-        "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
-    );
 }

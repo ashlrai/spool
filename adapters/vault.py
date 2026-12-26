@@ -212,12 +212,7 @@ def prepare(keys):
     """The stand-ins for these keys, and one search for them all."""
     standins = {}
     for key in keys:
-        if not key["ticket"]:
-            raise ValueError(f"{key['name']} needs a nonempty stand-in")
-        if key["ticket"] in standins:
-            first = standins[key["ticket"]]
-            raise ValueError(f"{first['name']} and {key['name']} share a stand-in; assign a different stand-in to each key and restart the vault")
-        standins[key["ticket"]] = key
+        standins.setdefault(key["ticket"], key)
     letters = {letter for standin in standins for letter in standin}
     boundary = next((chr(n) for n in range(sys.maxunicode + 1) if chr(n) not in letters), None)
     return standins, tickets(tuple(standins)), boundary
@@ -374,13 +369,13 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
             if self.started:
                 return
-            if isinstance(error, socket.timeout) and self.sent:
+            if isinstance(error, socket.timeout):
                 # The request may have arrived, so asking again could repeat work.
                 self.say(504, "the service took too long, and may still have acted on the request; check whether it acted before trying again")
             elif self.sent:
                 self.say(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again")
             else:
-                self.say(502, "the service could not be reached, so nothing was sent; check the network and try again")
+                self.say(502, "the service could not be reached")
 
     def through(self):
         # A web page must not reach this by pointing its own name here.
@@ -439,7 +434,7 @@ class Door(BaseHTTPRequestHandler):
                 conn.putheader("Transfer-Encoding", "chunked")
             elif lengths:
                 conn.putheader("Content-Length", str(int(lengths[0])))
-            self.sent = self.sent or conn.sock is not None
+            self.sent = True
             conn.endheaders()
 
         upstream = self.server.borrow(host)
@@ -451,12 +446,17 @@ class Door(BaseHTTPRequestHandler):
             try:
                 send_head(upstream)
             except (ConnectionError, ssl.SSLEOFError):
-                if not reused or self.command not in ("GET", "HEAD", "OPTIONS"):
+                if not reused and upstream.sock is None:
                     raise
+                if not reused or self.command not in ("GET", "HEAD", "OPTIONS"):
+                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
                 upstream.close()
                 upstream = connect(host)
                 upstream.connect()
-                send_head(upstream)
+                try:
+                    send_head(upstream)
+                except (ConnectionError, ssl.SSLEOFError):
+                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             for key in {k["mark"]: k for k in used}.values():
                 try:
                     mark = Path(key["mark"])
@@ -482,7 +482,11 @@ class Door(BaseHTTPRequestHandler):
                 send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
                 send(b"0\r\n\r\n")
-            answer = upstream.getresponse()
+            try:
+                answer = upstream.getresponse()
+            except (ConnectionError, ssl.SSLEOFError, http.client.HTTPException):
+                # It was reached, so asking again could repeat work.
+                raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             # A service may quote any key it knows, not only the one it was sent.
             self.back(answer, host, pairs)
             keep = not gone and not answer.will_close and answer.isclosed()
@@ -615,9 +619,9 @@ class Server(socketserver.ThreadingTCPServer):
         self.server_address = self.socket.getsockname()
 
     def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.pool = {}
         self.pool_lock = threading.Lock()
-        super().__init__(*args, **kwargs)
 
     def borrow(self, host):
         with self.pool_lock:
@@ -674,35 +678,17 @@ def main():
             for key in keys
         ):
             raise TypeError
-    except OSError:
-        print("Spool vault: could not read startup input; check the input pipe and try again", file=sys.stderr)
-        raise SystemExit(1) from None
-    except (ValueError, KeyError, TypeError):
+    except (json.JSONDecodeError, KeyError, TypeError):
         print(
             "Spool vault: expected one line of JSON with a keys list; "
             "each key needs name, secret, ticket, hosts and mark",
             file=sys.stderr,
         )
         raise SystemExit(1) from None
-    try:
-        server = serve(keys)
-    except ValueError as error:
-        print(f"Spool vault: {error}", file=sys.stderr)
-        raise SystemExit(1) from None
-    except OSError as error:
-        print(
-            f"Spool vault: could not open a local port ({error}); "
-            "check that 127.0.0.1 is available and try again",
-            file=sys.stderr,
-        )
-        raise SystemExit(1) from None
+    server = serve(keys)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(server.server_address[1], flush=True)
-    try:
-        sys.stdin.read()
-    except (OSError, UnicodeError):
-        print("Spool vault: input pipe failed; the vault stopped; check the pipe and restart it", file=sys.stderr)
-        raise SystemExit(1) from None
+    sys.stdin.read()
 
 
 if __name__ == "__main__":

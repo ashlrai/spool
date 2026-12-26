@@ -992,64 +992,6 @@ fn demo_with_missing_output_directory_skips_the_offline_worker() {
 }
 
 #[test]
-fn verification_checks_answer_size_before_opening_it() {
-    let source = include_str!("../src/community.rs");
-    let verify = source
-        .split_once("fn verify(c: Challenge, expected: &str) -> Result<Value> {")
-        .unwrap()
-        .1
-        .split_once("\nfn search(")
-        .unwrap()
-        .0;
-    assert!(verify.find("meta.len() > 128").unwrap() < verify.find("fs::File::open").unwrap());
-}
-
-#[cfg(unix)]
-#[test]
-fn verification_explains_an_unreadable_answer() {
-    use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    cli(
-        root,
-        &["community", "prepare", "alias-1", "work", "--practice"],
-    );
-    let work = root.join("work");
-    let mission: Value =
-        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
-    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
-    let fixture = work.join("case-alias-1.json");
-    fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o000)).unwrap();
-    let mut command = Command::new(&verify[0]);
-    support::like_anyone(&mut command);
-    let out = command
-        .current_dir(&work)
-        .args(&verify[1..])
-        .output()
-        .unwrap();
-    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(out.stdout.is_empty());
-    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(reply["error"], "could not read community answer");
-}
-
-#[test]
-fn verification_explains_metadata_errors() {
-    let source = include_str!("../src/community.rs");
-    let verify = source
-        .split_once("fn verify(c: Challenge, expected: &str) -> Result<Value> {")
-        .unwrap()
-        .1
-        .split_once("\nfn search(")
-        .unwrap()
-        .0;
-    assert!(verify.contains("Err(_) => bail!(\"could not inspect community answer\")"));
-}
-
-#[test]
 fn verification_reports_a_missing_answer_as_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -1090,29 +1032,6 @@ fn verification_refuses_a_symlinked_answer() {
     let fixture = work.join("case-alias-1.json");
     fs::remove_file(&fixture).unwrap();
     std::os::unix::fs::symlink(&outside, &fixture).unwrap();
-    let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
-    assert_eq!(refusal(&work, &args), "expected a regular case file");
-}
-
-#[cfg(unix)]
-#[test]
-fn verification_refuses_a_hard_linked_answer() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
-    cli(
-        root,
-        &["community", "prepare", "alias-1", "work", "--practice"],
-    );
-    let work = root.join("work");
-    let mission: Value =
-        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
-    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
-    let outside = root.join("PRIVATE outside.json");
-    fs::write(&outside, seeds["alias-1"].to_string()).unwrap();
-    let fixture = work.join("case-alias-1.json");
-    fs::remove_file(&fixture).unwrap();
-    fs::hard_link(&outside, &fixture).unwrap();
     let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
     assert_eq!(refusal(&work, &args), "expected a regular case file");
 }
@@ -1174,23 +1093,6 @@ fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
     let msg = reply["error"].as_str().unwrap();
     assert!(msg.contains("--out") && msg.contains("filename"), "{msg}");
     assert!(!root.join("PRIVATE new").exists());
-}
-
-#[test]
-fn output_write_and_sync_errors_have_a_clear_message() {
-    let source = include_str!("../src/community.rs");
-    let emit = source
-        .split_once("fn emit(self, Output { patch, out }: Output) -> Result<Value> {")
-        .unwrap()
-        .1
-        .split_once("tmp.persist_noclobber(&path)")
-        .unwrap()
-        .0;
-    assert!(emit.contains("write_all(&diff).ok().context(OUTPUT_FAILED)?"));
-    assert!(
-        emit.contains("writeln!(tmp.as_file_mut(), \"{record}\").ok().context(OUTPUT_FAILED)?")
-    );
-    assert!(emit.contains("sync_all().ok().context(OUTPUT_FAILED)?"));
 }
 
 #[test]

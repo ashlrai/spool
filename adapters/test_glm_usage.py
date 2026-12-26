@@ -1412,44 +1412,6 @@ class GlmTests(unittest.TestCase):
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
-    def test_map_rejects_window_names_that_collide_or_name_devices(self):
-        for first, second in (
-            ("5h=Plan", "weekly=plan"),
-            ("5h=NUL", "weekly=week"),
-            ("5h=short", "weekly=con"),
-        ):
-            with self.subTest(first=first, second=second):
-                self.invoke(
-                    envelope(SHORT, WEEK),
-                    "--map",
-                    first,
-                    "--map",
-                    second,
-                    reason="--map 5h=WINDOW",
-                )
-        self.stdin.buffer.read.assert_not_called()
-        self.https.assert_not_called()
-
-    def test_unexpected_read_failure_says_what_happened_and_how_to_recover(self):
-        self.response.read.side_effect = ValueError(PRIVATE)
-        for text in ("failed unexpectedly", "fresh response", "repair glm_usage.py"):
-            self.invoke(envelope(SHORT), "--fetch", reason=text)
-
-    def test_missing_and_invalid_key_explain_what_is_wrong(self):
-        del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
-        self.invoke(envelope(SHORT), "--fetch", reason="ZAI_CODING_PLAN_KEY is not set.")
-        glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = ""
-        self.invoke(envelope(SHORT), "--fetch", reason="ZAI_CODING_PLAN_KEY is not set.")
-        for invalid in ("Bearer " + KEY, KEY + "\r\nextra", "x" * 1025):
-            with self.subTest(invalid=invalid[:10]):
-                glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = invalid
-                self.invoke(
-                    envelope(SHORT),
-                    "--fetch",
-                    reason="ZAI_CODING_PLAN_KEY is not valid.",
-                )
-        self.https.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()

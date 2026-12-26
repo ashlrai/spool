@@ -318,7 +318,6 @@ thread_local! {
     static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static DUET_TRACKING_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_DIR_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -463,7 +462,6 @@ fn decide(
                     && e.source == "macos"
                     && e.reset_at == p.reset_at
                     && e.weekly_expires_at == p.weekly_expires_at
-                    && e.boost_until == p.boost_until
                     && e.holiday_weekly == p.holiday_weekly
                     && e.remaining_bps == p.remaining_bps
             })
@@ -612,15 +610,13 @@ fn capture(input: impl Read) -> Result<Panel> {
 
 /// Whether anybody wants to know what Duet has left. Only this page says it.
 pub(crate) fn tracks_duet(pool: &Pool) -> bool {
-    #[cfg(test)]
-    DUET_TRACKING_CHECKS.with(|count| count.set(count.get() + 1));
     ["duet-week", "duet-day"]
         .iter()
         .all(|id| pool.windows.contains_key(*id))
 }
 
 /// Why a page that was read did not say what Duet has left.
-fn unread(p: &Panel, e: &Evidence, at: u64, current: bool) -> &'static str {
+fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
     if !e.matched {
         if !current {
             "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree."
@@ -630,19 +626,12 @@ fn unread(p: &Panel, e: &Evidence, at: u64, current: bool) -> &'static str {
     } else if p.duet.is_empty() {
         "Claude's usage page shows no numbers for Duet."
     } else if (p.duet.len() == 2
-        || p.duet.iter().any(|(k, r)| {
-            r.remaining_bps > 10_000
-                || match k.as_str() {
-                    "duet-day" => !future(r.reset_at, at, 1),
-                    "duet-week" => !future(r.reset_at, at, 7),
-                    _ => true,
-                }
-        }))
-        && !p.duet_valid(at)
+        || p.duet
+            .values()
+            .any(|r| r.remaining_bps > 10_000 || r.reset_at <= e.observed_at))
+        && !p.duet_valid(e.observed_at)
     {
         "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
-    } else if p.duet.len() != 2 {
-        "Claude's usage page shows incomplete numbers for Duet. Spool looks again."
     } else {
         "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     }
@@ -921,7 +910,6 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         pool_hash(pool)?
     };
     let evidence = if options.refresh || options.capture {
-        let duet = tracks_duet(pool);
         let mut saved = None;
         let (p, _guard) = if let Some(reading) = native {
             reading
@@ -941,14 +929,10 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             if let Some(prev) = ledger.claude_offer.as_ref()
                 && same_panel(prev, &key, &p, options.refresh)
                 && !prev.duet
-                && (!duet
-                    || same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, at, true))
+                && (!tracks_duet(pool)
+                    || same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, true))
                     || (!prev.matched
-                        && same_missed(
-                            ledger.claude_page.as_ref(),
-                            at,
-                            unread(&p, prev, at, false),
-                        )))
+                        && same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, false))))
             {
                 let prev = prev.clone();
                 let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
@@ -956,11 +940,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                     // A rejected reading can still contribute to the usage history.
                     && ledger.heard.is_empty()
                     && observed == prev
-                    && (!duet
+                    && (!tracks_duet(pool)
                         || same_missed(
                             ledger.claude_page.as_ref(),
                             at,
-                            unread(&p, &observed, at, updated || current),
+                            unread(&p, &observed, updated || current),
                         ))
                 {
                     saved = Some(observed);
@@ -973,8 +957,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
                 if observed.duet {
                     ledger.claude_page = None;
-                } else if duet {
-                    let why = unread(&p, &observed, at, updated || current).into();
+                } else if tracks_duet(pool) {
+                    let why = unread(&p, &observed, updated || current).into();
                     ledger.claude_page = Some(Missed { at, why });
                 }
                 if redeem {

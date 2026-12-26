@@ -139,17 +139,15 @@ def executable(name):
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     program = name + (".exe" if WINDOWS else "")
-    folded = program.casefold() if entries else None
-    scripts = tuple((script, os.path.normcase(script)) for script in (name + ".cmd", name + ".bat")) if WINDOWS else ()
     for parent in SEARCH:
+        candidate = parent / program
         listed = entries(parent) if entries else None
+        present = listed is None or program.casefold() in listed
         # Path.is_file can raise on an unreadable PATH entry and end the search.
-        if listed is None or folded in listed:
-            candidate = parent / program
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                return candidate
-        if WINDOWS and any((listed is None or folded_script in listed)
-                           and os.path.isfile(parent / script) for script, folded_script in scripts):
+        if present and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+        if WINDOWS and any((listed is None or os.path.normcase(name + suffix) in listed)
+                           and os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
             raise Unavailable()
     return None
 
@@ -225,7 +223,7 @@ def run(exe, tool, args, folder, deadline):
                              stderr=subprocess.STDOUT if status or tool == "agy" else subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
                              creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
-    limit = 96 * 1024 if not status or tool == "grok" else 16 * 1024
+    limit = 16 * 1024 if status else 96 * 1024
 
     def read(pieces, lock):
         with child.stdout as stream:
@@ -329,22 +327,15 @@ def classify(tool, code, text):
         warnings = rf"(?:WARNING: (?![^\r\n]*\b(?i:error|failed|denied|locked|unavailable|unable|timeout|timed out|expired|revoked|invalid|unauthorized|forbidden|unauthenticated)\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (r"Logged in using (?=[^\r\n]*\S)[^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
-        require(code == 0)
         said, error = [], False
         for found in re.finditer(
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with (?=[^\r\n]*\S[ \t]*\.\r?$)[^\r\n]{1,512})\.\r?$"
-                r"|(?m:^(You are (?:not authenticated|using XAI_API_KEY|logged in with)[^\r\n]*)\r?$)"
-                r"|(?i:\b(?:error|failed|denied|unauthorized|forbidden|unavailable|timeout|timed out|expired|revoked|locked"
-                r"|invalid|unauthenticated|unable|could not)\b)", text):
-            require(not found.group(2))
+                r"|(?i:\b(?:error|failed)\b)", text):
             if found.group(1):
-                require(not said)
                 said.append(found.group(1))
             else:
                 error = True
-            # A sign-out with an error is already unusable.
-            require(said != ["not authenticated"] or not error)
-        require(len(said) == 1)
+        require(code == 0 and len(said) == 1)
         signed_in = said != ["not authenticated"]
     else:
         # Devin can exit successfully even when it reports no login.

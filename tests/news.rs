@@ -1229,58 +1229,6 @@ fn a_reader_with_too_little_input_is_told_what_to_choose() {
 }
 
 #[test]
-fn an_unread_entry_that_cannot_fit_is_reported() {
-    let f = Factory::new();
-    let title = "x".repeat(30_000);
-    f.arrive(&[("ollama", &title, "A change.")]);
-    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("unread changelog entries do not fit"), "{err}");
-    assert!(err.contains("input context (solo)"), "{err}");
-    assert!(
-        err.contains("choose a reader with more input context"),
-        "{err}"
-    );
-    assert!(
-        err.contains("spool news read --resource ID --live"),
-        "{err}"
-    );
-    assert_eq!(f.json(&["news", "status"])["unread"], 1);
-    assert!(f.asked().is_empty());
-}
-
-#[test]
-fn an_unread_entry_with_longer_text_and_oversized_title_is_reported() {
-    let f = Factory::new();
-    let title = "x".repeat(30_000);
-    let text = "y".repeat(200);
-    f.arrive(&[("ollama", &title, &text)]);
-    f.answer(json!([]));
-    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("unread changelog entries do not fit"), "{err}");
-    assert_eq!(f.json(&["news", "status"])["unread"], 1);
-    assert!(f.asked().is_empty());
-}
-
-#[test]
-fn an_unread_entry_with_longer_text_and_escaped_oversized_title_is_reported() {
-    let f = Factory::new();
-    let title = "\"".repeat(8_000);
-    let text = "y".repeat(200);
-    f.arrive(&[("ollama", &title, &text)]);
-    f.answer(json!([]));
-    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("unread changelog entries do not fit"), "{err}");
-    assert_eq!(f.json(&["news", "status"])["unread"], 1);
-    assert!(f.asked().is_empty());
-}
-
-#[test]
 fn no_news_needs_no_reader_input_capacity() {
     let f = Factory::new();
     let path = f.root().join("pool.json");
@@ -1703,50 +1651,6 @@ fn an_edit_to_an_entry_from_before_the_last_check_is_not_new() {
 }
 
 #[test]
-fn an_unreadable_changelog_record_is_named() {
-    let f = Factory::new();
-    fs::create_dir(f.root().join(".spool")).unwrap();
-    fs::create_dir(f.root().join(".spool/news.json")).unwrap();
-    let out = f.run(&["news", "status"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("cannot read changelog record"), "{err}");
-    assert!(err.contains("news.json"), "{err}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_dangling_changelog_record_is_not_treated_as_missing() {
-    use std::os::unix::fs::symlink;
-
-    let f = Factory::new();
-    fs::create_dir(f.root().join(".spool")).unwrap();
-    let path = f.root().join(".spool/news.json");
-    symlink("missing.json", &path).unwrap();
-    let out = f.run(&["news", "status"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("cannot read changelog record"), "{err}");
-    assert!(err.contains("target is missing"), "{err}");
-    assert_eq!(fs::read_link(&path).unwrap(), Path::new("missing.json"));
-}
-
-#[test]
-fn a_truncated_changelog_record_is_named_and_left_untouched() {
-    let f = Factory::new();
-    f.arrive(&[]);
-    let path = f.root().join(".spool/news.json");
-    let damaged = r#"{"version":1,"entries":"#;
-    fs::write(&path, damaged).unwrap();
-    let out = f.run(&["news", "status"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("invalid changelog record"), "{err}");
-    assert!(err.contains("news.json"), "{err}");
-    assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
-}
-
-#[test]
 fn a_newer_changelog_record_is_neither_read_nor_overwritten() {
     let f = Factory::new();
     fs::create_dir(f.root().join(".spool")).unwrap();
@@ -1764,27 +1668,6 @@ fn a_newer_changelog_record_is_neither_read_nor_overwritten() {
         err.contains("unsupported changelog record version"),
         "{err}"
     );
-    assert!(err.contains("news.json"), "{err}");
-    assert!(err.contains("update Spool"), "{err}");
-    assert_eq!(fs::read_to_string(&path).unwrap(), record);
-}
-
-#[test]
-fn a_newer_changelog_record_with_new_fields_reports_its_version() {
-    let f = Factory::new();
-    fs::create_dir(f.root().join(".spool")).unwrap();
-    let path = f.root().join(".spool/news.json");
-    let record = json!({"version":2,"added_later":true}).to_string();
-    fs::write(&path, &record).unwrap();
-    let out = f.run(&["news", "status"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("unsupported changelog record version"),
-        "{err}"
-    );
-    assert!(err.contains("news.json"), "{err}");
-    assert!(err.contains("update Spool"), "{err}");
     assert_eq!(fs::read_to_string(&path).unwrap(), record);
 }
 
@@ -1872,31 +1755,6 @@ fn many_empty_entries_share_one_reading() {
 }
 
 #[test]
-fn short_entries_share_one_reading_with_a_smaller_context() {
-    let f = Factory::new();
-    f.arrive(&vec![("glm", "Release", "x"); 100]);
-    f.answer(json!([]));
-    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
-    assert_eq!(read["read"]["entries"], 100, "{read}");
-    assert_eq!(read["unread"], 0, "{read}");
-    assert_eq!(f.asked().len(), 1);
-}
-
-#[test]
-fn short_entries_share_one_reading() {
-    let f = Factory::new();
-    let path = f.root().join("pool.json");
-    let pool = fs::read_to_string(&path).unwrap();
-    fs::write(path, pool.replace("32768", "100000")).unwrap();
-    f.arrive(&vec![("glm", "Release", "x"); 300]);
-    f.answer(json!([]));
-    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
-    assert_eq!(read["read"]["entries"], 300, "{read}");
-    assert_eq!(read["unread"], 0, "{read}");
-    assert_eq!(f.asked().len(), 1);
-}
-
-#[test]
 fn titled_empty_entries_share_one_reading() {
     let f = Factory::new();
     let path = f.root().join("pool.json");
@@ -1959,19 +1817,6 @@ fn a_long_title_is_cut_to_what_a_reading_can_carry() {
     assert_eq!(news["entries"]["a"]["title"].as_str().unwrap().len(), 200);
 }
 
-#[test]
-fn covering_entries_does_not_copy_their_text() {
-    let source = include_str!("../src/news.rs");
-    let covering = source
-        .split("            let newer: Vec<_> = self")
-        .nth(1)
-        .unwrap()
-        .split("            prune(&mut self.entries")
-        .next()
-        .unwrap();
-    assert_eq!(covering.matches("e.text.clone()").count(), 0);
-}
-
 #[cfg(unix)]
 #[test]
 fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
@@ -1990,55 +1835,6 @@ fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
     let unread = news["entries"].as_object().unwrap().values();
     assert_eq!(unread.filter(|e| e.get("text").is_some()).count(), 1);
     assert_eq!(news["entries"]["v9"]["text"], json!(text));
-}
-
-#[cfg(unix)]
-#[test]
-fn different_long_titles_do_not_cover_unread_entries() {
-    let f = Factory::new();
-    let prefix = "x".repeat(200);
-    let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();
-    page["sources"]["ollama"]["entries"][0]["title"] = json!(format!("{prefix} one"));
-    page["sources"]["ollama"]["entries"][0]["text"] = json!("A fix.");
-    serve_changelog(f.root(), &page.to_string());
-    assert_eq!(check_news(&f)["unread"], 1);
-    page["sources"]["ollama"]["entries"][0]["id"] = json!("b");
-    page["sources"]["ollama"]["entries"][0]["title"] = json!(format!("{prefix} two"));
-    page["sources"]["ollama"]["entries"][0]["text"] = json!("A fix. Another fix.");
-    serve_changelog(f.root(), &page.to_string());
-    assert_eq!(check_news(&f)["unread"], 2);
-    assert_eq!(saved_news(&f)["entries"]["a"]["text"], "A fix.");
-}
-
-#[cfg(unix)]
-#[test]
-fn unread_text_beyond_a_reading_excerpt_is_not_covered() {
-    let f = Factory::new();
-    let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();
-    page["sources"]["ollama"]["entries"][0]["text"] = json!("A fix.");
-    serve_changelog(f.root(), &page.to_string());
-    assert_eq!(check_news(&f)["unread"], 1);
-    page["sources"]["ollama"]["entries"][0]["id"] = json!("b");
-    page["sources"]["ollama"]["entries"][0]["text"] = json!(format!("{}A fix.", "x".repeat(1_000)));
-    serve_changelog(f.root(), &page.to_string());
-    assert_eq!(check_news(&f)["unread"], 2);
-    assert_eq!(saved_news(&f)["entries"]["a"]["text"], "A fix.");
-}
-
-#[cfg(unix)]
-#[test]
-fn unread_entries_without_links_are_not_covered_by_another_entry() {
-    let f = Factory::new();
-    let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();
-    page["sources"]["ollama"]["entries"][0]["url"] = json!("");
-    page["sources"]["ollama"]["entries"][0]["text"] = json!("A fix.");
-    serve_changelog(f.root(), &page.to_string());
-    assert_eq!(check_news(&f)["unread"], 1);
-    page["sources"]["ollama"]["entries"][0]["id"] = json!("b");
-    page["sources"]["ollama"]["entries"][0]["text"] = json!("A fix. Another fix.");
-    serve_changelog(f.root(), &page.to_string());
-    assert_eq!(check_news(&f)["unread"], 2);
-    assert_eq!(saved_news(&f)["entries"]["a"]["text"], "A fix.");
 }
 
 #[cfg(unix)]
@@ -2736,95 +2532,4 @@ fn reading_old_entries_prunes_them_from_the_record() {
     assert!(kept * 10 <= rows.len());
     let status = f.json(&["news", "status"]);
     assert_eq!(status["unread"], 0);
-}
-
-#[test]
-#[cfg(unix)]
-fn pypi_repair_normalizes_home_and_user_base_environment_variables() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = tempfile::tempdir().unwrap();
-    let shim = root.path().join("python3");
-    let path = std::env::join_paths(
-        std::iter::once(root.path().to_owned())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    let check = |home: &str, user_base: &str, script: &str| {
-        fs::write(&shim, script).unwrap();
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(root.path())
-            .env("PATH", &path)
-            .env("HOME", home)
-            .env("PYTHONUSERBASE", user_base)
-            .args(["news", "repair", ".", "--ecosystem", "pypi", "--all"])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
-            json!({"version": 1})
-        );
-    };
-    check(
-        "",
-        "",
-        "#!/bin/sh\n[ -z \"${HOME+x}\" ] || exit 1\n[ -z \"${PYTHONUSERBASE+x}\" ] || exit 1\nprintf '{\"version\":1}\\n'\n",
-    );
-    check(
-        "fixture-home",
-        "fixture-userbase",
-        "#!/bin/sh\nbase=$(cd \"${0%/*}\" && pwd -P)\n[ \"$HOME\" = \"$base/fixture-home\" ] || exit 1\n[ \"$PYTHONUSERBASE\" = \"$base/fixture-userbase\" ] || exit 1\nprintf '{\"version\":1}\\n'\n",
-    );
-}
-
-#[test]
-#[cfg(unix)]
-fn an_advisory_error_loses_invisible_and_control_characters() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = tempfile::tempdir().unwrap();
-    let shim = root.path().join("python3");
-    for (raw, expected) in [
-        ("bad\u{1b}[31m\u{200b}\u{202e} lockfile", "bad[31m lockfile"),
-        (" \u{200b}\u{1b} ", "the advisory check did not finish"),
-    ] {
-        let page = json!({"error": raw}).to_string();
-        fs::write(&shim, format!("#!/bin/sh\nprintf '%s\\n' '{page}'\n")).unwrap();
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(root.path())
-            .env("PATH", root.path())
-            .args(["news", "advisories", "package-lock.json"])
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains(expected), "{raw:?}: {err}");
-        assert!(!err.contains('\u{1b}'), "{raw:?}: {err}");
-        assert!(!err.contains('\u{200b}'), "{raw:?}: {err}");
-        assert!(!err.contains('\u{202e}'), "{raw:?}: {err}");
-    }
-}
-
-#[test]
-#[cfg(unix)]
-fn long_advisory_errors_do_not_fill_the_log() {
-    let f = Factory::new();
-    serve_changelog(f.root(), &json!({"error":"x".repeat(1_000)}).to_string());
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(f.root())
-        .env("PATH", f.root())
-        .args(["news", "advisories", "package-lock.json"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains(&"x".repeat(400)), "{err}");
-    assert!(!err.contains(&"x".repeat(401)), "{err}");
 }

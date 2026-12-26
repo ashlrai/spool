@@ -74,9 +74,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     if (!document.body) return '';
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [], namePattern = /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/;
-    const amountPattern = /[$%]/;
-    let range;
-    const excluded = new Map();
+    const range = document.createRange(), excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
             excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
@@ -87,16 +85,13 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         if (++count > 3000) return '';
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
-        const overlong = line.length > 160;
-        const possibleAmount = !overlong && amountPattern.test(line);
-        const match = possibleAmount ? /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line) : null;
-        const label = (overlong || match) ? null : line.replace(/\s*:$/, '');
-        const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
-                             : namePattern.test(label));
-        const skip = !usable || isExcluded(el);
+        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
+        const label = match ? null : line.replace(/:$/, '');
+        const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
+                             : namePattern.test(label);
+        const skip = !usable || line.length > 160 || isExcluded(el);
         // With no label waiting, skipped text changes nothing and needs no layout read.
         if (skip && !previous) continue;
-        if (!range) range = document.createRange();
         range.selectNodeContents(node);
         const rects = range.getClientRects();
         if (!rects.length) continue;

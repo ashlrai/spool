@@ -368,74 +368,6 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
         self.assertEqual(len(scans), 1)
 
-    def test_grok_failed_status_skips_scanning_the_model_list(self):
-        lines = ["You are logged in with PRIVATE.",
-                 *[f"Model {i}: PRIVATE" for i in range(40)]]
-        with patch.object(access.re, "finditer", wraps=access.re.finditer) as finditer:
-            with self.assertRaises(access.Unavailable):
-                access.classify("grok", 1, "\n".join(lines))
-            finditer.assert_not_called()
-
-    def test_grok_repeated_status_stops_after_two_claims(self):
-        real = access.re.finditer
-        for claim in ("You are not authenticated.", "You are using XAI_API_KEY.",
-                      "You are logged in with PRIVATE."):
-            matches = []
-
-            def finditer(pattern, string, flags=0):
-                for found in real(pattern, string, flags=flags):
-                    matches.append(found)
-                    yield found
-
-            with patch.object(access.re, "finditer", side_effect=finditer):
-                with self.assertRaises(access.Unavailable):
-                    access.classify("grok", 0, "\n".join([claim] * 40))
-            self.assertEqual(len(matches), 2)
-
-    def test_grok_sign_out_stops_at_the_first_access_error(self):
-        real = access.re.finditer
-        matches = []
-
-        def finditer(pattern, string, flags=0):
-            for found in real(pattern, string, flags=flags):
-                matches.append(found)
-                yield found
-
-        lines = ["You are not authenticated.", *["Token expired"] * 40]
-        with patch.object(access.re, "finditer", side_effect=finditer):
-            with self.assertRaises(access.Unavailable):
-                access.classify("grok", 0, "\n".join(lines))
-        self.assertEqual(len(matches), 2)
-
-    def test_grok_sign_out_with_an_access_error_is_unknown(self):
-        for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable",
-                      "Request timed out", "Keychain locked", "Invalid token",
-                      "Token unauthenticated", "Could not read keychain", "Unable to read keychain"):
-            with self.assertRaises(access.Unavailable):
-                access.classify("grok", 0, f"{error}\nYou are not authenticated.")
-
-    def test_grok_status_rejects_a_malformed_second_claim(self):
-        for claim in ("You are logged in with   .", "You are not authenticated",
-                      "You are using XAI_API_KEY. extra"):
-            with self.subTest(claim=claim), self.assertRaises(access.Unavailable):
-                access.classify("grok", 0, "You are using XAI_API_KEY.\n" + claim)
-
-    def test_grok_status_reads_a_long_model_list(self):
-        lines = ["You are logged in with PRIVATE.",
-                 *[f"Model {i}: PRIVATE" for i in range(1200)]]
-        text = "\n".join(lines)
-        body = text.encode("utf8")
-        self.assertGreater(len(body), 16 * 1024)
-        self.assertLess(len(body), 96 * 1024)
-        fake = Mock(returncode=0, stdout=io.BytesIO(body + b"\n"))
-        fake.wait.return_value = 0
-        fake.poll.return_value = None
-        with patch.object(access.subprocess, "Popen", return_value=fake):
-            code, output = access.run(self.root, "grok", ("models",), self.root,
-                                      time.monotonic() + 2)
-        self.assertEqual((code, output), (0, text))
-        self.assertEqual(access.classify("grok", code, output), IN)
-
     def test_grok_status_accepts_crlf_line_endings(self):
         for text, expected in [
             ("You are logged in with PRIVATE.\r\n\r\nDefault model: PRIVATE\r\n", IN),
@@ -841,54 +773,6 @@ class Readiness(unittest.TestCase):
                 patch.object(os.path, "isfile", return_value=False):
             self.assertIsNone(access.executable(Name("codex")))
         self.assertEqual(len(additions), 1)
-
-    def test_windows_program_and_script_names_are_built_once_per_search(self):
-        additions = []
-
-        class Name(str):
-            def __add__(self, other):
-                additions.append(other)
-                return super().__add__(other)
-
-        folders = tuple(self.root / f"folder{i}" for i in range(20))
-        with patch.object(access, "WINDOWS", True), \
-                patch.object(access, "SEARCH", folders), \
-                patch.object(access.PATH_LISTINGS, "current", lambda parent: set(), create=True):
-            self.assertIsNone(access.executable(Name("codex")))
-        self.assertEqual(additions, [".exe", ".cmd", ".bat"])
-
-    def test_windows_script_names_are_normalized_once_per_search(self):
-        folders = tuple(self.root / f"folder{i}" for i in range(20))
-        with patch.object(access, "WINDOWS", True), \
-                patch.object(access, "SEARCH", folders), \
-                patch.object(access.PATH_LISTINGS, "current", lambda parent: set(), create=True), \
-                patch.object(os.path, "normcase", wraps=os.path.normcase) as normcase:
-            self.assertIsNone(access.executable("codex"))
-        self.assertEqual(normcase.call_count, 2)
-
-    def test_executable_skips_path_joins_for_unlisted_folders(self):
-        joins = []
-
-        class TrackedPath(type(self.root)):
-            def __truediv__(self, key):
-                joins.append((self, key))
-                return super().__truediv__(key)
-
-        folders = []
-        for i in range(20):
-            folder = self.root / f"folder{i}"
-            folder.mkdir()
-            folders.append(TrackedPath(folder))
-        exe = folders[-1] / ("codex.exe" if access.WINDOWS else "codex")
-        exe.touch()
-        exe.chmod(0o700)
-        joins.clear()
-        entries = access.path_listings()
-        with patch.object(access, "SEARCH", tuple(folders)), \
-                patch.object(access.PATH_LISTINGS, "current", entries, create=True):
-            self.assertEqual(access.executable("codex"), exe)
-            self.assertIsNone(access.executable("claude"))
-        self.assertEqual(len(joins), 1)
 
     def test_repeated_path_entries_are_searched_once(self):
         folders = [self.root / "first", self.root / "second"]

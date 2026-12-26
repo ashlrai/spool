@@ -42,13 +42,11 @@ MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
-DEVICE_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", re.IGNORECASE)
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
 RETRY_FETCH = "Pipe in the original JSON response or try again with --fetch."
 MISSING_FIELD = "The quota response is missing a required field. " + RETRY_FETCH
 TOO_LARGE = "The quota response is too large. " + RETRY_FETCH
-PLAN_KEY_GUIDANCE = "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -105,10 +103,10 @@ def refuse(status):
 def fetch(connections=None, *, key=None):
     if key is None:
         key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
-    if not key:
-        raise QuotaError("ZAI_CODING_PLAN_KEY is not set. " + PLAN_KEY_GUIDANCE)
-    if not (len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
-        raise QuotaError("ZAI_CODING_PLAN_KEY is not valid. " + PLAN_KEY_GUIDANCE)
+    if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
+        raise QuotaError(
+            "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
+        )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
@@ -332,13 +330,12 @@ def parse_arguments(argv):
             period not in DURATIONS
             or period in mappings
             or not WINDOW_NAME.fullmatch(target)
-            or target.casefold() in {name.casefold() for name in mappings.values()}
-            or DEVICE_NAME.fullmatch(target)
+            or target in mappings.values()
         ):
             raise QuotaError(
                 "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
                 "with each period and window once. Name windows with 1 to 96 letters, digits, "
-                "underscores or hyphens, not starting with a hyphen or naming a Windows device."
+                "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
     return args, MappingProxyType(mappings)
@@ -440,10 +437,7 @@ def main(argv):
     except (UnicodeDecodeError, json.JSONDecodeError):
         reason = "The quota response is not valid JSON. " + RETRY_FETCH
     except Exception:
-        reason = (
-            "The quota check failed unexpectedly. Pipe in a fresh response or "
-            "try again with --fetch. If it still fails, repair glm_usage.py."
-        )
+        reason = "Check the fresh quota response and selected windows."
     else:
         return 0 if show(output) else 1
     # Spool shows this to the person.

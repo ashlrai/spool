@@ -323,13 +323,13 @@ def describe(failing, link):
 def latest(said):
     for text in reversed(said):
         end = len(text)
-        while (start := text.rfind("<!-- newcomer ", 0, end)) != -1:
-            if not start or text[start - 1] == "\n":
-                line = text.find("\n", start)
-                if line == -1:
-                    line = len(text)
-                if told := STATE.findall(text[start:line]):
+        while True:
+            start = text.rfind("\n", 0, end)
+            if text.startswith("<!-- newcomer ", start + 1):
+                if told := STATE.findall(text[start + 1:end]):
                     return told[-1]
+            if start == -1:
+                break
             end = start
     return None
 

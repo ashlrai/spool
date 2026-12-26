@@ -68,59 +68,41 @@ impl Odd {
     /// to three changes, because that gets further into a reader.
     pub(crate) fn text<S: AsRef<[u8]>>(&mut self, valid: &[S]) -> Vec<u8> {
         let mut text = Vec::new();
-        self.fill_with(valid.len(), |i| &valid[i], &mut text);
+        self.fill(valid, &mut text);
         text.shrink_to_fit();
         text
     }
 
-    pub(crate) fn fill_with<'a, S: AsRef<[u8]> + 'a>(
-        &mut self,
-        len: usize,
-        get: impl Fn(usize) -> &'a S,
-        text: &mut Vec<u8>,
-    ) {
+    fn fill<S: AsRef<[u8]>>(&mut self, valid: &[S], text: &mut Vec<u8>) {
         text.clear();
-        if len == 0 || self.below(16) == 0 {
-            let pieces = if len == 0 {
-                1 + self.below(12)
-            } else {
-                self.below(12)
-            };
-            for _ in 0..pieces {
+        if valid.is_empty() || self.below(16) == 0 {
+            for _ in 0..self.below(12) {
                 text.extend(self.pick(&PIECES).bytes());
                 text.push(self.below(256) as u8);
             }
         } else {
-            let first = self.below(len);
-            let bytes = get(first).as_ref();
+            let first = self.below(valid.len());
+            let bytes = valid[first].as_ref();
             text.extend_from_slice(bytes);
             for _ in 0..=self.below(3) {
-                let other = self.below(len);
-                let source = || {
-                    if other == first {
-                        bytes
-                    } else {
-                        get(other).as_ref()
-                    }
-                };
-                self.change_from(text, source, word);
+                let other = self.below(valid.len());
+                if other == first {
+                    self.change(text, &bytes);
+                } else {
+                    self.change(text, &valid[other]);
+                }
             }
         }
+    }
+
+    fn change<S: AsRef<[u8]>>(&mut self, text: &mut Vec<u8>, other: &S) {
+        self.change_with(text, other, word);
     }
 
     pub(crate) fn change_with<S: AsRef<[u8]>>(
         &mut self,
         text: &mut Vec<u8>,
         other: &S,
-        find_word: impl FnMut(&[u8], usize) -> Range<usize>,
-    ) {
-        self.change_from(text, || (*other).as_ref(), find_word);
-    }
-
-    fn change_from<'a>(
-        &mut self,
-        text: &mut Vec<u8>,
-        other: impl FnOnce() -> &'a [u8],
         mut find_word: impl FnMut(&[u8], usize) -> Range<usize>,
     ) {
         let at = self.below(text.len() + 1);
@@ -148,7 +130,7 @@ impl Odd {
                 if text[word.clone()].iter().any(u8::is_ascii_digit) {
                     text.splice(word, self.pick(&NUMBERS).bytes());
                 } else {
-                    let other = other();
+                    let other = (*other).as_ref();
                     let from = find_word(other, self.below(other.len() + 1));
                     text.splice(word, other[from].iter().copied());
                 }
@@ -186,8 +168,7 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
 
 pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> Range<usize> {
     let at = at.min(text.len());
-    let apart = |b: &u8| b" ,:;=?&#|/\\{}[]()<>\t\r\n\x0b\x0c\x1c\x1d\x1e\x1f\0".contains(b);
-    let starts = |i: usize| i == 0 || apart(&text[i - 1]) || matches!(text[i - 1], b'"' | b'\'');
+    let apart = |b: &u8| b" ,:;=/{}[]()\t\r\n\x0b\x0c".contains(b);
     let mut open = None;
     let mut escaped = false;
     for (i, &b) in text.iter().enumerate() {
@@ -199,22 +180,21 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
             escaped = false;
         } else if open.is_some() && b == b'\\' {
             escaped = true;
-        } else if let Some((from, quote)) = open {
-            if b == quote {
-                open = None;
+        } else if b == b'"' {
+            if let Some(from) = open.take() {
                 let end = at == i + 1 && (at == text.len() || apart(&text[at]));
                 if at >= from && (at <= i || end) {
                     return from..i + 1;
                 }
+            } else {
+                open = Some(i);
             }
-        } else if b == b'"' || (b == b'\'' && starts(i)) {
-            open = Some((i, b));
         }
     }
-    if let Some((from, _)) = open
-        && at >= from
-    {
-        return from..text.len();
+    if let Some(from) = open {
+        if at >= from {
+            return from..text.len();
+        }
     }
     let stop = |b: &u8| apart(b) || *b == b'"';
     let from = text[..at].iter().rposition(stop).map_or(0, |i| i + 1);
@@ -247,76 +227,6 @@ fn fingerprint(text: &[u8]) -> [u64; 2] {
     })
 }
 
-/// Readers have run. Threads they start can outlive them and have no flag of their own.
-static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-type Outcome = Option<Result<usize, usize>>;
-
-thread_local! {
-    static REPORTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FINISH: std::cell::RefCell<Option<Reading>> = const { std::cell::RefCell::new(None) };
-}
-
-struct Reading {
-    done: mpsc::Sender<Outcome>,
-    outcome: Option<Outcome>,
-}
-
-impl Drop for Reading {
-    fn drop(&mut self) {
-        if let Some(outcome) = self.outcome.take() {
-            let _ = self.done.send(outcome);
-        }
-    }
-}
-
-struct Reporting(bool);
-
-impl Reporting {
-    fn enter() -> Self {
-        Self(REPORTING.with(|reporting| reporting.replace(true)))
-    }
-}
-
-impl Drop for Reporting {
-    fn drop(&mut self) {
-        let _ = REPORTING.try_with(|reporting| reporting.set(self.0));
-    }
-}
-
-// The panic hook runs before catch_unwind and may print the reader's input.
-fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
-    thread_local! {
-        static READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if READER.try_with(|reader| reader.get()).unwrap_or(false) {
-                return;
-            }
-            if READING.load(Ordering::Acquire) > 0
-                && !REPORTING
-                    .try_with(|reporting| reporting.get())
-                    .unwrap_or(false)
-            {
-                eprintln!("a thread panicked; its message is hidden");
-            } else {
-                previous(info);
-            }
-        }));
-    });
-    READER.with(|reader| reader.set(true));
-    READING.store(1, Ordering::Release);
-    FINISH.with(|finish| {
-        *finish.borrow_mut() = Some(Reading {
-            done,
-            outcome: None,
-        });
-    });
-}
-
 /// Give a reader a lot of odd text. It says whether it took each one. The one
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
@@ -336,42 +246,26 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
     patience: Duration,
 ) {
-    let _reporting = Reporting::enter();
     assert!(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
     );
+    let mut bytes = Vec::new();
+    let mut ends = Vec::with_capacity(valid.len() + 1);
+    ends.push(0);
+    for text in valid {
+        bytes.extend_from_slice(text.as_ref());
+        ends.push(bytes.len());
+    }
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();
     let now = given.clone();
     let stopped = stop.clone();
-    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let packed_runs = runs.clone();
-    let example = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let reading_example = example.clone();
-    let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let preparing = prepared.clone();
-    let refused = Arc::new(AtomicBool::new(false));
-    let reader_refused = refused.clone();
-    let panicked = Arc::new(AtomicBool::new(false));
-    let reader_panicked = panicked.clone();
     std::thread::spawn(move || {
-        hide_reader_panics(done);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (bytes, unique, runs) = pack(valid, &stopped, &preparing, &reading_example);
-            if stopped.load(Ordering::Acquire) {
-                return Err(0);
-            }
-            let distinct = unique.len();
-            packed_runs.store(distinct, Ordering::Release);
-            let total = runs.last().map_or(0, |&(_, end)| end);
-            let positions = Positions::from_runs(runs, distinct, total);
-            let examples: Vec<&[u8]> = unique
-                .iter()
-                .map(|(range, _)| &bytes[range.clone()])
-                .collect();
-            let mut known = HashMap::with_capacity(distinct.saturating_add(MANY));
+            let valid: Vec<&[u8]> = ends.windows(2).map(|w| &bytes[w[0]..w[1]]).collect();
+            let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
                 unseen(&mut known, fingerprint(text), |_| {
@@ -379,88 +273,48 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     read(text)
                 })
             };
-            for (&text, &(_, position)) in examples.iter().zip(&unique) {
-                reading_example.store(position, Ordering::Release);
-                if stopped.load(Ordering::Acquire) || give(text) == Some(false) {
-                    return Err(position);
-                }
+            if !valid
+                .iter()
+                .all(|&text| !stopped.load(Ordering::Acquire) && give(text).unwrap_or(true))
+            {
+                return None;
             }
-            reading_example.store(0, Ordering::Release);
-            drop(unique);
             let mut odd = Odd::new(5);
             let mut text = Vec::new();
-            let pick = |i: usize| &examples[positions.get(i)];
-            Ok(std::iter::from_fn(|| {
-                (!stopped.load(Ordering::Acquire)).then(|| {
-                    odd.fill_with(total, pick, &mut text);
-                    give(&text)
+            Some(
+                std::iter::from_fn(|| {
+                    (!stopped.load(Ordering::Acquire)).then(|| {
+                        odd.fill(&valid, &mut text);
+                        give(&text)
+                    })
                 })
-            })
-            .flatten()
-            .take(MANY)
-            .filter(|&took| took)
-            .count())
+                .flatten()
+                .take(MANY)
+                .filter(|&took| took)
+                .count(),
+            )
         }));
-        reader_refused.store(matches!(&result, Ok(Err(_))), Ordering::Release);
-        reader_panicked.store(result.is_err(), Ordering::Release);
         now.lock().unwrap().2 = true;
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || drop(read),
-            )));
-        }));
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok()))
-            .ok()
-            .flatten();
-        FINISH.with(|finish| {
-            if let Some(reading) = finish.borrow_mut().as_mut() {
-                reading.outcome = Some(outcome);
-            }
-        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
+        let _ = done.send(result.ok());
     });
-    let supplied_example = || {
-        let example = example.load(Ordering::Acquire);
-        if example > 0 {
-            format!(", example {example} in the supplied list")
-        } else {
-            String::new()
-        }
-    };
     let last = || {
         let (input, bytes, _) = *given.lock().unwrap();
-        if input == 0 {
-            return format!(
-                "the first input while preparing examples{}",
-                supplied_example()
-            );
-        }
-        let runs = runs.load(Ordering::Acquire);
-        let mut name = format!("input {input} ({bytes} bytes)");
-        name.push_str(&supplied_example());
-        if input > runs {
-            name.push_str(&format!(
-                ", odd text {} (rerun with the same examples in the same order)",
-                input - runs
-            ));
-        }
-        name
+        format!("input {input} ({bytes} bytes)")
     };
     let mut progress = (0, 0, false);
-    let mut preparation = 0;
     let mut idle = Instant::now();
     let took = loop {
         match end.recv_timeout(Duration::from_millis(10)) {
-            Ok(Some(Ok(took))) => break took,
-            Ok(Some(Err(_))) => panic!(
+            Ok(Some(Some(took))) => break took,
+            Ok(Some(None)) => panic!(
                 "an example is no longer valid: {}; broaden the reader or correct the example",
                 last()
             ),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let now = *given.lock().unwrap();
-                let count = prepared.load(Ordering::Acquire);
-                if now != progress || count != preparation {
+                if now != progress {
                     progress = now;
-                    preparation = count;
                     idle = Instant::now();
                 } else if idle.elapsed() >= patience {
                     stop.store(true, Ordering::Release);
@@ -470,26 +324,9 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                         format!("{patience:?}")
                     };
                     if now.2 {
-                        let reason = if refused.load(Ordering::Acquire) {
-                            "; an example is no longer valid; broaden the reader or correct the example"
-                        } else if panicked.load(Ordering::Acquire) {
-                            if now.0 == 0 {
-                                "; panic while preparing examples; check how each example supplies its bytes and run again"
-                            } else {
-                                "; the reader panicked; fix the reader and run again"
-                            }
-                        } else {
-                            ""
-                        };
                         panic!(
-                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return{reason}",
+                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return",
                             last()
-                        );
-                    }
-                    if now.0 == 0 {
-                        panic!(
-                            "example preparation did not finish within {limit}{}; check how each example supplies its bytes",
-                            supplied_example()
                         );
                     }
                     panic!(
@@ -498,10 +335,6 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     );
                 }
             }
-            Ok(None) if given.lock().unwrap().0 == 0 => panic!(
-                "panic while preparing examples{}; check how each example supplies its bytes and run again",
-                supplied_example()
-            ),
             Ok(None) | Err(_) => panic!(
                 "the reader panicked before answering {}; fix the reader and run again",
                 last()
@@ -514,168 +347,4 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         "took only {took} of {MANY} odd texts (need more than {}); add valid examples or broaden the reader",
         MANY / 100
     );
-}
-
-enum Positions {
-    Runs(Vec<(usize, usize)>),
-    Packed {
-        table: Vec<u8>,
-        bits: usize,
-        mask: u16,
-    },
-}
-
-impl Positions {
-    fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
-        if distinct > 1 && distinct <= 512 {
-            let bits = distinct.next_power_of_two().trailing_zeros() as usize;
-            if let Some(packed_bits) = total.checked_mul(bits) {
-                let packed_bytes = packed_bits.div_ceil(8);
-                if packed_bytes < runs.len() * std::mem::size_of::<(usize, usize)>() {
-                    let mut table = vec![0u8; packed_bytes];
-                    let mut start = 0;
-                    for &(id, end) in &runs {
-                        for i in start..end {
-                            let bit = i * bits;
-                            let byte = bit / 8;
-                            let value = (id as u16) << (bit % 8);
-                            table[byte] |= value as u8;
-                            if let Some(next) = table.get_mut(byte + 1) {
-                                *next |= (value >> 8) as u8;
-                            }
-                        }
-                        start = end;
-                    }
-                    return Self::Packed {
-                        table,
-                        bits,
-                        mask: (1u16 << bits) - 1,
-                    };
-                }
-            }
-        }
-        Self::Runs(runs)
-    }
-
-    fn get(&self, i: usize) -> usize {
-        match self {
-            Self::Runs(runs) => {
-                let run = runs.partition_point(|&(_, end)| end <= i);
-                runs[run].0
-            }
-            Self::Packed { table, bits, mask } => {
-                let bit = i * bits;
-                let byte = bit / 8;
-                let value = u16::from(table[byte])
-                    | (u16::from(table.get(byte + 1).copied().unwrap_or(0)) << 8);
-                ((value >> (bit % 8)) & mask) as usize
-            }
-        }
-    }
-}
-
-pub(crate) fn pack<S: AsRef<[u8]>>(
-    valid: Vec<S>,
-    stopped: &AtomicBool,
-    prepared: &std::sync::atomic::AtomicUsize,
-    example: &std::sync::atomic::AtomicUsize,
-) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
-    pack_until(
-        valid,
-        fingerprint,
-        Some(stopped),
-        Some(prepared),
-        Some(example),
-    )
-}
-
-pub(crate) fn pack_with<S: AsRef<[u8]>>(
-    valid: Vec<S>,
-    fingerprint: impl Fn(&[u8]) -> [u64; 2],
-) -> (Vec<u8>, Vec<Range<usize>>, usize) {
-    let (bytes, unique, runs) = pack_until(valid, fingerprint, None, None, None);
-    let total = runs.last().map_or(0, |&(_, end)| end);
-    let mut ranges = Vec::with_capacity(total);
-    let mut start = 0;
-    for (id, end) in runs {
-        let range = unique[id].0.clone();
-        for _ in start..end {
-            ranges.push(range.clone());
-        }
-        start = end;
-    }
-    (bytes, ranges, unique.len())
-}
-
-fn pack_until<S: AsRef<[u8]>>(
-    valid: Vec<S>,
-    fingerprint: impl Fn(&[u8]) -> [u64; 2],
-    stopped: Option<&AtomicBool>,
-    prepared: Option<&std::sync::atomic::AtomicUsize>,
-    example: Option<&std::sync::atomic::AtomicUsize>,
-) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
-    let mut bytes = Vec::new();
-    let mut unique: Vec<(Range<usize>, usize)> = Vec::new();
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut packed = HashMap::new();
-    let mut recent: Vec<(usize, usize, [u64; 2], usize)> = Vec::new();
-    let mut position = 0usize;
-    for text in valid {
-        if stopped.is_some_and(|stop| stop.load(Ordering::Acquire)) {
-            break;
-        }
-        position += 1;
-        if let Some(example) = example {
-            example.store(position, Ordering::Release);
-        }
-        let text = text.as_ref();
-        if stopped.is_some_and(|stop| stop.load(Ordering::Acquire)) {
-            break;
-        }
-        if let Some(prepared) = prepared {
-            prepared.fetch_add(1, Ordering::Release);
-        }
-        // Keep every position for seeded picks. Consecutive copies need no hash.
-        if let Some((last_id, end)) = runs.last_mut()
-            && &bytes[unique[*last_id].0.clone()] == text
-        {
-            *end = position;
-            continue;
-        }
-        let address = text.as_ptr() as usize;
-        if let Some(&(_, _, _, id)) = recent.iter().find(|&&(address_before, len, key, id)| {
-            address_before == address
-                && len == text.len()
-                && packed.get(&key) == Some(&id)
-                && &bytes[unique[id].0.clone()] == text
-        }) {
-            runs.push((id, position));
-            continue;
-        }
-        let key = fingerprint(text);
-        if let Some(&id) = packed.get(&key) {
-            if let Some(id) = (&bytes[unique[id].0.clone()] == text)
-                .then_some(id)
-                .or_else(|| {
-                    unique
-                        .iter()
-                        .position(|(range, _)| &bytes[range.clone()] == text)
-                })
-            {
-                runs.push((id, position));
-                continue;
-            }
-        }
-        let id = unique.len();
-        packed.insert(key, id);
-        if recent.len() == 5 {
-            recent.remove(0);
-        }
-        recent.push((address, text.len(), key, id));
-        let start = bytes.len();
-        bytes.extend_from_slice(text);
-        unique.push((start..bytes.len(), position));
-        runs.push((id, position));
-    }
-    (bytes, unique, runs)
 }

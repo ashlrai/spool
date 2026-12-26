@@ -30,9 +30,6 @@ CLAUDE, CLAUDE_KEY = "api.anthropic.com", "CLAUDE_ROUTINE_TOKEN"
 DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
 LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e\x85]")
-RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e\x85]")
-TURN_ENDS = re.compile(rb'"type"\s*:\s*"(?:turn\.completed|turn\.failed)"')
-THREAD_STARTS = re.compile(rb'"type"\s*:\s*"(?:thread\.started)"')
 
 
 if not globals().get("READY"):
@@ -132,36 +129,10 @@ def codex_note_thread(path, event):
     return thread
 
 
-def codex_escaped(line, need):
-    at, previous = 0, None
-    while True:
-        at = line.find(b"\\u", at)
-        if at < 0:
-            return False
-        digits = line[at + 2:at + 6]
-        at += 2
-        if digits == previous:
-            continue
-        previous = digits
-        try:
-            escaped = int(digits, 16)
-        except ValueError:
-            escaped = -1
-        if 0 <= escaped < 128 and any(escaped in part for part in need):
-            return True
-
-
 def codex_events(lines, *kinds):
     need = tuple(kind.encode() for kind in kinds)
-    if kinds == ("thread.started",):
-        typed = THREAD_STARTS
-    elif kinds == ("turn.completed", "turn.failed"):
-        typed = TURN_ENDS
-    else:
-        typed = re.compile(rb'"type"\s*:\s*"(?:' + b"|".join(re.escape(part) for part in need) + rb')"') if need else None
     for line in lines:
-        # An escaped key or event name can still match after JSON decoding.
-        if typed and not typed.search(line) and not codex_escaped(line, (b"type", *need)):
+        if need and not any(part in line for part in need):
             continue
         for part in line.decode("utf-8", "replace").splitlines():
             try:
@@ -288,82 +259,49 @@ def codex_look(args, job):
     path = codex_log(job)
     try:
         codex_check_folder(path.parent)
-        checked = codex_stat(path)
-        size = checked.st_size
     except FileNotFoundError:
-        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed. "
-                           f"Open {PAGES['codex']} to check the session.") from None
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
     mark = codex_mark(path)
     try:
         old = json.loads(codex_read_text(mark))
         at, ended = old["at"], old["end"]
+        if type(at) is not int or at < 0 or type(ended) is not bool:
+            raise ValueError
         seen = old.get("seen")
-        if (type(at) is not int or at < 0 or type(ended) is not bool
-                or type(seen) is not int or seen < at):
+        if type(seen) is not int or seen < at:
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
-    if seen is not None and (seen > size or old.get("dev") != checked.st_dev or old.get("ino") != checked.st_ino):
+    try:
+        checked = codex_stat(path)
+        size = checked.st_size
+    except FileNotFoundError:
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
+    if seen is not None and seen > size:
         at, ended, seen = None, False, None
     if ended:
         return dict(state="ended")
     if size == seen:
         return dict(state="working")
-    first = seen is None
-    if first:
-        at = seen = max(0, size - (1 << 16) + 1)
+    if seen is None or seen > size or size - at > (1 << 16):
+        at = seen = max(0, size - (1 << 16))
     fresh = data = b""
     if seen < size:
         with codex_read(path, checked) as log:
-            if first and seen:
-                tail = size - (1 << 12)
-                log.seek(tail)
-                sample = log.read(1 << 12)
-                possible = TURN_ENDS.search(sample) or codex_escaped(
-                    sample, (b"type", b"turn.completed", b"turn.failed"))
-                if possible:
-                    lines = sample.splitlines(True)
-                    if lines and not LINE_ENDS.search(lines[-1][-1:]):
-                        lines.pop()
-                    if lines:
-                        lines.pop(0)
-                    if any(codex_events(lines, "turn.completed", "turn.failed")):
-                        codex_write_json(mark, dict(at=size, end=True, seen=size,
-                                                    dev=checked.st_dev, ino=checked.st_ino))
-                        return dict(state="ended")
-                log.seek(seen - 1)
-                boundary = LINE_ENDS.search(log.read(1))
-                log.seek(seen)
-                fresh = log.read(tail - seen) + sample
-                log.seek(size)
-                fresh += log.read()
-            else:
-                log.seek(seen)
-                fresh = log.read()
-            if LINE_ENDS.search(fresh):
+            log.seek(seen)
+            fresh = log.read()
+            if fresh and fresh.splitlines() != [fresh]:
                 data = fresh
-                if first and seen and not boundary:
-                    skipped = LINE_ENDS.search(data).end()
-                    data = data[skipped:]
-                    at += skipped
                 if at < seen:
                     log.seek(at)
                     data = log.read(seen - at) + fresh
     if data:
-        if RARE_ENDS.search(data):
-            lines = data.splitlines(True)
-            if lines and not LINE_ENDS.search(lines[-1][-1:]):
-                data = data[:-len(lines.pop())]
-            ended = any(codex_events(lines, "turn.completed", "turn.failed"))
-            at += len(data)
-        else:
-            end = len(data) if data.endswith((b"\n", b"\r")) else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
-            if end and (TURN_ENDS.search(data) or codex_escaped(data, (b"type", b"turn.completed", b"turn.failed"))):
-                whole = data if end == len(data) else data[:end]
-                ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
-            at += end
-    codex_write_json(mark, dict(at=at, end=ended, seen=seen + len(fresh),
-                                dev=checked.st_dev, ino=checked.st_ino))
+        lines = data.splitlines(True)
+        if lines and not lines[-1].endswith((b"\n", b"\r")):
+            data = data[:-len(lines.pop())]
+        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
+        at += len(data)
+    codex_write_json(mark, dict(at=at, end=ended, seen=seen + len(fresh)))
     return dict(state="ended" if ended else "working")
 
 

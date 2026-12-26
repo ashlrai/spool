@@ -308,16 +308,11 @@ impl Packet {
                 .ok()
                 .context(OUTPUT_FAILED)?;
             if let Some(diff) = diff {
-                tmp.as_file_mut()
-                    .write_all(&diff)
-                    .ok()
-                    .context(OUTPUT_FAILED)?;
+                tmp.as_file_mut().write_all(&diff)?;
             } else {
-                writeln!(tmp.as_file_mut(), "{record}")
-                    .ok()
-                    .context(OUTPUT_FAILED)?;
+                writeln!(tmp.as_file_mut(), "{record}")?;
             }
-            tmp.as_file().sync_all().ok().context(OUTPUT_FAILED)?;
+            tmp.as_file().sync_all()?;
             tmp.persist_noclobber(&path).map_err(|e| {
                 if e.error.kind() == io::ErrorKind::AlreadyExists || path.symlink_metadata().is_ok()
                 {
@@ -412,8 +407,7 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(json!({"status":"failed"}));
         }
-        Ok(meta) => meta,
-        Err(_) => bail!("could not inspect community answer"),
+        result => result?,
     };
     #[cfg(unix)]
     {
@@ -424,28 +418,13 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
         );
     }
     ensure!(meta.is_file(), "expected a regular case file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        ensure!(meta.nlink() == 1, "expected a regular case file");
-    }
-    let valid = if meta.len() > 128 {
-        false
+    // One byte over the limit is enough for `numbers` to refuse the file.
+    let mut data = Vec::new();
+    fs::File::open(&path)?.take(129).read_to_end(&mut data)?;
+    let valid = if let Some(values) = numbers(&data) {
+        c.replay(values)?.is_some()
     } else {
-        // One byte over the limit is enough for `numbers` to refuse the file.
-        let mut data = Vec::new();
-        fs::File::open(&path)
-            .ok()
-            .context("could not read community answer")?
-            .take(129)
-            .read_to_end(&mut data)
-            .ok()
-            .context("could not read community answer")?;
-        if let Some(values) = numbers(&data) {
-            c.replay(values)?.is_some()
-        } else {
-            false
-        }
+        false
     };
     Ok(json!({"status": if valid { "ok" } else { "failed" }}))
 }

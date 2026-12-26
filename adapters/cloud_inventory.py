@@ -282,7 +282,7 @@ def help_fields(text, usage):
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
-        if section and (not line or line.isspace()):
+        if not line or line.isspace():
             section = False
         if line and not line[0].isspace():
             # Cobra and the like qualify the table, e.g. "Available Commands:".

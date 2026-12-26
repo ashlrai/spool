@@ -410,7 +410,7 @@ if (hits !== 2) process.exit(2);
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
 function capture(texts) {
-    let reads = 0, probes = 0, next = 0, current = null;
+    let reads = 0, next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
@@ -422,20 +422,13 @@ function capture(texts) {
         createRange:()=>({selectNodeContents:()=>null,
             getClientRects:()=>{ reads++; return [rect]; }}),
         elementFromPoint:()=>current.parentElement};
-    const original = String.prototype.includes;
-    String.prototype.includes = function(search) {
-        if (search === "$" || search === "%") probes++;
-        return original.call(this, search);
-    };
     const result = BODY;
-    String.prototype.includes = original;
-    return {reads, probes, result};
+    return {reads, result};
 }
 const other = Array(20).fill("Reset soon!");
 const plain = capture([...other, "Promotional credits", "$5"]);
 if (plain.result !== '[["Promotional credits","$5"]]') process.exit(1);
 if (plain.reads !== 2) process.exit(2);
-if (plain.probes !== 0) process.exit(5);
 // The first other line after a label still separates it from the amount.
 const split = capture(["Promotional credits", ...other, "$5"]);
 if (split.result !== "[]") process.exit(3);
@@ -527,44 +520,6 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
 """
         self.node(harness, body)
 
-    def test_overlong_text_is_not_scanned_for_amounts(self):
-        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
-        harness = r"""
-function capture() {
-    let executions = 0, next = 0, current = null;
-    const location = {href:"page"}, window = {}, top = window;
-    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
-    const root = {parentElement:null, closest:()=>null};
-    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
-    const nodes = [];
-    for (let i = 0; i < 20; i++) {
-        const data = "Reset soon! " + "x".repeat(160) + i;
-        nodes.push({data, length:data.length, parentElement:root});
-        const short = "Reset soon! " + i;
-        nodes.push({data:short, length:short.length, parentElement:root});
-    }
-    for (const data of ["Promotional credits", "$5"])
-        nodes.push({data, length:data.length, parentElement:root});
-    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
-    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
-        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
-        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
-        elementFromPoint:()=>current.parentElement};
-    const original = RegExp.prototype.exec;
-    RegExp.prototype.exec = function(value) {
-        if (this.source.startsWith("^(?:(.+?)")) executions++;
-        return original.call(this, value);
-    };
-    const result = BODY;
-    RegExp.prototype.exec = original;
-    return {executions, result};
-}
-const {executions, result} = capture();
-if (result !== '[[\"Promotional credits\",\"$5\"]]') process.exit(1);
-if (executions !== 1) process.exit(2);
-"""
-        self.node(harness, body)
-
     def test_label_text_is_stripped_once_for_each_text_node(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
@@ -596,53 +551,6 @@ function capture() {
 const {replacements, result} = capture();
 if (result !== "[]") process.exit(1);
 if (replacements !== 20) process.exit(2);
-"""
-        self.node(harness, body)
-
-    def test_spaced_colon_label_on_its_own_line_is_trimmed(self):
-        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
-        harness = r"""
-function capture(label) {
-    let next = 0, current = null;
-    const location = {href:"page"}, window = {}, top = window;
-    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
-    const root = {parentElement:null, closest:()=>null};
-    const nodes = [
-        {data:label, length:label.length, rects:[{left:0, top:0, right:90, bottom:16, width:90, height:16}], parentElement:root},
-        {data:"$5", length:2, rects:[{left:0, top:20, right:40, bottom:36, width:40, height:16}], parentElement:root},
-    ];
-    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
-    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
-        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
-        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
-        elementFromPoint:()=>root};
-    const result = BODY;
-    return result;
-}
-const read = '[["Promotional credits","$5"]]';
-if (capture("Promotional credits:") !== read) process.exit(1);
-if (capture("Promotional credits :") !== read) process.exit(2);
-"""
-        self.node(harness, body)
-
-    def test_irrelevant_text_does_not_allocate_a_range(self):
-        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
-        harness = r"""
-function capture() {
-    let ranges = 0, next = 0;
-    const location = {href:"page"}, window = {}, top = window;
-    const NodeFilter = {SHOW_TEXT:4};
-    const root = {parentElement:null, closest:()=>null};
-    const nodes = Array.from({length:20}, () => ({data:"Reset soon!", parentElement:root}));
-    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
-        createTreeWalker:()=>({nextNode:()=>nodes[next++]}),
-        createRange:()=>{ ranges++; return {}; }};
-    const result = BODY;
-    return {ranges, result};
-}
-const {ranges, result} = capture();
-if (result !== "[]") process.exit(1);
-if (ranges !== 0) process.exit(2);
 """
         self.node(harness, body)
 

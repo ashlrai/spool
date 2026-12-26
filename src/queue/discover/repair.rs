@@ -66,25 +66,22 @@ fn same_file(a: &Path, b: &Path) -> bool {
     same
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths).find_map(|dir| {
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
             let path = dir.join(name);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 path.metadata()
                     .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                    .then_some(path)
             }
             #[cfg(windows)]
             {
-                [path, dir.join(format!("{name}.exe"))]
-                    .into_iter()
-                    .find(|p| p.is_file())
+                path.is_file() || dir.join(format!("{name}.exe")).is_file()
             }
             #[cfg(not(any(unix, windows)))]
-            path.is_file().then_some(path)
+            path.is_file()
         })
     })
 }
@@ -159,78 +156,32 @@ impl Options {
             );
         }
         // Spellings that resolve to one source must share one repair.
-        let mut missing_files = BTreeSet::new();
-        let mut resolved_files = Vec::with_capacity(self.write.len() + self.context.len());
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
-            if missing_files.contains(name.as_str()) {
-                continue;
-            }
-            match root.join(name.as_str()).canonicalize() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    missing_files.insert(name.clone());
-                }
-                result => resolved_files.push((name, result)),
-            }
-        }
-        if missing_files.len() == 1 {
-            anyhow::bail!(
-                "missing repair file {:?}; restore the file or correct --write or --context",
-                missing_files.first().unwrap()
-            );
-        }
-        ensure!(
-            missing_files.is_empty(),
-            "missing repair files {missing_files:?}; restore the files or correct --write or --context"
-        );
-        let mut file_errors = Vec::new();
-        let mut seen_file_errors = BTreeSet::new();
-        for (name, result) in resolved_files {
-            let checked = (|| -> Result<()> {
-                let path = result.with_context(|| {
+            let path = root.join(name.as_str()).canonicalize().with_context(|| {
                 format!(
                     "invalid repair file {name:?}; restore the file or correct --write or --context"
                 )
             })?;
-                let path = checked_file(
-                    &root,
-                    state,
-                    pool_file,
-                    name,
-                    path,
-                    "repair file",
-                    "repair files",
-                )?;
-                let rel = path
-                    .strip_prefix(&root)
-                    .ok()
-                    .and_then(|item| item.to_str())
-                    .context("expected a UTF-8 path")?;
-                #[cfg(unix)]
-                ensure!(
-                    !rel.contains('\\'),
-                    "repair file {rel:?} contains a literal backslash"
-                );
-                *name = rel.replace('\\', "/");
-                Ok(())
-            })();
-            if let Err(error) = checked
-                && seen_file_errors.insert(format!("{error:#}"))
-            {
-                file_errors.push(error);
-            }
-        }
-        if file_errors.len() == 1 {
-            return Err(file_errors.remove(0));
-        }
-        if !file_errors.is_empty() {
-            anyhow::bail!(
-                "{}",
-                file_errors
-                    .iter()
-                    .map(|e| format!("{e:#}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
+            let path = checked_file(
+                &root,
+                state,
+                pool_file,
+                name,
+                path,
+                "repair file",
+                "repair files",
+            )?;
+            let rel = path
+                .strip_prefix(&root)
+                .ok()
+                .and_then(|item| item.to_str())
+                .context("expected a UTF-8 path")?;
+            #[cfg(unix)]
+            ensure!(
+                !rel.contains('\\'),
+                "repair file {rel:?} contains a literal backslash"
             );
+            *name = rel.replace('\\', "/");
         }
         // Option order has no meaning and must not fund the same repair twice.
         self.write.sort();
@@ -285,53 +236,41 @@ impl Options {
         enabled.sort();
         let mut resources = BTreeSet::new();
         let mut duplicate_resources = BTreeSet::new();
-        let mut unknown = BTreeSet::new();
-        let mut disabled = BTreeSet::new();
         for key in &self.resource {
             if !resources.insert(key) {
                 duplicate_resources.insert(key);
                 continue;
             }
-            match pool.resources.get(key) {
-                None => {
-                    unknown.insert(key);
+            let Some(r) = pool.resources.get(key) else {
+                let unknown: BTreeSet<_> = self
+                    .resource
+                    .iter()
+                    .filter(|id| !pool.resources.contains_key(*id))
+                    .collect();
+                let problem = if unknown.len() > 1 {
+                    format!("unknown repair resources {unknown:?}")
+                } else {
+                    format!("unknown repair resource {key:?}")
+                };
+                if enabled.is_empty() {
+                    anyhow::bail!("{problem}; no enabled resources in the pool");
                 }
-                Some(r) if r.disabled => {
-                    disabled.insert(key);
+                anyhow::bail!(
+                    "{problem}; choose an enabled resource: {}",
+                    enabled.join(", ")
+                );
+            };
+            if r.disabled {
+                if enabled.is_empty() {
+                    anyhow::bail!(
+                        "disabled repair resource {key:?}; enable it in the pool or add an enabled resource"
+                    );
                 }
-                Some(_) => {}
+                anyhow::bail!(
+                    "disabled repair resource {key:?}; enable it in the pool or choose: {}",
+                    enabled.join(", ")
+                );
             }
-        }
-        if !unknown.is_empty() {
-            let problem = if unknown.len() > 1 {
-                format!("unknown repair resources {unknown:?}")
-            } else {
-                format!("unknown repair resource {:?}", unknown.first().unwrap())
-            };
-            if enabled.is_empty() {
-                anyhow::bail!("{problem}; no enabled resources in the pool");
-            }
-            anyhow::bail!(
-                "{problem}; choose an enabled resource: {}",
-                enabled.join(", ")
-            );
-        }
-        if !disabled.is_empty() {
-            let (problem, target) = if disabled.len() > 1 {
-                (format!("disabled repair resources {disabled:?}"), "them")
-            } else {
-                (
-                    format!("disabled repair resource {:?}", disabled.first().unwrap()),
-                    "it",
-                )
-            };
-            if enabled.is_empty() {
-                anyhow::bail!("{problem}; enable {target} in the pool or add an enabled resource");
-            }
-            anyhow::bail!(
-                "{problem}; enable {target} in the pool or choose: {}",
-                enabled.join(", ")
-            );
         }
         if duplicate_resources.len() == 1 {
             anyhow::bail!(
@@ -429,24 +368,36 @@ impl Options {
                     .canonicalize()
                     .with_context(|| format!("invalid repair verifier executable {exe_arg:?}; restore the executable or correct the verifier command"))?,
             )
-        } else if let Some(path) = on_path(exe_arg) {
+        } else if on_path(exe_arg) {
             #[cfg(unix)]
             {
-                ensure!(
-                    !has_file(&files, &path),
-                    "repair verifier executable cannot be a worker file: {exe_arg:?}"
-                );
-                Some(path.canonicalize()?)
+                use std::os::unix::fs::PermissionsExt;
+                if let Some(path) = std::env::var_os("PATH").and_then(|paths| {
+                    std::env::split_paths(&paths)
+                        .map(|dir| dir.join(exe_arg))
+                        .find(|path| {
+                            path.metadata()
+                                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                        })
+                }) {
+                    ensure!(
+                        !has_file(&files, &path),
+                        "repair verifier executable cannot be a worker file: {exe_arg:?}"
+                    );
+                    let path = path.canonicalize()?;
+                    if path.starts_with(&root) {
+                        Some(path)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
             }
             #[cfg(not(unix))]
-            {
-                let _ = path;
-                None
-            }
+            None
         } else {
-            Some(root.join(exe_arg).canonicalize().ok().with_context(|| {
-                format!("invalid repair verifier executable {exe_arg:?}: not found on PATH; install it or correct the verifier command")
-            })?)
+            root.join(exe_arg).canonicalize().ok()
         };
         if let Some(exe) = &exe {
             ensure!(
@@ -461,9 +412,6 @@ impl Options {
         let mut missing_pins = BTreeSet::new();
         let mut resolved_pins = Vec::with_capacity(self.pin.len());
         for name in &self.pin {
-            if missing_pins.contains(name) {
-                continue;
-            }
             match root.join(name).canonicalize() {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     missing_pins.insert(name);
@@ -519,11 +467,21 @@ impl Options {
                 duplicates.insert(name);
                 continue;
             }
-            if let Err(error) = file.to_str().context("expected a UTF-8 checker path") {
-                if seen_pin_errors.insert(format!("{error:#}")) {
-                    pin_errors.push(error);
+            let path = match file.to_str().context("expected a UTF-8 checker path") {
+                Ok(path) => path,
+                Err(error) => {
+                    if seen_pin_errors.insert(format!("{error:#}")) {
+                        pin_errors.push(error);
+                    }
+                    continue;
                 }
-                continue;
+            };
+            for arg in self.verify[1..].iter_mut().filter(|arg| {
+                root.join(arg.as_str())
+                    .canonicalize()
+                    .is_ok_and(|p| same_file(&p, &file))
+            }) {
+                *arg = path.into();
             }
             pins.insert(file);
         }
@@ -551,14 +509,11 @@ impl Options {
             );
         }
         if duplicates.len() == 1 {
-            anyhow::bail!(
-                "duplicate repair pin {:?}; list each pin once",
-                duplicates.first().unwrap()
-            );
+            anyhow::bail!("duplicate repair pin {:?}", duplicates.first().unwrap());
         }
         ensure!(
             duplicates.is_empty(),
-            "duplicate repair pins {duplicates:?}; list each pin once"
+            "duplicate repair pins {duplicates:?}"
         );
         if let Some(exe) = exe {
             let resolved = if exe.starts_with(&root) {
@@ -596,33 +551,16 @@ impl Options {
             }
         }
         let mut unpinned = BTreeSet::new();
-        let mut missing = BTreeSet::new();
-        let mut resolved = std::collections::BTreeMap::<String, String>::new();
-        for arg in &mut self.verify[1..] {
-            if missing.contains(arg) {
-                continue;
-            }
-            if let Some(previous) = resolved.get(arg.as_str()) {
-                *arg = previous.clone();
-                continue;
-            }
-            let original = arg.clone();
+        for arg in &self.verify[1..] {
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
-                missing.insert(arg.clone());
                 continue;
             };
-            if let Some(pin) = pins.iter().find(|p| same_file(p, &path)) {
-                *arg = pin
-                    .to_str()
-                    .context("expected a UTF-8 checker path")?
-                    .into();
-            } else if let Some(file) = files.iter().find(|file| same_file(&root.join(file), &path))
+            if !has_file(&files, &path)
+                && !pins.iter().any(|p| same_file(p, &path))
+                && path.is_file()
             {
-                *arg = file.clone();
-            } else if path.is_file() {
-                unpinned.insert(arg.clone());
+                unpinned.insert(arg);
             }
-            resolved.insert(original, arg.clone());
         }
         if unpinned.len() == 1 {
             let arg = unpinned.first().unwrap();
@@ -759,18 +697,7 @@ pub(in crate::queue) fn run(
             report["granted_units"] = json!(granted);
             return Ok(report);
         }
-        let clean = q.dir.join("discovery-clean").join(format!("{id}.json"));
-        if clean.try_exists()?
-            && let Ok(cache) = read::<CleanCache>(&clean)
-            && cache.pin == campaign.pin
-            && cache.clean.get(&0) == Some(&job)
-        {
-            report["state"] = json!("clean");
-            report["granted_units"] = json!(0);
-            return Ok(report);
-        }
     }
-    let budget = mission.budget;
     let opts = super::Options {
         id,
         profile: Source::Repair {
@@ -781,38 +708,10 @@ pub(in crate::queue) fn run(
         for_seconds: 0,
         interval_seconds: 30,
     };
-    let mut cap = if opts.plan {
+    let scan = if opts.plan {
         // This campaign can only fund its own job, which is not queued yet.
         // A preview has nothing to account for in the rest of the queue.
-        Capacity::default()
-    } else {
-        Capacity::load(q, &campaign, &opts.id)?
-    };
-    let item = if !opts.plan
-        && let Some(reason) = cap.blocked(&campaign, &campaign.targets[0], budget)
-    {
-        json!({"state":reason})
-    } else {
-        if !opts.plan {
-            let pin_path = q.dir.join("discovery").join(format!("{}.json", opts.id));
-            match pin_path.symlink_metadata() {
-                Ok(meta) => ensure!(
-                    meta.is_file() && read::<String>(&pin_path)? == campaign.pin,
-                    "discovery profile changed"
-                ),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if let Some(parent) = pin_path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    let tmp = pin_path.with_extension(format!("json.{}.tmp", std::process::id()));
-                    std::fs::write(&tmp, serde_json::to_vec(&campaign.pin)?)?;
-                    std::fs::rename(&tmp, &pin_path)?;
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
         let cancelled = AtomicBool::new(false);
-        let generation = if opts.plan { 0 } else { q.stop_generation()? };
         let mut scanner = Scanner {
             q,
             pool,
@@ -822,31 +721,34 @@ pub(in crate::queue) fn run(
             first: None,
             pin: campaign.pin.clone(),
             end: None,
-            generation,
+            generation: 0,
             clean: Default::default(),
             check_errors: Default::default(),
             added: vec![],
         };
-        let item = scanner.inspect(&campaign, 0, &mut cap);
-        if submit.is_none() {
-            item.and_then(|item| {
-                // inspect already reloaded the inputs before reporting a check error.
-                if item["state"] != "check_error" {
-                    scanner.reload()?;
-                }
+        let item = scanner
+            .inspect(&campaign, 0, &mut Capacity::default())
+            .and_then(|item| {
+                // Refuse inputs that changed while the checks ran.
+                scanner.reload()?;
                 Ok(item)
             })
-            .map_err(|e| anyhow::anyhow!("repair stopped during preview, nothing queued: {e:#}"))?
-        } else {
-            item?
-        }
+            .map_err(|e| anyhow::anyhow!("repair stopped during preview, nothing queued: {e:#}"))?;
+        json!({"items":[item],"granted_units":0})
+    } else {
+        super::run(q, pool, pool_path, opts)?
     };
-    report["state"] = item["state"].clone();
+    let item = &scan["items"][0];
+    report["state"] = if item.is_null() {
+        scan["status"].clone()
+    } else {
+        item["state"].clone()
+    };
     for key in ["job", "diagnostics", "status", "campaign"] {
         if let Some(value) = item.get(key) {
             report[key] = value.clone();
         }
     }
-    report["granted_units"] = json!(cap.granted);
+    report["granted_units"] = scan["granted_units"].clone();
     Ok(report)
 }

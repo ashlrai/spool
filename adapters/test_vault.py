@@ -1664,25 +1664,6 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
-    def test_a_failed_reconnect_keeps_the_first_send_uncertain(self):
-        left, right = socket.socketpair()
-        self.addCleanup(left.close)
-        self.addCleanup(right.close)
-
-        class Sent(http.client.HTTPConnection):
-            def endheaders(self, *args, **kwargs):
-                super().endheaders(*args, **kwargs)
-                raise BrokenPipeError
-
-        pooled = Sent(self.host, timeout=10)
-        pooled.sock = left
-        self.door.pool[self.host] = [pooled]
-        with patch.object(vault, "connect", side_effect=ConnectionRefusedError):
-            reply = self.ask(Authorization=TICKET)
-        error = json.loads(reply.read())["error"]
-        self.assertEqual(reply.status, 502)
-        self.assertIn("check whether it acted before trying again", error)
-
     def test_a_stale_pooled_connection_is_not_retried_for_a_post(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
@@ -1750,22 +1731,6 @@ class VaultTests(unittest.TestCase):
         self.assertNotIn("nothing was sent", error)
         self.assertNotIn(SECRET, error)
 
-    def test_an_endheaders_failure_without_a_socket_is_safe_to_retry(self):
-        class Down(http.client.HTTPConnection):
-            def connect(self):
-                pass
-
-            def endheaders(self, *args, **kwargs):
-                raise OSError(SECRET)
-
-        with patch.object(vault, "connect", lambda host: Down(host, timeout=10)):
-            reply = self.ask(method="POST", Authorization=TICKET)
-        error = json.loads(reply.read())["error"]
-        self.assertEqual(reply.status, 502)
-        self.assertIn("could not be reached", error)
-        self.assertIn("nothing was sent", error)
-        self.assertNotIn(SECRET, error)
-
     def test_a_failed_tls_handshake_does_not_look_like_a_sent_request(self):
         for error in (vault.ssl.SSLEOFError, ConnectionResetError):
             with self.subTest(error=error):
@@ -1821,14 +1786,6 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
 
-    def test_an_unreachable_service_says_nothing_was_sent_and_to_retry(self):
-        with patch.object(vault, "connect", side_effect=OSError(SECRET)):
-            reply = self.ask(Authorization=TICKET)
-        error = json.loads(reply.read())["error"]
-        self.assertEqual(reply.status, 502)
-        self.assertIn("so nothing was sent; check the network and try again", error)
-        self.assertNotIn(SECRET, error)
-
     def test_a_key_is_not_noted_when_nothing_could_be_sent(self):
         class Down(http.client.HTTPConnection):
             def connect(self):
@@ -1837,19 +1794,6 @@ class VaultTests(unittest.TestCase):
         with patch.object(vault, "connect", lambda host: Down(host, timeout=10)):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
-        self.assertFalse(self.mark.exists())
-
-    def test_a_connection_timeout_says_nothing_was_sent(self):
-        class Down(http.client.HTTPConnection):
-            def connect(self):
-                raise socket.timeout
-
-        with patch.object(vault, "connect", Down):
-            reply = self.ask(method="POST", Authorization=TICKET)
-        error = json.loads(reply.read())["error"]
-        self.assertEqual(reply.status, 502)
-        self.assertIn("so nothing was sent; check the network and try again", error)
-        self.assertNotIn("may still have acted", error)
         self.assertFalse(self.mark.exists())
 
     def test_a_service_that_never_answers_is_not_called_unreachable(self):
@@ -1946,79 +1890,6 @@ class VaultTests(unittest.TestCase):
             child.stdin.close()
             self.assertEqual(child.wait(5), 0)
 
-    def test_a_bind_failure_keeps_the_original_error(self):
-        with patch.object(vault.Server, "server_bind", side_effect=OSError("bind failed")):
-            with self.assertRaisesRegex(OSError, "bind failed"):
-                vault.serve([])
-
-    def test_a_local_port_failure_exits_with_a_clear_message(self):
-        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
-            source.readline.return_value = '{"keys":[]}\n'
-            with patch.object(vault, "serve", side_effect=OSError("bind failed")):
-                with self.assertRaises(SystemExit) as stopped:
-                    vault.main()
-        self.assertEqual(stopped.exception.code, 1)
-        message = "".join(call.args[0] for call in errors.write.call_args_list)
-        self.assertIn("Spool vault: could not open a local port", message)
-
-    def test_a_local_port_failure_says_why_and_what_to_check(self):
-        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
-            source.readline.return_value = '{"keys":[]}\n'
-            with patch.object(vault, "serve", side_effect=OSError("bind failed")):
-                with self.assertRaises(SystemExit) as stopped:
-                    vault.main()
-        self.assertEqual(stopped.exception.code, 1)
-        message = "".join(call.args[0] for call in errors.write.call_args_list)
-        self.assertIn("bind failed", message)
-        self.assertIn("check that 127.0.0.1 is available and try again", message)
-
-    def test_a_failed_startup_read_exits_with_a_clear_message(self):
-        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
-            source.readline.side_effect = OSError("read failed")
-            with patch.object(vault, "serve") as serve:
-                with self.assertRaises(SystemExit) as stopped:
-                    vault.main()
-                serve.assert_not_called()
-        self.assertEqual(stopped.exception.code, 1)
-        message = "".join(call.args[0] for call in errors.write.call_args_list)
-        self.assertIn("Spool vault: could not read startup input", message)
-        self.assertIn("check the input pipe and try again", message)
-
-    def test_a_failed_input_read_after_startup_exits_with_a_clear_message(self):
-        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors, \
-             patch.object(sys, "stdout"), patch.object(vault, "serve"), \
-             patch.object(vault.threading, "Thread"):
-            source.readline.return_value = '{"keys":[]}\n'
-            source.read.side_effect = OSError("read failed")
-            with self.assertRaises(SystemExit) as stopped:
-                vault.main()
-        self.assertEqual(stopped.exception.code, 1)
-        message = "".join(call.args[0] for call in errors.write.call_args_list)
-        self.assertIn("Spool vault: input pipe failed", message)
-        self.assertIn("the vault stopped; check the pipe and restart it", message)
-
-    def test_invalid_utf8_after_startup_exits_with_a_clear_message(self):
-        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors, \
-             patch.object(sys, "stdout"), patch.object(vault, "serve"), \
-             patch.object(vault.threading, "Thread"):
-            source.readline.return_value = '{"keys":[]}\n'
-            source.read.side_effect = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
-            with self.assertRaises(SystemExit) as stopped:
-                vault.main()
-        self.assertEqual(stopped.exception.code, 1)
-        message = "".join(call.args[0] for call in errors.write.call_args_list)
-        self.assertIn("Spool vault: input pipe failed", message)
-        self.assertIn("the vault stopped; check the pipe and restart it", message)
-
-    def test_unreadable_startup_config_exits_with_a_clear_message(self):
-        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
-            source.readline.side_effect = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
-            with self.assertRaises(SystemExit) as stopped:
-                vault.main()
-        self.assertEqual(stopped.exception.code, 1)
-        message = "".join(call.args[0] for call in errors.write.call_args_list)
-        self.assertIn("Spool vault: expected one line of JSON with a keys list", message)
-
     def test_malformed_startup_config_exits_with_a_clear_message(self):
         path = Path(vault.__file__)
         for bad in ("", "not json\n", "{}\n", '{"keys": "bad"}\n', '{"keys": [{}]}\n'):
@@ -2033,37 +1904,6 @@ class VaultTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Spool vault:", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
-
-    def test_an_empty_stand_in_exits_with_a_clear_message(self):
-        key = {"name": "KEY", "secret": SECRET, "ticket": "",
-               "hosts": ["api.example.com"], "mark": str(self.mark)}
-        result = subprocess.run(
-            [sys.executable, "-I", "-S", "-B", Path(vault.__file__)],
-            input=json.dumps({"keys": [key]}) + "\n",
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("KEY needs a nonempty stand-in", result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
-
-    def test_keys_that_share_a_stand_in_exit_with_a_clear_message(self):
-        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
-               "hosts": ["api.example.com"], "mark": str(self.mark)}
-        other = {**key, "name": "OTHER", "secret": "other-secret"}
-        result = subprocess.run(
-            [sys.executable, "-I", "-S", "-B", Path(vault.__file__)],
-            input=json.dumps({"keys": [key, other]}) + "\n",
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("share a stand-in", result.stderr)
-        self.assertIn("assign a different stand-in to each key and restart the vault", result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

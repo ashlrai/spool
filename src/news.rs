@@ -297,38 +297,17 @@ struct Row {
 
 impl News {
     fn load(state: &Path) -> Result<Self> {
-        let path = state.join("news.json");
-        match fs::read(&path) {
+        match fs::read(state.join("news.json")) {
             Ok(raw) => {
-                let value: Value = transport::object(&raw)
-                    .with_context(|| format!("invalid changelog record in {}", path.display()))?;
-                if let Some(version) = value.get("version").and_then(Value::as_u64) {
-                    ensure!(
-                        version == 1,
-                        "unsupported changelog record version in {}; update Spool to read it",
-                        path.display()
-                    );
-                }
-                serde_json::from_value(value)
-                    .with_context(|| format!("invalid changelog record in {}", path.display()))
+                let news: Self = transport::object(&raw).context("invalid changelog record")?;
+                ensure!(news.version == 1, "unsupported changelog record version");
+                Ok(news)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                match fs::symlink_metadata(&path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
-                        version: 1,
-                        ..Default::default()
-                    }),
-                    Ok(_) => anyhow::bail!(
-                        "cannot read changelog record in {}: target is missing",
-                        path.display()
-                    ),
-                    Err(e) => Err(e).with_context(|| {
-                        format!("cannot read changelog record in {}", path.display())
-                    }),
-                }
-            }
-            Err(e) => Err(e)
-                .with_context(|| format!("cannot read changelog record in {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                version: 1,
+                ..Default::default()
+            }),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -431,30 +410,18 @@ impl News {
                 .entries
                 .iter()
                 .filter(|(key, e)| e.source == id && standing.contains(*key))
-                .filter_map(|(_, e)| Some((&e.title, &e.url, e.text.as_ref()?)))
+                .filter_map(|(_, e)| Some((e.title.clone(), e.url.clone(), e.text.clone()?)))
                 .collect();
-            let covered: Vec<_> = self
-                .entries
-                .iter()
-                .filter_map(|(key, e)| {
-                    (e.source == id
-                        && !standing.contains(key)
-                        && e.text.as_ref().is_some_and(|old| {
-                            !old.is_empty()
-                                && e.title.len() < 200
-                                && !e.url.is_empty()
-                                && newer.iter().any(|(title, url, text)| {
-                                    **title == e.title
-                                        && **url == e.url
-                                        && text[..floor(text, excerpt(2_000))]
-                                            .contains(old.as_str())
-                                })
-                        }))
-                    .then(|| key.clone())
-                })
-                .collect();
-            for key in covered {
-                self.entries.get_mut(&key).unwrap().text = None;
+            for (key, e) in &mut self.entries {
+                let covered = e.text.as_ref().is_some_and(|old| {
+                    !old.is_empty()
+                        && newer.iter().any(|(title, url, text)| {
+                            *title == e.title && *url == e.url && text.contains(old.as_str())
+                        })
+                });
+                if covered && e.source == id && !standing.contains(key) {
+                    e.text = None;
+                }
             }
             prune(&mut self.entries, &id, since, Some(&standing));
             feed.undated.retain(|key| !self.entries.contains_key(key));
@@ -475,16 +442,15 @@ impl News {
         while !by.is_empty() {
             by.retain(|_, rows| {
                 if let Some((id, e)) = rows.pop() {
-                    let text = e.text.as_deref().unwrap_or("");
-                    let shown = &text[..floor(text, excerpt(room))];
-                    let mut size = json!({"change":out.len(),"source":e.source,"title":e.title,
-                        "published":date(e.at),"text":shown})
-                    .to_string()
-                    .len()
-                        + 1;
-                    if text.len() > 100 {
-                        size = size.max(shown.len() + 200);
-                    }
+                    let size = if matches!(e.text.as_deref(), Some("")) {
+                        json!({"change":out.len(),"source":e.source,"title":e.title,
+                            "published":date(e.at),"text":""})
+                        .to_string()
+                        .len()
+                            + 1
+                    } else {
+                        e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200
+                    };
                     if size <= left && out.len() < 480 {
                         left -= size;
                         out.push((id, e));
@@ -873,11 +839,11 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             .join(", ")
     );
     let batch = news.batch(room);
-    ensure!(
-        !batch.is_empty(),
-        "unread changelog entries do not fit in the readers' input context ({}); choose a reader with more input context and run `spool news read --resource ID --live` again",
-        active.join(", ")
-    );
+    if batch.is_empty() {
+        let mut view = news.view(pool);
+        view["status"] = json!("nothing_new");
+        return Ok(view);
+    }
     let ids: Vec<String> = batch.iter().map(|(id, _)| (*id).clone()).collect();
     let changes: Vec<_> = batch
         .iter()
@@ -1098,13 +1064,14 @@ pub(crate) fn maintain(
             .iter()
             .filter_map(|f| f.job.as_ref())
             .any(|job| queue.unfinished(job));
-        if !busy
-            && let Some(f) = news
+        if !busy {
+            if let Some(f) = news
                 .findings
                 .iter()
                 .find(|f| f.spool && !f.dismissed && f.job.is_none())
-        {
-            out["queued"] = improve(pool, state, &f.id, with)?["job"]["id"].clone();
+            {
+                out["queued"] = improve(pool, state, &f.id, with)?["job"]["id"].clone();
+            }
         }
     }
     Ok(out)
@@ -1177,26 +1144,31 @@ fn run_repair(
         !path.is_empty(),
         "repair needs Git and the ecosystem toolchain on PATH"
     );
-    let env = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
             if matches!(ecosystem, RepairEcosystem::Pypi) {
                 for key in ["HOME", "PYTHONUSERBASE"] {
-                    if let Some(value) = env(key).and_then(|value| std::path::absolute(value).ok())
-                    {
+                    if let Some(value) = std::env::var_os(key) {
                         child.env(key, value);
                     }
                 }
             }
             if matches!(ecosystem, RepairEcosystem::Cargo) {
-                let rustup = env("RUSTUP_HOME")
+                let rustup = std::env::var_os("RUSTUP_HOME")
+                    .filter(|value| !value.is_empty())
                     .map(PathBuf::from)
-                    .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".rustup")));
+                    .or_else(|| {
+                        std::env::var_os("HOME")
+                            .filter(|value| !value.is_empty())
+                            .map(|home| PathBuf::from(home).join(".rustup"))
+                    });
                 if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
                     child.env("RUSTUP_HOME", rustup);
                 }
-                if let Some(toolchain) = env("RUSTUP_TOOLCHAIN") {
+                if let Some(toolchain) =
+                    std::env::var_os("RUSTUP_TOOLCHAIN").filter(|value| !value.is_empty())
+                {
                     child.env("RUSTUP_TOOLCHAIN", toolchain);
                 }
             }
@@ -1221,9 +1193,7 @@ fn security_report(
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
     if let Some(error) = report["error"].as_str() {
-        let error: String = error.chars().filter(|c| !hidden(*c)).take(400).collect();
-        let error = error.trim();
-        anyhow::bail!("{}", if error.is_empty() { unfinished } else { error });
+        anyhow::bail!("{error}");
     }
     ensure!(report["version"] == 1, "invalid advisory report");
     Ok(report)

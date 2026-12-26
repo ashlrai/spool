@@ -152,18 +152,6 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(newcomer.latest([comment]), "{}")
         self.assertEqual(checked, ["<!-- newcomer {} -->"])
 
-    def test_plain_lines_after_a_state_are_not_walked_line_by_line(self):
-        calls = []
-
-        class Counted(str):
-            def rfind(self, sub, start=0, end=None):
-                calls.append(sub)
-                return super().rfind(sub, start, len(self) if end is None else end)
-
-        comment = Counted("<!-- newcomer {} -->\n" + "Someone looks into it.\n" * 1000)
-        self.assertEqual(newcomer.latest([comment]), "{}")
-        self.assertLessEqual(10 * len(calls), 1000)
-
     def test_a_system_without_a_result_is_not_taken_for_a_working_one(self):
         rows = [row for row in results() if row["system"] != FEDORA]
         self.assertEqual(newcomer.trouble(rows), {FEDORA: {"result": ""}})

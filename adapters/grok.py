@@ -403,33 +403,21 @@ def exchange(path):
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
-                codes = {401: "unauthorized", 403: "forbidden", 408: "timeout", 429: "rate_limited", 504: "timeout"}
+                codes = {401: "unauthorized", 403: "forbidden", 408: "timeout", 429: "rate_limited"}
                 raise Problem(codes.get(response.status, "failed"))
             content_encoding = response.getheader("Content-Encoding", "identity")
             require(content_encoding.strip().lower() == "identity")
             content_type = response.getheader("Content-Type", "")
-            require("," not in content_type and content_type.split(";")[0].strip().lower() == "application/json")
-            transfers = response.headers.get_all("Transfer-Encoding", [])
-            require(len(transfers) <= 1)
-            transfer = transfers[0] if transfers else None
-            require(transfer is None or transfer.strip().lower() == "chunked")
-            lengths = response.headers.get_all("Content-Length", [])
-            require(len(lengths) <= 1)
-            length = lengths[0] if lengths else None
-            require(length is None or transfer is None)
-            declared = None
-            if length is not None:
-                length = length.strip()
-                require(re.fullmatch(r"[0-9]{1,24}", length))
-                declared = int(length)
-                require(0 < declared <= LIMIT)
+            require("," not in content_type)
+            require(content_type.split(";")[0].strip().lower() == "application/json")
+            length = response.getheader("Content-Length", None)
+            require(length is None or re.fullmatch(r"[0-9]{1,24}", length.strip()))
+            require(length is None or 0 < int(length.strip()) <= LIMIT)
             size = response.length
             require(size is None or 0 < size <= LIMIT)
-            require(size is None or declared is None or size == declared)
-            bound = size if size is not None else declared
-            raw = response.read(bound + 1 if bound is not None else LIMIT + 1)
+            raw = response.read(size + 1 if size is not None else LIMIT + 1)
             require(size is None or size == len(raw))
-            require(declared is None or declared == len(raw))
+            require(length is None or int(length.strip()) == len(raw))
             try:
                 return decode(raw)
             except ValueError:

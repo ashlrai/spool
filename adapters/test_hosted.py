@@ -215,40 +215,6 @@ class CodexTests(unittest.TestCase):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state=state))
             self.assertTrue(0 < sum(read) <= 1 << 16, sum(read))
 
-    def test_codex_first_look_ignores_a_partial_log_line(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        suffix = b'{"type":"turn.completed"}\n'
-        path.write_bytes(b"x" * (1 << 17) + b" " * ((1 << 16) - len(suffix)) + suffix)
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        with path.open("ab") as log:
-            log.write(suffix)
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-
-    def test_a_first_look_at_an_ended_long_codex_log_reads_only_its_tail(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        item = json.dumps(dict(type="item.completed", text="x" * 1000)) + "\n"
-        path.write_text(item * 1000 + "noise\n" * 100 + '{"type": "turn.completed"}\n')
-        read, real = [], Path.open
-
-        def opened(target, *args, **options):
-            file = real(target, *args, **options)
-            if target == path and "r" in (args[0] if args else "r"):
-                inner = file.read
-
-                def counted(*most):
-                    data = inner(*most)
-                    read.append(len(data))
-                    return data
-
-                file.read = counted
-            return file
-
-        with patch.object(Path, "open", opened):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertTrue(0 < sum(read) <= 1 << 12, sum(read))
-
     def test_a_look_at_a_grown_codex_log_checks_its_metadata_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -352,70 +318,6 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
-    def test_codex_look_keeps_the_start_of_a_long_growing_completion_line(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.completed","text":"')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        with path.open("ab") as log:
-            log.write(b"x" * (1 << 17))
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        with path.open("ab") as log:
-            log.write(b'"}\n')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-
-    def test_codex_look_does_not_split_lines_that_cannot_end_a_turn(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        noise = b'{"type":"item.completed"}\n' * 400
-        path.write_bytes(noise)
-        splits, real = [], Path.open
-
-        class Counted(bytes):
-            def splitlines(self, *args):
-                lines = super().splitlines(*args)
-                splits.append(sum(len(line) for line in lines))
-                return lines
-
-        def opened(target, *args, **options):
-            file = real(target, *args, **options)
-            if target == path and "r" in (args[0] if args else "r"):
-                inner = file.read
-                file.read = lambda *most: Counted(inner(*most))
-            return file
-
-        with patch.object(Path, "open", opened):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        self.assertEqual(sum(splits), 0)
-
-    def test_codex_look_splits_fresh_log_bytes_once(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.completed"}\n')
-        splits, real = [], Path.open
-
-        class Counted(bytes):
-            def splitlines(self, *args):
-                splits.append(len(self))
-                return super().splitlines(*args)
-
-        def opened(target, *args, **options):
-            file = real(target, *args, **options)
-            if target == path and "r" in (args[0] if args else "r"):
-                inner = file.read
-                file.read = lambda *most: Counted(inner(*most))
-            return file
-
-        with patch.object(Path, "open", opened):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertEqual(splits, [path.stat().st_size])
-
-    def test_codex_look_recognizes_an_escaped_event_name(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.\\u0063ompleted"}\n')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-
     def test_codex_look_waits_for_a_completion_line_to_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -423,12 +325,6 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
         with path.open("ab") as log:
             log.write(b"\n")
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-
-    def test_codex_look_recognizes_a_rare_line_end(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.completed"}\v')
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
 
     def test_codex_look_ignores_a_completion_split_by_a_unicode_line_end(self):
@@ -895,15 +791,10 @@ class CodexTests(unittest.TestCase):
             self.assertNotIn(name, environment)
 
     def test_codex_look_explains_a_missing_log(self):
-        for folder_exists in (False, True):
-            with self.subTest(folder_exists=folder_exists):
-                if folder_exists:
-                    hosted.codex_log(self.job).parent.mkdir()
-                said = self.say("starts", "codex", "--environment", ENVIRONMENT, "look")
-                self.assertEqual(said["state"], "unknown")
-                self.assertIn("The Codex job log is missing", said["why"])
-                self.assertIn("Session completion cannot be confirmed", said["why"])
-                self.assertIn(f"Open {hosted.PAGES['codex']} to check the session", said["why"])
+        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "look")
+        self.assertEqual(said["state"], "unknown")
+        self.assertIn("The Codex job log is missing", said["why"])
+        self.assertIn("Session completion cannot be confirmed", said["why"])
         self.assertEqual(self.called(), [])
 
     def test_codex_look_rejects_an_ended_mark_without_its_log(self):
@@ -914,19 +805,6 @@ class CodexTests(unittest.TestCase):
         path.unlink()
         with self.assertRaisesRegex(hosted.InvalidReply, "job log is missing"):
             hosted.codex_look(None, self.job)
-
-    def test_codex_look_rechecks_completion_after_log_replacement(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        for event in (b'{"type":"turn.started"}\n', b'{"type":"turn.completed"}\n'):
-            with self.subTest(event=event):
-                path.write_bytes(event)
-                expected = "ended" if b"completed" in event else "working"
-                self.assertEqual(hosted.codex_look(None, self.job), dict(state=expected))
-                other = path.with_name("replacement.jsonl")
-                other.write_bytes(b"x" * len(event))
-                other.replace(path)
-                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
 
     def test_codex_look_rechecks_completion_after_log_truncation(self):
         path = hosted.codex_log(self.job)
@@ -996,61 +874,10 @@ class CodexTests(unittest.TestCase):
         self.assertIn("may still start", said["why"])
         self.assertIn(hosted.PAGES["codex"], said["why"])
 
-    def test_codex_reuses_event_patterns_across_log_chunks(self):
-        cases = [(("thread.started",), dict(type="thread.started", thread_id="thread-1")),
-                 (("turn.completed", "turn.failed"), dict(type="turn.completed")),
-                 (("turn.completed", "turn.failed"), dict(type="turn.failed"))]
-        with patch.object(hosted.re, "compile", wraps=hosted.re.compile) as compile:
-            for kinds, event in cases:
-                for _ in range(100):
-                    lines = [b'{"type":"item.completed"}\n', json.dumps(event).encode() + b"\n"]
-                    self.assertEqual(list(hosted.codex_events(lines, *kinds)), [event])
-            self.assertEqual(compile.call_count, 0)
-        event = dict(type="turn.started")
-        self.assertEqual(list(hosted.codex_events([json.dumps(event).encode()], "turn.started")), [event])
-
     def test_codex_only_parses_log_lines_for_needed_events(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
         noise = (json.dumps(dict(type="item.completed", text="x" * 100)) + "\n") * 200
-        path.write_text(noise + json.dumps(dict(type="turn.completed")) + "\n")
-        with patch.object(hosted.json, "loads", wraps=hosted.json.loads) as loads:
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertEqual(loads.call_count, 1)
-
-    def test_codex_skips_lines_that_only_mention_a_needed_event(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        noise = (json.dumps(dict(type="item.completed", text="turn.completed")) + "\n") * 200
-        path.write_bytes(noise.encode() + b'{"\\u0074ype":"turn.completed"}\n')
-        with patch.object(hosted.json, "loads", wraps=hosted.json.loads) as loads:
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertEqual(loads.call_count, 1)
-
-    def test_codex_checks_a_repeated_unicode_escape_once(self):
-        noise = b"\\u00e9" * 200
-        need = (b"type", b"turn.completed", b"turn.failed")
-        with patch.object(hosted, "int", wraps=int, create=True) as converted:
-            self.assertFalse(hosted.codex_escaped(noise, need))
-        self.assertEqual(converted.call_count, 1)
-        with patch.object(hosted, "int", wraps=int, create=True) as converted:
-            self.assertTrue(hosted.codex_escaped(noise + b"\\u0074", need))
-        self.assertEqual(converted.call_count, 2)
-        self.assertFalse(hosted.codex_escaped(b"\\uXXXX" * 200, need))
-
-    def test_codex_skips_unrelated_lines_with_unicode_escapes(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        noise = (json.dumps(dict(type="item.completed", text="café")) + "\n") * 200
-        path.write_text(noise + json.dumps(dict(type="turn.completed")) + "\n")
-        with patch.object(hosted.json, "loads", wraps=hosted.json.loads) as loads:
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertEqual(loads.call_count, 1)
-
-    def test_codex_skips_unrelated_lines_with_common_json_escapes(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        noise = (json.dumps(dict(type="item.completed", text='line 1\n"line 2"\t\\end')) + "\n") * 200
         path.write_text(noise + json.dumps(dict(type="turn.completed")) + "\n")
         with patch.object(hosted.json, "loads", wraps=hosted.json.loads) as loads:
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))

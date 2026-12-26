@@ -473,11 +473,6 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(failed.exception.returncode, 1)
         self.assertEqual(failed.exception.stdout.strip(), b"partial")
 
-    def test_oversized_system_probe_replies_are_not_used(self):
-        reply = subprocess.CompletedProcess([], 0, b"x" * (64 * 1024 + 1))
-        with patch.object(m.subprocess, "run", return_value=reply):
-            self.assertIsNone(m.optional(m.ask, ["ioreg"]))
-
     def test_system_probes_do_not_inherit_the_callers_environment(self):
         seen = []
 

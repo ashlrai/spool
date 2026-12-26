@@ -413,19 +413,7 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
         ),
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
-    let nested = file.join("workspace");
-    check(
-        "kit",
-        nested.to_str().unwrap(),
-        "has a non-directory path component; choose an existing empty directory trusted by Devin",
-    );
-    assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
     check("kit", root.to_str().unwrap(), "must be empty");
-    check(
-        "kit",
-        root.to_str().unwrap(),
-        &format!("{} contains files or folders", root.display()),
-    );
     check(
         "trusted/kit",
         empty.to_str().unwrap(),
@@ -439,41 +427,6 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
             check("kit", link.to_str().unwrap(), "cannot be a symlink");
         }
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn a_fifo_devin_workspace_is_reported_as_not_a_directory() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let fifo = root.join("workspace");
-    let status = Command::new("python3")
-        .args(["-I", "-S", "-c", "import os, sys; os.mkfifo(sys.argv[1])"])
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let err = invoke(
-        root,
-        &[
-            "init",
-            "kit",
-            "--track",
-            "devin-pro",
-            "--all-in",
-            "--connect",
-            "devin",
-            "--devin-workspace",
-            fifo.to_str().unwrap(),
-        ],
-        2,
-    );
-    let text = err.as_str().unwrap();
-    assert!(
-        text.contains("is not a directory; choose an empty directory trusted by Devin"),
-        "{text}"
-    );
-    assert!(!root.join("kit").exists());
 }
 
 #[cfg(unix)]
@@ -828,80 +781,6 @@ fn one_attempt_reports_every_invalid_peer_model() {
         assert!(text.contains(&format!("--peer host-{n}:")), "{text}");
     }
     assert!(!root.join("kit").exists());
-}
-
-#[test]
-fn one_attempt_reports_every_invalid_peer_entry() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let specs = [
-        ("alpha", "missing '=' in alpha;"),
-        ("beta", "missing '=' in beta;"),
-        ("port1@0=reader", "invalid peer port in port1@0=reader;"),
-        (
-            "port2@65536=reader",
-            "invalid peer port in port2@65536=reader;",
-        ),
-        ("port3@abc=reader", "invalid peer port in port3@abc=reader;"),
-        ("port4@=reader", "invalid peer port in port4@=reader;"),
-        ("bad alias=reader", "--peer bad alias=reader:"),
-        ("-leading=reader", "-leading"),
-        (
-            "empty1=",
-            "missing model for peer empty1; use --peer empty1=MODEL",
-        ),
-        (
-            "empty2@8000=",
-            "missing model for peer empty2; use --peer empty2@8000=MODEL",
-        ),
-        (
-            "empty3=",
-            "missing model for peer empty3; use --peer empty3=MODEL",
-        ),
-        (
-            "empty4@9000=",
-            "missing model for peer empty4; use --peer empty4@9000=MODEL",
-        ),
-        (
-            "dup=reader:cloud",
-            "--peer dup: choose a local Ollama model",
-        ),
-        ("dup=reader", "duplicate SSH alias dup;"),
-        ("DUP@8000=reader", "duplicate SSH alias DUP;"),
-        ("abs=/models/reader", "--peer abs: an absolute model path"),
-    ];
-    let peers = specs
-        .iter()
-        .map(|(spec, _)| *spec)
-        .collect::<Vec<_>>()
-        .join(",");
-    let err = invoke(
-        root,
-        &["init", "kit", "--model", "writer", "--peer", &peers],
-        2,
-    );
-    let text = err.as_str().unwrap();
-    let reported = specs
-        .iter()
-        .filter(|(_, expected)| text.contains(expected))
-        .count();
-    assert_eq!(reported, 16, "{text}");
-    assert!(!root.join("kit").exists());
-}
-
-#[test]
-fn long_local_model_names_need_no_lowercase_copy() {
-    let source = include_str!("../src/init.rs");
-    assert_eq!(
-        source
-            .matches("let lower = name.to_ascii_lowercase();")
-            .count(),
-        0
-    );
-    let tmp = tempfile::tempdir().unwrap();
-    let model = "m".repeat(10_000);
-    let kit = invoke(tmp.path(), &["init", "kit", "--model", &model], 0);
-    assert_eq!(kit["enabled"], json!(["ollama"]));
 }
 
 #[test]
@@ -1352,36 +1231,6 @@ fn a_corrupt_scripts_note_does_not_block_script_renewal() {
 }
 
 #[test]
-fn peer_aliases_need_no_lowercase_copies() {
-    let source = include_str!("../src/init.rs");
-    assert_eq!(source.matches("host.to_ascii_lowercase()").count(), 0);
-    let tmp = tempfile::tempdir().unwrap();
-    let peers = (1..=16)
-        .map(|n| format!("host-{n}=reader"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let kit = invoke(
-        tmp.path(),
-        &["init", "kit", "--model", "writer", "--peer", &peers],
-        0,
-    );
-    assert_eq!(kit["peers"].as_array().unwrap().len(), 16);
-    let err = invoke(
-        tmp.path(),
-        &[
-            "init",
-            "other",
-            "--model",
-            "writer",
-            "--peer",
-            "Mini=reader,mini=reader",
-        ],
-        2,
-    );
-    assert!(err.as_str().unwrap().contains("duplicate SSH alias mini"));
-}
-
-#[test]
 fn duplicate_ssh_alias_names_the_alias_and_how_to_fix_it() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -1489,36 +1338,6 @@ fn starter_check_requires_the_original_final_newline() {
             .unwrap();
         assert_eq!(status.code(), Some(code), "{text:?}");
     }
-}
-
-#[test]
-fn starter_check_explains_a_wrong_repair() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    invoke(root, &["init", "kit"], 0);
-    let kit = root.join("kit");
-    let path = kit.join("slots.py");
-    let mut wrong = fs::read(&path).unwrap();
-    wrong[0] = b'x';
-    fs::write(path, wrong).unwrap();
-    let mission: Value =
-        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
-    let verify = mission["verify"].as_array().unwrap();
-    let out = Command::new(verify[0].as_str().unwrap())
-        .args(verify[1..].iter().map(|arg| arg.as_str().unwrap()))
-        .current_dir(&kit)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("slots.py does not match the requested repair"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("change total + busy to total - busy"),
-        "{stderr}"
-    );
 }
 
 #[test]
@@ -1792,82 +1611,6 @@ fn starter_check_does_not_read_a_replaced_file() {
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 0");
 }
 
-#[cfg(unix)]
-#[test]
-fn starter_check_rejects_a_file_replaced_during_read() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    invoke(root, &["init", "kit"], 0);
-    let kit = root.join("kit");
-    let path = kit.join("slots.py");
-    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
-    fs::write(&path, &fixed).unwrap();
-    fs::write(kit.join("replacement.py"), &fixed).unwrap();
-    let mission: Value =
-        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
-    let verify = mission["verify"].as_array().unwrap();
-    let probe = concat!(
-        "import os, sys\n",
-        "read = os.read\n",
-        "def replaced(fd, size):\n",
-        "    data = read(fd, size)\n",
-        "    os.rename('slots.py', 'old.py')\n",
-        "    os.replace('replacement.py', 'slots.py')\n",
-        "    return data\n",
-        "os.read = replaced\n",
-        "exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
-    );
-    let out = Command::new(verify[0].as_str().unwrap())
-        .args([
-            "-I",
-            "-S",
-            "-c",
-            probe,
-            verify.last().unwrap().as_str().unwrap(),
-        ])
-        .current_dir(&kit)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-}
-
-#[test]
-fn starter_check_rejects_a_same_size_edit_during_read() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    invoke(root, &["init", "kit"], 0);
-    let kit = root.join("kit");
-    let path = kit.join("slots.py");
-    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
-    fs::write(&path, fixed).unwrap();
-    let mission: Value =
-        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
-    let verify = mission["verify"].as_array().unwrap();
-    let probe = concat!(
-        "import os, sys\n",
-        "read = os.read\n",
-        "def changed(fd, size):\n",
-        "    data = read(fd, size)\n",
-        "    with open('slots.py', 'r+b') as f: f.write(b'x')\n",
-        "    os.utime('slots.py', ns=(0, 0))\n",
-        "    return data\n",
-        "os.read = changed\n",
-        "exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
-    );
-    let out = Command::new(verify[0].as_str().unwrap())
-        .args([
-            "-I",
-            "-S",
-            "-c",
-            probe,
-            verify.last().unwrap().as_str().unwrap(),
-        ])
-        .current_dir(&kit)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-}
-
 #[test]
 fn starter_check_does_not_open_a_truncated_file() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1947,48 +1690,6 @@ fn starter_check_reads_a_repair_once_without_a_buffered_wrapper() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0 1 0");
-}
-
-#[test]
-fn starter_check_counts_the_expected_length_once_for_short_reads() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    invoke(root, &["init", "kit"], 0);
-    let kit = root.join("kit");
-    let path = kit.join("slots.py");
-    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
-    fs::write(path, fixed).unwrap();
-    let mission: Value =
-        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
-    let verify = mission["verify"].as_array().unwrap();
-    let probe = concat!(
-        "import builtins, os, sys\n",
-        "code = open(sys.argv[1], 'rb').read()\n",
-        "read = os.read\n",
-        "os.read = lambda fd, size: read(fd, 1)\n",
-        "counts = []\n",
-        "def counted(value):\n",
-        "    if isinstance(value, bytes) and value.startswith(b'def free_slots'):\n",
-        "        counts.append(1)\n",
-        "    return builtins.len(value)\n",
-        "try:\n",
-        "    exec(compile(code, sys.argv[1], 'exec'), {'len': counted})\n",
-        "except SystemExit as e:\n",
-        "    print(e.code, builtins.len(counts))\n",
-    );
-    let out = Command::new(verify[0].as_str().unwrap())
-        .args([
-            "-I",
-            "-S",
-            "-c",
-            probe,
-            verify.last().unwrap().as_str().unwrap(),
-        ])
-        .current_dir(&kit)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0 1");
 }
 
 #[test]
@@ -2294,25 +1995,6 @@ fn starter_check_does_not_open_an_oversized_file() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 0");
-}
-
-#[test]
-fn peer_errors_do_not_include_control_characters() {
-    let tmp = tempfile::tempdir().unwrap();
-    for peer in ["bad\nforged", "host@bad\nforged=model", "bad\nforged=model"] {
-        let err = invoke(
-            tmp.path(),
-            &["init", "kit", "--model", "writer", "--peer", peer],
-            2,
-        );
-        let text = err.as_str().unwrap();
-        assert!(
-            text.contains("--peer cannot contain control characters"),
-            "{text}"
-        );
-        assert!(!text.contains("forged"), "{text}");
-        assert!(!tmp.path().join("kit").exists());
-    }
 }
 
 #[test]

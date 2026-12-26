@@ -351,28 +351,6 @@ class Dashboard(unittest.TestCase):
             raised.exception.code,
         )
 
-    def test_unprintable_unhandled_error_uses_generic_exit_message(self):
-        class UnprintableError(Exception):
-            def __str__(self):
-                raise RuntimeError("cannot format error")
-
-        argv = [
-            "dashboard.py", "claude", "--browser", "safari",
-            "--timezone", "America/New_York", "--map", "This week=main",
-        ]
-        run = runpy.run_path
-        path = str(Path(__file__).with_name("dashboard.py"))
-        visible = {"capture_dashboard": lambda *args: []}
-        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
-                mock.patch.object(D["time"], "time", side_effect=UnprintableError()), \
-                mock.patch.object(D["sys"], "argv", argv), \
-                self.assertRaises(SystemExit) as raised:
-            run(path, run_name="__main__")
-        self.assertEqual(
-            raised.exception.code,
-            "No observation. Check the focused page, account, grant and displayed time zone.",
-        )
-
     def test_command_says_when_page_rows_are_malformed(self):
         rows = [["This week", None, "Resets Thursday 6:00 PM"]]
         argv = [
