@@ -188,10 +188,12 @@ def claude_meter(value, *, parse=dollars):
     return (total - used) * 10000 // total
 
 
-def meter_row(row):
+def meter_row(row, check=require_text):
     require(isinstance(row, (list, tuple)) and len(row) == 3)
-    for cell in row:
-        require_text(cell)
+    require_text(row[0])
+    for cell in row[1:]:
+        require(isinstance(cell, str))
+        check(cell)
     return row
 
 
@@ -429,9 +431,10 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         today = None
         require(isinstance(rows, (list, tuple)))
         previous = None
+        check = cache(require_text)
         for row in rows:
             if row is not previous or not isinstance(row, tuple):
-                label = meter_row(row)[0]
+                label = meter_row(row, check)[0]
             previous = row
             if label in mapped:
                 if label in by_label:

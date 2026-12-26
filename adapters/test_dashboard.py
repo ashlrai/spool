@@ -1366,6 +1366,20 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(calls, [])
 
+    def test_shared_meter_text_is_validated_once_per_reading(self):
+        real_require_text = D["require_text"]
+        rows = [
+            [f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        checked = mock.Mock(wraps=real_require_text)
+        with mock.patch.dict(D["normalize"].__globals__, {"require_text": checked}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        for text in rows[0][1:]:
+            self.assertEqual(checked.call_args_list.count(mock.call(text)), 1)
+
     def test_claude_normalize_reads_shared_meter_values_once(self):
         calls = []
         real_meter = D["claude_meter"]
@@ -1656,9 +1670,9 @@ class Dashboard(unittest.TestCase):
         seen = []
         real_meter_row = D["meter_row"]
 
-        def counted_row(row):
+        def counted_row(row, *args):
             seen.append(row)
-            return real_meter_row(row)
+            return real_meter_row(row, *args)
 
         with mock.patch.dict(D["normalize"].__globals__, {"meter_row": counted_row}):
             with self.assertRaises(ValueError):
