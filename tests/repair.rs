@@ -811,7 +811,10 @@ fn duplicate_repair_hint_is_named_before_checking() {
     let hints = ["--hint", "tuple-assert=foo", "--hint", "tuple-assert=bar"];
     let refused = r.repair(&hints, 2);
     let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("tuple-assert"), "{error}");
+    assert!(
+        error.contains("tuple-assert") && error.contains("use each --hint ID once"),
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }

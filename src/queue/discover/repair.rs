@@ -237,7 +237,7 @@ impl Options {
                 .with_context(|| format!("expected --hint ID=TEXT: {hint:?}"))?;
             ensure!(
                 hints.insert(id.into(), text.into()).is_none(),
-                "duplicate repair hint {id:?}"
+                "duplicate repair hint {id:?}; use each --hint ID once"
             );
         }
         ensure!(
