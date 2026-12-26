@@ -2353,6 +2353,37 @@ fn pinned_root_local_verifier_on_path_resolves_to_its_pinned_path() {
 }
 
 #[test]
+#[cfg(unix)]
+fn verifier_on_relative_path_runs_in_the_check_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    let bin = r.0.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let runner = bin.join("relative-check");
+    fs::write(&runner, format!("#!/bin/sh\nexec {PYTHON} \"$@\"\n")).unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = vec![PathBuf::from("bin")];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&r.0)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .args([
+            "--pool", "repo in space/pool.json", "queue", "repair",
+            "--root", "repo in space", "--write", "src/quota.py",
+            "--pin", "check script.py", "--pin", "expected.txt",
+            "--failure-line", "PRIVATE_FAILURE", "--resource", "rule",
+            "--budget", "2", "--goal", "Fix quota", "--",
+            "relative-check", "-I", "-S", "check script.py",
+            "two words", "--no-shell", "$HOME",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["state"], "finding");
+}
+
+#[test]
 fn bare_verifier_runs_from_path_when_a_local_directory_has_its_name() {
     let r = Repo::new();
     fs::create_dir(r.root().join(PYTHON)).unwrap();
