@@ -839,6 +839,18 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_receipts_must_follow_their_thread_parent(self):
+        parent = "1700000001.000002"
+        packet = dict(ROUTE, text=BODY, thread=parent, external_id=parent)
+        for reply in (False, True):
+            for timestamp in ("1700000000.999999", "1700000001.000001", parent):
+                row = dict(ts=timestamp, thread_ts=parent, text=BODY)
+                with self.subTest(reply=reply, timestamp=timestamp):
+                    with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                        bus.proof(packet, row, reply)
+            row = dict(ts="1700000001.000003", thread_ts=parent, text=BODY)
+            self.assertEqual(bus.proof(packet, row, reply)["external_id"], row["ts"])
+
     def test_non_string_receipt_threads_hold_as_invalid_receipt(self):
         row = dict(ts="1700000000.000002", text=BODY)
         for thread in (1700000000, True, [], {}):

@@ -329,7 +329,8 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
     if thread is None:
         check(row.get("thread_ts") in (None, stamp))
     else:
-        check(row.get("thread_ts") == thread and stamp != thread)
+        check(row.get("thread_ts") == thread
+              and tuple(map(int, stamp.split("."))) > tuple(map(int, thread.split("."))))
     item = {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
             "external_id": stamp, "thread": thread, "text": message}
     if row.get("user") is not None:
