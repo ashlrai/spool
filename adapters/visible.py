@@ -169,7 +169,7 @@ _TABLE = r"""
     if (tables.length !== 1) return '';
     const table = tables[0];
     if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,object,embed,[aria-busy="true"],[role="progressbar"]')) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&

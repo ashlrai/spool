@@ -879,6 +879,8 @@ for (const bad of [
   (_,r)=>r.getAttribute=()=>"9", t=>t.getAttribute=()=>"7",
   t=>t.closest=s=>s.includes("aria-busy"), t=>t.closest=s=>s.includes("form"),
   t=>t.querySelector=s=>s.includes("form"), t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
+  t=>t.querySelector=s=>s.split(",").includes("object"),
+  t=>t.querySelector=s=>s.split(",").includes("embed"),
   (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
   (_,r,c)=>c.value="Page 2",
   (_,r,c)=>{ c.value="Next page"; c.closest=s=>s.includes("form"); },
