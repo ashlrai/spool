@@ -1555,12 +1555,18 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
 
+    def test_linux_processor_accepts_carriage_return_line_separators(self):
+        for ending in ("\r", "\r\n", "\n"):
+            with self.subTest(ending=ending):
+                raw = "processor: 0" + ending + "model name: Example CPU\rhardware: Other CPU\n"
+                self.assertEqual(m.linux_processor(raw), "Example CPU")
+
     def test_linux_processor_streams_string_input_instead_of_splitting_all_lines(self):
         scanned = []
         real = io.StringIO
 
-        def counted(text):
-            for line in real(text):
+        def counted(text, **kwargs):
+            for line in real(text, **kwargs):
                 scanned.append(line)
                 yield line
 
