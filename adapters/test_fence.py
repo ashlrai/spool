@@ -554,6 +554,20 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
+    def test_empty_lines_do_not_call_the_json_decoder(self):
+        ping = json.dumps(dict(id=1, method="ping")).encode()
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[b"\n" * 100 + ping + b"\n", b""]), \
+                patch("json.loads", wraps=json.loads) as decode, redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(decode.call_count, 1)
+        answers = [json.loads(line) for line in said.getvalue().splitlines()]
+        self.assertEqual(len(answers), 101)
+        self.assertTrue(all(answer == {"jsonrpc": "2.0", "id": None, "error": {
+            "code": -32700, "message": "Parse error"}} for answer in answers[:-1]))
+        self.assertEqual(answers[-1], {"jsonrpc": "2.0", "id": 1, "result": {}})
+
     def test_constants_that_are_not_json_are_parse_errors(self):
         for word in "NaN", "Infinity", "-Infinity":
             line = b'{"id": ' + word.encode() + b', "method": "ping"}\n'

@@ -491,7 +491,7 @@ def serve(folders, room):
                     rest_size = 0
                 for line in (first, *lines):
                     try:
-                        if line is None or len(line) > LONGEST_LINE:
+                        if not line or len(line) > LONGEST_LINE:
                             raise ValueError(line)
                         take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
