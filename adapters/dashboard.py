@@ -538,7 +538,9 @@ def main():
         mapped = destinations(args.source, args.map)
     except Exception:
         raise InvalidCommand(
-            "--map must use unique LABEL=WINDOW pairs whose WINDOW is 1-96 letters, "
+            "--map must use unique LABEL=WINDOW pairs. "
+            "LABEL must be 1-128 printable characters with single spaces and no leading or trailing spaces; "
+            "WINDOW is 1-96 letters, "
             "digits, '_' or '-' (weekly=WINDOW for grok, credit=WINDOW for anthropic and openai)"
         )
     with discard_output():

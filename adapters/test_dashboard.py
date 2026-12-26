@@ -552,6 +552,26 @@ class Dashboard(unittest.TestCase):
         run("claude", "This week=main")
         self.assertEqual(len(captures), 1)
 
+    def test_map_error_explains_invalid_labels_before_capture(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for label in (" This week", "This  week", "This week ", "a" * 129):
+            capture = mock.Mock()
+            argv = [
+                "dashboard.py", "claude", "--browser", "safari",
+                "--timezone", "America/New_York", "--map", label + "=main",
+            ]
+            with self.subTest(label=label), \
+                    mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn(
+                "LABEL must be 1-128 printable characters with single spaces and no leading or trailing spaces",
+                raised.exception.code,
+            )
+            capture.assert_not_called()
+
     def test_claude_meter_label_can_contain_an_equals_sign(self):
         rows = [["Used = total", "100% used", "Resets Thursday 6:00 PM"]]
         result = D["normalize"]("claude", rows, ZONE, NOW, ["Used = total=main"])
