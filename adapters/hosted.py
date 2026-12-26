@@ -163,7 +163,10 @@ def codex_events(lines, *kinds):
         # An escaped key or event name can still match after JSON decoding.
         if typed and not typed.search(line) and not codex_escaped(line, (b"type", *need)):
             continue
-        for part in line.decode("utf-8", "replace").splitlines():
+        text = line.decode("utf-8", "replace")
+        if any(end in text for end in ("\x85", "\u2028", "\u2029")):
+            continue
+        for part in text.splitlines():
             try:
                 event = json.loads(part)
             except ValueError:

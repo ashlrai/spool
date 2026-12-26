@@ -438,6 +438,13 @@ class CodexTests(unittest.TestCase):
         path.write_bytes(event.encode() + b"\n")
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
 
+    def test_codex_look_does_not_split_a_log_line_at_a_unicode_line_end(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        line = 'noise "type":"turn.completed"\u2028{"type":"turn.completed"}\n'
+        path.write_bytes(line.encode())
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+
     def test_codex_says_what_is_missing_and_can_be_asked_again(self):
         for how, why in [("Not logged in. Run `codex login`.", "codex login"), ("no such environment", "published")]:
             said = self.say(how, "codex", "--environment", ENVIRONMENT, "start")
