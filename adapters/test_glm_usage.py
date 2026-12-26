@@ -1463,6 +1463,8 @@ class GlmTests(unittest.TestCase):
             ("5h=Plan", "weekly=plan"),
             ("5h=NUL", "weekly=week"),
             ("5h=short", "weekly=con"),
+            ("5h=COM0", "weekly=week"),
+            ("5h=short", "weekly=lpt0"),
         ):
             with self.subTest(first=first, second=second):
                 self.invoke(
