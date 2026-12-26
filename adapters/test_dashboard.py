@@ -956,6 +956,7 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(SystemExit) as raised:
             run(path, run_name="__main__")
         self.assertIn("could not be written to standard output", raised.exception.code)
+        self.assertIn("Check that standard output is open and writable, then run again", raised.exception.code)
 
     def test_page_reader_is_loaded_beside_the_real_dashboard_file(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
