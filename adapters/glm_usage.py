@@ -191,6 +191,11 @@ DECODER = json.JSONDecoder(
 ENCODER = json.JSONEncoder(separators=(",", ":"))
 
 
+@lru_cache(maxsize=32)
+def error_reply(reason):
+    return ENCODER.encode({"version": 1, "reason": reason})
+
+
 def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError(TOO_LARGE)
@@ -422,7 +427,7 @@ def main(argv):
     else:
         return 0 if show(output) else 1
     # Spool shows this to the person.
-    show(ENCODER.encode({"version": 1, "reason": reason}))
+    show(error_reply(reason))
     return 1
 
 
