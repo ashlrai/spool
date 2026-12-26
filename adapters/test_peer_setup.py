@@ -660,6 +660,13 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
         self.assertEqual(self.worker.read_bytes(), NEW)
 
+    def test_sticky_folders_can_be_used(self):
+        self.home.chmod(0o1700)
+        self.prior()
+        self.folder.chmod(0o1700)
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_folders_that_pass_on_their_group_can_be_used(self):
         together.outside(self, "A program that runs as its owner")
         # The bit can only be set for a group that this account is in.

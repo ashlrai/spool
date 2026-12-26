@@ -55,7 +55,7 @@ def unhex(text, sha256):
 
 def owned(info):
     # On a folder, setgid only picks the group of new entries. It lets nobody write.
-    refused = 0o5022 if stat.S_ISDIR(info.st_mode) else 0o7022
+    refused = 0o4022 if stat.S_ISDIR(info.st_mode) else 0o7022
     require(info.st_uid == os.geteuid() and not info.st_mode & refused)
 
 
