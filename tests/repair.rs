@@ -1200,6 +1200,26 @@ fn resubmitting_a_queued_repair_while_paused_reports_duplicate() {
 }
 
 #[test]
+fn one_refusal_names_all_duplicate_repair_files() {
+    let r = Repo::new();
+    r.write("notes.txt", "notes\n");
+    for (flag, existing) in [("--write", "src/quota.py"), ("--context", "private.txt")] {
+        let refused = r.repair(
+            &[flag, existing, flag, "notes.txt", flag, "./notes.txt", flag, existing],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains(flag), "{error}");
+        for name in [existing, "notes.txt"] {
+            assert_eq!(error.matches(name).count(), 1, "{error}");
+        }
+        assert_eq!(error.matches("list each").count(), 1, "{error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn duplicate_or_overlapping_repair_files_are_named_before_checking() {
     let r = Repo::new();
     let dup_write = r.repair(&["--write", "./src/quota.py"], 2);

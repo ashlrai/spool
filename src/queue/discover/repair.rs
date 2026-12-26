@@ -177,21 +177,30 @@ impl Options {
         let has_file = |list: &[String], path: &Path| {
             list.iter().any(|item| same_file(&root.join(item), path))
         };
-        for (index, name) in self.write.iter().enumerate() {
+        for (list, flag, kind) in [
+            (&self.write, "--write", "writable"),
+            (&self.context, "--context", "context"),
+        ] {
+            let mut duplicates = BTreeSet::new();
+            for (index, name) in list.iter().enumerate() {
+                let path = root.join(name);
+                ensure!(
+                    flag != "--context" || !has_file(&self.write, &path),
+                    "file {name:?} is listed in both --write and --context; remove it from --context"
+                );
+                if has_file(&list[..index], &path) {
+                    duplicates.insert(name);
+                }
+            }
+            if duplicates.len() == 1 {
+                anyhow::bail!(
+                    "duplicate {flag} file {:?}; list each {kind} file once",
+                    duplicates.first().unwrap()
+                );
+            }
             ensure!(
-                !has_file(&self.write[..index], &root.join(name)),
-                "duplicate --write file {name:?}; list each writable file once"
-            );
-        }
-        for (index, name) in self.context.iter().enumerate() {
-            let path = root.join(name);
-            ensure!(
-                !has_file(&self.write, &path),
-                "file {name:?} is listed in both --write and --context; remove it from --context"
-            );
-            ensure!(
-                !has_file(&self.context[..index], &path),
-                "duplicate --context file {name:?}; list each context file once"
+                duplicates.is_empty(),
+                "duplicate {flag} files {duplicates:?}; list each {kind} file once"
             );
         }
         let mut enabled: Vec<&str> = pool
