@@ -292,7 +292,7 @@ test("without a full HOME or PATH it says what is missing instead of blaming Cla
   assert.match(JSON.parse(end.stdout).reason, /full path in SYSTEMROOT.*pool\.json/);
 });
 
-test("pass the resolved temporary folder to Claude Code in its environment", (t) => {
+test("pass the private temporary folder to Claude Code in its environment", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-tmp-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const scratch = join(root, "scratch");
@@ -306,8 +306,8 @@ test("pass the resolved temporary folder to Claude Code in its environment", (t)
     export function query({prompt, options}) {
       const want = ${JSON.stringify(realpathSync.native(scratch))};
       const got = process.platform === "win32"
-        ? options.env.TEMP === want && options.env.TMP === want
-        : options.env.TMPDIR === want;
+        ? options.env.TEMP === options.cwd && options.env.TMP === options.cwd
+        : options.env.TMPDIR === options.cwd;
       if (!got || dirname(options.cwd) !== want) throw new Error("missing temp");
       return {
         async supportedCommands() { return ${JSON.stringify([builtin])} },
