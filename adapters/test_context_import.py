@@ -139,6 +139,24 @@ class Import(unittest.TestCase):
             with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
                 self.convert(*args)
 
+    def test_chatgpt_stops_id_lookups_after_two_matches(self):
+        class Row(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key in ("id", "conversation_id"):
+                    Row.reads += 1
+                return super().get(key, default)
+
+        args = converter.parse(self.args("chatgpt", self.chat, *SCOPE))
+        for size in (20, 200):
+            rows = [Row(id=CONVERSATION) for _ in range(size)]
+            Row.reads = 0
+            with self.subTest(size=size), mock.patch.object(converter, "decode", return_value=rows):
+                with self.assertRaisesRegex(converter.Refused, "^select_one_conversation$"):
+                    converter.chatgpt(b"[]", args)
+            self.assertEqual(Row.reads, 4)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],

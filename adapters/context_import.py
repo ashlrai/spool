@@ -291,7 +291,7 @@ def chatgpt(raw, args):
     matches = []
     for row in rows:
         require(isinstance(row, dict))
-        if args.conversation in (row.get("id"), row.get("conversation_id")) and len(matches) < 2:
+        if len(matches) < 2 and args.conversation in (row.get("id"), row.get("conversation_id")):
             # Two matches prove ambiguity; still validate every remaining row.
             matches.append(row)
     row = only(matches, "select_one_conversation")
