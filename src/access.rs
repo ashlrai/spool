@@ -265,10 +265,7 @@ fn scan_with_hash(
         .then_some(pool_sha256)
         .flatten()
         .map(|sha| fleet::check_dir(&Access::place(state, sha, LOCAL)));
-    let has_allowed = refresh
-        && hosts
-            .iter()
-            .any(|host| host == LOCAL || enabled.contains(host.as_str()));
+    let has_allowed = refresh && (wanted.contains(LOCAL) || !enabled.is_empty());
     let dir_ensured = has_allowed
         .then_some(pool_sha256)
         .flatten()
