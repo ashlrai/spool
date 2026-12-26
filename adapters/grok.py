@@ -407,7 +407,9 @@ def exchange(path):
                 raise Problem(codes.get(response.status, "failed"))
             content_encoding = response.getheader("Content-Encoding", "identity")
             require(content_encoding.strip().lower() == "identity")
-            content_type = response.getheader("Content-Type", "")
+            content_types = response.headers.get_all("Content-Type", [])
+            require(len(content_types) <= 1)
+            content_type = content_types[0] if content_types else ""
             require("," not in content_type and content_type.split(";")[0].strip().lower() == "application/json")
             transfers = response.headers.get_all("Transfer-Encoding", [])
             require(len(transfers) <= 1)

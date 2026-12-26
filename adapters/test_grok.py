@@ -458,7 +458,12 @@ print(commands[tuple(sys.argv[2:])])
         response = client.getresponse.return_value
         first = str(len(response.read.return_value))
         second = str(len(response.read.return_value) + 1)
-        response.headers.get_all = Mock(return_value=[first, second])
+        response.headers.get_all = Mock(
+            side_effect=lambda name, default=None: (
+                [first, second] if name == "Content-Length" else
+                ["application/json"] if name == "Content-Type" else default
+            )
+        )
         response.getheader.side_effect = lambda h, default="": (
             first if h == "Content-Length" else
             "application/json" if h == "Content-Type" else default
@@ -494,7 +499,8 @@ print(commands[tuple(sys.argv[2:])])
         response = client.getresponse.return_value
         response.headers.get_all = Mock(
             side_effect=lambda name, default=None: (
-                ["chunked", "gzip"] if name == "Transfer-Encoding" else default
+                ["chunked", "gzip"] if name == "Transfer-Encoding" else
+                ["application/json"] if name == "Content-Type" else default
             )
         )
         response.getheader.side_effect = lambda h, default="": (
@@ -556,6 +562,21 @@ print(commands[tuple(sys.argv[2:])])
         )
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         client.getresponse.return_value.read.assert_not_called()
+
+    def test_duplicate_content_types_are_rejected_before_reading(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        response.headers.get_all = Mock(
+            side_effect=lambda name, default=None: (
+                ["application/json", "text/html"] if name == "Content-Type" else default
+            )
+        )
+        response.getheader.side_effect = lambda h, default="": (
+            "application/json" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        response.read.assert_not_called()
+        client.close.assert_called_once()
 
     def test_identity_content_encoding_is_case_insensitive(self):
         client = self.reply(200, [{"id": MODEL}])
