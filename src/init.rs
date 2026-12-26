@@ -1192,19 +1192,24 @@ pub fn init(options: Options) -> Result<Value> {
     if console {
         console_folder(&root.join(".spool"))?;
     }
+    let write = |name: &str, content: &str| {
+        let path = root.join(name);
+        fs::write(&path, content)
+            .with_context(|| format!("cannot write {}", path.display()))
+    };
     if claude_cli {
         create_private(&root.join("claude-usage"))?;
         for (name, content) in CLAUDE_USAGE {
-            fs::write(root.join(name), content)?;
+            write(name, content)?;
         }
     }
     let mut scripts = kit::SCRIPTS.to_vec();
     scripts.retain(|(name, _)| claude_cli || *name != kit::CLAUDE);
     kit::put(&root, &scripts, Map::new())?;
-    fs::write(root.join("slots.py"), SOURCE)?;
-    fs::write(root.join("check.py"), CHECK)?;
-    fs::write(
-        root.join(".gitignore"),
+    write("slots.py", SOURCE)?;
+    write("check.py", CHECK)?;
+    write(
+        ".gitignore",
         ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n",
     )?;
     mission.snapshot(&root)?;

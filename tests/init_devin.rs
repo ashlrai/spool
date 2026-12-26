@@ -599,11 +599,18 @@ fn a_write_that_cannot_finish_leaves_no_partial_kit() {
             env!("CARGO_BIN_EXE_spool"),
             "init",
             "kit",
+            "--track",
+            "claude-cli",
         ])
         .current_dir(home)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("cannot write") && stderr.contains("claude-usage/package"),
+        "{stderr}"
+    );
     assert!(!home.join("kit").exists());
     assert_eq!(invoke(home, &["init", "kit"], 0)["contacted"], false);
 }
