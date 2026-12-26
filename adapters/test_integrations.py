@@ -448,6 +448,19 @@ class Integrations(unittest.TestCase):
                     scan.sdks(["openai-agents", "gemini", "claude-agent", "xai"]),
                 )
 
+    def test_python_sdks_match_dotted_dist_info_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "google.genai-1.dist-info").mkdir()
+            (root / "claude.agent.sdk-1.dist-info").mkdir()
+            (root / "openai.custom-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["gemini", "claude-agent"]))
+
     def test_python_sdks_match_versions_with_hyphens(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

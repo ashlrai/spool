@@ -307,11 +307,11 @@ def python_sdks():
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
                 head = entry.name[:width].lower()
-                if head.split("-", 1)[0].split("_", 1)[0] not in prefixes:
+                if head.split("-", 1)[0].split("_", 1)[0].split(".", 1)[0] not in prefixes:
                     continue
                 lower = entry.name.lower()
                 name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
-                name = name.replace("-", "_")
+                name = name.replace("-", "_").replace(".", "_")
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         name in PYTHON
