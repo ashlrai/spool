@@ -484,7 +484,9 @@ def remaining(value, args):
         match = re.fullmatch(r"\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.([0-9]{2}))?", value)
         require(match)
         cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
-        require(cents <= args.limit_cents)
+        if cents > args.limit_cents:
+            raise _Problem("The visible balance exceeds --limit-cents. Check the original grant "
+                           "and --limit-cents, then retry.")
         return cents * 10000 // args.limit_cents
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
     require(match and match[3] in (None, "used" if args.percent_used else "remaining"))

@@ -1454,6 +1454,11 @@ class VisibleTests(unittest.TestCase):
             self.read.return_value = (text + "\n").encode()
             self.observe(mode, expected)
 
+    def test_balance_above_grant_says_to_check_the_limit(self):
+        self.read.return_value = b"$500.01\n"
+        self.observe(error="The visible balance exceeds --limit-cents. Check the original grant "
+                           "and --limit-cents, then retry.\n")
+
     def test_overlong_browser_output_stops_the_producer(self):
         self.read.return_value = b"$" + b"1" * 300 + b"\n"
         self.observe(error=("The browser read returned more output than this reader allows. "
@@ -1492,7 +1497,7 @@ class VisibleTests(unittest.TestCase):
         # The automation returns empty for missing focus, changed URL,
         # mismatched labels and multiple visible matches.
         for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
-                       b"$500.01\n", b"$1,2.0\n", b"-$12\n", b"$1.999\n",
+                       b"$1,2.0\n", b"-$12\n", b"$1.999\n",
                        b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
