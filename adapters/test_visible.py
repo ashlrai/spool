@@ -1295,6 +1295,18 @@ class VisibleTests(unittest.TestCase):
                 visible.read_visible(browser, url, label)
         self.spawn.assert_not_called()
 
+    def test_read_visible_reports_timeout_read_failure_and_no_observation(self):
+        self.read.return_value = b"\n"
+        with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
+            visible.read_visible("chrome", URL, LABEL)
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
+        with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
+            visible.read_visible("chrome", URL, LABEL)
+        self.child.wait.side_effect = None
+        self.child.wait.return_value = 1
+        with self.assertRaisesRegex(ValueError, "^" + READ_FAILED.strip() + "$"):
+            visible.read_visible("chrome", URL, LABEL)
+
     def test_exact_page_only(self):
         for url in (URL.upper(), URL + "/", URL + "?secret=" + PRIVATE, URL + "#billing",
                     URL.replace("https:", "http:"), URL.replace(".com/", ".com.example/"),

@@ -399,6 +399,13 @@ def _read(browser, script, url, limit, *extra):
     return result
 
 
+_NO_OBSERVATION = (
+    "No visible amount matched the case-sensitive label exactly once. "
+    "Open the exact page given by --url in the front tab, keep that tab "
+    "focused, check the exact label given by --label, and retry."
+)
+
+
 def read_visible(browser, url, label):
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
@@ -406,7 +413,13 @@ def read_visible(browser, url, label):
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
         raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
-    return _read(browser, _SCRIPT, url, 64, label)
+    try:
+        result = _read(browser, _SCRIPT, url, 64, label)
+        require(result)
+        return result
+    except Exception as error:
+        message = _problem(error, "--url page", _NO_OBSERVATION)
+    raise _Problem(message)
 
 
 def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]]:
@@ -513,10 +526,7 @@ def main(argv):
         print(json.dumps(observe(argv), separators=(",", ":")))
         return 0
     except Exception as error:
-        problem = _problem(error, "--url page",
-                           "No visible amount matched the case-sensitive label exactly once. "
-                           "Open the exact page given by --url in the front tab, keep that tab "
-                           "focused, check the exact label given by --label, and retry.")
+        problem = _problem(error, "--url page", _NO_OBSERVATION)
     print(problem, file=sys.stderr)
     return 1
 
