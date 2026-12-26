@@ -813,6 +813,8 @@ test("billing reads each page button once and does not rescan the grant table fo
   const t = table(rows, true);
   for (const tr of t.tBodies[0].rows) {
     const details = button("Details");
+    const detailsLabel = details.innerText;
+    Object.defineProperty(details, "innerText", { get() { textReads++; return detailsLabel; } });
     const origRect = details.getBoundingClientRect;
     details.getBoundingClientRect = function () {
       rowButtonRects++;
@@ -827,7 +829,7 @@ test("billing reads each page button once and does not rescan the grant table fo
     return origQuery.call(this, selector);
   };
   assert.deepEqual(run("anthropic", [button(), ...nav, t], { labels: [] }), rows);
-  assert.equal(textReads, nav.length);
+  assert.equal(textReads, nav.length + rows.length);
   assert.equal(ancestorWalks, nav.length);
   assert.equal(tableButtonScans, 1);
   assert.equal(rowButtonRects, rows.length);
