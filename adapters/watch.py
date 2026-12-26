@@ -234,6 +234,7 @@ class Mission:
         self.sources = []
         self.dirs = []
         seen_dirs = {self.root}
+        seen_sources = set()
         for name in files:
             windows = PureWindowsPath(name)
             if "\\" in name or windows.is_absolute() or windows.drive or not all(
@@ -242,6 +243,9 @@ class Mission:
                 raise Refused("invalid", "mission")
             path = self.root / name
             self.sources.append(path)
+            if path in seen_sources:
+                continue
+            seen_sources.add(path)
             chain = []
             for parent in path.parents:
                 if parent in seen_dirs:

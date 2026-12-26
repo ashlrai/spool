@@ -1200,6 +1200,24 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertEqual(outside, [])
 
+    def test_duplicate_sources_walk_parent_chain_once(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b"] * 100)))
+        real_parents = Path.parents
+        walks = 0
+
+        def count_parents(path):
+            nonlocal walks
+            if path == self.source:
+                walks += 1
+            return real_parents.fget(path)
+
+        with patch.object(Path, "parents", property(count_parents)):
+            mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(walks, 1)
+        self.assertEqual(mission.sources, [self.source] * 100)
+        self.assertEqual(len(mission.previous), 100)
+
     def test_source_parent_chain_stops_at_seen_directories(self):
         nested = self.source.parent
         parts = [f"d{i}" for i in range(15)]
