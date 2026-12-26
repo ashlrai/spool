@@ -697,6 +697,29 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
         self.assertEqual(seen, [("--version",), ("--help",)])
 
+    def test_a_failed_help_probe_is_reported_as_unsupported(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        payloads = {
+            ("--version",): b"grok 1.0.0",
+            ("--help",): b"no usage command\n",
+        }
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = io.BytesIO(payloads[tuple(command[2:])])
+            child.wait.return_value = 0 if command[2] == "--version" else 1
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "unsupported"))
+
     def test_failed_usage_probe_is_reported_as_invalid_response(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         if grok.WINDOWS:
