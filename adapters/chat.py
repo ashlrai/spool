@@ -783,7 +783,7 @@ class Email:
 
     def letter(self, chat, text, reply):
         m = EmailMessage()
-        subject = re.sub(r"[\r\n]+", " ", self.subjects.get(reply, "Spool"))[:200]
+        subject = " ".join(self.subjects.get(reply, "Spool").splitlines())[:200]
         if reply and not subject.lower().startswith("re:"):
             subject = "Re: " + subject
         m["Subject"], m["To"] = subject, chat

@@ -689,6 +689,14 @@ class ChatTests(unittest.TestCase):
         reply.replace_header("To", box.tagged)
         self.assertIsNone(box.parse(bytes(reply)))
 
+    def test_a_line_break_in_a_subject_does_not_lose_the_reply(self):
+        box = chat.Email(EMAIL)
+        raw = self.letter(box, Subject="marker").replace(
+            b"Subject: marker", b"Subject: =?utf-8?q?Fix=E2=80=A8auth?=")
+        self.assertEqual(box.parse(raw)["text"], "status")
+        reply = box.letter("me@gmail.com", "Two jobs left.", "<a1@mail>")
+        self.assertEqual(reply["Subject"], "Re: Fix auth")
+
     def test_mail_replies_only_go_to_the_owner(self):
         box = chat.Email(EMAIL)
         with patch.object(box, "outgoing") as outgoing:
