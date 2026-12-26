@@ -1064,6 +1064,27 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
         self.assertTrue(stale.closed)
 
+    def test_a_retried_request_that_fails_after_sending_is_uncertain(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Stale(http.client.HTTPConnection):
+            def endheaders(self, *args, **kwargs):
+                raise BrokenPipeError
+
+        class Sent(http.client.HTTPConnection):
+            def endheaders(self, *args, **kwargs):
+                super().endheaders(*args, **kwargs)
+                raise BrokenPipeError
+
+        stale = Stale(self.host, timeout=10)
+        stale.sock = left
+        self.door.pool[self.host] = [stale]
+        with patch.object(vault, "connect", lambda host: Sent(host, timeout=10)):
+            reply = self.ask(Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
     def test_a_stale_pooled_connection_is_not_retried_for_a_post(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)

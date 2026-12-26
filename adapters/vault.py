@@ -431,7 +431,11 @@ class Door(BaseHTTPRequestHandler):
                     raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
                 upstream.close()
                 upstream = connect(host)
-                send_head(upstream)
+                upstream.connect()
+                try:
+                    send_head(upstream)
+                except (ConnectionError, ssl.SSLEOFError):
+                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             for key in {k["mark"]: k for k in used}.values():
                 try:
                     mark = Path(key["mark"])
