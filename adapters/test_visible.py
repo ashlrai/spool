@@ -958,6 +958,36 @@ if (checks !== 10) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_oversized_table_rowcount_skips_body_visibility_checks(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+function project() {
+    let checks = 0;
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const bodyRows = Array.from({length:40}, () => ({
+        cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+        getAttribute:()=>null, querySelector:()=>null,
+    }));
+    const grantTable = {
+        tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+        tBodies:[{rows:bodyRows}],
+        closest:()=>null, querySelector:()=>null, getAttribute:() => "41",
+    };
+    const visible = () => { checks++; return true; };
+    const text = item => item.value;
+    const rows = [], accounts = [];
+    const document = {querySelectorAll:s => s === "table" ? [grantTable] : []};
+    const result = (() => { BODY return "accepted"; })();
+    return {checks, result};
+}
+const {checks, result} = project();
+if (result !== "") process.exit(1);
+// 4 header cells and 1 table only; no body rows or cells are checked.
+if (checks !== 5) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_account_buttons_share_the_pagination_scan(self):
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         body = body.replace("ACCOUNT_CHECK", visible._BUTTONS)

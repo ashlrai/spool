@@ -168,6 +168,8 @@ _TABLE = r"""
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
+    const total = table.getAttribute('aria-rowcount');
+    if (total !== null && !/^(?:[2-9]|[12][0-9]|3[0-3])$/.test(total)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,object,embed,[aria-busy="true"],[role="progressbar"]')) return '';
     var accountControls;
@@ -185,7 +187,6 @@ _TABLE = r"""
             if (rows.length > 32) return '';
         }
     }
-    const total = table.getAttribute('aria-rowcount');
     if (total !== null && total !== String(rows.length + 1)) return '';
 """
 
