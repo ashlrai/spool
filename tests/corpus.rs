@@ -228,6 +228,16 @@ fn word_does_not_scan_the_rest_of_the_text_for_quotes() {
 }
 
 #[test]
+fn repeated_segments_take_fewer_copies() {
+    let mut text = b"abcdef".to_vec();
+    let mut copies = 0;
+    odd::repeat(&mut text, 1..3, 200, || copies += 1);
+    assert_eq!(copies, 9);
+    assert_eq!(&text[..6], b"abcdef");
+    assert_eq!(&text[6..], &b"bc".repeat(200)[..]);
+}
+
+#[test]
 fn odd_change_scans_for_a_word_only_when_replacing_one() {
     let mut scanned = 0usize;
     let mut skipped = 0usize;

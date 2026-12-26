@@ -121,9 +121,7 @@ impl Odd {
                 if at < end {
                     let add = (end - at) * count;
                     text.reserve(add);
-                    for _ in 0..count {
-                        text.extend_from_within(at..end);
-                    }
+                    repeat(text, at..end, count, || {});
                     text[at..].rotate_right(add);
                 }
             }
@@ -143,6 +141,28 @@ impl Odd {
                 }
             }
         }
+    }
+}
+
+pub(crate) fn repeat(
+    text: &mut Vec<u8>,
+    range: Range<usize>,
+    count: usize,
+    mut copied: impl FnMut(),
+) {
+    let size = range.end - range.start;
+    let start = text.len();
+    if count == 0 {
+        return;
+    }
+    text.extend_from_within(range);
+    copied();
+    let mut copies = 1;
+    while copies < count {
+        let next = (count - copies).min(copies);
+        text.extend_from_within(start..start + next * size);
+        copied();
+        copies += next;
     }
 }
 
