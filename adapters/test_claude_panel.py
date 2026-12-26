@@ -1460,6 +1460,10 @@ func redeemSetup(_ others: [AXUIElement]) throws -> (View, AXUIElement) {
     precondition(rows([["This week","100% used",week[2]]],[offer] + others) != nil)
     return (try View(), reset)
 }
+let (conflictingView, conflictingReset) = try redeemSetup([])
+fields[conflictingReset]!["AXTitle"] = "Buy credits"
+pressed = []
+precondition((try? redeem(conflictingView,deadline:deadline,remaining:0)) == nil && pressed.isEmpty)
 let (renamedView, renamedReset) = try redeemSetup([])
 fields[renamedReset]!["AXDescription"] = "Buy credits"
 pressed = []

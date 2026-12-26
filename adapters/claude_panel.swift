@@ -1013,7 +1013,8 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     let dialogs=try descendants(view.area,findDialogs:true)
     try check(dialogs.count==1 && CFEqual(dialogs[0],view.panel))
     let button=try only(view.buttons)
-    try check(named(button,"Reset for free Weekly reset"))
+    let buttonNames = [text(button,"AXDescription"), text(button,"AXTitle")].filter { !$0.isEmpty }
+    try check(!buttonNames.isEmpty && buttonNames.allSatisfy { $0 == "Reset for free Weekly reset" })
     try press(button,view.area)
     for _ in 0..<20 {
         Thread.sleep(forTimeInterval:0.2)
