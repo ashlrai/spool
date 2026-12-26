@@ -211,7 +211,7 @@ func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skippin
 
 func resetLabels(_ labels: [String], matching: (String, String) -> Bool = matches) -> [String] {
     labels.filter {
-        $0.hasPrefix("Resets ") && matching($0,#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#)
+        $0.hasPrefix("Resets ") && matching($0,#"^Resets (?:at|[A-Za-z]{3,9}) (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M$"#)
     }
 }
 
