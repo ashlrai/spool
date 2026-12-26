@@ -208,6 +208,9 @@ for (error, permission) in [(PanelError.accessibility,"accessibility"),(PanelErr
 precondition(panelFailure(["--redeem-free","15","5"], PanelError.unavailable).contains("if the This week meter already reset, do not try again"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))
+// macOS asks for Automation once. After a denial only System Settings can grant it.
+let deniedAutomation = panelFailure(["--reload"], PanelError.automation)
+precondition(deniedAutomation.contains("System Settings > Privacy & Security > Automation") && deniedAutomation.contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
 precondition((try? oneChrome([7])) == 7)
 precondition((try? windowList(Optional<[Int]>.none)) == nil)
