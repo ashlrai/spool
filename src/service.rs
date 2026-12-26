@@ -921,6 +921,7 @@ impl Run {
 }
 
 /// One change to write into the record, unless the command got a new order.
+#[derive(Clone)]
 enum Note {
     Started {
         name: String,
@@ -1178,23 +1179,19 @@ impl<'a> Keeper<'a> {
                     ended.push(self.finish(&name, run, status));
                 }
             }
-            if !ended.is_empty()
-                && !self.edit(|book| {
-                    let mut changed = false;
-                    for note in ended {
-                        changed |= note.apply(book);
-                    }
-                    let before = book.commands.len();
-                    book.commands
-                        .retain(|name, kept| !kept.stopped || runs.contains_key(name));
-                    changed || book.commands.len() != before
-                })?
-            {
-                return Ok(false);
-            }
             if !self.refresh()? {
                 return Ok(false);
             }
+            let mut preview = (!ended.is_empty()).then(|| {
+                let mut book = self.book.clone();
+                for note in &ended {
+                    note.clone().apply(&mut book);
+                }
+                book.commands
+                    .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+                book
+            });
+            let current = preview.as_ref().unwrap_or(&self.book);
             let remaining = |book: &Book| {
                 let longest = book
                     .wanted()
@@ -1206,8 +1203,8 @@ impl<'a> Keeper<'a> {
             };
             // One that may start is asked about at once.
             let late = looked.is_none_or(|at| at.elapsed() >= LOOK);
-            let may_start = remaining(&self.book) > 0;
-            let stops = if self.book.wanted().any(|(name, kept)| {
+            let may_start = remaining(current) > 0;
+            let stops = if current.wanted().any(|(name, kept)| {
                 kept.order.stops.is_some()
                     && if runs.contains_key(name) {
                         late
@@ -1221,30 +1218,26 @@ impl<'a> Keeper<'a> {
             } else {
                 0
             };
-            let gone = |name: &String, kept: &Kept| kept.stopped && !runs.contains_key(name);
-            if (self.book.wanted().any(|(_, kept)| kept.halted(stops))
-                || self
-                    .book
-                    .commands
-                    .iter()
-                    .any(|(name, kept)| gone(name, kept)))
-                && !self.edit(|book| {
-                    for kept in book.commands.values_mut() {
-                        kept.stopped |= kept.halted(stops);
-                    }
-                    book.commands.retain(|name, kept| !gone(name, kept));
-                    true
-                })?
-            {
-                return Ok(false);
+            let halted = current.wanted().any(|(_, kept)| kept.halted(stops));
+            let gone = current
+                .commands
+                .iter()
+                .any(|(name, kept)| kept.stopped && !runs.contains_key(name));
+            if halted || gone {
+                let book = preview.get_or_insert_with(|| self.book.clone());
+                for kept in book.commands.values_mut() {
+                    kept.stopped |= kept.halted(stops);
+                }
+                book.commands
+                    .retain(|name, kept| !kept.stopped || runs.contains_key(name));
             }
-            let left = remaining(&self.book);
+            let current = preview.as_ref().unwrap_or(&self.book);
+            let left = remaining(current);
             // One without an end of its own goes on until the others are done.
             let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
             self.order_checks = self.order_checks.max(runs.len());
             for (name, run) in &mut runs {
-                let same = self
-                    .book
+                let same = current
                     .commands
                     .get(name)
                     .is_some_and(|kept| !kept.stopped && kept.order == run.order);
@@ -1253,7 +1246,7 @@ impl<'a> Keeper<'a> {
                 }
             }
             let start: Vec<_> = if left > 0 {
-                self.book
+                current
                     .wanted()
                     .filter(|(name, kept)| !runs.contains_key(*name) && kept.due())
                     .map(|(name, kept)| (name.clone(), kept.order.clone()))
@@ -1280,12 +1273,25 @@ impl<'a> Keeper<'a> {
                     }
                 }
             }
-            if failed.is_some() {
-                runs.clear();
-            }
-            if !started.is_empty()
+            let prune = !ended.is_empty() || halted || gone;
+            if (prune || !started.is_empty())
                 && !self.edit(|book| {
                     let mut changed = false;
+                    for note in ended {
+                        changed |= note.apply(book);
+                    }
+                    for kept in book.commands.values_mut() {
+                        if !kept.stopped && kept.halted(stops) {
+                            kept.stopped = true;
+                            changed = true;
+                        }
+                    }
+                    if prune {
+                        let before = book.commands.len();
+                        book.commands
+                            .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+                        changed |= book.commands.len() != before;
+                    }
                     for note in started {
                         changed |= note.apply(book);
                     }
