@@ -326,9 +326,8 @@ def inspect(tool, exe, folder, deadline):
     version = identity[1]
 
     def help_for(*commands):
-        args = [*prefix, *commands, "--help"]
         wait = DEADLINE if not commands else 4
-        return help_fields(run(exe, args, folder, deadline, wait=wait), " ".join((tool, *commands)))
+        return help_fields(run(exe, [*prefix, *commands, "--help"], folder, deadline, wait=wait), " ".join((tool, *commands)))
 
     try:
         flags, commands = help_for()
