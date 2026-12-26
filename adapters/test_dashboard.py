@@ -1812,6 +1812,17 @@ class Dashboard(unittest.TestCase):
             os.dup2(saved, 2)
             os.close(saved)
 
+    def test_discard_output_flushes_each_shared_stream_once_per_boundary(self):
+        stream = mock.Mock(spec=["flush"])
+        with mock.patch.object(D["sys"], "stdout", stream), \
+                mock.patch.object(D["sys"], "stderr", stream), \
+                mock.patch.object(D["sys"], "__stdout__", stream), \
+                mock.patch.object(D["sys"], "__stderr__", stream):
+            for _ in range(20):
+                with D["discard_output"]():
+                    pass
+        self.assertEqual(stream.flush.call_count, 40)
+
     def test_discard_output_does_not_buffer_reader_noise(self):
         buffers = []
         real_string_io = io.StringIO

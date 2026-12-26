@@ -204,7 +204,9 @@ def fingerprint(data):
 
 @contextlib.contextmanager
 def discard_output():
-    streams = (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
+    streams = {id(stream): stream for stream in (
+        sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__
+    )}.values()
 
     def flush():
         for stream in streams:
