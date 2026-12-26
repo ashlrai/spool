@@ -188,6 +188,23 @@ fn post_hold(preview: &Value, review: &Review) -> Option<Value> {
     }
 }
 
+fn reconcile_hold(pending: &Value, review: &Review, timestamp: &str) -> Option<Value> {
+    if pending["sender_sha256"].as_str().is_none() {
+        Some(hold("sender_unbound"))
+    } else if pending["expect"] != review.expect {
+        Some(hold("preview_changed"))
+    } else if timestamp
+        .split_once('.')
+        .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
+        .zip(pending["service_time"].as_u64())
+        .is_some_and(|(at, start)| at < start)
+    {
+        Some(hold("invalid_receipt"))
+    } else {
+        None
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hold {
@@ -427,19 +444,8 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         } = opts.action
         && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
     {
-        if pending["sender_sha256"].as_str().is_none() {
-            return Ok(hold("sender_unbound"));
-        }
-        if pending["expect"] != review.expect {
-            return Ok(hold("preview_changed"));
-        }
-        if timestamp
-            .split_once('.')
-            .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
-            .zip(pending["service_time"].as_u64())
-            .is_some_and(|(at, start)| at < start)
-        {
-            return Ok(hold("invalid_receipt"));
+        if let Some(held) = reconcile_hold(&pending, review, timestamp) {
+            return Ok(held);
         }
     }
     if token.is_none()
@@ -492,19 +498,8 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     {
         match delivery::pending(pool, &state, &opts.id) {
             Ok(pending) => {
-                if pending["sender_sha256"].as_str().is_none() {
-                    return Ok(hold("sender_unbound"));
-                }
-                if pending["expect"] != review.expect {
-                    return Ok(hold("preview_changed"));
-                }
-                if timestamp
-                    .split_once('.')
-                    .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
-                    .zip(pending["service_time"].as_u64())
-                    .is_some_and(|(at, start)| at < start)
-                {
-                    return Ok(hold("invalid_receipt"));
+                if let Some(held) = reconcile_hold(&pending, review, timestamp) {
+                    return Ok(held);
                 }
                 false
             }
