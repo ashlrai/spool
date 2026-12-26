@@ -258,8 +258,15 @@ mod transport {
         pub stdout: Vec<u8>,
     }
 
+    thread_local! {
+        static SCRIPT: std::cell::Cell<*const u8> = const { std::cell::Cell::new(std::ptr::null()) };
+        pub static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     pub fn with_runtime_bytes(body: &[u8]) -> Vec<u8> {
-        body.to_vec()
+        let script = body.to_vec();
+        SCRIPT.set(script.as_ptr());
+        script
     }
 
     pub fn invoke(
@@ -270,6 +277,9 @@ mod transport {
         _: usize,
         _: &[String],
     ) -> Result<Output> {
+        if stdin.as_ptr() != SCRIPT.get() {
+            COPIES.set(COPIES.get() + 1);
+        }
         Ok(Output {
             success: true,
             stdout: json!({"argv": argv, "stdin": String::from_utf8_lossy(stdin)})
@@ -3093,6 +3103,18 @@ fn fleet_scan_reuses_threads_for_all_machines() {
     });
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 10);
     assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn plain_inventory_calls_reuse_the_prepared_script() {
+    let pool = spec::Pool::default();
+    transport::COPIES.set(0);
+    for _ in 0..10 {
+        let out: Value =
+            fleet_transport::invoke_script(&pool, "local", b"print(1)\n", &[], 1_000).unwrap();
+        assert_eq!(out["stdin"], "print(1)\n");
+    }
+    assert_eq!(transport::COPIES.get(), 0);
 }
 
 #[test]

@@ -201,10 +201,17 @@ pub fn deliver<T: DeserializeOwned>(
     };
     // Not in a folder made for it. On a full disk there is no room for one, and
     // the script may be the one that makes room.
+    let joined;
+    let stdin = if files.is_empty() {
+        &body[..]
+    } else {
+        joined = [&body, files].concat();
+        &joined[..]
+    };
     let out = invoke(
         &argv,
         &std::env::temp_dir(),
-        &[&body, files].concat(),
+        stdin,
         timeout,
         512 * 1024,
         &env,
