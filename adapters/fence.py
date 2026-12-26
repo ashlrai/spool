@@ -523,9 +523,13 @@ def main():
     # Held once for all calls of a server. An agent could put a link in their place later.
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
     given = [os.path.realpath(folder) for folder in args.write]
+    folders = {}
     try:
-        folders = {folder: os.open(folder, os.O_RDONLY | os.O_DIRECTORY) for folder in sorted({*given})}
+        for folder in sorted({*given}):
+            folders[folder] = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     except OSError as error:
+        for held in folders.values():
+            os.close(held)
         parser.exit(69, f"Could not open a folder to write in: {error}\n")
     if args.serve:
         serve(folders, folders[given[0]])

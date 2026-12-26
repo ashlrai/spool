@@ -134,6 +134,27 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Could not open a folder to write in", said.getvalue())
         self.assertIn("Permission denied", said.getvalue())
 
+    def test_a_failed_folder_open_closes_folders_already_held(self):
+        with tempfile.TemporaryDirectory() as place:
+            held = os.open(place, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                        patch("sys.argv", ["fence.py", "--write", place, "--write", place + "/other", "--", "true"]), \
+                        patch("os.path.exists", return_value=True), patch("os.path.isdir", return_value=True), \
+                        patch("os.open", side_effect=[held, PermissionError(13, "Permission denied")]), \
+                        patch("fence.enter") as enter, redirect_stderr(io.StringIO()), \
+                        self.assertRaises(SystemExit) as end:
+                    fence.main()
+                enter.assert_not_called()
+                self.assertEqual(end.exception.code, 69)
+                with self.assertRaises(OSError):
+                    os.fstat(held)
+            finally:
+                try:
+                    os.close(held)
+                except OSError:
+                    pass
+
     def test_a_folder_that_has_become_a_file_cannot_start_the_fence(self):
         with tempfile.NamedTemporaryFile() as item:
             said = io.StringIO()
