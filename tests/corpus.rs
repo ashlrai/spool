@@ -552,6 +552,34 @@ fn a_busy_reader_is_not_cut_off_by_the_total_time() {
 }
 
 #[test]
+fn a_reader_panic_does_not_print_the_input_before_it_is_caught() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "reader_panic_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("the reader panicked before answering input 1"));
+    assert!(!log.contains("private-corpus-text"));
+}
+
+#[test]
+#[ignore]
+fn reader_panic_in_a_process_of_its_own() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["private-corpus-text".to_string()], |text| {
+            panic!("invalid input: {}", String::from_utf8_lossy(text));
+        });
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn reader_input_is_not_copied_into_a_panic_log() {
     let secret = "a-corpus-secret".to_string();
     let input = secret.clone();

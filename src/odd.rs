@@ -182,6 +182,23 @@ fn fingerprint(text: &[u8]) -> [u64; 2] {
     [first.finish(), second.finish()]
 }
 
+// The panic hook runs before catch_unwind and may print the reader's input.
+fn hide_reader_panics() {
+    thread_local! {
+        static READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !READER.try_with(|reader| reader.get()).unwrap_or(false) {
+                previous(info);
+            }
+        }));
+    });
+    READER.with(|reader| reader.set(true));
+}
+
 /// Give a reader a lot of odd text. It says whether it took each one. The one
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
@@ -217,6 +234,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let now = given.clone();
     let stopped = stop.clone();
     std::thread::spawn(move || {
+        hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut start = 0;
             let valid: Vec<&[u8]> = ends
