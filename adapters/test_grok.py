@@ -1197,6 +1197,19 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
 
+    def test_a_cli_launch_timeout_is_reported_as_timeout(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=TimeoutError()),
+        ):
+            dry = self.invoke(["inventory"])
+            full = self.invoke(["inventory", "--usage"])
+        self.assertEqual((dry["cli"], dry["usage"]), ("timeout", "offline"))
+        self.assertEqual((full["cli"], full["usage"]), ("timeout", "timeout"))
+
     def test_a_cli_with_a_bad_executable_format_is_unsupported(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)
