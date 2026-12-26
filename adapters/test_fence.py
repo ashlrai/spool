@@ -477,6 +477,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(environment["PATH"], "/bin")
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", environment)
 
+    def test_a_command_started_without_stderr_keeps_its_error_pipe(self):
+        with patch("os.pipe", return_value=(2, 3)), patch("os.fork", return_value=0), \
+                patch("os.open", return_value=2), patch("os.dup2"), patch("os.chdir"), patch("os.close") as close, \
+                patch("fence.enter"), patch("os._exit", side_effect=SystemExit(69)):
+            with self.assertRaises(SystemExit):
+                fence.Call(1, {}, ".", "echo x", 1)
+        self.assertEqual([closed.args[0] for closed in close.call_args_list], [2])
+
     def test_the_command_runs_in_a_shell_inside_one_that_holds_the_output_open(self):
         other = Mock(output=30)
         with patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \

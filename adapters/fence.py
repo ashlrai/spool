@@ -299,8 +299,9 @@ class Call:
                 null = os.open(os.devnull, os.O_RDONLY)
                 for stream, file in enumerate((null, theirs, theirs)):
                     os.dup2(file, stream)
-                with suppress(OSError):
-                    os.close(null)
+                if null > 2:
+                    with suppress(OSError):
+                        os.close(null)
                 os.chdir(room)
                 inherit = "HOME", "LANG", "LC_ALL", "LC_CTYPE", "PATH", "TERM", "TMPDIR", "TZ", "USER", "LOGNAME"
                 environment = {key: os.environ[key] for key in inherit if key in os.environ}
