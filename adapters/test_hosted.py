@@ -843,6 +843,15 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.say("grok", "stop")["state"], "stopped")
         self.assertEqual(self.asked[-1], ("POST", f"api.cursor.com/v1/agents/{agent}/runs/run-1/cancel", {}))
 
+    def test_grok_retries_use_the_same_identity_for_repository_casing(self):
+        self.replies = [(201, dict(agent=dict(id="bc-1")))] * 2
+        for remote in ("git@github.com:Ashlrai/Spool.git", "https://github.com/ashlrai/spool"):
+            self.job["remote"] = remote
+            self.assertEqual(self.say("grok", "start")["state"], "started")
+        first, second = [body for _, _, body in self.asked]
+        self.assertEqual(first["agentId"], second["agentId"])
+        self.assertEqual(first["repos"], second["repos"])
+
     def test_a_grok_start_conflict_recovers_the_existing_session(self):
         link = "https://cursor.com/agents/bc-synthetic"
         self.replies = [(409, {}), (200, dict(url=link))]

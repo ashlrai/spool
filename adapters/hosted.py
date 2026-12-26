@@ -349,7 +349,7 @@ def grok_start(args, job):
     commit = job["commit"]
     if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
         raise Refused("The commit is not a full hash.")
-    remote = "https://github.com/" + repository(job["remote"])
+    remote = "https://github.com/" + repository(job["remote"]).casefold()
     # The same job always has the same identity, so it cannot begin twice.
     own = "bc-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"{remote}/{commit}/{job['job']}"))
     body = dict(agentId=own, name=job["title"], prompt=dict(text=job["task"]), autoCreatePR=True,
