@@ -444,9 +444,10 @@ def written(before, changes):
                 changes = changes[:len(changes) // 2]
             payload = json.dumps(changes, indent=0, ensure_ascii=False)
         older = entries(ROOT / CHANGELOG, 2)
+        root = ROOT.resolve()
         pages = {path.stem: heading(path)
                  for path in sorted((ROOT / "docs").glob("*.md"))
-                 if path.stem != "README" and path.resolve().is_relative_to(ROOT.resolve())}
+                 if path.stem != "README" and path.resolve().is_relative_to(root)}
         files = dict(zip(changelog.FILES, ("", payload,
                                            older, json.dumps(pages, indent=0))))
         check = str(ROOT / "release/changelog.py")

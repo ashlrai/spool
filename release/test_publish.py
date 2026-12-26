@@ -1586,6 +1586,35 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(publish.written("v0.1.0", []), "Better.")
         self.assertEqual(captured, {"empty": "", "page": "Page"})
 
+    def test_release_notes_resolve_the_root_once_across_all_docs(self):
+        root = self.root / "many-docs"
+        (root / "docs").mkdir(parents=True)
+        (root / publish.CHANGELOG).write_text("# Changelog\n\n## v0.1.0 (2026-01-01)\n\nOld.\n", encoding="utf-8")
+        for number in range(10):
+            (root / "docs" / f"page{number}.md").write_text(f"# Page {number}\n", encoding="utf-8")
+        resolves = 0
+        real = Path.resolve
+
+        def resolve(target, *args, **kwargs):
+            nonlocal resolves
+            if target == root:
+                resolves += 1
+            return real(target, *args, **kwargs)
+
+        def run(*argv, **_):
+            if argv[1] == "factories":
+                return json.dumps({"factories": [dict(pool=str(root / "pool.json"), state="working")]})
+            if "status" in argv:
+                return '{"status": "verified"}'
+            if "patch" in argv:
+                return '{"edits": {"entry.md": "Better."}}'
+            return "{}"
+
+        with patch.multiple(publish, ROOT=root, run=run), \
+                patch.object(Path, "resolve", resolve), patch.object(publish.time, "sleep"):
+            self.assertEqual(publish.written("v0.1.0", []), "Better.")
+        self.assertEqual(resolves, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
