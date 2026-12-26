@@ -1148,6 +1148,25 @@ class WatchTests(unittest.TestCase):
         self.assertNotIn(outside, reads)
         self.assertFalse(self.calls.exists())
 
+    def test_verify_file_hardlink_is_rejected_before_reading(self):
+        pins = watch.Pins()
+        pins.pin(self.guard, "verify_file")
+        outside = self.root.parent / (self.root.name + "-linked")
+        os.link(self.guard, outside)
+        self.addCleanup(outside.unlink)
+        reads = []
+        real_fingerprint = watch.fingerprint
+
+        def record(path, *args):
+            reads.append(path)
+            return real_fingerprint(path, *args)
+
+        with patch.object(watch, "fingerprint", record):
+            with self.assertRaises(watch.Refused) as raised:
+                pins.check()
+        self.assertEqual(reads, [])
+        self.assertEqual(raised.exception.fields["component"], "verify_file")
+
     def test_verify_file_hardlink_cannot_reach_git_metadata(self):
         git = self.root / ".git"
         git.mkdir()
