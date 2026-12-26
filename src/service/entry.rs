@@ -182,7 +182,9 @@ fn own_file(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if file.nlink() != 1 || file.mode() & 0o22 != 0 {
+        // SAFETY: geteuid has no arguments or preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if file.nlink() != 1 || file.mode() & 0o22 != 0 || file.uid() != uid {
             return false;
         }
     }
@@ -293,6 +295,18 @@ mod tests {
     /// Each of these letters means something to one of the three.
     const PROGRAM: &str = r#"/Größe <1> & "2"/50%h/$HOME/a\b/spool"#;
     const POOL: &str = r#"/it's & more/50%h/$HOME/"x"/pool.json"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_owned_by_another_user_is_not_ours() {
+        use std::os::unix::fs::MetadataExt;
+        let own = tempfile::NamedTempFile::new().unwrap();
+        let other = Path::new("/etc/passwd");
+        let file = fs::symlink_metadata(other).unwrap();
+        if file.uid() != own.as_file().metadata().unwrap().uid() {
+            assert!(!own_file(other));
+        }
+    }
 
     #[test]
     fn a_launch_agent_holds_any_path_and_no_environment() {

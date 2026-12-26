@@ -2298,3 +2298,26 @@ fn start_replaces_a_sign_in_entry_that_others_can_change() {
     check();
     place.end();
 }
+
+#[test]
+fn start_replaces_a_matching_entry_owned_by_another_user() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let entry = fs::canonicalize(&place.entries()[0]).unwrap();
+    let owner = fs::metadata(&entry).unwrap().uid();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
+    // Changing the owner requires permission even on a file we created.
+    if let Err(err) = std::os::unix::fs::chown(&entry, Some(owner ^ 1), None) {
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        place.end();
+        return;
+    }
+    let old = fs::metadata(&entry).unwrap();
+    assert_ne!(old.uid(), owner);
+    place.start("usage --watch 60");
+    let new = fs::symlink_metadata(&entry).unwrap();
+    assert_ne!(new.ino(), old.ino());
+    assert_eq!(new.uid(), owner);
+    assert_eq!(new.mode() & 0o077, 0);
+    place.end();
+}
