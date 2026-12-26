@@ -193,10 +193,11 @@ def claude_meter(value, *, parse=dollars):
 
 def meter_row(row, check=require_text):
     require(isinstance(row, (list, tuple)) and len(row) == 3)
-    for cell in row:
+    cells = tuple(row)
+    for cell in cells:
         require(isinstance(cell, str))
         check(cell)
-    return row
+    return cells
 
 
 def fingerprint(data):
@@ -451,17 +452,19 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         check = lru_cache(maxsize=32)(require_text)
         for row in rows:
             if id(row) not in checked_rows:
-                label = meter_row(row, check)[0]
+                checked = meter_row(row, check)
+                label = checked[0]
                 if isinstance(row, tuple):
                     if len(checked_rows) == 32:
                         del checked_rows[next(iter(checked_rows))]
                     checked_rows[id(row)] = row
             else:
-                label = row[0]
+                checked = row
+                label = checked[0]
             if label in mapped:
                 if label in by_label:
                     raise DuplicateMeter(label)
-                by_label[label] = row
+                by_label[label] = checked
         missing = [key for key in mapped if key not in by_label]
         if missing:
             raise MeterMissing(", ".join(map(repr, missing)))

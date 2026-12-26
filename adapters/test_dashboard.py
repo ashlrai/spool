@@ -19,6 +19,17 @@ NOW = int(datetime.datetime(2030, 1, 1, 12, tzinfo=ZONE).timestamp())
 
 
 class Dashboard(unittest.TestCase):
+    def test_normalize_keeps_the_checked_meter_values(self):
+        class Shifting(list):
+            def __iter__(self):
+                used = "100% used" if getattr(self, "checked", False) else "0% used"
+                self.checked = True
+                return iter(["This week", used, "Resets Thursday 6:00 PM"])
+
+        row = Shifting(["This week", "0% used", "Resets Thursday 6:00 PM"])
+        result = D["normalize"]("claude", [row], ZONE, NOW, ["This week=main"])
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+
     def test_clock_hour_requires_a_12_hour_marker(self):
         for marker, expected in (("AM", 0), ("PM", 12)):
             self.assertEqual(D["clock_hour"]("12", marker), expected)
