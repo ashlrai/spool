@@ -1064,6 +1064,60 @@ fn reader_panic_payload_drop_in_a_process_of_its_own() {
 }
 
 #[test]
+fn dropping_a_readers_thread_local_does_not_print_the_input() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "reader_thread_local_drop_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-thread-local-text"), "{log}");
+    assert!(log.contains("its message is hidden"), "{log}");
+}
+
+#[test]
+#[ignore]
+fn reader_thread_local_drop_in_a_process_of_its_own() {
+    use std::{cell::RefCell, sync::mpsc, time::Duration};
+    struct Held {
+        text: Vec<u8>,
+        done: mpsc::Sender<()>,
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let text = std::mem::take(&mut self.text);
+            let _ = std::thread::spawn(move || {
+                panic!("invalid input: {}", String::from_utf8_lossy(&text));
+            })
+            .join();
+            let _ = self.done.send(());
+        }
+    }
+    thread_local! {
+        static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    }
+    let (done, finished) = mpsc::channel();
+    odd::each(vec!["private-thread-local-text".to_string()], move |text| {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            if held.is_none() {
+                *held = Some(Held {
+                    text: text.to_vec(),
+                    done: done.clone(),
+                });
+            }
+        });
+        true
+    });
+    finished.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
 fn copying_an_example_does_not_print_its_private_text() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

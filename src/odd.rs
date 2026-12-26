@@ -240,15 +240,24 @@ fn fingerprint(text: &[u8]) -> [u64; 2] {
 /// Readers at work. Threads they start have no flag of their own.
 static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+type Outcome = Option<Result<usize, usize>>;
+
 thread_local! {
     static REPORTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FINISH: std::cell::RefCell<Option<Reading>> = const { std::cell::RefCell::new(None) };
 }
 
-struct Reading;
+struct Reading {
+    done: mpsc::Sender<Outcome>,
+    outcome: Option<Outcome>,
+}
 
 impl Drop for Reading {
     fn drop(&mut self) {
         READING.fetch_sub(1, Ordering::Release);
+        if let Some(outcome) = self.outcome.take() {
+            let _ = self.done.send(outcome);
+        }
     }
 }
 
@@ -267,7 +276,7 @@ impl Drop for Reporting {
 }
 
 // The panic hook runs before catch_unwind and may print the reader's input.
-fn hide_reader_panics() -> Reading {
+fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
     thread_local! {
         static READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
@@ -291,7 +300,12 @@ fn hide_reader_panics() -> Reading {
     });
     READER.with(|reader| reader.set(true));
     READING.fetch_add(1, Ordering::Release);
-    Reading
+    FINISH.with(|finish| {
+        *finish.borrow_mut() = Some(Reading {
+            done,
+            outcome: None,
+        });
+    });
 }
 
 /// Give a reader a lot of odd text. It says whether it took each one. The one
@@ -334,7 +348,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let panicked = Arc::new(AtomicBool::new(false));
     let reader_panicked = panicked.clone();
     std::thread::spawn(move || {
-        let reading = hide_reader_panics();
+        hide_reader_panics(done);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (bytes, unique, runs) = pack(valid, &stopped, &preparing, &reading_example);
             if stopped.load(Ordering::Acquire) {
@@ -389,8 +403,11 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok()))
             .ok()
             .flatten();
-        drop(reading);
-        let _ = done.send(outcome);
+        FINISH.with(|finish| {
+            if let Some(reading) = finish.borrow_mut().as_mut() {
+                reading.outcome = Some(outcome);
+            }
+        });
     });
     let supplied_example = || {
         let example = example.load(Ordering::Acquire);
