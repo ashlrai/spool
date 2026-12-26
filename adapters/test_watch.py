@@ -896,6 +896,26 @@ class WatchTests(unittest.TestCase):
         )
         self.assertEqual(second["event"], "queued")
 
+    def test_once_resource_limit_explains_what_to_free(self):
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(subprocess, "run", side_effect=BlockingIOError()) as run:
+                self.assertEqual(watch.main(), watch.EX_TEMPFAIL)
+        run.assert_called_once()
+        (failure,) = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="inspect_failed",
+                mission=1,
+                code=watch.EX_TEMPFAIL,
+                reason="resource_limit",
+                action="free process, memory or file descriptor capacity, then run watch again",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_once_failure_does_not_promise_automatic_retry(self):
         self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
         (failure,) = self.once(code=17)
