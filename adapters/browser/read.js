@@ -197,8 +197,10 @@ function readDashboard(source, account, labels, offers) {
         if (!rendered(b)) continue;
         const label = text(b);
         if (table && turnsPage(b, label)) return false;
-        if (label === wanted && (!table || b.matches(button)) && !b.querySelector(unsafe)) {
-          if (++count > 1 || b.closest(busy)) return false;
+        if (label === wanted && (!table || b.matches(button))) {
+          const child = b.querySelector(unsafe + "," + busy);
+          if (child?.matches(busy)) return false;
+          if (!child && (++count > 1 || b.closest(busy))) return false;
         }
       } else if (table) {
         if (!owners.has(container)) {

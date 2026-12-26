@@ -138,6 +138,15 @@ test("billing waits for the account selector to finish updating", () => {
   }
 });
 
+test("billing waits for an account label to finish updating", () => {
+  const label = element("span", { "aria-busy": "true" }, [], org);
+  const account = element("button", {}, [label], org);
+  assert.equal(run("openai", [account, table()]), null);
+  assert.equal(run("openai", [button(), account, table()]), null);
+  label.attrs["aria-busy"] = "false";
+  assert.deepEqual(run("openai", [account, table()]), [credit]);
+});
+
 test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
   for (const change of [
     t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },
