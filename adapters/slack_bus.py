@@ -80,7 +80,6 @@ def service_time(header):
                 return int(stamp.timestamp())
         except (ValueError, OverflowError, OSError):
             pass
-    return None
 
 
 
