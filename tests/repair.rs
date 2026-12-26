@@ -1024,6 +1024,34 @@ fn missing_repair_file_explains_how_to_recover() {
 }
 
 #[test]
+fn one_refusal_names_all_missing_repair_files() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("missing-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let flag = if index % 2 == 0 { "--write" } else { "--context" };
+        args.extend([flag, file.as_str()]);
+    }
+    args.extend(["--context", files[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert_eq!(
+        error
+            .matches("restore the files or correct --write or --context")
+            .count(),
+        1,
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn missing_repair_root_is_named_before_checking() {
     let r = Repo::new();
     let refused = r.call(

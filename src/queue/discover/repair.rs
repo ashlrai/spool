@@ -151,12 +151,20 @@ impl Options {
             );
         }
         // Spellings that resolve to one source must share one repair.
+        let mut missing_files = BTreeSet::new();
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
-            let path = root.join(name.as_str()).canonicalize().with_context(|| {
-                format!(
-                    "invalid repair file {name:?}; restore the file or correct --write or --context"
-                )
-            })?;
+            let path = match root.join(name.as_str()).canonicalize() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    missing_files.insert(name.clone());
+                    continue;
+                }
+                _ if !missing_files.is_empty() => continue,
+                result => result.with_context(|| {
+                    format!(
+                        "invalid repair file {name:?}; restore the file or correct --write or --context"
+                    )
+                })?,
+            };
             let path = checked_file(
                 &root,
                 state,
@@ -178,6 +186,16 @@ impl Options {
             );
             *name = rel.replace('\\', "/");
         }
+        if missing_files.len() == 1 {
+            anyhow::bail!(
+                "missing repair file {:?}; restore the file or correct --write or --context",
+                missing_files.first().unwrap()
+            );
+        }
+        ensure!(
+            missing_files.is_empty(),
+            "missing repair files {missing_files:?}; restore the files or correct --write or --context"
+        );
         // Option order has no meaning and must not fund the same repair twice.
         self.write.sort();
         self.context.sort();
