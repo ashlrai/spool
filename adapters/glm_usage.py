@@ -176,6 +176,11 @@ class Real:
         self.text = text
 
 
+@lru_cache(maxsize=8)
+def real(text):
+    return Real(text)
+
+
 def constant(_):
     raise json.JSONDecodeError("Invalid JSON constant", "", 0)
 
@@ -194,7 +199,7 @@ def number(text):
 DECODER = json.JSONDecoder(
     object_pairs_hook=unique,
     parse_int=integer,
-    parse_float=Real,
+    parse_float=real,
     parse_constant=constant,
 )
 ENCODER = json.JSONEncoder(separators=(",", ":"))

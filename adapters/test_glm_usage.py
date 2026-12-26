@@ -799,6 +799,23 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(info.hits, 495)
         self.assertEqual(info.maxsize, 128)
 
+    def test_repeated_float_tokens_build_one_wrapper_for_fresh_responses(self):
+        glm_usage.real.cache_clear()
+        self.addCleanup(glm_usage.real.cache_clear)
+        details = [{"usage": 0.5} for _ in range(100)]
+        with patch.object(glm_usage, "Real", wraps=glm_usage.Real) as make_real:
+            for offset in range(10):
+                row = dict(MCP, usageDetails=details, remaining=offset)
+                raw = json.dumps(envelope(row)).encode()
+                rows = glm_usage.limits(raw)
+                self.assertEqual(rows[0]["remaining"], offset)
+                self.assertEqual(len(rows[0]["usageDetails"]), 100)
+                self.assertTrue(all(
+                    item["usage"].text == "0.5" for item in rows[0]["usageDetails"]
+                ))
+        self.assertEqual(make_real.call_count, 1)
+        self.assertEqual(glm_usage.real.cache_info().maxsize, 8)
+
     def test_unused_floats_do_not_build_decimals(self):
         details = [{"modelCode": "search", "usage": count + 0.5} for count in range(100)]
         raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
