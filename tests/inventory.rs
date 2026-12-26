@@ -3729,3 +3729,37 @@ fn routing_cache_reads_legacy_full_sample_entries() {
     assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 9500);
     assert!(cached["machines"][PEER].get("platform").is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_rejects_unknown_fields_and_invalid_legacy_samples() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let row = sample(p.now);
+    let history = json!({"machines": {(PEER): {"trend": [row.clone()], "scan_failed": false}}});
+    write(&path, history.to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    p.stub("ssh", &row);
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let mut bad_sample = sample(p.now);
+    bad_sample["sample_ms"] = json!(0);
+    let mut extra_sample = sample(p.now);
+    extra_sample["extra"] = json!(1);
+    for bad in [
+        json!({"observed_at": p.now, "cpu_busy_bps": 10000, "extra": 1}),
+        bad_sample,
+        extra_sample,
+    ] {
+        write(&routing, json!({"machines": {(PEER): bad}}).to_string());
+        let report = p.ok(&refresh);
+        assert_eq!(report["machines"][PEER]["fresh"], true);
+        let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+        assert_eq!(
+            cached["machines"][PEER],
+            json!({"observed_at": p.now, "cpu_busy_bps": 10000})
+        );
+    }
+}
