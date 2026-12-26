@@ -1451,6 +1451,24 @@ class ChatTests(unittest.TestCase):
             with on:
                 self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 30)
 
+    def test_a_state_line_is_written_in_one_piece(self):
+        class Out:
+            def __init__(self):
+                self.writes = []
+
+            def write(self, text):
+                self.writes.append(text)
+                return len(text)
+
+            def flush(self):
+                pass
+
+        out = Out()
+        with patch.object(chat.sys, "stdout", out):
+            chat.say(event="trouble", state="offline")
+        line = json.dumps(dict(event="trouble", state="offline")) + "\n"
+        self.assertEqual(out.writes, [line])
+
     def test_trust_loads_root_certificates_once(self):
         if hasattr(chat.trust, "cache_clear"):
             chat.trust.cache_clear()

@@ -56,10 +56,14 @@ class Trouble(Exception):
 
 
 def say(**row):
-    print(json.dumps(row), flush=True)
+    line = json.dumps(row)
+    with _OUT:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
 
 
 
+_OUT = threading.Lock()
 _POOL = threading.local()
 
 
