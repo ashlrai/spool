@@ -1108,6 +1108,19 @@ class ComputeTests(unittest.TestCase):
                 raw.append("pswpin 4" + (" kB" if unit else ""))
                 self.assertEqual(m.linux_counters(raw, ("pswpin",), unit, 4096), [16384])
 
+    def test_linux_memory_keeps_counters_read_before_a_later_failure(self):
+        def interrupted():
+            yield "MemTotal: 10 kB\n"
+            yield "MemAvailable: 6 kB\n"
+            raise OSError("later counter read failed")
+
+        expected = dict(ram_total_bytes=10240, ram_available_bytes=6144,
+                        swap_total_bytes=None, swap_used_bytes=None)
+        self.assertEqual(m.linux_memory(interrupted()), expected)
+        raw = b"MemTotal: 10 kB\nMemAvailable: 6 kB\nSwapTotal: \xff\n"
+        with patch.object(m.Path, "open", return_value=io.BytesIO(raw)):
+            self.assertEqual(m.linux_memory(m.proc("meminfo")), expected)
+
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
         self.assertIsNone(short["ram_available_bytes"])
