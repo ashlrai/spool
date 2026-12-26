@@ -535,6 +535,25 @@ class ComputeTests(unittest.TestCase):
         if sys.platform == "darwin":
             self.assertIn(m.Mac().on_battery(), (True, False))
 
+    def test_linux_missing_battery_status_stays_unknown(self):
+        host = m.Linux.__new__(m.Linux)
+        with tempfile.TemporaryDirectory() as root:
+            host.supplies = Path(root)
+            battery = host.supplies / "BAT0"
+            battery.mkdir()
+            (battery / "type").write_text("Battery\n")
+            self.assertIsNone(host.on_battery())
+            (battery / "status").write_text("Unknown\n")
+            self.assertIsNone(host.on_battery())
+            (battery / "status").write_text("Charging\n")
+            self.assertIs(host.on_battery(), False)
+            other = host.supplies / "BAT1"
+            other.mkdir()
+            (other / "type").write_text("Battery\n")
+            self.assertIsNone(host.on_battery())
+            (battery / "status").write_text("Discharging\n")
+            self.assertIs(host.on_battery(), True)
+
     def test_a_mac_says_how_long_nobody_touched_it(self):
         mac = m.Mac.__new__(m.Mac)
         with patch.object(m, "mac_idle", side_effect=OSError):

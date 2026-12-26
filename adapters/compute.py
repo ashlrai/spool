@@ -456,8 +456,19 @@ class Linux:
         def told(supply, name):
             return optional(lambda: (supply / name).read_text().strip())
         # The battery of a mouse has the scope Device.
-        return any(told(supply, "type") == "Battery" and told(supply, "status") == "Discharging"
-                   and told(supply, "scope") != "Device" for supply in self.supplies.iterdir())
+        unknown = False
+        for supply in self.supplies.iterdir():
+            kind = told(supply, "type")
+            if kind is None:
+                unknown = True
+            if kind != "Battery" or told(supply, "scope") == "Device":
+                continue
+            status = told(supply, "status")
+            if status == "Discharging":
+                return True
+            if status not in ("Charging", "Full", "Not charging"):
+                unknown = True
+        return None if unknown else False
 
     def identity(self):
         return linux_identity()
