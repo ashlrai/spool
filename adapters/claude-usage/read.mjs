@@ -302,6 +302,7 @@ export async function collect(query, options, config) {
       "cc-plugin-verbs",
     ]);
     let session;
+    let displaySession;
     let report;
     let observed;
     let skipped = 0;
@@ -317,7 +318,11 @@ export async function collect(query, options, config) {
     })();
     for await (const event of events) {
       if (showsOnly(event)) {
-        if (session && event.session_id != null) check(event.session_id === session);
+        if (event.session_id != null) {
+          check(typeof event.session_id === "string" && event.session_id.length);
+          if (session || displaySession) check(event.session_id === (session || displaySession));
+          else displaySession = event.session_id;
+        }
         for (const field of REPORT_FIELDS) check(!Object.hasOwn(event, field));
         check(++skipped <= 256);
         continue;
@@ -335,6 +340,7 @@ export async function collect(query, options, config) {
               (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
             ),
         );
+        if (displaySession) check(event.session_id === displaySession);
         session = event.session_id;
         continue;
       }
