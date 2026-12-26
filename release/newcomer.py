@@ -312,9 +312,8 @@ def describe(failing, link):
         parts.append("### " + names)
         for step, log in failing[systems[0]].items():
             parts.append(STEPS[step])
-            if log in shown:
-                part = shown[log]
-            else:
+            part = shown.get(log)
+            if part is None:
                 part = tail(log, most)
                 shown[log] = f"    The same log as for {names} above." if part else ""
             if part:
