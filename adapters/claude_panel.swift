@@ -679,12 +679,11 @@ final class ChromeUsage {
         self.allowOpen = allowOpen
         try check(AXIsProcessTrusted(), .accessibility)
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
-        let chrome = try oneChrome(apps)
-        app = chrome
-        let target = NSAppleEventDescriptor(processIdentifier: chrome.processIdentifier)
+        app = try oneChrome(apps)
+        let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
         // A refresh may run unattended. Never prompt for a new permission.
         try check(AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr, .automation)
-        alive = { !chrome.isTerminated }
+        alive = { [app] in !app.isTerminated }
         compile = { source in
             let script = try NSAppleScript(source:source).unwrap()
             var error: NSDictionary?
