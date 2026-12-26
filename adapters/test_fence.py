@@ -929,6 +929,14 @@ class CommandTests(unittest.TestCase):
                 fence.wait_for_the_rest(status, ours)
             read_text.assert_not_called()
 
+    def test_waiting_for_the_last_process_ignores_a_child_pid_that_is_not_an_integer(self):
+        for broken in b'{"child-pid": "7"}\n', b'{"child-pid": 7.5}\n':
+            status, ours = os.pipe()
+            os.write(ours, broken)
+            with self.subTest(broken), patch.object(Path, "read_text", return_value="7 (sh) Z 0") as read_text:
+                fence.wait_for_the_rest(status, ours)
+            read_text.assert_not_called()
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):

@@ -177,7 +177,7 @@ def wait_for_the_rest(status, ours):
         except (AttributeError, ValueError):
             first = None
         said.read()
-    if not first:
+    if type(first) is not int or first < 1:
         return
     pidfd = None
     if hasattr(os, "pidfd_open"):
