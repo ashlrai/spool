@@ -247,7 +247,8 @@ class Telegram:
             m = row.get("message") or {}
             who, chat = m.get("from") or {}, m.get("chat") or {}
             # A group has other readers. Only a private chat is one person.
-            if chat.get("type") == "private" and not who.get("is_bot") and m.get("text"):
+            if (chat.get("type") == "private" and not who.get("is_bot") and m.get("text")
+                    and "forward_origin" not in m and "forward_date" not in m):
                 found.append(dict(
                     id=str(row["update_id"]), sender=str(who["id"]), chat=str(chat["id"]),
                     at=m["date"], text=m["text"], cursor=str(update)))
