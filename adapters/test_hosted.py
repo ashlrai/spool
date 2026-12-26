@@ -606,6 +606,28 @@ class CodexTests(unittest.TestCase):
             hosted.codex_start(args, self.job)
         self.assertLessEqual(len(sleeps), 30)
 
+    def test_codex_start_reads_output_written_just_before_exit(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        polls = [0]
+
+        class FakeRun:
+            stdin = io.BytesIO()
+
+            def poll(self):
+                polls[0] += 1
+                if polls[0] == 1:
+                    return None
+                if polls[0] == 2:
+                    with path.open("ab") as log:
+                        log.write(b"Not logged in. Run `codex login`.\n")
+                return 1
+
+        with patch.object(hosted.subprocess, "Popen", lambda *a, **kw: FakeRun()), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("codex login", str(raised.exception))
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""
