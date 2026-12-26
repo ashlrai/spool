@@ -473,6 +473,22 @@ print(commands[tuple(sys.argv[2:])])
             response.read.assert_not_called()
             client.close.assert_called_once()
 
+    def test_duplicate_transfer_encodings_are_rejected_before_reading(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        response.headers.get_all = Mock(
+            side_effect=lambda name, default=None: (
+                ["chunked", "gzip"] if name == "Transfer-Encoding" else default
+            )
+        )
+        response.getheader.side_effect = lambda h, default="": (
+            "chunked" if h == "Transfer-Encoding" else
+            "application/json" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        response.read.assert_not_called()
+        client.close.assert_called_once()
+
     def test_conflicting_http_framing_is_rejected_before_reading(self):
         client = self.reply(200, [{"id": MODEL}])
         response = client.getresponse.return_value
