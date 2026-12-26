@@ -145,7 +145,7 @@ def project(raw, plan):
         name, models = field(f, "slug", str), field(f, "variants", list)
         require(len(models) <= 8192 and name not in seen)
         seen.add(name)
-        visible = NAME.fullmatch(name)
+        visible = len(name) <= 127 and NAME.fullmatch(name)
         tiers = {}
         for item in models:
             uid = field(item, "model_uid", str)
