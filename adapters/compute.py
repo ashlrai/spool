@@ -839,6 +839,8 @@ def main(argv=()):
             reason = "the reader closed the pipe"
         elif getattr(error, "errno", None) == errno.ENOSPC:
             reason = "the output device is full. Free space on that device and try again"
+        elif getattr(error, "errno", None) in (errno.EACCES, errno.EPERM):
+            reason = "permission to write the output was denied. Choose a writable output destination and try again"
         else:
             reason = "the output is not writable"
         optional(lambda: print(f"Compute sampling could not write its report because {reason}.",

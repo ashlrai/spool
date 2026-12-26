@@ -1400,6 +1400,20 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
                                          "because the reader closed the pipe.\n")
 
+    def test_denied_output_explains_how_to_retry(self):
+        for code in (errno.EACCES, errno.EPERM):
+            output = Mock()
+            output.write.side_effect = PermissionError(code, os.strerror(code))
+            err = io.StringIO()
+            with patch.object(m.sys, "stdout", output), \
+                    contextlib.redirect_stderr(err), \
+                    patch.object(m, "collect", return_value={"version": 1}):
+                self.assertEqual(m.main(), 1)
+            self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                             "because permission to write the output was denied. "
+                                             "Choose a writable output destination and try again.\n")
+            output.close.assert_called_once_with()
+
     def test_a_full_output_device_is_explained_instead_of_crashing(self):
         class Full:
             def write(self, _text):
