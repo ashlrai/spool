@@ -105,8 +105,7 @@ impl Panel {
                     .is_some_and(|(a, b)| a <= b))
     }
     fn duet_valid(&self, at: u64) -> bool {
-        self.duet.len() == 2
-            && self.duet.iter().all(|(k, r)| duet_reading_valid(k, r, at))
+        self.duet.len() == 2 && self.duet.iter().all(|(k, r)| duet_reading_valid(k, r, at))
     }
     fn due(&self, at: u64) -> bool {
         self.weekly_expires_at.is_some_and(|end| {
