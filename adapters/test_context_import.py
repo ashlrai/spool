@@ -1065,6 +1065,16 @@ class Import(unittest.TestCase):
         self.note.write_text("Hugging Face tokens use the hf_ prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_google_oauth_token_below_long_token_threshold_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Google uses ya29." + "g" * 24, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("Google OAuth access tokens use the ya29. prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_npm_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Registry uses npm_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ", encoding="utf-8")

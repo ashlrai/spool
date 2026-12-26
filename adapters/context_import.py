@@ -36,6 +36,7 @@ JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 SENSITIVE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
     r"|(?<![a-z0-9])(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|whsec_|xox[abcdprs]-|xapp-|AIza|AKIA|ASIA|gl(?:pat|rt|dt|ft|ptt|cbt)-|xai-|hf_|npm_)[a-z0-9_-]{10,}"
+    r"|(?<![a-z0-9])ya29\.[a-z0-9_-]{10,}"
     r"|\b[0-9]{8,10}:[a-z0-9_-]{35}(?![a-z0-9_-])"
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
