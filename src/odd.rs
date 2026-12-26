@@ -307,7 +307,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     std::thread::spawn(move || {
         let reading = hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (bytes, unique, runs) = pack(valid, &stopped, &preparing);
+            let (bytes, unique, runs) = pack(valid, &stopped, &preparing, &reading_example);
             if stopped.load(Ordering::Acquire) {
                 return Err(0);
             }
@@ -354,17 +354,25 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         drop(reading);
         let _ = done.send(result.ok());
     });
+    let supplied_example = || {
+        let example = example.load(Ordering::Acquire);
+        if example > 0 {
+            format!(", example {example} in the supplied list")
+        } else {
+            String::new()
+        }
+    };
     let last = || {
         let (input, bytes, _) = *given.lock().unwrap();
         if input == 0 {
-            return "the first input while preparing examples".to_string();
+            return format!(
+                "the first input while preparing examples{}",
+                supplied_example()
+            );
         }
         let runs = runs.load(Ordering::Acquire);
         let mut name = format!("input {input} ({bytes} bytes)");
-        let example = example.load(Ordering::Acquire);
-        if example > 0 {
-            name.push_str(&format!(", example {example} in the supplied list"));
-        }
+        name.push_str(&supplied_example());
         if input > runs {
             name.push_str(&format!(
                 ", odd text {} (rerun with the same examples in the same order)",
@@ -405,7 +413,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     }
                     if now.0 == 0 {
                         panic!(
-                            "example preparation did not finish within {limit}; check how each example supplies its bytes"
+                            "example preparation did not finish within {limit}{}; check how each example supplies its bytes",
+                            supplied_example()
                         );
                     }
                     panic!(
@@ -415,7 +424,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 }
             }
             Ok(None) if given.lock().unwrap().0 == 0 => panic!(
-                "panic while preparing examples; check how each example supplies its bytes and run again"
+                "panic while preparing examples{}; check how each example supplies its bytes and run again",
+                supplied_example()
             ),
             Ok(None) | Err(_) => panic!(
                 "the reader panicked before answering {}; fix the reader and run again",
@@ -491,15 +501,22 @@ fn pack<S: AsRef<[u8]>>(
     valid: Vec<S>,
     stopped: &AtomicBool,
     prepared: &std::sync::atomic::AtomicUsize,
+    example: &std::sync::atomic::AtomicUsize,
 ) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
-    pack_until(valid, fingerprint, Some(stopped), Some(prepared))
+    pack_until(
+        valid,
+        fingerprint,
+        Some(stopped),
+        Some(prepared),
+        Some(example),
+    )
 }
 
 pub(crate) fn pack_with<S: AsRef<[u8]>>(
     valid: Vec<S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
 ) -> (Vec<u8>, Vec<Range<usize>>, usize) {
-    let (bytes, unique, runs) = pack_until(valid, fingerprint, None, None);
+    let (bytes, unique, runs) = pack_until(valid, fingerprint, None, None, None);
     let total = runs.last().map_or(0, |&(_, end)| end);
     let mut ranges = Vec::with_capacity(total);
     let mut start = 0;
@@ -518,6 +535,7 @@ fn pack_until<S: AsRef<[u8]>>(
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
     stopped: Option<&AtomicBool>,
     prepared: Option<&std::sync::atomic::AtomicUsize>,
+    example: Option<&std::sync::atomic::AtomicUsize>,
 ) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
     let mut bytes = Vec::new();
     let mut unique: Vec<(Range<usize>, usize)> = Vec::new();
@@ -530,6 +548,9 @@ fn pack_until<S: AsRef<[u8]>>(
             break;
         }
         position += 1;
+        if let Some(example) = example {
+            example.store(position, Ordering::Release);
+        }
         let text = text.as_ref();
         if let Some(prepared) = prepared {
             prepared.fetch_add(1, Ordering::Release);
@@ -575,6 +596,9 @@ fn pack_until<S: AsRef<[u8]>>(
         bytes.extend_from_slice(text);
         unique.push((start..bytes.len(), position));
         runs.push((id, position));
+    }
+    if let Some(example) = example {
+        example.store(0, Ordering::Release);
     }
     (bytes, unique, runs)
 }

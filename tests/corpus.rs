@@ -957,6 +957,53 @@ fn a_slow_example_is_reported_as_preparation() {
 }
 
 #[test]
+fn preparation_failure_names_the_supplied_example() {
+    use std::time::Duration;
+    enum Example {
+        Good,
+        Panic,
+        Slow,
+    }
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            match self {
+                Self::Good => b"[1]",
+                Self::Panic => panic!("bad example"),
+                Self::Slow => {
+                    std::thread::sleep(Duration::from_millis(200));
+                    b"[1]"
+                }
+            }
+        }
+    }
+    let panic_error = std::panic::catch_unwind(|| {
+        odd::each_from(vec![Example::Good, Example::Good, Example::Panic], |_| true);
+    })
+    .expect_err("a panicking example was accepted");
+    let panic_message = panic_error.downcast_ref::<String>().unwrap();
+    assert!(
+        panic_message.contains("panic while preparing examples, example 3 in the supplied list"),
+        "{panic_message}"
+    );
+
+    let timeout_error = std::panic::catch_unwind(|| {
+        odd::each_within(
+            vec![Example::Good, Example::Slow],
+            |_| true,
+            Duration::from_millis(20),
+        );
+    })
+    .expect_err("a slow example was accepted");
+    let timeout_message = timeout_error.downcast_ref::<String>().unwrap();
+    assert!(
+        timeout_message.contains(
+            "example preparation did not finish within 20ms, example 2 in the supplied list"
+        ),
+        "{timeout_message}"
+    );
+}
+
+#[test]
 fn timed_out_preparation_does_not_read_further_examples() {
     use std::{
         sync::{
