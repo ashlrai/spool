@@ -497,11 +497,11 @@ func grantRows<Element: Equatable>(
             ? PanelError.partialGrants : PanelError.unavailable
     }
     for attr in ["AXRowCount","AXARIARowCount"] {
-        if let value = field(table,attr), let reported = Int(value),
-           String(reported) == value, reported > rows.count {
+        guard let value = field(table,attr) else { continue }
+        if let reported = Int(value), String(reported) == value, reported > rows.count {
             throw PanelError.partialGrants
         }
-        try count(table,attr,rows.count)
+        try check(value == String(rows.count))
     }
     try check(rows.count >= 2)
     for attr in ["AXColumnCount","AXARIAColumnCount"] { try count(table,attr,headings.count) }

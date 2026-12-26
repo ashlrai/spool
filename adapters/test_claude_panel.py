@@ -877,12 +877,19 @@ precondition(comparisons.value == 496)
 comparisons.value = 0
 precondition(allDistinct(distinct) && comparisons.value < 49)
 precondition(!allDistinct(distinct + [distinct[0]]))
-var headerReads = 0
-let counted = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ node, key in
+var headerReads = 0, rowCountReads = [String:Int]()
+let counted = try grantRows(area,site:site,account:label,field:{ node, key in
+    if node === table && ["AXRowCount","AXARIARowCount"].contains(key) {
+        rowCountReads[key,default:0] += 1
+        return String(table.items.count)
+    }
+    return node.field(key)
+},list:{ node, key in
     if node === headers.items[0] && key == "AXChildren" { headerReads += 1 }
     return node.nodes(key)
 })
 precondition(counted.rows == expected && headerReads == 1)
+precondition(rowCountReads == ["AXRowCount":1,"AXARIARowCount":1])
 precondition(capture() == expected && capture("Other") == nil)
 do {
     _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })
