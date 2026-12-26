@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -394,8 +395,124 @@ class KeepTests(unittest.TestCase):
         self.factory("here")
         self.factory("gone")
         shutil.rmtree(self.home / "gone")
-        (self.home / ".config/spool/factories/broken.json").write_text("{")
+        # A second intact record for the same factory adds no extra lock.
+        known = self.home / ".config/spool/factories"
+        shutil.copyfile(known / "here.json", known / "duplicate.json")
         self.github.publish("v1.1.0")
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    def test_an_unknown_factory_registration_holds_the_staged_exchange(self):
+        tool = self.tool()
+        self.factory("here")
+        hidden = self.factory("hidden")
+        self.github.publish("v1.1.0")
+        old = tool.read_bytes()
+        known = self.home / ".config/spool/factories"
+        record = known / "hidden.json"
+        valid = record.read_bytes()
+        real_open, real_stat, real_list = os.open, Path.lstat, os.listdir
+
+        def refused():
+            report = self.keep()
+            row = self.row(report, tool)
+            self.assertEqual(tool.read_bytes(), old)
+            self.assertEqual((row.get("state"), row.get("reason"), row.get("tries")),
+                             ("ready", "factory_registry_unreadable", 0))
+            self.assertEqual(report["next_at"], self.now + 300)
+            self.now += 300
+
+        def unreadable(path, *args, **kwargs):
+            if path in (record, record.name):
+                raise PermissionError(path)
+            return real_open(path, *args, **kwargs)
+
+        def unsafe_stat(fault, *, mode, attributes=0):
+            def changed(path, *args, **kwargs):
+                if path == fault:
+                    return SimpleNamespace(st_mode=mode, st_file_attributes=attributes)
+                return real_stat(path, *args, **kwargs)
+            return changed
+
+        def hidden_entries(path):
+            if path == known or (isinstance(path, int)
+                                  and os.path.samestat(os.fstat(path), known.stat())):
+                raise PermissionError(path)
+            return real_list(path)
+
+        duplicate = ('{"pool":' + json.dumps(str(hidden.with_name("pool.json"))) +
+                     ',"pool":' + json.dumps(str(self.home / "gone/pool.json")) + '}').encode()
+        with updater.exclusive(hidden / "software.lock"):
+            for bad in (b"{", b"{}", b'{"pool":null}', b'{"pool":"relative/pool.json"}', duplicate):
+                record.write_bytes(bad)
+                refused()
+            record.write_bytes(valid)
+            with patch.object(os, "open", unreadable):
+                refused()
+            for fault, mode, attributes in (
+                    (record, stat.S_IFLNK, 0), (record, stat.S_IFREG, 0x400),
+                    (known, stat.S_IFLNK, 0), (known, stat.S_IFDIR, 0x400)):
+                with patch.object(Path, "lstat", unsafe_stat(fault, mode=mode, attributes=attributes)):
+                    refused()
+            with patch.object(os, "listdir", hidden_entries):
+                refused()
+            if os.name == "posix":
+                # Substitute the path only during open, restoring the original
+                # before any post-read path check. The open descriptor must still
+                # prove it names the original registration.
+                alternate = known / "alternate"
+                alternate.write_bytes(json.dumps({"pool": str(self.home / "gone/pool.json")}).encode())
+                saved = known / "saved"
+                def substituted(path, *args, **kwargs):
+                    if path not in (record, record.name):
+                        return real_open(path, *args, **kwargs)
+                    record.rename(saved)
+                    alternate.rename(record)
+                    try:
+                        return real_open(path, *args, **kwargs)
+                    finally:
+                        record.rename(alternate)
+                        saved.rename(record)
+                with patch.object(os, "open", substituted):
+                    refused()
+                alternate.unlink()
+            # With the same record readable, its live software lease is known.
+            row = self.row(self.keep(), tool)
+            self.assertEqual((row["state"], row["reason"], row["tries"]),
+                             ("ready", "at_work", 0))
+            self.assertEqual(tool.read_bytes(), old)
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    def test_registry_directory_aliases_that_appear_during_scan_hold_the_exchange(self):
+        tool = self.tool()
+        self.factory("here")
+        self.github.publish("v1.1.0")
+        old = tool.read_bytes()
+        known = self.home / ".config/spool/factories"
+        real_stat = Path.lstat
+
+        # Simulate Windows reporting a reparse attribute at the end of a scan
+        # without changing the other stat fields, including file identity.
+        for fault in (known, known.parent):
+            seen = 0
+            def changed(path, *args, **kwargs):
+                nonlocal seen
+                info = real_stat(path, *args, **kwargs)
+                if path != fault:
+                    return info
+                seen += 1
+                if seen == 1:
+                    return info
+                fields = ("st_mode", "st_nlink", "st_dev", "st_ino", "st_size",
+                          "st_mtime_ns", "st_ctime_ns")
+                return SimpleNamespace(**{field: getattr(info, field) for field in fields},
+                                       st_file_attributes=0x400)
+            with patch.object(Path, "lstat", changed):
+                row = self.row(self.keep(), tool)
+            self.assertGreaterEqual(seen, 2)
+            self.assertEqual(tool.read_bytes(), old)
+            self.assertEqual((row.get("state"), row.get("reason"), row.get("tries")),
+                             ("ready", "factory_registry_unreadable", 0))
+            self.now += 300
         self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
 
     def test_in_a_pause_the_app_reads_that_it_can_end_now(self):
