@@ -378,7 +378,7 @@ def merged(since):
 
     def change(sha, title, text, most):
         # What follows is for those who check a change, or a tool put it there.
-        text = re.split(r"<!--|\U0001f916|^(?:Reviewed by |Spool-Job: |Co-Authored-By: )", text, flags=re.M)[0]
+        text = re.split(r"<!--|\U0001f916|^(?:Reviewed by |Spool-Job: |Co-Authored-By: )", text, maxsplit=1, flags=re.M)[0]
         return {"commit": sha[:8], "title": plain(title), "text": plain(text)[:most]}
 
     by_sha = {row[0]: row for row in commits}

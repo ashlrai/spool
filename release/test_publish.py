@@ -1061,6 +1061,24 @@ class PublishTests(unittest.TestCase):
             with patch.object(publish, "written", return_value="Clear release notes."):
                 self.assertEqual(publish.entry("v0.1.1", "v0.1.0"), "Clear release notes.")
 
+    def test_review_trailers_are_discarded_in_one_split(self):
+        body = "It works.\n\n" + "Reviewed by a: good\n" * 1000
+        fields = "\0".join((NEW, OLD, "Spool", "Repair it", body,
+                            "2026-12-01T00:00:00+00:00", ""))
+        sizes = []
+        real = re.split
+
+        def split(*args, **kwargs):
+            parts = real(*args, **kwargs)
+            sizes.append(len(parts))
+            return parts
+
+        with patch.object(publish, "run", return_value=fields), patch.object(publish.re, "split", split):
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(sent, [])
+        self.assertEqual(own, [dict(commit=NEW[:8], title="Repair it", text="It works.")])
+        self.assertEqual(sizes, [2])
+
     def test_terminal_controls_in_commit_words_do_not_reach_the_release_notes(self):
         repo = self.root / "repo"
         repo.mkdir()
