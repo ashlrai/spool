@@ -2,24 +2,24 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "5dcf1f3879f49e4a1028be1ed53e95c92e27fe29",
- "read_at": "2026-12-26T02:25:15Z",
+ "commit": "01fc6df95eb792fe46b04c9492f676f15660483c",
+ "read_at": "2026-12-26T09:08:45Z",
  "started_at": "2026-12-21T06:02:03Z",
- "days": 4,
- "changes": 5324,
- "verified": 5191,
+ "days": 5,
+ "changes": 5425,
+ "verified": 5291,
  "verified_since": "2026-12-22T08:44:16Z",
- "written_by_loop": 3735,
+ "written_by_loop": 3789,
  "last_7_days": {
-  "changes": 5324,
-  "verified": 5191
+  "changes": 5425,
+  "verified": 5291
  },
- "merges": 649,
- "verified_merges": 634,
+ "merges": 661,
+ "verified_merges": 646,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 70,
+ "minutes_to_land": 71,
  "releases": 13,
  "stars": 1,
  "agents": [
@@ -27,19 +27,19 @@
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 1655
+   "changes": 1658
   },
   {
    "id": "agy",
    "name": "Antigravity",
    "mark": "antigravity",
-   "changes": 1579
+   "changes": 1594
   },
   {
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 1266
+   "changes": 1290
   },
   {
    "id": "anthropic",
@@ -60,16 +60,16 @@
    "changes": 70
   },
   {
+   "id": "codex",
+   "name": "Codex",
+   "mark": "codex",
+   "changes": 69
+  },
+  {
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
    "changes": 40
-  },
-  {
-   "id": "codex",
-   "name": "Codex",
-   "mark": "codex",
-   "changes": 38
   },
   {
    "id": "instinct",
@@ -93,7 +93,7 @@
  "people": [
   "masonwyatt23"
  ],
- "people_without_account": 2,
+ "people_without_account": 3,
  "lent": [],
  "history": {
   "step": "hour",
@@ -801,9 +801,51 @@
     1
    ],
    [
-    "2026-12-26T02:25:15Z",
+    "2026-12-26T03:00:00Z",
     5324,
     5191,
+    1
+   ],
+   [
+    "2026-12-26T04:00:00Z",
+    5324,
+    5191,
+    1
+   ],
+   [
+    "2026-12-26T05:00:00Z",
+    5324,
+    5191,
+    1
+   ],
+   [
+    "2026-12-26T06:00:00Z",
+    5325,
+    5192,
+    1
+   ],
+   [
+    "2026-12-26T07:00:00Z",
+    5331,
+    5198,
+    1
+   ],
+   [
+    "2026-12-26T08:00:00Z",
+    5416,
+    5283,
+    1
+   ],
+   [
+    "2026-12-26T09:00:00Z",
+    5424,
+    5291,
+    1
+   ],
+   [
+    "2026-12-26T09:08:45Z",
+    5425,
+    5291,
     1
    ]
   ]
@@ -2060,6 +2102,51 @@
     1798250400,
     2,
     2
+   ],
+   [
+    1798263000,
+    1,
+    1
+   ],
+   [
+    1798266600,
+    6,
+    6
+   ],
+   [
+    1798268400,
+    11,
+    11
+   ],
+   [
+    1798269300,
+    13,
+    13
+   ],
+   [
+    1798270200,
+    61,
+    61
+   ],
+   [
+    1798272000,
+    1,
+    1
+   ],
+   [
+    1798272900,
+    3,
+    3
+   ],
+   [
+    1798273800,
+    4,
+    4
+   ],
+   [
+    1798275600,
+    1,
+    0
    ]
   ]
  },
