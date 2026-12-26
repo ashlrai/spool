@@ -850,6 +850,8 @@ def main():
     args = parser.parse_args()
     if args.free is not None and args.free < 0:
         parser.error("--free must be zero or more")
+    if args.seconds < 0:
+        parser.error("--seconds must be zero or more")
     if not WINDOWS:
         # A shift already gives way, and that adds up. At the lowest priority a Mac
         # refuses even to add nothing.
