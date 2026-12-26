@@ -113,6 +113,8 @@ def available(name):
 def bridge(args):
     check(KEY.fullmatch(args.id) and DIGEST.fullmatch(args.expect_pool)
           and ALIAS.fullmatch(args.target), "invalid_scope")
+    if args.action != "preview":
+        check(args.confirm == args.target and DIGEST.fullmatch(args.expect), "review_required")
     euid = None
     for path in (args.spool, args.pool):
         check(path.root == "/" and ".." not in path.parts, "invalid_paths")
@@ -136,7 +138,6 @@ def bridge(args):
                              "of preview, passing this result's expect as --expect and its "
                              "target as --confirm after submit; otherwise do not submit."))
 
-    check(args.confirm == args.target and DIGEST.fullmatch(args.expect), "review_required")
     reviewed = packet(args, "preview")
     check(reviewed["expect"] == args.expect, "preview_changed")
     # List Shortcuts only for a message that can still be claimed.

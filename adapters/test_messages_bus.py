@@ -1236,6 +1236,20 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "local_hold"):
                     bus.bridge(self.args)
 
+    def test_unconfirmed_submit_skips_path_checks(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            for expect, confirm in [("b" * 64, "other"), ("not-a-digest", "instinct")]:
+                self.args.__dict__.update(action="submit", spool=engine, pool=engine,
+                                          expect=expect, confirm=confirm)
+                with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed, \
+                        patch.object(bus.os, "access", wraps=bus.os.access) as accessed:
+                    with self.assertRaisesRegex(bus.Hold, "review_required"):
+                        bus.bridge(self.args)
+                self.assertEqual(listed.call_count, 0)
+                self.assertEqual(accessed.call_count, 0)
+
 
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")
 class BridgeTests(unittest.TestCase):
