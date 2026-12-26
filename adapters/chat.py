@@ -576,6 +576,7 @@ class Email:
         self.tagged = f"{name}+spool-{tag}@{domain}"
         # A cursor from before generations were stored is just the UID.
         self.validity, self.after, self.misses, self.box, self.out = None, 0, {}, None, None
+        self.waiting = {}
         raw = setup.get("cursor")
         if raw:
             first, sep, uid = str(raw).partition(":")
@@ -672,17 +673,33 @@ class Email:
             # everything already in it is in the past.
             self.after = max(0, nxt - 1)
             self.misses.clear()
+            self.waiting.clear()
         self.validity = validity
         return changed, nxt
 
-    def fetch(self, box, uid):
+    def fetch(self, box, uids):
         try:
-            status, parts = box.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)")
+            status, parts = box.uid(
+                "FETCH", ",".join(str(uid) for uid in uids),
+                "(UID BODY.PEEK[]<0.262144>)"
+            )
         except (imaplib.IMAP4.error, OSError):
             raise Trouble("offline") from None
         if status != "OK":
             raise Trouble("offline")
-        return next((part[1] for part in parts or () if isinstance(part, tuple) and len(part) > 1), None)
+        found = {}
+        for part in parts or ():
+            if not isinstance(part, tuple) or len(part) <= 1:
+                continue
+            head = part[0]
+            if isinstance(head, str):
+                head = head.encode()
+            if not isinstance(head, bytes):
+                continue
+            match = re.search(rb"\bUID\s+([0-9]+)\b", head, re.I)
+            if match and part[1] is not None:
+                found[int(match.group(1))] = part[1]
+        return found
 
     def read(self):
         box = self.inbox()
@@ -699,20 +716,29 @@ class Email:
             )
             if status != "OK" or not found or found[0] is None:
                 raise Trouble("offline")
-            for uid in sorted(int(n) for n in found[0].split()):
-                if uid <= self.after:
+            uids = [
+                uid for uid in sorted(int(n) for n in found[0].split()) if uid > self.after
+            ]
+            for start in range(0, len(uids), 32):
+                group = uids[start:start + 32]
+                needed = [uid for uid in group if uid not in self.waiting]
+                if needed:
+                    self.waiting.update(self.fetch(box, needed))
+                for uid in group:
+                    raw = self.waiting.pop(uid, None)
+                    if raw is None:
+                        # A hole has to be tried again. One that never arrives must
+                        # not hold back every later letter.
+                        self.misses[uid] = self.misses.get(uid, 0) + 1
+                        if self.misses[uid] < self.fetches:
+                            break
+                    self.misses.pop(uid, None)
+                    row = self.parse(raw) if raw is not None else None
+                    self.after = uid
+                    yield dict(row or dict(event="cursor"), cursor=self.position())
+                else:
                     continue
-                raw = self.fetch(box, uid)
-                if raw is None:
-                    # A hole has to be tried again. One that never arrives must
-                    # not hold back every later letter.
-                    self.misses[uid] = self.misses.get(uid, 0) + 1
-                    if self.misses[uid] < self.fetches:
-                        break
-                self.misses.pop(uid, None)
-                row = self.parse(raw) if raw is not None else None
-                self.after = uid
-                yield dict(row or dict(event="cursor"), cursor=self.position())
+                break
             else:
                 if nxt - 1 > self.after:
                     self.after = nxt - 1

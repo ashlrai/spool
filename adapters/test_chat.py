@@ -791,9 +791,20 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(box.after, 4)
             rows = list(box.read())
         self.assertEqual([m["text"] for m in rows if "text" in m], ["status"])
-        self.assertEqual(mail.fetches, [5] * chat.Email.fetches + [6])
+        self.assertEqual(mail.fetches, [5, 6] + [5] * (chat.Email.fetches - 1))
         self.assertGreaterEqual(box.after, 6)
         self.assertTrue(any(m.get("event") == "cursor" and m["cursor"] == "8:5" for m in rows))
+
+    def test_waiting_mail_is_fetched_in_one_batch(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        rows = {uid: self.letter(box, Message_ID=f"<m{uid}@mail>")
+                for uid in range(5, 37)}
+        mail = self.mailbox(8, 37, rows)
+        with patch.object(box, "inbox", return_value=mail):
+            got = list(box.read())
+        self.assertEqual([m["text"] for m in got if "text" in m], ["status"] * 32)
+        self.assertEqual(mail.fetch_calls, 1)
+        self.assertEqual(box.after, 36)
 
     def test_mail_parse_failure_does_not_advance_the_cursor(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
@@ -851,7 +862,7 @@ class ChatTests(unittest.TestCase):
     def mailbox(self, validity, uidnext, rows):
         class Mailbox:
             def __init__(self):
-                self.searches, self.fetches = [], []
+                self.searches, self.fetches, self.fetch_calls = [], [], 0
 
             def response(self, name):
                 values = {"UIDVALIDITY": validity, "UIDNEXT": uidnext}
@@ -865,12 +876,15 @@ class ChatTests(unittest.TestCase):
                     listed = b" ".join(str(uid).encode() for uid in sorted(rows))
                     return ("OK", [listed])
                 if command == "FETCH":
-                    uid = int(args[0])
-                    self.fetches.append(uid)
-                    body = rows[uid]
-                    if body is None:
-                        return ("OK", [None])
-                    return ("OK", [(b"BODY[]", body)])
+                    self.fetch_calls += 1
+                    uids = [int(uid) for uid in args[0].split(",")]
+                    self.fetches.extend(uids)
+                    parts = []
+                    for number, uid in enumerate(uids, 1):
+                        body = rows.get(uid)
+                        if body is not None:
+                            parts.append((b"%d (UID %d BODY[]<0> {1}" % (number, uid), body))
+                    return ("OK", parts or [None])
                 raise AssertionError(command)
 
             def logout(self):
