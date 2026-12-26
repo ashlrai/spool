@@ -116,7 +116,8 @@ try:
         if not stat.S_ISREG(info.st_mode) or info.st_size > len(expected) + 1:
             raise SystemExit(1)
         actual = file.read(len(expected) + 2)
-except OSError:
+except OSError as error:
+    os.write(2, ("cannot read slots.py: " + str(error) + "\n").encode())
     raise SystemExit(2)
 raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)
 "#;
