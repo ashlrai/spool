@@ -235,13 +235,15 @@ def codex_inventory(data, now):
     return report
 
 
-def agy_groups(data, wanted=None):
+def agy_groups(data, wanted=None, *, inventory=False):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
     groups = command["data"]["groups"]
     require(isinstance(groups, list))
+    if inventory:
+        require(1 <= len(groups) <= 32)
     # Select by exact name only after ruling out ambiguous labels.
     names = set()
     selected = None
@@ -296,8 +298,7 @@ _GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}")
 
 
 def agy_inventory(data, now):
-    groups = agy_groups(data)
-    require(1 <= len(groups) <= 32)
+    groups = agy_groups(data, inventory=True)
     rows = []
     for group in groups:
         name = group["name"]

@@ -1134,6 +1134,23 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.assertEqual(usage.agy_groups(data), groups)
             self.assertEqual(folds, names)
 
+    def test_agy_inventory_rejects_oversized_groups_before_folding_names(self):
+        folds = []
+
+        class Name(str):
+            def casefold(self):
+                folds.append(1)
+                return super().casefold()
+
+        data = agy()
+        for count in (33, 1000):
+            data["command"]["data"]["groups"] = [
+                {"name": Name(f"Group {i}"), "buckets": []} for i in range(count)
+            ]
+            with self.assertRaises(ValueError):
+                usage.agy_inventory(data, RESET - 60)
+            self.assertEqual(folds, [])
+
     def test_agy_selecting_a_group_scans_the_rows_once(self):
         scans = []
 
