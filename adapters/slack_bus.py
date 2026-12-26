@@ -67,13 +67,6 @@ def service_time(header):
 _CONNECTION = None
 
 
-def _connection():
-    global _CONNECTION
-    if _CONNECTION is None:
-        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
-    return _CONNECTION
-
-
 def _drop(connection):
     global _CONNECTION
     if _CONNECTION is connection:
@@ -95,7 +88,10 @@ def api(token, method, params):
     if not (isinstance(token, str) and token and token.isascii() and token.isprintable()
             and not any(c.isspace() for c in token) and len(token) < 2048):
         raise Hold("missing_oauth", variable="SPOOL_SLACK_TOKEN", next="set_token")
-    conn = _connection()
+    global _CONNECTION
+    if _CONNECTION is None:
+        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
+    conn = _CONNECTION
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
         path = "/api/" + method
