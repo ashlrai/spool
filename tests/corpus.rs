@@ -1004,6 +1004,30 @@ fn preparation_failure_names_the_supplied_example() {
 }
 
 #[test]
+fn timed_out_preparation_keeps_the_failing_example_position() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    struct Example<'a>(Option<&'a AtomicBool>);
+    impl AsRef<[u8]> for Example<'_> {
+        fn as_ref(&self) -> &[u8] {
+            if let Some(stop) = self.0 {
+                stop.store(true, Ordering::Release);
+            }
+            b"[1]"
+        }
+    }
+    let stopped = AtomicBool::new(false);
+    let prepared = AtomicUsize::new(0);
+    let example = AtomicUsize::new(0);
+    odd::pack(
+        vec![Example(None), Example(Some(&stopped)), Example(None)],
+        &stopped,
+        &prepared,
+        &example,
+    );
+    assert_eq!(example.load(Ordering::Acquire), 2);
+}
+
+#[test]
 fn timed_out_preparation_does_not_read_further_examples() {
     use std::{
         sync::{
