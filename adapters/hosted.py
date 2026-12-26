@@ -253,7 +253,7 @@ def codex_look(args, job):
         with codex_read(path) as log:
             log.seek(seen)
             fresh = log.read()
-            if fresh and fresh.splitlines() != [fresh]:
+            if b"\n" in fresh or b"\r" in fresh:
                 data = fresh
                 if at < seen:
                     log.seek(at)
