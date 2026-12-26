@@ -194,9 +194,8 @@ def label(text, limit=80):
     if len(text.splitlines()) > 1:
         return None
     text = " ".join(text.split())
-    if not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text):
-        return None
-    if not text.isprintable():
+    if (not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text)
+            or not text.isprintable()):
         return None
     return text
 
