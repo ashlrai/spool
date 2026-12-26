@@ -538,7 +538,11 @@ fn a_reader_that_closes_early_is_not_called_malformed() {
 fn a_delay_cannot_make_an_out_of_range_reset_valid() {
     let (p, mut l, mut view) = fixture();
     view.reset_at = view.observed_at + 7 * 86400 + 1;
-    assert!(decide(&p, &mut l, &view, 130, false).is_err());
+    let error = decide(&p, &mut l, &view, 130, false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude weekly reset is more than 7 days after the reading; take a new reading"
+    );
 
     view.reset_at = 12000;
     view.duet.get_mut("duet-day").unwrap().reset_at = view.observed_at + 86400 + 1;

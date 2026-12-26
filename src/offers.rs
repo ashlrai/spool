@@ -357,6 +357,10 @@ fn check_panel(p: &Panel, at: u64) -> Result<()> {
         p.remaining_bps
     );
     ensure!(
+        p.reset_at.saturating_sub(p.observed_at) <= 7 * 86400,
+        "Claude weekly reset is more than 7 days after the reading; take a new reading"
+    );
+    ensure!(
         p.valid(at) && p.valid(p.observed_at),
         "Claude usage reading has an expired or invalid value; take a new reading"
     );
