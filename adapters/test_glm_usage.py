@@ -677,18 +677,17 @@ class GlmTests(unittest.TestCase):
         )
 
     def test_timed_out_fetch_does_not_send_the_key_after_connecting(self):
-        connecting, given_up = threading.Event(), threading.Event()
         jobs = []
 
-        def connect():
+        def block(*args, **kwargs):
             connecting.set()
             given_up.wait(5)
+            return self.connection
 
         class Pending:
             def result(self, timeout):
                 raise glm_usage.FutureTimeout(PRIVATE)
 
-        self.connection.connect.side_effect = connect
         self.response.read.return_value = json.dumps(envelope(SHORT)).encode()
         with ThreadPoolExecutor(1) as pool:
 
@@ -697,12 +696,17 @@ class GlmTests(unittest.TestCase):
                 self.assertTrue(connecting.wait(5))
                 return Pending()
 
-            with patch.object(glm_usage, "background", start):
-                with self.assertRaises(glm_usage.FutureTimeout):
-                    glm_usage.windows_fetch(10)
-            given_up.set()
-            self.assertIsInstance(jobs[0].exception(5), TimeoutError)
-        self.connection.request.assert_not_called()
+            # Before the connection is listed, and while it connects.
+            for step in (self.https, self.connection.connect):
+                connecting, given_up = threading.Event(), threading.Event()
+                step.side_effect = block
+                with patch.object(glm_usage, "background", start):
+                    with self.assertRaises(glm_usage.FutureTimeout):
+                        glm_usage.windows_fetch(10)
+                given_up.set()
+                self.assertIsInstance(jobs.pop().exception(5), TimeoutError)
+                self.connection.request.assert_not_called()
+                step.side_effect = None
 
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:

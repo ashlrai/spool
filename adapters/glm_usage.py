@@ -77,7 +77,8 @@ def windows_fetch(timeout):
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
-        for connection in connections:
+        connections.append(None)  # Stops a thread that has not listed its connection yet.
+        for connection in filter(None, connections):
             connection.auto_open = 0  # A closed connection would reconnect to send the key.
             try:
                 connection.close()
@@ -119,7 +120,7 @@ def fetch(connections=None, *, key=None):
         if connections is not None:
             connections.append(connection)
             connection.connect()
-            if not connection.auto_open:
+            if None in connections:
                 raise TimeoutError()  # The caller gave up while this was connecting.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
