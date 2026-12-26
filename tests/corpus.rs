@@ -224,6 +224,13 @@ fn equals_separate_words_in_odd_text() {
 }
 
 #[test]
+fn backslashes_separate_words_in_odd_text() {
+    assert_eq!(odd::word(br"dir\123", 0), 0..3);
+    assert_eq!(odd::word(br"dir\123", 5), 4..7);
+    assert_eq!(odd::word(br#""dir\123""#, 5), 0..9);
+}
+
+#[test]
 fn parentheses_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"f(123)", 0), 0..1);
     assert_eq!(odd::word(b"f(123)", 3), 2..5);
