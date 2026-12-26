@@ -617,7 +617,8 @@ class PacketTests(unittest.TestCase):
                    "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
                    "--confirm", "instinct"]
             preview = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
-            for err in [subprocess.TimeoutExpired([bus.SHORTCUTS, "list"], 10), OSError("gone")]:
+            for err in [subprocess.TimeoutExpired([bus.SHORTCUTS, "list"], 10), OSError("gone"),
+                        KeyboardInterrupt()]:
                 stdout = io.StringIO()
                 with patch.object(bus.sys, "platform", "darwin"), \
                         patch.object(bus.os, "access", return_value=True), \
@@ -632,7 +633,8 @@ class PacketTests(unittest.TestCase):
                              "equal to 'Spool iMessage - instinct'; create or rename one if needed, "
                              "remove or rename any duplicates, then submit again.")})
                 self.assertEqual(runner.call_count, 2)
-                self.assertEqual(runner.call_args[0][0], [bus.SHORTCUTS, "list"])
+                self.assertIn("preview", runner.call_args_list[0][0][0])
+                self.assertEqual(runner.call_args_list[1][0][0], [bus.SHORTCUTS, "list"])
 
     def test_refused_or_changed_message_never_lists_shortcuts(self):
         with tempfile.TemporaryDirectory() as root:

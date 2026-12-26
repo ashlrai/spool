@@ -96,7 +96,7 @@ def available(name):
     # A missing Shortcut must not consume the only claim.
     try:
         listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
         return False
     if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024:
         return False
