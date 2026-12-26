@@ -446,17 +446,8 @@ fn log(state: &Path, mut row: Value) {
     let Ok(metadata) = file.metadata() else {
         return;
     };
-    if !metadata.is_file() {
+    if !entry::own_metadata(&metadata) {
         return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid has no arguments or preconditions.
-        let uid = unsafe { libc::geteuid() };
-        if metadata.nlink() != 1 || metadata.mode() & 0o22 != 0 || metadata.uid() != uid {
-            return;
-        }
     }
     let len = metadata.len();
     if len > LOG_BYTES {

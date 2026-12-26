@@ -170,12 +170,9 @@ impl Entry {
     }
 }
 
-/// Whether this path is a plain file that only this person can write to.
-fn own_file(path: &Path) -> bool {
-    let Ok(file) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !file.file_type().is_file() {
+/// Whether this metadata is a plain file that only this person can write to.
+pub(super) fn own_metadata(file: &fs::Metadata) -> bool {
+    if !file.is_file() {
         return false;
     }
     #[cfg(unix)]
@@ -188,6 +185,11 @@ fn own_file(path: &Path) -> bool {
         }
     }
     true
+}
+
+/// Whether this path is a plain file that only this person can write to.
+fn own_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|file| own_metadata(&file))
 }
 
 /// Where launchd keeps what belongs to the desktop of this person.
