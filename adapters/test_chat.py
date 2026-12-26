@@ -607,6 +607,22 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(len(collected), 0)
         self.assertEqual(box.subjects, {})
 
+    def test_automatic_mail_does_not_collect_spool_headers(self):
+        box = chat.Email(EMAIL)
+        raw = self.letter(box, X_Spool="")
+        m = chat.email.message_from_bytes(raw, policy=chat.email.policy.default)
+        for _ in range(100):
+            m["X-Spool"] = "1"
+        with patch.object(chat.email, "message_from_bytes", return_value=m), \
+             patch.object(m, "get_all", wraps=m.get_all) as collected:
+            for _ in range(20):
+                self.assertIsNone(box.parse(raw))
+        self.assertEqual(sum(
+            call.args[0].lower() == "x-spool"
+            for call in collected.call_args_list
+        ), 0)
+        self.assertEqual(box.subjects, {})
+
     def test_mail_with_an_impossible_date_is_ignored(self):
         box = chat.Email(EMAIL)
         raw = re.sub(rb"Date: [^\r\n]*", b"Date: Mon, 1 Jan 99999999999 00:00:00 +0000",

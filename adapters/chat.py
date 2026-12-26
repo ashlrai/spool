@@ -772,7 +772,7 @@ class Email:
                 return None
             if any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
-            ) or m.get_all("X-Spool"):
+            ) or "X-Spool" in m:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))
