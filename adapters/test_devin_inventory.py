@@ -1016,6 +1016,17 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(report["plan"], "max")
             self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
 
+    def test_failed_authentication_status_never_fetches_the_model_catalog(self):
+        for failure in ("Authentication: failed", "Login: failed"):
+            self.account = f"Signed in\nPlan: Max\n{failure}"
+            self.args.clear()
+            with self.assertRaises(ValueError):
+                devin.permit(HIGH)
+            self.assertEqual(
+                self.args,
+                [["--help"], ["auth", "status", "--process-model", "in-process"]],
+            )
+
     def test_ineligible_plan_never_fetches_the_model_catalog(self):
         status = [["--help"], ["auth", "status", "--process-model", "in-process"]]
         for self.account in (
