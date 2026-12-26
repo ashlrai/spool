@@ -884,6 +884,10 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         active.join(", ")
     );
     let ids: Vec<String> = batch.iter().map(|(id, _)| (*id).clone()).collect();
+    let seen: BTreeMap<String, String> = batch
+        .iter()
+        .map(|(id, e)| ((*id).clone(), e.text.clone().unwrap_or_default()))
+        .collect();
     let changes: Vec<_> = batch
         .iter()
         .enumerate()
@@ -992,6 +996,9 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         let Some(e) = news.entries.get(&ids[p.change]) else {
             continue;
         };
+        if e.text.as_ref() != seen.get(&ids[p.change]) {
+            continue;
+        }
         let id = hash(&(&ids[p.change], &p.summary))?[..12].to_owned();
         if !existing.insert(id.clone()) {
             continue;
@@ -1016,7 +1023,9 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     }
     let mut touched = BTreeSet::new();
     for id in &ids {
-        if let Some(e) = news.entries.get_mut(id) {
+        if let Some(e) = news.entries.get_mut(id)
+            && e.text.as_ref() == seen.get(id)
+        {
             e.text = None;
             touched.insert(e.source.clone());
         }

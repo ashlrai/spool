@@ -14,6 +14,11 @@ if "--probe" in sys.argv:
 request = json.load(sys.stdin)
 with (root / "asked").open("a") as log:
     print(json.dumps(request), file=log)
+if "findings.json" in request["files"] and (root / "newer").exists():
+    path = root / ".spool/news.json"
+    news = json.loads(path.read_text())
+    news["entries"]["e0"]["text"] = (root / "newer").read_text()
+    path.write_text(json.dumps(news))
 if "findings.json" in request["files"]:
     edits = {"findings.json": (root / "reading").read_text()}
 else:
@@ -727,6 +732,22 @@ fn a_worker_reads_once_and_only_its_small_form_is_kept() {
 
     let id = finding["id"].as_str().unwrap();
     assert_eq!(f.json(&["news", "dismiss", id])["findings"], json!([]));
+}
+
+#[test]
+fn a_reading_does_not_clear_text_added_while_the_worker_reads() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "Original change.")]);
+    f.answer(json!([]));
+    fs::write(f.root().join("newer"), "Original change. New detail.").unwrap();
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["status"], "read");
+    assert_eq!(read["unread"], 1);
+    let news: Value = serde_json::from_slice(
+        &fs::read(f.root().join(".spool/news.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(news["entries"]["e0"]["text"], "Original change. New detail.");
 }
 
 #[test]
