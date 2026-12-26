@@ -302,9 +302,9 @@ def python_sdks():
             return
         with entries, suppress(FileNotFoundError, NotADirectoryError):
             for entry in entries:
-                lower = entry.name.lower()
-                if not lower.endswith(".dist-info"):
+                if entry.name[-10:].lower() != ".dist-info":
                     continue
+                lower = entry.name.lower()
                 if lower.split("-", 1)[0].split("_", 1)[0] not in prefixes:
                     continue
                 name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")

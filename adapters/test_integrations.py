@@ -475,6 +475,32 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
             self.assertEqual(normcase.call_count, 0)
 
+    def test_python_sdks_skip_full_normalization_for_unrelated_entries(self):
+        normalized = []
+
+        class Name(str):
+            def lower(self):
+                normalized.append(self)
+                return super().lower()
+
+        marker = SimpleNamespace(
+            name=Name("OpenAI-1.dist-info"),
+            is_dir=lambda **kwargs: True,
+        )
+        rows = [SimpleNamespace(name=Name("x" * 4096)) for _ in range(32)]
+        rows.append(marker)
+        with (
+            patch("integrations.WINDOWS", False),
+            patch("integrations.sysconfig.get_path", return_value=os.path.abspath("site")),
+            patch("integrations.site.getusersitepackages", return_value=None),
+            patch("integrations.site.getsitepackages", return_value=[]),
+            patch("integrations.os.path.islink", return_value=False),
+            patch("integrations.os.scandir") as entries,
+        ):
+            entries.return_value.__iter__.return_value = iter(rows)
+            self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+        self.assertEqual(normalized, [marker.name])
+
     def test_python_sdks_skip_regex_for_unrelated_distributions(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
