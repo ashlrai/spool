@@ -348,6 +348,8 @@ def received(folder):
                 continue
             if not path.resolve().is_relative_to(root / system):
                 raise ValueError("outside system folder")
+            if not path.is_file():
+                raise ValueError("not a regular file")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("failed"), dict)

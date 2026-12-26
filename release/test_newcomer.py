@@ -357,6 +357,22 @@ class IssueTests(unittest.TestCase):
             (folder / "result.json").symlink_to(other / "result.json")
             self.assertEqual(list(newcomer.received(room)), [])
 
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "needs a named pipe")
+    def test_a_result_that_is_not_a_regular_file_is_not_opened(self):
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            os.mkfifo(folder / "result.json")
+            reads = []
+
+            def read_text(path, *args, **kwargs):
+                reads.append(path)
+                raise OSError("read would block")
+
+            with patch.object(Path, "read_text", read_text):
+                self.assertEqual(list(newcomer.received(room)), [])
+            self.assertEqual(reads, [])
+
     def test_a_result_symlink_loop_does_not_silence_the_report(self):
         calls, log = [], io.StringIO()
 
