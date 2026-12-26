@@ -496,7 +496,9 @@ class Storage:
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
         if row.build and not moved:
-            taken, row.listed = laid(path) if row.laid is None else row.laid
+            taken, row.listed = laid(path)
+            if row.laid is not None:
+                row.dead = taken < time.time() - 2 * HOUR
             row.used = max(row.used, taken)
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):

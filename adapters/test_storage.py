@@ -278,7 +278,7 @@ class StorageTests(unittest.TestCase):
                 self.assertIsNotNone(told.look(row))
         self.assertEqual(calls, [str(unit / f"{n}.json") for n in range(2)])
 
-    def test_listing_and_measuring_extra_check_builds_reads_each_list_once(self):
+    def test_listing_and_measuring_extra_check_builds_rechecks_each_extra_list(self):
         (self.root / "clones/app").mkdir(parents=True)
         unit = self.cache(self.root / "clones/app") / "built/unit"
         for n in range(2, 5):
@@ -298,7 +298,21 @@ class StorageTests(unittest.TestCase):
             for row in told.checks():
                 if row.build:
                     self.assertIsNotNone(told.look(row))
-        self.assertEqual(sorted(calls), [str(unit / f"{n}.json") for n in range(5)])
+        self.assertEqual(sorted(calls), [str(unit / f"{n}.json") for n in range(5) for _ in range(1 if n == 0 else 2)])
+
+    def test_an_extra_build_used_since_listing_is_no_longer_dead(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        unit = self.cache(self.root / "clones/app") / "built/unit"
+        told = storage.Storage(60)
+        with self.later(3):
+            row = next(row for row in told.checks() if row.build and row.path == str(unit / "1"))
+            self.assertTrue(row.dead)
+            recent = time.time()
+            os.utime(unit / "1.json", (recent, recent))
+            self.assertIsNotNone(told.look(row))
+            self.assertEqual(row.used, (unit / "1.json").stat().st_mtime)
+            self.assertFalse(row.dead)
+        self.assertTrue((unit / "1/target/debug/spool").exists())
 
     def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
         (self.root / "clones/app").mkdir(parents=True)
