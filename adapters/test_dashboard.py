@@ -517,6 +517,11 @@ class Dashboard(unittest.TestCase):
         run("claude", "This week=main")
         self.assertEqual(len(captures), 1)
 
+    def test_claude_meter_label_can_contain_an_equals_sign(self):
+        rows = [["Used = total", "100% used", "Resets Thursday 6:00 PM"]]
+        result = D["normalize"]("claude", rows, ZONE, NOW, ["Used = total=main"])
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
     def test_claude_three_independent_meters(self):
         rows = [
             ["This week", "36.123% used", "Resets Thursday 6:00 PM"],
@@ -1174,10 +1179,10 @@ class Dashboard(unittest.TestCase):
         splits = 0
 
         class Mapping(str):
-            def split(self, sep=None, maxsplit=-1):
+            def rsplit(self, sep=None, maxsplit=-1):
                 nonlocal splits
                 splits += 1
-                return super().split(sep, maxsplit)
+                return super().rsplit(sep, maxsplit)
 
         rows = [
             [f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"]
@@ -1400,8 +1405,8 @@ class Dashboard(unittest.TestCase):
             __hash__ = str.__hash__
 
         class Mapping(str):
-            def split(self, sep=None, maxsplit=-1):
-                key, dest = super().split(sep, maxsplit)
+            def rsplit(self, sep=None, maxsplit=-1):
+                key, dest = super().rsplit(sep, maxsplit)
                 return [key, Counted(dest)]
 
         mappings = [Mapping(f"Meter {i}=win_{i}") for i in range(50)]

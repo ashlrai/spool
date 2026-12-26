@@ -401,7 +401,7 @@ def destinations(source, mappings):
     require(isinstance(mappings, (list, tuple)) and mappings)
     for mapping in mappings:
         require(isinstance(mapping, str))
-        key, dest = mapping.split("=")
+        key, dest = mapping.rsplit("=", 1)
         require_text(key, compact=True)
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
         require(key not in found and dest not in used)
