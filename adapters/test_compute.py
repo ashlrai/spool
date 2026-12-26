@@ -1556,6 +1556,20 @@ class ComputeTests(unittest.TestCase):
                                              "Choose a writable output destination and try again.\n")
             output.close.assert_called_once_with()
 
+    def test_an_exhausted_output_quota_explains_how_to_retry(self):
+        output = Mock()
+        output.write.side_effect = OSError(122, "private output path")
+        err = io.StringIO()
+        with patch.object(m.errno, "EDQUOT", 122, create=True), \
+                patch.object(m.sys, "stdout", output), \
+                contextlib.redirect_stderr(err), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                         "because the output quota is exhausted. "
+                                         "Free space within your quota or choose another output destination and try again.\n")
+        output.close.assert_called_once_with()
+
     def test_a_full_output_device_is_explained_instead_of_crashing(self):
         class Full:
             def write(self, _text):
