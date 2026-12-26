@@ -1939,6 +1939,27 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(output.getvalue(), "")
             load.assert_not_called()
 
+    def test_command_explains_file_descriptor_limits_during_capture(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        for code in (D["errno"].EMFILE, D["errno"].ENFILE):
+            capture = mock.Mock(side_effect=OSError(code, "limit"))
+            output = io.StringIO()
+            with self.subTest(code=code), \
+                    mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    contextlib.redirect_stdout(output), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn("file descriptor limit was reached", raised.exception.code)
+            self.assertIn("Close unused files or programs, then run again", raised.exception.code)
+            self.assertEqual(output.getvalue(), "")
+            capture.assert_called_once_with("safari", "claude", None)
+
     def test_output_suppression_failure_does_not_blame_visible_py(self):
         argv = [
             "dashboard.py", "claude", "--browser", "safari",

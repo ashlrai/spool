@@ -552,7 +552,9 @@ def main():
     with discard_output():
         try:
             rows = capture(args.browser, args.source, args.account)
-        except (Exception, SystemExit):
+        except (Exception, SystemExit) as error:
+            if isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
+                raise
             raise CaptureFailed() from None
     try:
         observation = json.dumps(
