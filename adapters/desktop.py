@@ -247,20 +247,19 @@ def unique(pairs):
 
 
 def normalize(data, plan, now):
-    if isinstance(data, dict) and data.get("demo") is True:
+    require(isinstance(data, dict))
+    if data.get("demo") is True:
         raise Failure(
             "No reading. The input is a --demo example. "
             "Send a fresh included balance in the input format shown in --demo."
         )
-    if isinstance(data, dict) and data.get("source") == "devin-desktop":
+    if data.get("source") == "devin-desktop":
         raise Failure(
             "No reading. The input is a devin-desktop display report "
             "with rounded reset times. Send exact Unix reset_at seconds "
             "in the input format shown in --demo."
         )
-    require(
-        isinstance(data, dict) and data.keys() == {"version", "plan", "observed_at", "included"}
-    )
+    require(data.keys() == {"version", "plan", "observed_at", "included"})
     require(type(data["version"]) is int and data["version"] == 1)
     if data["plan"] != plan:
         raise Failure(
