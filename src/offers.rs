@@ -316,17 +316,14 @@ fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64, u64)> {
     WEEK_REPORTS.with(|count| count.set(count.get() + 1));
     let data = l.usage.report(pool, at);
     let row = &data[WEEK];
-    if !row["error"].is_null()
-        || !row["observed_at"]
-            .as_u64()
-            .is_some_and(|t| at.saturating_sub(t) <= 90 && t <= at)
-    {
+    let observed_at = row["observed_at"].as_u64()?;
+    if !row["error"].is_null() || at.checked_sub(observed_at)? > 90 {
         return None;
     }
     Some((
         row["reset_at"].as_u64()?,
         row["observed_remaining_bps"].as_u64()?,
-        row["observed_at"].as_u64()?,
+        observed_at,
     ))
 }
 fn idle(l: &Ledger) -> bool {
