@@ -229,11 +229,9 @@ const REPORT_FIELDS = [
 
 function showsOnly(event) {
   const { type } = event;
-  if (type === "system") {
-    const { subtype } = event;
-    return typeof subtype === "string" && subtype.length > 0 && !SYSTEM_EVENTS.has(subtype);
-  }
-  return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
+  const known = type === "system" ? SYSTEM_EVENTS : CHECKED_EVENTS;
+  const name = type === "system" ? event.subtype : type;
+  return typeof name === "string" && name.length > 0 && !known.has(name);
 }
 
 const USAGE_NAME = /^\s*\/*[Uu][Ss][Aa][Gg][Ee]\s*$/;
