@@ -445,6 +445,7 @@ def report(folder):
             detail = detail.decode("utf-8", "replace")
         detail = detail.strip() if isinstance(detail, str) else ""
         message = f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
+        message += "\nFix the GitHub error above, then run report again with the same result directory."
         return message.replace("::", ":\u200b:").replace("##[", "##\u200b[")
 
 
