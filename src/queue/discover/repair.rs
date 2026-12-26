@@ -421,9 +421,12 @@ impl Options {
             {
                 use std::os::unix::fs::PermissionsExt;
                 if let Some(path) = std::env::var_os("PATH").and_then(|paths| {
-                    std::env::split_paths(&paths).map(|dir| dir.join(exe_arg)).find(|path| {
-                        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                    })
+                    std::env::split_paths(&paths)
+                        .map(|dir| dir.join(exe_arg))
+                        .find(|path| {
+                            path.metadata()
+                                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                        })
                 }) {
                     ensure!(
                         !has_file(&files, &path),

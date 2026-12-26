@@ -2105,24 +2105,50 @@ fn worker_file_on_path_is_refused_as_verifier() {
     use std::os::unix::fs::PermissionsExt;
     let r = Repo::new();
     r.write("worker-check", "#!/bin/sh\nexit 0\n");
-    fs::set_permissions(r.root().join("worker-check"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(
+        r.root().join("worker-check"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     let mut paths = vec![r.root()];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(&r.0)
         .env("PATH", std::env::join_paths(paths).unwrap())
         .args([
-            "--pool", "repo in space/pool.json", "queue", "repair",
-            "--root", "repo in space", "--write", "worker-check",
-            "--pin", "expected.txt", "--failure-line", "FAIL",
-            "--resource", "rule", "--budget", "2", "--goal", "Fix check",
-            "--", "worker-check",
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "worker-check",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix check",
+            "--",
+            "worker-check",
         ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let error: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert!(error["error"].as_str().unwrap().contains("verifier executable cannot be a worker file"));
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("verifier executable cannot be a worker file")
+    );
     assert!(!r.root().join(".spool").exists());
 }
 

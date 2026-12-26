@@ -316,7 +316,8 @@ impl News {
                 version: 1,
                 ..Default::default()
             }),
-            Err(e) => Err(e).with_context(|| format!("cannot read changelog record in {}", path.display())),
+            Err(e) => Err(e)
+                .with_context(|| format!("cannot read changelog record in {}", path.display())),
         }
     }
 
