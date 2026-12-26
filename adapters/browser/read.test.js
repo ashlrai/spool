@@ -967,3 +967,20 @@ test("non-HTML controls and headings without innerText do not break reads", () =
   p.children.unshift(badge);
   assert.deepEqual(run("claude", [p]), [week]);
 });
+
+test("account matching rejects unsafe controls and buttons inside them", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const region = element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+  ], "Weekly\n" + reset);
+  for (const tag of ["input", "textarea", "select", "iframe"]) {
+    const control = element(tag, { role: "button" }, [], org);
+    const wrapped = element(tag, {}, [button()]);
+    assert.equal(run("openai", [button("Other Org"), control, table()]), null);
+    assert.equal(run("openai", [wrapped, table()]), null);
+    assert.equal(run("grok", [control, region], { labels: ["weekly"] }), null);
+  }
+  assert.deepEqual(run("openai", [button(), element("textarea", { role: "button" }, [], org), table()]), [credit]);
+});
