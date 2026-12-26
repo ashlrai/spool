@@ -467,15 +467,26 @@ impl Options {
         }
         let mut missing_pins = BTreeSet::new();
         let mut resolved_pins = Vec::with_capacity(self.pin.len());
+        let mut pin_paths = std::collections::BTreeMap::<String, PathBuf>::new();
         for name in &self.pin {
             if missing_pins.contains(name) {
                 continue;
             }
-            match root.join(name).canonicalize() {
+            let result = pin_paths
+                .get(name)
+                .cloned()
+                .map(Ok)
+                .unwrap_or_else(|| root.join(name).canonicalize());
+            match result {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     missing_pins.insert(name);
                 }
-                result => resolved_pins.push((name, result)),
+                result => {
+                    if let Ok(path) = &result {
+                        pin_paths.insert(name.clone(), path.clone());
+                    }
+                    resolved_pins.push((name, result));
+                }
             }
         }
         if missing_pins.len() == 1 {
