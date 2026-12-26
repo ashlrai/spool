@@ -53,7 +53,7 @@ def search_entries(entries):
     return tuple(dict.fromkeys(entries))
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=None)
 def folder_entries(folder, windows):
     try:
         return frozenset(name.casefold() if windows else name for name in os.listdir(folder))

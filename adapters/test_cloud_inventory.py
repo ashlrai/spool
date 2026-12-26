@@ -1479,6 +1479,27 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertEqual(sum(data is not body for data in seen), 0)
 
+    def test_missing_executable_lookups_scan_a_long_search_path_once(self):
+        folders = []
+        for index in range(65):
+            folder = self.root / str(index)
+            folder.mkdir()
+            folders.append(folder)
+        reads = []
+        real_listdir = os.listdir
+
+        def listdir(path):
+            if Path(path) in folders:
+                reads.append(Path(path))
+            return real_listdir(path)
+
+        with patch.object(cloud, "SEARCH", tuple(folders)), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir):
+                for index in range(16):
+                    self.assertIsNone(cloud.executable(f"missing{index}"))
+        self.assertEqual(len(reads), len(folders))
+        self.assertEqual(set(reads), set(folders))
+
 
 if __name__ == "__main__":
     unittest.main()
