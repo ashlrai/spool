@@ -193,7 +193,8 @@ func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skippin
         out.append(n)
         todo.append(contentsOf:grouped[n] ?? [])
     }
-    throw PanelError.unavailable
+    try check(todo.isEmpty)
+    return out
 }
 
 func resetLabels(_ labels: [String], matching: (String, String) -> Bool = matches) -> [String] {

@@ -1359,6 +1359,10 @@ let boundary = node("AXGroup",[:],(0..<4).map { _ in
     node("AXGroup",[:],(0..<449).map { _ in node("AXStaticText") })
 })
 precondition((try? descendants(boundary).count) == 1800)
+let insideRoot = node("AXGroup")
+let insideItems = (0..<1801).map { _ in node("AXStaticText") }
+precondition((try? inside(insideRoot,[insideRoot:Array(insideItems.prefix(1800))]).count) == 1800)
+precondition((try? inside(insideRoot,[insideRoot:insideItems])) == nil)
 // Stop as soon as the pending nodes cannot fit in the remaining budget.
 var oversized = [AXUIElement]()
 for _ in 0..<4 {
