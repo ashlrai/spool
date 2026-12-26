@@ -273,6 +273,7 @@ export async function collect(query, options, config) {
         continue;
       }
       check(!usage && name === "usage" && Object.hasOwn(item, "builtin") && item.builtin === true);
+      for (const alias of list) check(typeof alias === "string");
       usage = true;
     }
     if (!usage) throw told(NO_PLAN);

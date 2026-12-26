@@ -820,6 +820,8 @@ test("reject non-string command names and aliases before submitting /usage", asy
     [builtin, { name: "other", aliases: [null] }],
     [builtin, { name: "other", aliases: sparse }],
     [{ ...builtin, aliases: "other" }],
+    [{ ...builtin, aliases: [null] }],
+    [{ ...builtin, aliases: sparse }],
   ]) {
     const state = {};
     await assert.rejects(
