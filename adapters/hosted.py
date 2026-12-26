@@ -140,8 +140,7 @@ def codex_start(args, job):
                 pending += chunk
                 lines = pending.splitlines(True)
                 pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
-                if not signed_out and any(b"Not logged in" in line for line in lines):
-                    signed_out = True
+                signed_out = signed_out or any(b"Not logged in" in line for line in lines)
                 for line in reversed(lines):
                     if line.strip():
                         last = line.decode("utf-8", "replace").strip()
