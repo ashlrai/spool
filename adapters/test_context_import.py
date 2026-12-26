@@ -1081,6 +1081,13 @@ class Import(unittest.TestCase):
         self.note.write_text("Gemini said the check passed.\nKeep using Gemini for reviews.")
         self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
 
+    def test_wrong_extension_reason_names_the_file_type_to_select(self):
+        for source, name, kinds in (("markdown", "note.txt", "md"), ("text", "note.md", "txt"),
+                                    ("grok-bot", "note.pdf", "md_or_txt")):
+            args = self.args(source, self.root / name)
+            with self.subTest(source=source):
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "text_file_select_" + kinds + "_file")
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 

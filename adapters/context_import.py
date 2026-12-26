@@ -296,7 +296,8 @@ def read_source(args):
         require(name in PROJECT, "project_file")
     else:
         allowed = {"markdown": (".md",), "text": (".txt",)}.get(args.source, (".md", ".txt"))
-        require(Path(name).suffix.lower() in allowed, "text_file")
+        require(Path(name).suffix.lower() in allowed,
+                "text_file_select_" + "_or_".join(end[1:] for end in allowed) + "_file")
     try:
         return source_file(path, limit, member)
     # zipfile raises ValueError, not BadZipFile, for a member name it cannot decode.
