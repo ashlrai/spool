@@ -457,12 +457,15 @@ class SlackTests(unittest.TestCase):
         base = {"id": ROUTE["target"], "is_member": True, "is_archived": False,
                 "is_ext_shared": False, "is_pending_ext_shared": False}
         local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kwargs: packet)
-        for extra in ({"context_team_id": ROUTE["workspace"]}, {"internal_team_ids": []}):
+        for extra in ({"context_team_id": ROUTE["workspace"]},
+                      {"conversation_host_id": ROUTE["workspace"]},
+                      {"internal_team_ids": []}):
             with self.subTest(allowed=tuple(sorted(extra))), \
                     patch.object(bus, "identity", return_value=USER), \
                     patch.object(bus, "api", return_value={"channel": dict(base, **extra)}):
                 self.assertEqual(bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"]), USER)
         for extra in ({"context_team_id": "T9999999999"}, {"context_team_id": 123},
+                      {"conversation_host_id": "T9999999999"}, {"conversation_host_id": 123},
                       {"internal_team_ids": ["T9999999999"]}, {"internal_team_ids": {}}):
             calls = []
 

@@ -183,7 +183,8 @@ def connected(token, workspace, target, labels=None, *, posting=False):
     info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
           and info.get("is_archived") is False and info.get("is_ext_shared") is False
-          and info.get("context_team_id") in (None, workspace)
+          and all(info.get(key) in (None, workspace)
+                  for key in ("context_team_id", "conversation_host_id"))
           and all(info.get(key) is None or info.get(key) is False
                   for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
                               "is_im", "is_mpim"))
