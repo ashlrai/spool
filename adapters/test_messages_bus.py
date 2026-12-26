@@ -768,6 +768,27 @@ class PacketTests(unittest.TestCase):
                 self.assertTrue(bus.available(name))
             self.assertEqual(decoder.call_count, 0)
 
+    def test_large_unicode_shortcut_list_uses_fewer_decoder_calls(self):
+        name = "Spool iMessage - instinct"
+        names = "é".encode() * 500000 + b"\n" + name.encode() + b"\n"
+        factory = bus.codecs.getincrementaldecoder("utf-8")
+        for suffix, expected in [(b"", True), (b"\xc3", False)]:
+            decoder = factory()
+            calls = []
+
+            def decode(data, final=False):
+                calls.append(len(data))
+                return decoder.decode(data, final=final)
+
+            listed = SimpleNamespace(returncode=0, stdout=names + suffix)
+            with patch.object(bus.sys, "platform", "darwin"), \
+                    patch.object(bus.subprocess, "run", return_value=listed), \
+                    patch.object(bus.codecs, "getincrementaldecoder",
+                                 return_value=lambda: SimpleNamespace(decode=decode)):
+                self.assertEqual(bus.available(name), expected)
+            self.assertEqual(len(calls), 63)
+            self.assertEqual(sum(calls), len(names + suffix))
+
     def test_shortcut_list_requires_complete_utf8(self):
         name = "Spool iMessage - instinct"
         needle = name.encode() + b"\n"
