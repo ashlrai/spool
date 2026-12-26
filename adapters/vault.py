@@ -37,6 +37,7 @@ HOP = {
     "transfer-encoding", "upgrade",
 }
 LOCAL = re.compile(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?")
+PARENT = re.compile(r"(?:^|[/<\\])(?:%2e|\.){2}(?=[/\\?#>]|$)", re.I)
 
 
 class Refused(Exception):
@@ -544,6 +545,8 @@ class Door(BaseHTTPRequestHandler):
             if lower in drop:
                 continue
             if lower in ("link", "location"):
+                if PARENT.search(value):
+                    raise Refused(502, "the service sent a link target with .. path segments, which could reach another service behind the door; configure the service to send plain paths")
                 # Stay on this path while the service moves or continues a page.
                 if there is None:
                     here = f"http://{self.headers['Host']}/{host}"

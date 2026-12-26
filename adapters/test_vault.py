@@ -174,6 +174,12 @@ class Service(BaseHTTPRequestHandler):
             self.wfile.write(b"half")
             self.close_connection = True
             return
+        if self.path == "/escape":
+            self.send_response(302)
+            self.send_header("Location", "../api.other.dev/v1/x")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/ports":
             self.send_response(302)
             host = self.headers["Host"]
@@ -1064,6 +1070,11 @@ class VaultTests(unittest.TestCase):
         here = f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}"
         self.assertEqual(reply.headers.get_all("Link"), [f'<{here}/page-{i}>; rel="next"' for i in range(20)])
         self.assertEqual(sub.call_count, 1)
+
+    def test_a_moved_page_that_could_leave_its_host_is_refused(self):
+        reply = self.ask(f"/{self.host}/escape", Authorization=TICKET)
+        error = reply.read()
+        self.assertEqual((reply.status, b".. path segments" in error), (502, True))
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
