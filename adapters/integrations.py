@@ -159,7 +159,7 @@ def merge(known, record):
     key = record["id"]
     if key not in known:
         known[key] = record
-    elif known[key] != record:
+    elif known[key] != record and known[key] != item(key):
         # Multiple scopes may disagree. Never mix positive evidence from
         # distinct installations to invent a single working connection.
         for field, value in record.items():

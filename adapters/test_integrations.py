@@ -713,6 +713,25 @@ class Integrations(unittest.TestCase):
         self.assertEqual(passes, [1])
         self.assertEqual(known, {"github": scan.item("github", callable=False)})
 
+    def test_neutral_records_skip_field_merge_passes(self):
+        passes = []
+
+        class Record(dict):
+            def items(self):
+                passes.append(1)
+                return super().items()
+
+        known = {}
+        self.assertEqual(scan.merge(known, scan.item("github", enabled=True)), 0)
+        conflict = Record(scan.item("github", enabled=False))
+        self.assertEqual(scan.merge(known, conflict), 0)
+        self.assertEqual(passes, [1])
+        for _ in range(32):
+            row = Record(scan.item("github", enabled=True))
+            self.assertEqual(scan.merge(known, row), 0)
+        self.assertEqual(passes, [1])
+        self.assertEqual(known, {"github": scan.item("github")})
+
     def test_collect_stops_at_the_first_excess_label(self):
         rows = [{"name": name} for name in ("github", "slack", "canva")]
         with (
