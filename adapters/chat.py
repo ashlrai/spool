@@ -334,19 +334,19 @@ class Discord:
             if len(rows) < 100 or self.after == start:
                 break
 
-    def send(self, chat, text, _reply):
-        room = self.channel(chat)
-        if room != self.room:
+    def mine(self, chat):
+        if self.channel(chat) != self.room:
             raise ValueError("bad recipient")
+        return self.room
+
+    def send(self, chat, text, _reply):
+        room = self.mine(chat)
         post_pieces(text, 1900, lambda part: self.api(
             "POST", f"/channels/{room}/messages",
             dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
     def typing(self, chat):
-        room = self.channel(chat)
-        if room != self.room:
-            raise ValueError("bad recipient")
-        self.api("POST", f"/channels/{room}/typing", {})
+        self.api("POST", f"/channels/{self.mine(chat)}/typing", {})
 
 
 class Slack:
@@ -907,10 +907,9 @@ def serve(setup):
                         return
                     opened.set()
                 for row in link.read():
-                    if row.get("event") == "cursor":
-                        say(event="cursor", cursor=row["cursor"])
-                    else:
-                        say(event="message", **dict(row, text=row["text"][:TEXT]))
+                    if "event" not in row:
+                        row = {"event": "message", **row, "text": row["text"][:TEXT]}
+                    say(**row)
                 ended.wait(link.pause)
             except Trouble as e:
                 say(event="trouble", state=str(e))
