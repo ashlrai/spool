@@ -499,6 +499,19 @@ print(json.dumps(%r))
                     usage.fetch("codex", 1)
                 self.assertEqual(launch.called, found == installed)
 
+    def test_relative_cli_path_says_how_to_fix_it(self):
+        env = dict(HOME="home", PATH=".")
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=False,
+            os=Mock(environ=env, path=usage.os.path),
+            shutil=Mock(which=Mock(return_value="./codex")),
+        ):
+            with self.assertRaises(usage.Reason) as stopped:
+                usage.fetch("codex", 1)
+        self.assertEqual(str(stopped.exception),
+                         "The CLI path is not trusted. Put its installed executable on an absolute PATH entry.")
+
     def test_windows_fetch_never_launches_a_cli_from_the_current_folder(self):
         env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
         installed = str(FILTER.resolve().with_name("codex.exe"))

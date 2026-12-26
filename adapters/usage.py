@@ -36,7 +36,7 @@ if not globals().get("READY"):
 MAX_BYTES = 2 * 1024 * 1024
 
 
-class Reason(Exception):
+class Reason(ValueError):
     """Why there is no reading and what to do. Spool shows this to the person, so
     it never holds anything that a provider sent."""
 
@@ -599,7 +599,8 @@ def fetch(provider, timeout, *, want_models=True):
     if binary is None:
         not_started(provider)
     # A relative lookup can resolve into an untrusted folder.
-    require(os.path.isabs(binary) and (not WINDOWS or binary.lower().endswith(".exe")))
+    if not os.path.isabs(binary) or (WINDOWS and not binary.lower().endswith(".exe")):
+        raise Reason("The CLI path is not trusted. Put its installed executable on an absolute PATH entry.")
     command[0] = binary
     if WINDOWS:
         env["HOME"] = env["HOME"] or os.environ.get("USERPROFILE")
