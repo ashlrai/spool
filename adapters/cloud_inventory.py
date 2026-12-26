@@ -37,6 +37,9 @@ IDENTITIES = {
     "devin": rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
+NAMES = frozenset((*IDENTITIES, "freefall", "noca", "chatgpt"))  # All that executable() is asked for.
+
+
 def local_path(path):
     return (path.is_absolute() and "\0" not in str(path)
             and not str(path).startswith(("\\\\", "//"))
@@ -57,7 +60,8 @@ def search_entries(entries):
 @lru_cache(maxsize=None)
 def folder_entries(folder, windows):
     try:
-        return frozenset(name.casefold() if windows else name for name in os.listdir(folder))
+        found = (name.casefold() if windows else name for name in os.listdir(folder))
+        return frozenset(name for name in found if name.partition(".")[0].casefold() in NAMES)
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return frozenset()
     except OSError:

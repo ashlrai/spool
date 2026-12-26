@@ -1614,6 +1614,18 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(reads), len(folders))
         self.assertEqual(set(reads), set(folders))
 
+    def test_path_folder_listings_keep_only_tool_names(self):
+        folder = self.root / "crowded"
+        folder.mkdir()
+        for index in range(200):
+            (folder / f"other{index}").write_bytes(b"")
+        path = folder / "codex"
+        path.write_bytes(b"never execute")
+        path.chmod(0o700)
+        with patch.object(cloud, "SEARCH", (folder,)), patch.object(cloud, "WINDOWS", False):
+            self.assertEqual(cloud.executable("codex"), path)
+        self.assertEqual(cloud.folder_entries(folder, False), {"codex"})
+
 
 if __name__ == "__main__":
     unittest.main()
