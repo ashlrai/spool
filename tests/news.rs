@@ -2850,6 +2850,25 @@ fn an_advisory_error_loses_invisible_and_control_characters() {
 }
 
 #[test]
+fn the_leader_hears_the_most_important_findings_first() {
+    let source = include_str!("../src/news.rs");
+    let brief = source
+        .split("pub(crate) fn brief(")
+        .nth(1)
+        .unwrap()
+        .split("/// One idle pass")
+        .next()
+        .unwrap();
+    assert_eq!(brief.matches(".rev()").count(), 0);
+    assert_eq!(
+        brief
+            .matches("sort_by_key(|f| std::cmp::Reverse(f.found_at))")
+            .count(),
+        1
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn long_advisory_errors_do_not_fill_the_log() {
     let f = Factory::new();
