@@ -580,6 +580,11 @@ if __name__ == "__main__":
                 f"The page was not read because the command is invalid: {detail}. "
                 "Run --help to list valid options."
             )
+        elif isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
+            message = (
+                "The file descriptor limit was reached. "
+                "Close unused files or programs, then run again."
+            )
         else:
             templates = {
                 ReaderUnavailable: (
