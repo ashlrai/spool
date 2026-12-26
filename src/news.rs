@@ -718,13 +718,12 @@ fn host(url: &str) -> Option<&str> {
         ),
         None => (authority, true),
     };
-    let valid_host = !host.is_empty()
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
+    let valid_host = host.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    });
     (valid_host && valid_port).then_some(host)
 }
 
