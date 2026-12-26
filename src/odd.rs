@@ -611,10 +611,5 @@ fn pack_until<S: AsRef<[u8]>>(
         unique.push((start..bytes.len(), position));
         runs.push((id, position));
     }
-    if let Some(example) = example
-        && stopped.is_none_or(|stop| !stop.load(Ordering::Acquire))
-    {
-        example.store(0, Ordering::Release);
-    }
     (bytes, unique, runs)
 }

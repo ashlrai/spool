@@ -1131,6 +1131,17 @@ fn timed_out_preparation_keeps_the_failing_example_position() {
 }
 
 #[test]
+fn completed_packing_keeps_the_example_position_for_a_timeout() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let stopped = AtomicBool::new(false);
+    let prepared = AtomicUsize::new(0);
+    let example = AtomicUsize::new(0);
+    odd::pack(vec![b"[1]", b"[2]"], &stopped, &prepared, &example);
+    stopped.store(true, Ordering::Release);
+    assert_eq!(example.load(Ordering::Acquire), 2);
+}
+
+#[test]
 fn timed_out_preparation_does_not_read_further_examples() {
     use std::{
         sync::{
