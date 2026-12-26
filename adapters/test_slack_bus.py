@@ -695,6 +695,40 @@ class SlackTests(unittest.TestCase):
             api.assert_not_called()
         self.assertEqual(scans, [])
 
+    def test_nonblank_text_checks_do_not_copy_trimmed_messages(self):
+        trims = []
+
+        class Text(str):
+            def strip(self, *args, **kwargs):
+                trims.append(1)
+                return super().strip(*args, **kwargs)
+
+        root = "1700000000.000001"
+        text = Text(" " + "x" * 3998 + " ")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root,
+                      thread=None, text=text, expect="2" * 64)
+        row = dict(ts="1700000000.000002", thread_ts=root, text=text)
+        for _ in range(15):
+            self.assertEqual(bus.proof(packet, row, True)["text"], text)
+        self.assertEqual(trims, [])
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
+                                data if action == "deliver" else packet)
+        sent = dict(user=USER, ts=root, text=text)
+        response = dict(message=sent, channel=ROUTE["target"], ts=root)
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api", return_value=response):
+            self.assertEqual(bus.publish(local, TOKEN, "issue", packet["expect"], USER)["text"], text)
+        self.assertEqual(trims, [])
+        for blank in ("", " ", "\t\n", "\u2003"):
+            with self.subTest(blank=blank):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.proof(packet, dict(row, text=blank), True)
+                packet["text"] = blank
+                with patch.object(bus, "connected") as connected:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                        bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                    connected.assert_not_called()
+
     def test_long_surrogate_text_holds_as_invalid_receipt(self):
         text = "x" * 1024 + chr(0xD800)
         root = "1700000000.000001"

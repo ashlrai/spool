@@ -316,7 +316,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message != packet["text"] and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
-    check(isinstance(message, str) and _within_text_limit(message) and message.strip()
+    check(isinstance(message, str) and _within_text_limit(message) and message and not message.isspace()
           and (message.isprintable() or message.translate(_PRINTABLE).isprintable()))
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
@@ -347,7 +347,7 @@ def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
     text = preview.get("text")
-    check(isinstance(text, str) and _within_text_limit(text) and text.strip()
+    check(isinstance(text, str) and _within_text_limit(text) and text and not text.isspace()
           and (text.isprintable() or text.translate(_PRINTABLE).isprintable()))
     text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
