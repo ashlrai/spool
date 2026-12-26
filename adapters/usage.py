@@ -319,10 +319,9 @@ def agy_reading(bucket, disabled, now):
     except (ValueError, TypeError, OverflowError, OSError):
         return {"state": "unknown"}
     # A positive fraction below one basis point still isn't an explicit zero.
+    result["state"] = "reported" if "reset_at" in result else "reset_unknown"
     if fraction == 0:
         result["state"] = "exhausted"
-    else:
-        result["state"] = "reported" if "reset_at" in result else "reset_unknown"
     return result
 
 
