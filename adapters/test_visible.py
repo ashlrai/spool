@@ -1175,7 +1175,7 @@ function project(embedded) {
     return JSON.stringify(accounts);
 }
 if (project(false) !== '["Selected Org"]') process.exit(1);
-for (const tag of ["iframe", "object", "embed"])
+for (const tag of ["form", "iframe", "object", "embed"])
     if (project(tag) !== "[]") process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
