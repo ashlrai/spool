@@ -68,9 +68,9 @@ def codex_thread(path):
 
 
 def codex_read(path):
-    if path.is_symlink():
-        raise OSError("The file is a symbolic link.")
     checked = path.lstat()
+    if stat.S_ISLNK(checked.st_mode):
+        raise OSError("The file is a symbolic link.")
     if not stat.S_ISREG(checked.st_mode):
         raise OSError("The file is not a regular file.")
     file = path.open("rb")

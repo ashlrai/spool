@@ -532,6 +532,28 @@ class CodexTests(unittest.TestCase):
         with self.assertRaises(OSError):
             hosted.codex_start(args, self.job)
 
+    def test_codex_read_checks_file_metadata_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text("this job")
+        real = Path.lstat
+        checked = []
+
+        def counted(target):
+            checked.append(target)
+            return real(target)
+
+        with patch.object(Path, "lstat", counted):
+            self.assertEqual(hosted.codex_read_text(path), "this job")
+        self.assertEqual(checked, [path])
+        link = path.with_name("linked.jsonl")
+        link.symlink_to(path)
+        checked.clear()
+        with patch.object(Path, "lstat", counted), \
+                self.assertRaisesRegex(OSError, "symbolic link"):
+            hosted.codex_read_text(link)
+        self.assertEqual(checked, [link])
+
     def test_codex_read_rejects_a_pipe_before_open(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
