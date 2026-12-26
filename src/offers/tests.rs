@@ -1949,6 +1949,21 @@ fn prune_only_removes_canonical_receipt_files_in_a_real_directory() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn prune_keeps_hard_links_to_other_files() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    let link = d.path().join("claude-week-100.json");
+    fs::write(&victim, "keep").unwrap();
+    fs::hard_link(&victim, &link).unwrap();
+
+    prune(d.path(), 100_000);
+    assert_eq!(fs::read_to_string(&link).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+}
+
 #[test]
 fn rejected_offer_checks_do_not_hash_the_pool() {
     let (p, _, _) = fixture();

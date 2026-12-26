@@ -707,6 +707,13 @@ fn prune(dir: &Path, at: u64) {
             continue;
         };
         if at.saturating_sub(end) >= 86_400 && entry.file_type().is_ok_and(|t| t.is_file()) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if !entry.metadata().is_ok_and(|m| m.nlink() == 1) {
+                    continue;
+                }
+            }
             let _ = fs::remove_file(entry.path());
         }
     }
