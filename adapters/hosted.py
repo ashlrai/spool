@@ -72,15 +72,18 @@ def codex_read_text(path):
         return file.read().decode()
 
 
-def codex_note_thread(path, event):
-    thread = identity(event["thread_id"])
+def codex_write_json(path, data):
     try:
-        note = codex_thread(path)
-        note.unlink(missing_ok=True)
-        with note.open("x") as file:
-            file.write(json.dumps(thread))
+        path.unlink(missing_ok=True)
+        with path.open("x") as file:
+            file.write(json.dumps(data))
     except OSError:
         pass
+
+
+def codex_note_thread(path, event):
+    thread = identity(event["thread_id"])
+    codex_write_json(codex_thread(path), thread)
     return thread
 
 
@@ -220,12 +223,7 @@ def codex_look(args, job):
             data = data[:-len(lines.pop())]
         ended = any(codex_events(lines, "turn.completed", "turn.failed"))
         at += len(data)
-    try:
-        mark.unlink(missing_ok=True)
-        with mark.open("x") as file:
-            file.write(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
-    except OSError:
-        pass
+    codex_write_json(mark, dict(at=at, end=ended, seen=seen + len(fresh)))
     return dict(state="ended" if ended else "working")
 
 
