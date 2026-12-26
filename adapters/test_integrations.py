@@ -371,6 +371,21 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
             self.assertEqual(normcase.call_count, 0)
 
+    def test_python_sdks_skip_regex_for_unrelated_distributions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "openai-1.dist-info").mkdir()
+            for i in range(63):
+                (root / f"unrelated_{i}-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.re.sub", wraps=scan.re.sub) as substitute,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(substitute.call_count, 1)
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),

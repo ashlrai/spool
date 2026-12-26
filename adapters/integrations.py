@@ -284,6 +284,8 @@ def python_sdks():
                 stripped = os.path.dirname(stripped)
             roots.add(stripped if os.path.isabs(stripped) else root)
 
+    prefixes = {name.split("_")[0] for name in PYTHON}
+
     def scan(root):
         try:
             entries = os.scandir(root)
@@ -293,6 +295,8 @@ def python_sdks():
             for entry in entries:
                 lower = entry.name.lower()
                 if not lower.endswith(".dist-info"):
+                    continue
+                if lower.split("-", 1)[0].split("_", 1)[0] not in prefixes:
                     continue
                 name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
                 name = name.replace("-", "_")
