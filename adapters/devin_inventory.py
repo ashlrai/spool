@@ -273,19 +273,22 @@ def inventory(included_only=False):
     except OSError:
         raise FailedCommand(storage_failure) from None
     class Storage:
+        def __init__(self, storage):
+            self.storage = storage
+
         def __enter__(self):
             try:
-                return scratch.__enter__()
+                return self.storage.__enter__()
             except OSError:
                 raise FailedCommand(storage_failure) from None
 
         def __exit__(self, *exc):
             try:
-                return scratch.__exit__(*exc)
+                return self.storage.__exit__(*exc)
             except OSError:
                 raise FailedCommand(storage_failure) from None
 
-    with Storage() as tmp:
+    with Storage(scratch) as tmp:
 
         def call(*args, stderr=False):
             remaining = deadline - time.monotonic()
@@ -295,7 +298,7 @@ def inventory(included_only=False):
                 output = tempfile.TemporaryFile(dir=tmp)
             except OSError:
                 raise FailedCommand(storage_failure) from None
-            with output as f:
+            with Storage(output) as f:
                 try:
                     result = subprocess.run(
                         [binary, *args],

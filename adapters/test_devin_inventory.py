@@ -1698,6 +1698,26 @@ class DevinCommandTests(unittest.TestCase):
             "check the temporary directory and free disk space and try again",
         )
 
+    def test_output_cleanup_failure_hides_private_details(self):
+        class BrokenOutput(BytesIO):
+            def __exit__(self, *exc):
+                super().__exit__(*exc)
+                raise OSError(PRIVATE)
+
+        with patch.object(devin.tempfile, "TemporaryFile", return_value=BrokenOutput()):
+            try:
+                devin.inventory()
+            except devin.FailedCommand as error:
+                self.assertEqual(
+                    str(error),
+                    "Could not create temporary storage for Devin output; "
+                    "check the temporary directory and free disk space and try again",
+                )
+                self.assertNotIn(PRIVATE, traceback.format_exc())
+            else:
+                self.fail("output cleanup failure was not reported")
+        self.assertEqual(self.args, [["--help"]])
+
     def test_directory_cleanup_failure_hides_private_details(self):
         directory = str(self.scratch)
 
