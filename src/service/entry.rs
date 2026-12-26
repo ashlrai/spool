@@ -71,8 +71,10 @@ impl Entry {
         };
         let known = self.known();
         let same = fs::read(&self.file).is_ok_and(|old| old.as_slice() == text.as_bytes());
-        let current = same && known;
-        if !MAC && !(current && alive) {
+        if same && known && alive {
+            return Ok(());
+        }
+        if !MAC {
             tool("systemctl", &["--user", "show", "--property", "Version"]).context(
                 "nothing was changed, because this needs systemd, and it does not run for you here",
             )?;
@@ -84,11 +86,7 @@ impl Entry {
             new.write_all(text.as_bytes())?;
             replace(new, &self.file)?;
         }
-        let done = if current && alive {
-            Ok(())
-        } else {
-            self.load(alive)
-        };
+        let done = self.load(alive);
         if done.is_err() && !known {
             self.remove()?;
         }
