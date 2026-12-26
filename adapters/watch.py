@@ -156,7 +156,10 @@ class Pins:
             raise Refused("missing", kind)
         contents = bytearray() if kind == "mission" else None
         try:
-            self.files[path] = (target, *fingerprint(target, contents), kind)
+            before = stamp(target)
+            if kind == "verify_file" and before[5] != 1:
+                raise Refused("invalid", "mission")
+            self.files[path] = (target, *fingerprint(target, contents, before), kind)
         except PermissionError:
             raise Refused("unreadable", kind) from None
         if contents is not None:
@@ -184,6 +187,7 @@ class Pins:
                 if changed:
                     require(path.resolve(strict=True) == target)
                     now, current = fingerprint(target)
+                    require(kind != "verify_file" or now[5] == 1)
                     require(digest == current)
             except PermissionError:
                 raise Refused("unreadable", kind) from None

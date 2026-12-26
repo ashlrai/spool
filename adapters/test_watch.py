@@ -1148,6 +1148,19 @@ class WatchTests(unittest.TestCase):
         self.assertNotIn(outside, reads)
         self.assertFalse(self.calls.exists())
 
+    def test_verify_file_hardlink_cannot_reach_git_metadata(self):
+        git = self.root / ".git"
+        git.mkdir()
+        secret = git / "config"
+        secret.write_text("PRIVATE")
+        os.link(secret, self.root / "check.py")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=["check.py"])))
+        (refusal,) = self.once(code=2)
+        self.assertEqual(refusal["reason"], "invalid")
+        self.assertEqual(refusal["component"], "mission")
+        self.assertFalse(self.calls.exists())
+
     @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
     def test_idle_ticks_do_not_recheck_spool_executable(self):
         real_os = watch.os
