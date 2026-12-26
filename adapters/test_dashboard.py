@@ -315,6 +315,10 @@ class Dashboard(unittest.TestCase):
             run(path, run_name="__main__")
         self.assertIn("page reader raised an error before returning readings", raised.exception.code)
         self.assertNotIn("Check the focused page, account, grant", raised.exception.code)
+        self.assertIn(
+            "Open the provider's usage page in the selected browser, focus it and refresh it, then run again.",
+            raised.exception.code,
+        )
 
     def test_unprintable_unhandled_error_uses_generic_exit_message(self):
         class UnprintableError(Exception):

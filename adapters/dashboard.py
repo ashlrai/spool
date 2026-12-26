@@ -589,7 +589,8 @@ if __name__ == "__main__":
                 ),
                 CaptureFailed: (
                     "The page reader raised an error before returning readings. "
-                    "Check the browser connection and the focused page, then run again."
+                    "Check the browser connection. Open the provider's usage page "
+                    "in the selected browser, focus it and refresh it, then run again."
                 ),
                 ReadingsMalformed: (
                     "The page was read, but its rows do not match the provider's format. "
