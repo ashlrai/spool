@@ -2999,6 +2999,35 @@ fn first_machine_sample_never_trusts_reported_model_server_idle_time() {
 }
 
 #[test]
+fn fleet_scan_reuses_threads_for_all_machines() {
+    let hosts: Vec<_> = (0..40).map(|n| format!("host-{n}")).collect();
+    let threads = std::sync::Mutex::new(std::collections::HashSet::new());
+    let seen = std::sync::Mutex::new(Vec::new());
+    let rows = fleet_transport::parallel(&hosts, |host| {
+        threads.lock().unwrap().insert(std::thread::current().id());
+        seen.lock().unwrap().push(host.to_owned());
+        host.to_owned()
+    });
+    assert!(threads.lock().unwrap().len() <= 4);
+    let mut seen = seen.into_inner().unwrap();
+    seen.sort();
+    let mut expected = hosts.clone();
+    expected.sort();
+    assert_eq!(seen, expected);
+    assert_eq!(rows.len(), hosts.len());
+    for host in &hosts {
+        assert_eq!(&rows[host], host);
+    }
+    let repeated = vec!["same".to_owned(); 10];
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let rows = fleet_transport::parallel(&repeated, |_| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 10);
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
 fn local_delivery_with_files_stops_reading_the_script_before_the_payload() {
     let pool = spec::Pool::default();
     let body = b"print(1)\n";

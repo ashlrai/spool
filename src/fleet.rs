@@ -81,16 +81,34 @@ pub fn allowed(pool: &Pool, host: &str) -> Result<()> {
 }
 
 pub fn parallel<T: Send>(hosts: &[String], f: impl Fn(&str) -> T + Sync) -> Map<T> {
-    let mut output = Map::new();
-    for batch in hosts.chunks(4) {
-        thread::scope(|s| {
-            let handles: Vec<_> = batch.iter().map(|id| (id, s.spawn(|| f(id)))).collect();
-            for (id, h) in handles {
-                output.insert(id.clone(), h.join().expect("machine task"));
-            }
-        })
-    }
-    output
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut rows = thread::scope(|s| {
+        let handles: Vec<_> = (0..hosts.len().min(4))
+            .map(|_| {
+                let f = &f;
+                let next = &next;
+                s.spawn(move || {
+                    let mut rows = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(host) = hosts.get(index) else {
+                            break;
+                        };
+                        rows.push((index, f(host)));
+                    }
+                    rows
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("machine task"))
+            .collect::<Vec<_>>()
+    });
+    rows.sort_unstable_by_key(|(index, _)| *index);
+    rows.into_iter()
+        .map(|(index, row)| (hosts[index].clone(), row))
+        .collect()
 }
 
 // The embedded script is stdin, not a command-line argument (including on
