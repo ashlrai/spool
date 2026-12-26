@@ -2081,3 +2081,38 @@ fn expiring_credit_prompts_state_the_cost_inequalities() {
         "{prompt}"
     );
 }
+
+#[test]
+fn hourly_mix_checks_the_first_side_before_replaying_the_second() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "alias-1"]);
+    assert_eq!(record["evidence"]["before"], json!([1, 1]));
+    assert_eq!(record["evidence"]["after"], json!([1, 2]));
+    assert_eq!(record["evidence"]["shared_units"], json!([3, 5]));
+    let source = include_str!("../src/community/cases.rs");
+    let confirm = source
+        .split_once("fn confirm(self, values: Numbers,")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    let (setup, sides) = confirm
+        .split_once("for (i, expected) in results.into_iter().enumerate() {")
+        .unwrap();
+    assert_eq!(
+        setup.matches("mix(").count(),
+        0,
+        "ran mix before checking the first side"
+    );
+    assert_eq!(
+        sides.matches("mix(").count(),
+        1,
+        "expected mix to run once per side inside the loop"
+    );
+    assert!(
+        sides.find("mix(").unwrap() < sides.find("ensure!(").unwrap(),
+        "expected each side to be checked right after its mix replay"
+    );
+}

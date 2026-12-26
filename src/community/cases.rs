@@ -588,17 +588,23 @@ impl Rule {
     /// Run both sides through the engine. Returns the shared units it plans.
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
         let [a, b, ..] = wide(values);
-        let (actuals, units) = match self {
-            Checks => (runs(values), None),
-            Pause => (starts(values)?, None),
-            Turn => (job(values)?, None),
-            _ => {
-                let [(a0, u0), (a1, u1)] = [mix(self, values, false)?, mix(self, values, true)?];
-                ([a0, a1], Some([u0, u1]))
-            }
+        let both = match self {
+            Checks => Some(runs(values)),
+            Pause => Some(starts(values)?),
+            Turn => Some(job(values)?),
+            _ => None,
         };
+        let mut units = [0; 2];
         for (i, expected) in results.into_iter().enumerate() {
-            let (changed, actual, planned) = (i == 1, actuals[i], units.map(|u| u[i]));
+            let changed = i == 1;
+            let (actual, planned) = match both {
+                Some(actuals) => (actuals[i], None),
+                None => {
+                    let (actual, planned) = mix(self, values, changed)?;
+                    units[i] = planned;
+                    (actual, Some(planned))
+                }
+            };
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
             ensure!(
                 actual == expected && planned == spent,
@@ -607,7 +613,7 @@ impl Rule {
                 self.name(),
             );
         }
-        Ok(units)
+        Ok(both.is_none().then_some(units))
     }
 }
 
