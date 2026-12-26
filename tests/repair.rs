@@ -907,6 +907,37 @@ fn one_refusal_names_all_unknown_repair_resources() {
 }
 
 #[test]
+fn one_refusal_names_all_disabled_repair_resources() {
+    let r = Repo::new();
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    let mut off = pool["resources"]["rule"].clone();
+    off["disabled"] = json!(true);
+    let ids: Vec<_> = (0..12).map(|i| format!("off-{i:02}")).collect();
+    for id in &ids {
+        pool["resources"][id.as_str()] = off.clone();
+    }
+    r.write("pool.json", &pool.to_string());
+    let mut resources = ids.join(",");
+    resources.push_str(",off-00");
+    let refused = r.repair(&["--resource", &resources], 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = ids
+        .iter()
+        .filter(|id| error.matches(id.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, 12, "{error}");
+    assert_eq!(
+        error
+            .matches("enable them in the pool or choose: rule")
+            .count(),
+        1,
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn one_refusal_names_all_duplicate_repair_resources() {
     let r = Repo::new();
     let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();

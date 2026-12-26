@@ -237,13 +237,23 @@ impl Options {
                 );
             };
             if r.disabled {
+                let disabled: BTreeSet<_> = self
+                    .resource
+                    .iter()
+                    .filter(|id| pool.resources.get(*id).is_some_and(|r| r.disabled))
+                    .collect();
+                let (problem, target) = if disabled.len() > 1 {
+                    (format!("disabled repair resources {disabled:?}"), "them")
+                } else {
+                    (format!("disabled repair resource {key:?}"), "it")
+                };
                 if enabled.is_empty() {
                     anyhow::bail!(
-                        "disabled repair resource {key:?}; enable it in the pool or add an enabled resource"
+                        "{problem}; enable {target} in the pool or add an enabled resource"
                     );
                 }
                 anyhow::bail!(
-                    "disabled repair resource {key:?}; enable it in the pool or choose: {}",
+                    "{problem}; enable {target} in the pool or choose: {}",
                     enabled.join(", ")
                 );
             }
