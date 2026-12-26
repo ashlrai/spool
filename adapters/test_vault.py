@@ -2068,6 +2068,21 @@ class VaultTests(unittest.TestCase):
                 self.assertIn("Spool vault:", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
 
+    def test_an_unencodable_key_is_refused_before_opening_a_port(self):
+        key = {"name": "KEY", "secret": "\ud800", "ticket": TICKET,
+               "hosts": ["api.example.com"], "mark": str(self.mark)}
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", Path(vault.__file__)],
+            input=json.dumps({"keys": [key]}) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("Spool vault: expected one line of JSON with a keys list", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_an_empty_stand_in_exits_with_a_clear_message(self):
         key = {"name": "KEY", "secret": SECRET, "ticket": "",
                "hosts": ["api.example.com"], "mark": str(self.mark)}

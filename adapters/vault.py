@@ -677,6 +677,8 @@ def main():
             for key in keys
         ):
             raise TypeError
+        for key in keys:
+            key["secret"].encode()
     except OSError:
         print("Spool vault: could not read startup input; check the input pipe and try again", file=sys.stderr)
         raise SystemExit(1) from None
