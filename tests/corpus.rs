@@ -835,6 +835,27 @@ fn example_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn preparation_can_take_longer_than_the_idle_limit_when_making_progress() {
+    struct Example;
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            std::thread::sleep(std::time::Duration::from_millis(35));
+            b"[1]"
+        }
+    }
+    let error = std::panic::catch_unwind(|| {
+        odd::each_within(
+            (0..20).map(|_| Example).collect(),
+            |_| false,
+            std::time::Duration::from_millis(300),
+        );
+    })
+    .expect_err("a refused example was accepted");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(message.contains("an example is no longer valid"), "{message}");
+}
+
+#[test]
 fn a_slow_example_is_reported_as_preparation() {
     struct Example;
     impl AsRef<[u8]> for Example {

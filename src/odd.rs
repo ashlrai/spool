@@ -270,10 +270,12 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let stopped = stop.clone();
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let packed_runs = runs.clone();
+    let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let preparing = prepared.clone();
     std::thread::spawn(move || {
         let _reading = hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (bytes, unique, runs) = pack(valid, &stopped);
+            let (bytes, unique, runs) = pack(valid, &stopped, &preparing);
             if stopped.load(Ordering::Acquire) {
                 return Err(0);
             }
@@ -335,6 +337,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         name
     };
     let mut progress = (0, 0, false);
+    let mut preparation = 0;
     let mut idle = Instant::now();
     let took = loop {
         match end.recv_timeout(Duration::from_millis(10)) {
@@ -345,8 +348,10 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             ),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let now = *given.lock().unwrap();
-                if now != progress {
+                let count = prepared.load(Ordering::Acquire);
+                if now != progress || count != preparation {
                     progress = now;
+                    preparation = count;
                     idle = Instant::now();
                 } else if idle.elapsed() >= patience {
                     stop.store(true, Ordering::Release);
@@ -392,15 +397,16 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
 fn pack<S: AsRef<[u8]>>(
     valid: Vec<S>,
     stopped: &AtomicBool,
+    prepared: &std::sync::atomic::AtomicUsize,
 ) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
-    pack_until(valid, fingerprint, Some(stopped))
+    pack_until(valid, fingerprint, Some(stopped), Some(prepared))
 }
 
 pub(crate) fn pack_with<S: AsRef<[u8]>>(
     valid: Vec<S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
 ) -> (Vec<u8>, Vec<Range<usize>>, usize) {
-    let (bytes, unique, runs) = pack_until(valid, fingerprint, None);
+    let (bytes, unique, runs) = pack_until(valid, fingerprint, None, None);
     let total = runs.last().map_or(0, |&(_, end)| end);
     let mut ranges = Vec::with_capacity(total);
     let mut start = 0;
@@ -418,6 +424,7 @@ fn pack_until<S: AsRef<[u8]>>(
     valid: Vec<S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
     stopped: Option<&AtomicBool>,
+    prepared: Option<&std::sync::atomic::AtomicUsize>,
 ) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
     let mut bytes = Vec::new();
     let mut unique: Vec<(Range<usize>, usize)> = Vec::new();
@@ -431,6 +438,9 @@ fn pack_until<S: AsRef<[u8]>>(
         }
         position += 1;
         let text = text.as_ref();
+        if let Some(prepared) = prepared {
+            prepared.fetch_add(1, Ordering::Release);
+        }
         // Keep every position for seeded picks. Consecutive copies need no hash.
         if let Some((last_id, end)) = runs.last_mut()
             && &bytes[unique[*last_id].0.clone()] == text
