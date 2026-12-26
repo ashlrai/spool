@@ -1624,6 +1624,29 @@ class WatchTests(unittest.TestCase):
         with patch.object(watch, "os", fake_os):
             self.assertEqual(watch.open_flags(), 0x8000)
 
+    def test_fingerprint_rejects_premature_eof(self):
+        real_fdopen = os.fdopen
+
+        class ShortStream:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+
+            def read(self, size=-1):
+                return b""
+
+        with patch.object(
+            watch.os, "fdopen", lambda fd, mode: ShortStream(real_fdopen(fd, mode))
+        ):
+            with self.assertRaises(ValueError):
+                watch.fingerprint(self.source)
+
     def test_fingerprint_counts_bytes_without_seeking(self):
         self.source.write_bytes(b"a" * (131072 * 3))
         real_fdopen = os.fdopen

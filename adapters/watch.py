@@ -127,7 +127,7 @@ def fingerprint(path, collect=None, before=None):
             digest.update(block)
             if collect is not None and len(collect) <= MAX:
                 collect.extend(block[: MAX + 1 - len(collect)])
-    require(before == stamp(path))
+    require(total == before[2] and before == stamp(path))
     return before, digest.digest()
 
 
