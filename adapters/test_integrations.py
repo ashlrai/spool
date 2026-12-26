@@ -860,6 +860,37 @@ class Integrations(unittest.TestCase):
         with patch("integrations.LIMIT", 8), self.assertRaises(ValueError):
             scan.claude_plugins(b'[{"id":"github"}]')
 
+    def test_claude_plugins_copy_only_the_public_name(self):
+        copied = []
+
+        class Name(str):
+            def partition(self, separator):
+                parts = super().partition(separator)
+                copied.append(sum(map(len, parts)))
+                return parts
+
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                if isinstance(key, slice):
+                    copied.append(len(value))
+                return value
+
+        rows = [dict(id=Name("canva@" + "x" * 4096), enabled=True) for _ in range(32)]
+        with patch("integrations.decode", return_value=rows):
+            result = scan.claude_plugins(b"[]")
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 0},
+        )
+        self.assertEqual(sum(copied), 32 * len("canva"))
+        self.assertEqual(
+            scan.claude_plugins(b'[{"id":"canva","enabled":true}]'), result
+        )
+        self.assertEqual(
+            scan.claude_plugins(b'[{"id":"@canva","enabled":true}]'),
+            {"state": "ok", "items": [], "other": 1},
+        )
+
     def test_unknown_claude_plugins_ignore_non_boolean_enabled_values(self):
         claude = [
             dict(id="canva@" + PRIVATE, enabled=True),

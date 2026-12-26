@@ -224,7 +224,9 @@ def plugin(name, row):
 def claude_plugins(raw):
     def project(row):
         require(isinstance(row["id"], str))
-        return plugin(row["id"].partition("@")[0], row)
+        name = row["id"]
+        separator = name.find("@")
+        return plugin(name if separator < 0 else name[:separator], row)
 
     return collect(decode(raw), project)
 
