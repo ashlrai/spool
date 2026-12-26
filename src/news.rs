@@ -370,7 +370,7 @@ impl News {
             for (n, row) in page.entries.into_iter().enumerate() {
                 if let Some(e) = self.entries.get_mut(&row.id) {
                     if let Some(entry_at) = &mut e.at {
-                        *entry_at = (*entry_at).min(at);
+                        *entry_at = (*entry_at).min(row.at.unwrap_or(*entry_at)).min(at);
                     } else if let Some(entry_at) = row.at {
                         e.at = Some(entry_at.min(at));
                     } else {

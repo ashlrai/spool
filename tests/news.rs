@@ -2316,6 +2316,22 @@ fn status_lists_only_followed_tools_before_any_check() {
 
 #[cfg(unix)]
 #[test]
+fn an_existing_entry_keeps_an_earlier_corrected_date() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    let published = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 86_400;
+    page["sources"]["ollama"]["entries"][0]["at"] = json!(published);
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    let corrected = published - 86_400;
+    page["sources"]["ollama"]["entries"][0]["at"] = json!(corrected);
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    assert_eq!(saved_news(&f)["entries"]["a"]["at"], corrected);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_existing_undated_entry_keeps_a_date_added_later() {
     let f = Factory::new();
     let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
