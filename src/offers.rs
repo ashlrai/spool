@@ -392,31 +392,30 @@ fn decide(
     {
         c.status = "observed".into()
     }
-    let ready_since =
-        if native
-            && coupled
-            && p.due(at)
-            && p.due(p.observed_at)
-            && idle(l)
-            && meter::collected_by(pool, "claude", WEEK)
-        {
-            Some(
-                old.filter(|e| {
-                    e.fresh(at)
-                        && e.matched
-                        && e.source == "macos"
-                        && e.reset_at == p.reset_at
-                        && e.weekly_expires_at == p.weekly_expires_at
-                        && e.holiday_weekly == p.holiday_weekly
-                        && e.remaining_bps == p.remaining_bps
-                })
-                .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
-                .filter(|&t| t <= p.observed_at && p.due(t))
-                .unwrap_or(p.observed_at),
-            )
-        } else {
-            None
-        };
+    let ready_since = if native
+        && coupled
+        && p.due(at)
+        && p.due(p.observed_at)
+        && idle(l)
+        && meter::collected_by(pool, "claude", WEEK)
+    {
+        Some(
+            old.filter(|e| {
+                e.fresh(at)
+                    && e.matched
+                    && e.source == "macos"
+                    && e.reset_at == p.reset_at
+                    && e.weekly_expires_at == p.weekly_expires_at
+                    && e.holiday_weekly == p.holiday_weekly
+                    && e.remaining_bps == p.remaining_bps
+            })
+            .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
+            .filter(|&t| t <= p.observed_at && p.due(t))
+            .unwrap_or(p.observed_at),
+        )
+    } else {
+        None
+    };
     let duet = coupled && tracks_duet(pool) && p.duet_valid(at) && update_duet(pool, l, at, p);
     Ok((
         Evidence {
