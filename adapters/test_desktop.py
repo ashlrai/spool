@@ -915,7 +915,7 @@ class IncludedTests(unittest.TestCase):
             "No reading. Standard input could not be read. "
             "Run again with it open and readable.\n"
         )
-        for stream in (closed, StdinWithBrokenBuffer()):
+        for stream in (closed, StdinWithBrokenBuffer(), None):
             out, err = io.StringIO(), io.StringIO()
             with (
                 patch("desktop.sys.stdin", stream),

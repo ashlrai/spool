@@ -285,7 +285,7 @@ def main(argv):
                         if not chunk:
                             break
                         raw.extend(chunk)
-                except (OSError, ValueError):
+                except (AttributeError, OSError, ValueError):
                     raise Failure(
                         "No reading. Standard input could not be read. "
                         "Run again with it open and readable."
