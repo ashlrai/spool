@@ -227,13 +227,17 @@ def attempt(person, newest):
             log += 'It exited 0, without JSON having "status": "verified" and "promoted": true.\n'
         failed["demo"] = log
     if person.app:
-        code, first, log = person.install(person.app_line, person.app)
-        if code or not first:
-            if not code:
-                log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
-            failed["app"] = f"{log}Before: {first}\nAfter:  {first}"
-        elif error := repeat(person, person.app_line, person.app, first):
-            failed["app"] = error
+        try:
+            code, first, log = person.install(person.app_line, person.app)
+        except (OSError, RuntimeError) as error:
+            failed["app"] = f"Cannot inspect the app install: {error}"
+        else:
+            if code or not first:
+                if not code:
+                    log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
+                failed["app"] = f"{log}Before: {first}\nAfter:  {first}"
+            elif error := repeat(person, person.app_line, person.app, first):
+                failed["app"] = error
     return failed
 
 

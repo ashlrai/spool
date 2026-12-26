@@ -1156,6 +1156,21 @@ class PersonTests(unittest.TestCase):
         self.assertIn("CLI inspection failed", failed["again"])
         self.assertEqual(reads, {newcomer.UNIX[2]: 2, newcomer.MAC: 2})
 
+    def test_app_install_inspection_failure_keeps_other_checks(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        self.verifies = 1
+        real_look = newcomer.Person.look
+
+        def look(person, program):
+            if program == person.app:
+                raise RuntimeError("app inspection failed")
+            return real_look(person, program)
+
+        with patch.object(newcomer.Person, "look", look):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["version", "origin", "app"])
+        self.assertIn("app inspection failed", failed["app"])
+
     def test_failed_repeat_inspection_keeps_install_logs_and_other_failures(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
         self.verifies = 1
