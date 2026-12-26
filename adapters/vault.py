@@ -329,7 +329,7 @@ class Door(BaseHTTPRequestHandler):
                 break
 
     def say(self, status, why):
-        data = json.dumps({"error": f"Spool vault: {why}"}).encode()
+        data = Scrub(self.keys).feed(json.dumps({"error": f"Spool vault: {why}"}).encode(), True)
         self.close_connection = True
         self.send_response_only(status)
         self.send_header("Content-Type", "application/json")

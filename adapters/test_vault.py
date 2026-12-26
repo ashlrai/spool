@@ -1188,6 +1188,21 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 502)
         self.assertIn(f"{self.host} was not accepted (certificate has expired), so nothing was sent", error)
 
+    def test_certificate_error_details_do_not_expose_a_key(self):
+        class Untrusted(http.client.HTTPConnection):
+            def connect(self):
+                error = vault.ssl.SSLCertVerificationError()
+                error.verify_message = f"certificate rejected: {SECRET}"
+                raise error
+
+        with patch.object(vault, "connect", Untrusted):
+            reply = self.ask(Authorization=TICKET)
+        body = reply.read()
+        self.assertEqual(reply.status, 502)
+        self.assertNotIn(SECRET.encode(), body)
+        self.assertIn("certificate rejected: [KEY]", json.loads(body)["error"])
+        self.assertFalse(self.mark.exists())
+
     def test_a_service_that_is_down_says_so_without_details(self):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
             reply = self.ask(Authorization=TICKET)
