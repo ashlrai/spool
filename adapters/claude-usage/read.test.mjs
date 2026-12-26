@@ -839,6 +839,17 @@ test("2.1.354 adds two built-ins, both still require an exact builtin source", a
   await assert.rejects(collect(mock([builtin], data, {}), { fable: true }, {}));
 });
 
+test("reject an oversized plugin list without reading its entries", async () => {
+  const data = events();
+  let reads = 0;
+  data[0].plugins = Array.from({ length: 100 }, () => ({
+    get name() { reads++; return "cc-plugin-flag"; },
+    source: "cc-plugin-flag@builtin",
+  }));
+  await assert.rejects(collect(mock([builtin], data, {}), {}, {}));
+  assert.equal(reads, 0);
+});
+
 test("reject a plugin list with an empty slot", async () => {
   const data = events();
   data[0].plugins = Array(1);
