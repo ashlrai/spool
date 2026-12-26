@@ -852,7 +852,10 @@ fn preparation_can_take_longer_than_the_idle_limit_when_making_progress() {
     })
     .expect_err("a refused example was accepted");
     let message = error.downcast_ref::<String>().unwrap();
-    assert!(message.contains("an example is no longer valid"), "{message}");
+    assert!(
+        message.contains("an example is no longer valid"),
+        "{message}"
+    );
 }
 
 #[test]
