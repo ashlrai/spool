@@ -842,6 +842,12 @@ class PersonTests(unittest.TestCase):
         self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/new; mv ~/new ~/.local/bin/spool'
         self.assertEqual(list(self.tried()), ["again"])
 
+    def test_a_repeat_install_that_changes_only_permissions_is_a_change(self):
+        self.installer = ('if [ -e ~/.local/bin/spool ]; then chmod 700 ~/.local/bin/spool; '
+                          'else mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool; '
+                          'chmod 755 ~/.local/bin/spool; fi')
+        self.assertEqual(list(self.tried()), ["again"])
+
     def test_a_demo_without_a_proven_change_is_named(self):
         for old, new in (("true", "false"), ("verified", "failed"), ("echo '{", "echo 'x{"), ("}'", "}'; exit 1")):
             with self.subTest(new=new):

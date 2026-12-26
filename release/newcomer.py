@@ -71,7 +71,8 @@ if os.path.isfile(path):
     with open(path, "rb") as file:
         for piece in iter(lambda: file.read(2**16), b""):
             digest.update(piece)
-    print(json.dumps([path, os.stat(path).st_mtime_ns, digest.hexdigest()]))
+    meta = os.stat(path)
+    print(json.dumps([path, meta.st_mtime_ns, digest.hexdigest(), meta.st_mode]))
 """
 
 STEPS = {
@@ -156,7 +157,7 @@ class Person:
         return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
 
     def look(self, program):
-        """The path of the program, its time stamp and its checksum, or None."""
+        """The path of the program, its time stamp, checksum and mode, or None."""
         told = need(*self.inside, self.python, "-I", "-c", LOOK, program, **self.at)
         if not told:
             return None
