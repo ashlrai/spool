@@ -1879,6 +1879,33 @@ fn offering_skips_solved_checks_after_an_open_size() {
 }
 
 #[test]
+fn challenge_argument_lists_need_no_temporary_strings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let list = cli(tmp.path(), &["community", "list", "--all"]);
+    let rows = list["challenges"].as_array().unwrap();
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        let (goal, prompt) = if id.starts_with("checks-") || id.starts_with("turn-") {
+            ("[a,b,c,d]", "a, b, c, d in that order")
+        } else {
+            ("[a,b,c,s]", "a, b, c, s in that order")
+        };
+        assert!(row["goal"].as_str().unwrap().contains(goal), "{id}");
+        assert!(row["prompt"].as_str().unwrap().contains(prompt), "{id}");
+    }
+    let source = include_str!("../src/community/cases.rs");
+    let formatting = source
+        .split_once("fn letters(self)")
+        .unwrap()
+        .1
+        .split_once("pub(super) fn summary(")
+        .unwrap()
+        .0;
+    let joins = formatting.matches(".join(").count();
+    assert_eq!(joins, 0, "joined argument names {joins} times per row");
+}
+
+#[test]
 fn full_summary_formats_conditions_once() {
     let source = include_str!("../src/community/cases.rs");
     let summary = source

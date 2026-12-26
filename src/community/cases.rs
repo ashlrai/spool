@@ -363,10 +363,10 @@ impl Challenge {
         names.map(Into::into)
     }
 
-    fn letters(self) -> [&'static str; 4] {
+    fn letters(self) -> (&'static str, &'static str) {
         match self.rule {
-            Checks | Turn => ["a", "b", "c", "d"],
-            _ => ["a", "b", "c", "s"],
+            Checks | Turn => ("a,b,c,d", "a, b, c, d"),
+            _ => ("a,b,c,s", "a, b, c, s"),
         }
     }
 
@@ -454,7 +454,7 @@ impl Challenge {
     fn goal_with(self, conditions: &str) -> String {
         format!(
             "Replace the empty fixture with a JSON array [{}] of four unsigned integers only. {}",
-            self.letters().join(","),
+            self.letters().0,
             conditions
         )
     }
@@ -476,7 +476,7 @@ impl Challenge {
                 _ => "hourly allocation",
             },
             conditions,
-            self.letters().join(", ")
+            self.letters().1
         )
     }
 
