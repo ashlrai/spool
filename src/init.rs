@@ -871,7 +871,10 @@ pub fn init(options: Options) -> Result<Value> {
         );
         if let Some(name) = model {
             let prefix = if *id == "openai" { "gpt-" } else { "claude-" };
-            ensure!(prefixed_model(name, prefix), "expected a {prefix} model for {id}");
+            ensure!(
+                prefixed_model(name, prefix),
+                "expected a {prefix} model for {id}"
+            );
         }
     }
     ensure!(
