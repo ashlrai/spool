@@ -336,10 +336,10 @@ class Mission:
 
     def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
+        updates = {}
         try:
             self.check_dirs(seen)
             marks = []
-            updates = {}
             remaining = MAX
             for path in self.sources:
                 entry = seen.get(path) or updates.get(path)
@@ -354,14 +354,18 @@ class Mission:
                 remaining -= entry[0][2]
                 require(remaining >= 0 and entry[0][5] == 1)
                 marks.append(entry)
+        except (OSError, ValueError, RuntimeError):
+            marks = None
+        # Keep what was read even if a later file failed, or every tick reads it again.
+        try:
             if updates:
                 for folder in self.dirs:
                     require(stat.S_ISDIR(folder.lstat().st_mode))
                 self.cache.update(updates)
                 seen.update(updates)
-            return marks
         except (OSError, ValueError, RuntimeError):
             return None
+        return marks
 
     def poll(self, app, pins, index, seen):
         current = self.sample(seen)

@@ -1257,6 +1257,19 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(scans, 0)
         self.assertFalse(self.calls.exists())
 
+    def test_missing_source_does_not_reread_the_others_every_tick(self):
+        other = self.source.parent / "b"
+        other.write_text("ok")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b", "b"])))
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.source.write_text("changed")
+        other.unlink()
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            for _ in range(100):
+                self.assertIsNone(mission.sample({}))
+        self.assertEqual(read.call_count, 1)
+
     def test_idle_ticks_do_not_rehash_settled_sources(self):
         ticks = iter(range(1, 6))
         clock = SimpleNamespace(sleep=lambda _: next(ticks))
