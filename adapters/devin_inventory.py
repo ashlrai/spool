@@ -262,7 +262,7 @@ def inventory(included_only=False):
         binary = shutil.which("devin", path=path) if path else None
     if not binary:
         raise MissingCLI("Devin CLI not found; install it or add its absolute directory to PATH and try again")
-    if not (Path(binary).is_absolute() and (os.name != "nt" or binary.lower().endswith(".exe"))):
+    if not ("\x00" not in binary and Path(binary).is_absolute() and (os.name != "nt" or binary.lower().endswith(".exe"))):
         raise MissingCLI(
             "Devin CLI lookup returned an unsupported path; "
             "install the Devin CLI at an absolute path (an .exe on Windows) and try again"

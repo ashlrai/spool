@@ -1813,6 +1813,20 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(str(stopped.exception), message)
         self.assertEqual(self.args, [])
 
+    def test_nul_in_cli_path_is_reported_before_launch(self):
+        with (
+            patch("shutil.which", return_value=str(self.binary) + "\x00" + PRIVATE),
+            patch("subprocess.run", side_effect=ValueError(PRIVATE)) as launch,
+            self.assertRaises(devin.MissingCLI) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(
+            str(stopped.exception),
+            "Devin CLI lookup returned an unsupported path; "
+            "install the Devin CLI at an absolute path (an .exe on Windows) and try again",
+        )
+        launch.assert_not_called()
+
     def test_unstartable_cli_is_reported_apart_from_other_failures(self):
         message = (
             "Could not start the Devin CLI; "
