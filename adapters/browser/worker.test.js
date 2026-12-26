@@ -848,6 +848,7 @@ test("host rejection and native host failure tooltips tell the user what to run"
   await rejected.click();
   assert.equal(rejected.badges.at(-1), "!");
   assert.match(rejected.titles.at(-1), /claude: reading rejected\. Run spool browser status and check browser\.json\./);
+  assert.match(rejected.titles.at(-1), /After editing it, unregister the reader and prepare a new one in a new folder\./);
 
   const missing = worker({ send: () => { throw Error("sensitive detail"); } });
   await missing.click();

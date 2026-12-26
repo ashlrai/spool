@@ -242,7 +242,7 @@ async function sample(profile, ticket) {
         " in browser.json, and that the page is in English" +
         (profile.source === "grok" ? "." : " with US dollars.");
     }
-    return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json.";
+    return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json. After editing it, unregister the reader and prepare a new one in a new folder.";
   } catch {
     const next = " Run spool browser status or spool browser register.";
     return (open ? paused + " Native host unavailable." : "native host unavailable.") + next;
