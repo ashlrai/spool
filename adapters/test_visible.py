@@ -773,6 +773,32 @@ if (capture({}, 20) !== "") process.exit(5);
 """
         self.node(harness, body)
 
+    def test_short_dashboard_cells_skip_character_array_copies(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", 'for (let i = 0; i < 20; i++) rows.push(["Grant " + i]);')
+        harness = r"""
+function capture() {
+    let copies = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const document = {visibilityState:"visible", hasFocus:()=>true};
+    const original = Array.from;
+    Array.from = function(value) {
+        if (typeof value === "string") copies++;
+        return original.call(this, value);
+    };
+    try {
+        const result = BODY;
+        return {copies, rows:JSON.parse(result).rows};
+    } finally {
+        Array.from = original;
+    }
+}
+const {copies, rows} = capture();
+if (rows.length !== 20 || rows[19][0] !== "Grant 19") process.exit(1);
+if (copies !== 0) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_dashboard_cell_length_counts_astral_characters(self):
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
