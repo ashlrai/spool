@@ -457,7 +457,8 @@ def html_text(raw):
             # HTML lets a mail leave `</head>` out. The body ends it.
             if self.hidden[-1:] == ["head"] and (tag == "body" or tag in self.blocks):
                 self.hidden.pop()
-            if self.hidden or tag in self.skip or tag == "blockquote" or self._marked(attrs):
+            if (self.hidden or tag in self.skip or tag == "blockquote"
+                    or any(key == "hidden" for key, _ in attrs) or self._marked(attrs)):
                 self.hidden.append(tag)
             elif tag in self.blocks:
                 self.parts.append("\n")

@@ -516,6 +516,11 @@ class ChatTests(unittest.TestCase):
         m.add_alternative("<p>status</p>", subtype="html")
         self.assertEqual(box.parse(bytes(m))["text"], "status")
 
+    def test_html_mail_does_not_read_hidden_elements(self):
+        box = chat.Email(EMAIL)
+        page = "<p>status</p><div hidden><p>stop</p></div><p>done</p>"
+        self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone")
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"
