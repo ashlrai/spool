@@ -172,11 +172,12 @@ def works():
                                           capture_output=True, env={}, timeout=20, check=True).stdout
         # A small Linux has no ps.
         uid = os.geteuid()
+        suffix = b"/" + name
         for number in filter(str.isdecimal, os.listdir("/proc")):
             with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                 if os.fstat(called.fileno()).st_uid == uid:
                     for arg in called.read().split(b"\0"):
-                        if arg == name or arg.endswith(b"/" + name):
+                        if arg == name or arg.endswith(suffix):
                             return True
     except FileNotFoundError:
         raise ValueError()

@@ -249,6 +249,29 @@ class PeerSetupTests(unittest.TestCase):
                 with patch("builtins.open", return_value=Cmdline(args)):
                     self.assertEqual(self.works(), busy)
 
+    def test_linux_process_scan_builds_one_suffix_for_many_arguments(self):
+        suffixes = []
+
+        class Name(bytes):
+            def __radd__(self, prefix):
+                suffixes.append(prefix)
+                return prefix + bytes(self)
+
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        args = [b"python"] + [b"other.py"] * 18 + [b"/home/me/spool-home/worker.py"]
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch.object(peer.os, "fsencode", return_value=Name(b"spool-home/worker.py")), \
+                patch("builtins.open", return_value=Cmdline(b"\0".join(args))):
+            self.assertTrue(self.works())
+        self.assertEqual(suffixes, [b"/"])
+        self.assertGreaterEqual(len(args), 10 * len(suffixes))
+
     def test_missing_process_table_is_unsafe_not_changed(self):
         with patch.object(peer, "works", self.works):
             with patch.object(peer.sys, "platform", "linux"), \
