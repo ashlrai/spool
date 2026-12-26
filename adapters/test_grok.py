@@ -494,6 +494,7 @@ print(commands[tuple(sys.argv[2:])])
             (307, "failed"),
             (401, "unauthorized"),
             (403, "forbidden"),
+            (408, "timeout"),
             (429, "rate_limited"),
             (500, "failed"),
         ]:
