@@ -333,10 +333,11 @@ def main(argv):
                     read = stream.read
                     error = [None]
                     stopped = threading.Event()
+                    is_stopped = stopped.is_set
 
                     def read_stdin():
                         try:
-                            while not stopped.is_set() and len(raw) <= MAX_BYTES:
+                            while not is_stopped() and len(raw) <= MAX_BYTES:
                                 chunk = read(MAX_BYTES + 1 - len(raw))
                                 if chunk is None:
                                     raise OSError("Standard input would block")

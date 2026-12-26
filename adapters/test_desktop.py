@@ -1121,6 +1121,21 @@ class IncludedTests(unittest.TestCase):
         )
 
     def test_fragmented_stdin_appends_each_byte_once(self):
+        import threading
+
+        events = []
+        lookups = []
+
+        class Event(threading.Event):
+            def __init__(self):
+                super().__init__()
+                events.append(self)
+
+            def __getattribute__(self, name):
+                if name == "is_set" and events and self is events[0]:
+                    lookups.append(True)
+                return super().__getattribute__(name)
+
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
         payload = json.dumps(obj).encode()
@@ -1144,6 +1159,7 @@ class IncludedTests(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             patch("desktop.bytearray", Buffer, create=True),
+            patch("threading.Event", Event),
             patch("desktop.sys.stdin", FragmentedInput()),
             patch("desktop.time.time", return_value=NOW),
             redirect_stdout(out),
@@ -1153,6 +1169,8 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
         self.assertEqual(appended, [1] * len(payload))
+        self.assertGreater(len(payload), 100)
+        self.assertEqual(len(lookups), 1)
 
     def test_fragmented_stdin_looks_up_read_once(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
