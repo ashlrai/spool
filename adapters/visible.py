@@ -86,7 +86,8 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
         const overlong = line.length > 160;
-        const match = overlong ? null : /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
+        const possibleAmount = !overlong && (line.includes('$') || line.includes('%'));
+        const match = possibleAmount ? /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line) : null;
         const label = (overlong || match) ? null : line.replace(/:$/, '');
         const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
                              : namePattern.test(label));

@@ -495,6 +495,8 @@ function capture() {
     for (let i = 0; i < 20; i++) {
         const data = "Reset soon! " + "x".repeat(160) + i;
         nodes.push({data, length:data.length, parentElement:root});
+        const short = "Reset soon! " + i;
+        nodes.push({data:short, length:short.length, parentElement:root});
     }
     for (const data of ["Promotional credits", "$5"])
         nodes.push({data, length:data.length, parentElement:root});
@@ -514,7 +516,7 @@ function capture() {
 }
 const {executions, result} = capture();
 if (result !== '[[\"Promotional credits\",\"$5\"]]') process.exit(1);
-if (executions !== 2) process.exit(2);
+if (executions !== 1) process.exit(2);
 """
         self.node(harness, body)
 
