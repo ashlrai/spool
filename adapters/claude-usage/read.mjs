@@ -500,7 +500,7 @@ async function main() {
         "pool.json.",
     );
   }
-  let username = process.env.USER;
+  let username = process.env.USER || (windows && process.env.USERNAME);
   try {
     username = userInfo().username || username;
   } catch {

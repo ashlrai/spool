@@ -207,6 +207,34 @@ test("a computer that cannot name its user says so instead of blaming Claude Cod
   assert.match(JSON.parse(fallback.stdout).reason, /npm ci --prefix/);
 });
 
+test("a Windows user name in USERNAME is enough when the computer cannot look it up", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-windows-user-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(root, "claude.exe"), "", { mode: 0o700 });
+  const preload =
+    "import os from'node:os';" +
+    "import{syncBuiltinESMExports}from'node:module';" +
+    "Object.defineProperty(process,'platform',{value:'win32'});" +
+    "os.userInfo=()=>{throw new Error('no user')};syncBuiltinESMExports()";
+  const end = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, join(root, "read.mjs")], {
+    cwd: root,
+    env: {
+      PATH: root,
+      HOME: root,
+      USERPROFILE: root,
+      TMPDIR: root,
+      TEMP: root,
+      SYSTEMROOT: root,
+      USERNAME: "someone",
+    },
+    timeout: 5000,
+    encoding: "utf8",
+  });
+  assert.equal(end.status, 1, end.stderr);
+  assert.match(JSON.parse(end.stdout).reason, /npm ci --prefix/);
+});
+
 test("without a full HOME or PATH it says what is missing instead of blaming Claude Code", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-env-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
