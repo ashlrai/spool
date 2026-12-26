@@ -494,6 +494,27 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["other"], 1)
         self.assertEqual(result["items"], [scan.item("google-drive", enabled=True)])
 
+    def test_identical_records_skip_field_merge_passes(self):
+        passes = []
+
+        class Record(dict):
+            def items(self):
+                passes.append(1)
+                return super().items()
+
+        known = {}
+        expected = scan.item("github", enabled=True, callable=False)
+        self.assertEqual(scan.merge(known, dict(expected)), 0)
+        for _ in range(32):
+            self.assertEqual(scan.merge(known, Record(expected)), 0)
+        self.assertEqual(passes, [])
+        self.assertEqual(known, {"github": expected})
+        self.assertEqual(
+            scan.merge(known, Record(scan.item("github", enabled=False, callable=False))), 0
+        )
+        self.assertEqual(passes, [1])
+        self.assertEqual(known, {"github": scan.item("github", callable=False)})
+
     def test_apps_resolve_matching_labels_once_per_row(self):
         rows = [dict(APP, id="github", runtimeName="github") for _ in range(32)]
         with patch("integrations.label", wraps=scan.label) as resolve:
