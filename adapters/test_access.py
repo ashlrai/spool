@@ -1364,6 +1364,28 @@ class Readiness(unittest.TestCase):
         finally:
             release.set()
 
+    def test_waiting_on_a_silent_probe_reader_backs_off_polls(self):
+        now = [0.0]
+        waits = []
+
+        def background(fn, pieces, lock):
+            def wait(timeout):
+                waits.append(timeout)
+                now[0] += timeout
+                raise concurrent.futures.TimeoutError()
+
+            return Mock(started=True, result=Mock(side_effect=wait))
+
+        fake = Mock(returncode=None, stdout=io.BytesIO())
+        fake.poll.return_value = None
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access, "background", side_effect=background), \
+                patch.object(access.time, "monotonic", side_effect=lambda: now[0]):
+            with self.assertRaises(concurrent.futures.TimeoutError):
+                access.run(self.root, "codex", ("login", "status"), self.root, 5.0)
+        self.assertLessEqual(len(waits), 10)
+        self.assertLessEqual(max(waits), 0.9)
+
     def test_output_unread_when_a_probe_exits_is_still_collected(self):
         fake = Mock(returncode=1, stdout=io.BytesIO())
         fake.poll.return_value = None
