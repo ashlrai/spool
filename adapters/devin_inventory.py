@@ -76,8 +76,14 @@ def parse_plan(text):
     for line in lines:
         head = line.lstrip(" \t✓✔").casefold()
         if not (
-            head.startswith(("plan", "signed in", "logged in"))
-            or (head.startswith("status:") and ("signed in" in head or "logged in" in head))
+            head.startswith("plan")
+            or (
+                not positive
+                and (
+                    head.startswith(("signed in", "logged in"))
+                    or (head.startswith("status:") and ("signed in" in head or "logged in" in head))
+                )
+            )
         ):
             continue
         match = re.match(
