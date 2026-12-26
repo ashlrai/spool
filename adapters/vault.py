@@ -420,7 +420,7 @@ class Door(BaseHTTPRequestHandler):
                 conn.putheader("Transfer-Encoding", "chunked")
             elif lengths:
                 conn.putheader("Content-Length", str(int(lengths[0])))
-            self.sent = True
+            self.sent = conn.sock is not None
             conn.endheaders()
 
         upstream = self.server.borrow(host)
@@ -437,6 +437,7 @@ class Door(BaseHTTPRequestHandler):
                 if not reused or self.command not in ("GET", "HEAD", "OPTIONS"):
                     raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
                 upstream.close()
+                self.sent = False
                 upstream = connect(host)
                 upstream.connect()
                 try:

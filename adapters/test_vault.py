@@ -1251,6 +1251,22 @@ class VaultTests(unittest.TestCase):
         self.assertNotIn("nothing was sent", error)
         self.assertNotIn(SECRET, error)
 
+    def test_an_endheaders_failure_without_a_socket_is_safe_to_retry(self):
+        class Down(http.client.HTTPConnection):
+            def connect(self):
+                pass
+
+            def endheaders(self, *args, **kwargs):
+                raise OSError(SECRET)
+
+        with patch.object(vault, "connect", lambda host: Down(host, timeout=10)):
+            reply = self.ask(method="POST", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("could not be reached", error)
+        self.assertIn("nothing was sent", error)
+        self.assertNotIn(SECRET, error)
+
     def test_a_failed_tls_handshake_does_not_look_like_a_sent_request(self):
         for error in (vault.ssl.SSLEOFError, ConnectionResetError):
             with self.subTest(error=error):
