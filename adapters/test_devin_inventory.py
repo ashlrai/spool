@@ -1249,6 +1249,26 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(report["plan"], "max")
             self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
 
+    def test_help_requires_the_exact_process_model_option(self):
+        self.modern = False
+        real = self.command
+
+        def cli(argv, **options):
+            if argv[1:] == ["--help"]:
+                self.args.append(argv[1:])
+                options["stdout"].write(b"Usage: devin --process-models")
+                return subprocess.CompletedProcess(argv, 0)
+            return real(argv, **options)
+
+        with patch("subprocess.run", side_effect=cli):
+            report, modern = devin.inventory()
+        self.assertFalse(modern)
+        self.assertEqual(report["plan"], "max")
+        self.assertEqual(
+            self.args,
+            [["--help"], ["auth", "status"], ["models", "list", "--format", "json"]],
+        )
+
     def test_help_written_to_stderr_still_shows_its_features(self):
         real = self.command
 
