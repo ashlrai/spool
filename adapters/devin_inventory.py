@@ -200,7 +200,7 @@ def eligible(report, uid, preview):
     if preview is None:
         if not included(report["plan"], uid, "free"):
             return False
-    elif uid != preview or not preview_uid(uid) or report["plan"] not in INCLUDED_PLANS:
+    elif uid != preview or report["plan"] not in INCLUDED_PLANS or not preview_uid(uid):
         return False
     free = getattr(report, "_free", None)
     if free is not None:

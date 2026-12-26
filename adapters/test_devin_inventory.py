@@ -777,6 +777,18 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertTrue(devin.eligible(report, "swe-1-high", None))
         self.assertEqual(report["families"].scans, 0)
 
+    def test_eligible_skips_preview_validation_for_ineligible_plans(self):
+        uid = "glm-5.3"
+        report = devin.project(payload(family("glm", model(uid))), "free")
+        with patch.object(devin, "preview_uid", wraps=devin.preview_uid) as validate:
+            for i in range(100):
+                report["plan"] = ("free", "trial", "enterprise", "unknown")[i % 4]
+                self.assertFalse(devin.eligible(report, uid, uid))
+            self.assertEqual(validate.call_count, 0)
+            report["plan"] = "max"
+            self.assertTrue(devin.eligible(report, uid, uid))
+            validate.assert_called_once_with(uid)
+
     def test_eligible_reads_one_index_entry_instead_of_scanning_the_catalog(self):
         class CountingList(list):
             def __init__(self, items):
