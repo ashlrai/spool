@@ -1565,3 +1565,13 @@ class Dashboard(unittest.TestCase):
         row = ["This week", "0% used", "Resets Thursday 6:00 PM"]
         with self.assertRaises(D["DuplicateMeter"]):
             D["normalize"]("claude", [row, row, None], ZONE, NOW, ["This week=main"])
+
+    def test_skipped_reset_is_reported_as_reset_due_at_the_jump_minute(self):
+        jump = int(datetime.datetime(2030, 3, 10, 3, 0, tzinfo=ZONE).timestamp())
+        for second in (0, 1, 59):
+            with self.subTest(second=second), self.assertRaises(D["ResetDue"]):
+                D["next_reset"]("Resets at 2:30 AM", ZONE, jump + second)
+        self.assertEqual(
+            D["next_reset"]("Resets at 2:30 AM", ZONE, jump + 60),
+            int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp()),
+        )
