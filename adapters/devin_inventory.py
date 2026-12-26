@@ -255,7 +255,7 @@ def inventory(included_only=False):
     if os.name == "nt":
         binary = next(
             (found for entry in entries
-             if (found := shutil.which(str(Path(entry) / "devin.exe"), path=path))),
+             if (found := shutil.which(os.path.join(entry, "devin.exe"), path=path))),
             None,
         )
     else:

@@ -2242,6 +2242,19 @@ class DevinCommandTests(unittest.TestCase):
         )
         self.assertEqual(self.args, [])
 
+    def test_inventory_windows_parses_each_path_entry_once_for_cli_lookup(self):
+        entries = [str(self.scratch / name) for name in ("one", "two", "three")]
+        with (
+            patch.object(devin.os, "name", "nt"),
+            patch.object(devin, "Path", wraps=type(self.home)) as paths,
+            patch.dict(os.environ, {"PATH": os.pathsep.join(entries)}),
+            patch("shutil.which", return_value=None),
+            self.assertRaises(devin.MissingCLI),
+        ):
+            devin.inventory()
+        for entry in entries:
+            self.assertEqual(sum(call.args == (entry,) for call in paths.call_args_list), 1)
+
     def test_inventory_windows_checks_each_missing_directory_once(self):
         with (
             patch.object(devin.os, "name", "nt"),
