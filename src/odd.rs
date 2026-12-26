@@ -366,6 +366,7 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
     let mut bytes = Vec::new();
     let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
     let mut packed = HashMap::new();
+    let mut recent: Vec<(usize, usize, [u64; 2], usize)> = Vec::new();
     for text in valid {
         let text = text.as_ref();
         // Keep every position for seeded picks. Consecutive copies need no hash.
@@ -373,6 +374,17 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
             && &bytes[last.clone()] == text
         {
             ranges.push(last.clone());
+            continue;
+        }
+        let address = text.as_ptr() as usize;
+        if let Some(&(_, _, key, i)) = recent.iter().find(|&&(address_before, len, key, i)| {
+            address_before == address
+                && len == text.len()
+                && packed.get(&key) == Some(&i)
+                && &bytes[ranges[i].clone()] == text
+        }) {
+            ranges.push(ranges[i].clone());
+            let _ = key;
             continue;
         }
         let key = fingerprint(text);
@@ -383,7 +395,12 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
                 continue;
             }
         }
-        packed.insert(key, ranges.len());
+        let i = ranges.len();
+        packed.insert(key, i);
+        if recent.len() == 2 {
+            recent.remove(0);
+        }
+        recent.push((address, text.len(), key, i));
         runs += 1;
         let start = bytes.len();
         bytes.extend_from_slice(text);

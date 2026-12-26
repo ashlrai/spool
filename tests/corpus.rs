@@ -134,6 +134,22 @@ fn packed_examples_are_counted_when_fingerprints_collide() {
 }
 
 #[test]
+fn alternating_examples_reuse_fingerprints() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let examples = [&b"first"[..], &b"second"[..]].repeat(500);
+    let (bytes, ranges, runs) = odd::pack_with(examples, |text| {
+        calls.set(calls.get() + 1);
+        [text[0] as u64, 0]
+    });
+    assert_eq!(calls.get(), 2);
+    assert_eq!(runs, 2);
+    for (i, range) in ranges.iter().enumerate() {
+        assert_eq!(&bytes[range.clone()], if i % 2 == 0 { &b"first"[..] } else { &b"second"[..] });
+    }
+}
+
+#[test]
 fn odd_text_has_up_to_three_changes() {
     use std::sync::{
         Arc,
