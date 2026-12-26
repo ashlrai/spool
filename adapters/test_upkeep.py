@@ -964,7 +964,10 @@ class UpkeepTests(unittest.TestCase):
         self.assertIsNone(u.downloaded(install))
         sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
         self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261220")
-        self.assertIsNone(u.downloaded(install))
+        with patch.object(Path, "glob", wraps=Path.glob) as scan, patch.object(u, "bounded") as read:
+            self.assertIsNone(u.downloaded(install))
+        scan.assert_not_called()
+        read.assert_not_called()
 
     def test_shipit_rejects_remote_update_urls(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")

@@ -323,6 +323,10 @@ def mac_app(tool):
 def downloaded(install):
     """The newer version that an app's own updater has ready, and since when.
     The app shows "Restart to update" then, and the new one goes in once it ends."""
+    try:
+        installed = number(install.current)
+    except Exception:
+        return None
     bundle = APPS[install.tool][1]
     caches = HOME / "Library/Caches"
     order = caches / (bundle + ".ShipIt") / "ShipItState.plist"
@@ -346,9 +350,6 @@ def downloaded(install):
             apps.append((app, order, order.parent))
     ready = []
     roots = {}
-    installed = None
-    with suppress(Exception):
-        installed = number(install.current)
     for root in dict.fromkeys(root for _, _, root in apps):
         with suppress(Exception):
             roots[root] = root.resolve(strict=True)
@@ -358,7 +359,7 @@ def downloaded(install):
             require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(roots[root]))
             _, new = bundle_info(app, install.tool)
             newer = number(new)
-            if installed is not None and newer > installed:
+            if newer > installed:
                 ready.append((newer, new, int(mark.stat().st_mtime)))
     return max(ready)[1:] if ready else None
 
