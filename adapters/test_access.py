@@ -153,6 +153,7 @@ class Readiness(unittest.TestCase):
             ("agy", 1, "Error: could not verify credentials: network unavailable"),
             ("agy", 0, "Signed in as PRIVATE\nError: not signed in"),
             ("agy", 0, "Signed in as "),
+            ("agy", 0, "Signed in as   "),
             ("codex", 1, "Not logged in\nLogged in using ChatGPT"),
             ("codex", 1, "WARNING: keychain locked\nNot logged in"),
             ("codex", 0, "Logged in using ChatGPT\nNot logged in"),
