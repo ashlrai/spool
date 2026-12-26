@@ -165,17 +165,21 @@ def system_root():
     return validated_system_root(os.environ.get("SystemRoot", ""))
 
 
-@lru_cache(maxsize=8)
 def environment(folder):
+    return environment_for(folder, SEARCH, WINDOWS, os.environ.get("SystemRoot", ""))
+
+
+@lru_cache(maxsize=8)
+def environment_for(folder, entries, windows, root):
     # A tool's starts share one disposable folder: build its settings once.
     # Copy the shared mapping to add to it; never write into it.
     home = str(folder)
     clean = dict.fromkeys(
         "HOME USERPROFILE TMPDIR TMP TEMP APPDATA LOCALAPPDATA XDG_CONFIG_HOME"
         " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), home)
-    if WINDOWS and system_root():
-        clean["SystemRoot"] = os.environ["SystemRoot"]
-    clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
+    if windows and validated_system_root(root):
+        clean["SystemRoot"] = root
+    clean.update(PATH=search_path(entries), LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     return clean

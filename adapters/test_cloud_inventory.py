@@ -393,6 +393,14 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(renders), 1)
         self.assertEqual(env["PATH"], "/spool-bin")
 
+    def test_child_environment_updates_when_search_path_changes(self):
+        first = self.root / "first"
+        second = self.root / "second"
+        with patch.object(cloud, "SEARCH", (first,)):
+            self.assertEqual(cloud.environment(self.root)["PATH"], str(first))
+        with patch.object(cloud, "SEARCH", (second,)):
+            self.assertEqual(cloud.environment(self.root)["PATH"], str(second))
+
     def test_repeated_child_environments_validate_systemroot_once(self):
         validations = []
         fullmatch = cloud.re.fullmatch
