@@ -237,15 +237,7 @@ impl Kept {
     }
 
     fn pool_flag(&self) -> String {
-        let pool = match self.order.pool.strip_prefix(&self.order.folder) {
-            Ok(rel) if rel == Path::new("pool.json") => None,
-            Ok(rel) => Some(rel),
-            Err(_) if self.order.pool.as_os_str().is_empty() => None,
-            Err(_) => Some(self.order.pool.as_path()),
-        };
-        pool.map_or_else(String::new, |path| {
-            format!("--pool {} ", quote(&path.to_string_lossy()))
-        })
+        pool_flag(&self.order.pool, Some(&self.order.folder))
     }
 
     fn row(&self, alive: bool) -> Value {
@@ -482,8 +474,8 @@ pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Resu
             let (first, order) = Order::new(command, state, pool)?;
             start(&name.unwrap_or(first), order, &entry, state, pool)
         }
-        Action::Status => Ok(status(&entry, state)),
-        Action::Stop { name } => stop(name.as_deref(), &entry, state),
+        Action::Status => Ok(status(&entry, state, pool)),
+        Action::Stop { name } => stop(name.as_deref(), &entry, state, pool),
         Action::Run { copied } => Keeper::new(state, pool).run(&entry, copied),
     }
 }
@@ -568,7 +560,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     Ok(row)
 }
 
-fn status(entry: &Entry, state: &Path) -> Value {
+fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
     let (alive, known) = (alive(state), entry.known());
     let (book, error) = match load(state) {
         Ok(book) => (book, None),
@@ -580,25 +572,25 @@ fn status(entry: &Entry, state: &Path) -> Value {
         commands.insert(name.clone(), kept.row(alive));
         lines += &kept.text(name, wide, alive);
     }
+    let pool = pool_flag(pool, env::current_dir().ok().as_deref());
     let more = if let Some(error) = &error {
         format!(
-            "The record cannot be read: {error}\nGive each command to spool service start again."
+            "The record cannot be read: {error}\nGive each command to spool {pool}service start again."
         )
     } else {
         match book.wanted().next() {
-            None if lines.is_empty() => {
-                "Nothing is kept going. To begin: spool service start queue work --all-in --live --learn"
-            }
-            None => "Nothing starts again.",
-            Some(_) if !known => {
-                "The system does not know about this. Give a line from above to spool service start."
-            }
-            Some(_) if !alive => {
-                "It starts when you sign in. To start now, give a line from above to spool service start."
-            }
-            Some(_) => "It also starts when you sign in.",
+            None if lines.is_empty() => format!(
+                "Nothing is kept going. To begin: spool {pool}service start queue work --all-in --live --learn"
+            ),
+            None => "Nothing starts again.".into(),
+            Some(_) if !known => format!(
+                "The system does not know about this. Give a line from above to spool {pool}service start."
+            ),
+            Some(_) if !alive => format!(
+                "It starts when you sign in. To start now, give a line from above to spool {pool}service start."
+            ),
+            Some(_) => "It also starts when you sign in.".into(),
         }
-        .into()
     };
     let gap = if lines.is_empty() { "" } else { "\n" };
     json!({
@@ -607,16 +599,17 @@ fn status(entry: &Entry, state: &Path) -> Value {
     })
 }
 
-fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
+fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<Value> {
     let _hold = hold(state)?;
     let alive = alive(state);
     let (mut book, unreadable) = load_or_empty(state)?;
+    let pool = pool_flag(pool, env::current_dir().ok().as_deref());
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
         ensure!(
             !unreadable,
-            "the record cannot be read, so {name} cannot be stopped by name. To stop all of it: spool service stop"
+            "the record cannot be read, so {name} cannot be stopped by name. To stop all of it: spool {pool}service stop"
         );
         let names: Vec<_> = book.wanted().map(|(id, _)| id.as_str()).collect();
         let names = match names.join(", ") {
@@ -668,12 +661,13 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     ];
     let mut text = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
     if text.is_empty() {
-        let empty = if unreadable {
-            "The record cannot be read, so nothing is kept going. Give each command to spool service start again."
+        text = if unreadable {
+            format!(
+                "The record cannot be read, so nothing is kept going. Give each command to spool {pool}service start again."
+            )
         } else {
-            "Nothing is kept going."
+            "Nothing is kept going.".into()
         };
-        text = empty.into();
     }
     Ok(
         json!({"version":1, "stopped":stopped, "already":already, "finishing":finishing, "summary":text}),
@@ -1318,6 +1312,18 @@ fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
             || status.to_string(),
             |text| text.chars().take(500).collect(),
         )
+    })
+}
+
+fn pool_flag(pool: &Path, folder: Option<&Path>) -> String {
+    let pool = match folder.and_then(|folder| pool.strip_prefix(folder).ok()) {
+        Some(rel) if rel == Path::new("pool.json") => None,
+        Some(rel) => Some(rel),
+        None if pool.as_os_str().is_empty() => None,
+        None => Some(pool),
+    };
+    pool.map_or_else(String::new, |path| {
+        format!("--pool {} ", quote(&path.to_string_lossy()))
     })
 }
 

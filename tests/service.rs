@@ -2010,3 +2010,54 @@ fn start_names_and_quotes_another_pool_in_its_stop_hint() {
     assert_eq!(words, ["--pool", pool, "service", "stop", "usage"]);
     place.end();
 }
+
+#[test]
+fn status_and_stop_name_and_quote_another_pool_in_their_hints() {
+    let place = Place::new();
+    let pool = "other ' $HOME.json";
+    fs::copy(place.at("pool.json"), place.at(pool)).unwrap();
+    let words = |line: &str| {
+        let script = format!("spool() {{ printf '%s\\n' \"$@\"; }}; {line}");
+        let out = Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert!(out.status.success(), "{line}");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+
+    let empty = place.json(&["--pool", pool, "service", "status"]);
+    let begin = empty["summary"]
+        .as_str()
+        .unwrap()
+        .split_once("To begin: ")
+        .unwrap()
+        .1;
+    assert_eq!(
+        words(begin),
+        [
+            "--pool", pool, "service", "start", "queue", "work", "--all-in", "--live", "--learn"
+        ]
+    );
+
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::write(place.at(".spool/service.json"), r#"{"version":1,"comm"#).unwrap();
+    let error = place.error(&["--pool", pool, "service", "stop", "queue"]);
+    let stop = error.split_once("To stop all of it: ").unwrap().1;
+    assert_eq!(words(stop), ["--pool", pool, "service", "stop"]);
+
+    let bad = place.json(&["--pool", pool, "service", "status"]);
+    let cleared = place.json(&["--pool", pool, "service", "stop"]);
+    for row in [&bad, &cleared] {
+        let line = row["summary"]
+            .as_str()
+            .unwrap()
+            .split_once("Give each command to ")
+            .unwrap()
+            .1
+            .strip_suffix(" again.")
+            .unwrap();
+        assert_eq!(words(line), ["--pool", pool, "service", "start"]);
+    }
+}

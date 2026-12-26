@@ -1876,3 +1876,33 @@ fn next_worker_replays_do_not_point_at_the_working_directory() {
     assert!(mission.contains("\"root\":\"\""), "{mission}");
     assert!(!mission.contains("\"root\":\".\""), "{mission}");
 }
+
+#[test]
+fn rule_inputs_skips_impossible_combinations_across_all_kinds() {
+    let source = include_str!("../src/community/cases.rs");
+    let inputs = source
+        .split_once("fn inputs(self, mut stop: impl FnMut(Numbers) -> bool) -> Option<Numbers> {")
+        .unwrap()
+        .1
+        .split_once("\n}\n\n#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]")
+        .unwrap()
+        .0;
+    let handled = [
+        "Alias =>",
+        "Busy =>",
+        "Checks =>",
+        "Grant =>",
+        "Pause =>",
+        "Tie =>",
+        "Turn =>",
+        "Weekly =>",
+    ]
+    .into_iter()
+    .filter(|arm| inputs.contains(arm))
+    .count();
+    assert_eq!(handled, 8, "only {handled} rules prune impossible inputs");
+    assert!(
+        !inputs.contains("for a in 1..=a {\n            for b in 1..=b {"),
+        "inputs still walks the full Cartesian product"
+    );
+}

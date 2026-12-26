@@ -101,13 +101,15 @@ def executable(name):
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     program = name + (".exe" if WINDOWS else "")
+    folded = program.casefold() if entries else None
     for parent in SEARCH:
-        candidate = parent / program
         listed = entries(parent) if entries else None
-        present = listed is None or program.casefold() in listed
+        present = listed is None or folded in listed
         # Path.is_file can raise on an unreadable PATH entry and end the search.
-        if present and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+        if present:
+            candidate = parent / program
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
         if WINDOWS and any((listed is None or os.path.normcase(name + suffix) in listed)
                            and os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
             raise Unavailable()

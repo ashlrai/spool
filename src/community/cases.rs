@@ -77,16 +77,137 @@ impl Rule {
         pairs.all(|(value, most)| (1..=most).contains(&value))
     }
 
-    /// Every input in the range, until one is what `stop` looks for.
+    /// Every candidate input in the range, until one is what `stop` looks for.
     #[cfg(test)]
     fn inputs(self, mut stop: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
-        let [a, b, c, d] = self.range();
-        for a in 1..=a {
-            for b in 1..=b {
-                for c in 1..=c {
-                    for d in 1..=d {
-                        if stop([a, b, c, d]) {
-                            return Some([a, b, c, d]);
+        let [ma, mb, mc, md] = self.range();
+        let mut try_one = |values: Numbers| stop(values).then_some(values);
+        match self {
+            Alias => {
+                for a in 1..=ma {
+                    for b in (a + 1)..=mb {
+                        for c in a..=mc {
+                            let used = u16::from(a) * u16::from(c / a);
+                            let start = u16::from((c + 1).max(b));
+                            let rem = (start + 1 - used) % u16::from(b);
+                            let first = start + (u16::from(b) - rem) % u16::from(b);
+                            for s in (first..=u16::from(md)).step_by(usize::from(b)) {
+                                if let Some(v) = try_one([a, b, c, s as u8]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Busy => {
+                for b in 2..=mb {
+                    for a in (b + 1)..=ma {
+                        for c in (2 * a)..=mc {
+                            for s in (2 * c)..=md {
+                                if let Some(v) = try_one([a, b, c, s]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Checks => {
+                let [ma, mb, mc, md] = [ma, mb, mc, md].map(u16::from);
+                for x in 1..=(ma / 3) {
+                    let a = 3 * x;
+                    for b in 1..=mb {
+                        let lo = (x - 1) * b + 1;
+                        let hi = (x * b).min(a);
+                        let d2_lo = (2 * x - 1) * b + 1;
+                        let d2_hi = (2 * x * b).min(a).min(md);
+                        for c in lo..=hi.min(mc) {
+                            for d in (lo..=hi.min(md)).chain(d2_lo..=d2_hi) {
+                                if d != c
+                                    && let Some(v) = try_one([a as u8, b as u8, c as u8, d as u8])
+                                {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Grant => {
+                for b in 2..=mb {
+                    for a in (b + 1)..=ma {
+                        for c in ((2 * a - 1)..=mc).step_by(usize::from(a)) {
+                            for s in (c + 1)..=md {
+                                if let Some(v) = try_one([a, b, c, s]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Pause => {
+                for b in 2..=mb {
+                    for d in ((2 * b)..=md).step_by(usize::from(b)) {
+                        let max_c = (299 / u16::from(d / b)).min(u16::from(mc)) as u8;
+                        for a in ((b + 1)..=d.min(ma)).step_by(usize::from(b)) {
+                            for c in 1..=max_c {
+                                if let Some(v) = try_one([a, b, c, d]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Tie => {
+                for a in 1..=ma {
+                    for b in (a + 1)..=mb {
+                        for c in a..=mc {
+                            let x = u16::from(c / a);
+                            let lo = (x * u16::from(b)).max(u16::from(c) + 1);
+                            let hi = ((x + 1) * u16::from(b) - 1).min(u16::from(md));
+                            for s in lo..=hi {
+                                if let Some(v) = try_one([a, b, c, s as u8]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Turn => {
+                for c in 1..=mc {
+                    for d in 1..=md {
+                        let [cu, du] = [c, d].map(u64::from);
+                        let p = cu * ((cu + du + 1) * (du + 1) - 2 * (cu + 1));
+                        let q = du * (2 * (cu + du + 1) * (cu + 1) - (du + 1));
+                        for b in 1..=mb {
+                            let qb = q * u64::from(b);
+                            if !qb.is_multiple_of(p) {
+                                let a = qb / p;
+                                if a > u64::from(b)
+                                    && a <= u64::from(ma)
+                                    && let Some(v) = try_one([a as u8, b, c, d])
+                                {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Weekly => {
+                for b in 1..=mb {
+                    for a in (b + 1)..=ma {
+                        for c in a..=mc {
+                            let first = (c + 1) + (c + 1) % 2;
+                            for s in (first..=md).step_by(2) {
+                                if let Some(v) = try_one([a, b, c, s]) {
+                                    return Some(v);
+                                }
+                            }
                         }
                     }
                 }
@@ -1013,5 +1134,21 @@ mod tests {
             .to_string();
         assert!(err.contains("expected [9, 9] (shared Some(27))"), "{err}");
         assert!(err.contains("got [1, 1] (shared Some(3))"), "{err}");
+    }
+
+    #[test]
+    fn agree_scans_only_candidate_inputs_of_each_kind() {
+        let mut visited = 0_usize;
+        for rule in RULES {
+            rule.inputs(|_| {
+                visited += 1;
+                false
+            });
+        }
+        let full: usize = RULES
+            .into_iter()
+            .map(|r| r.range().into_iter().map(usize::from).product::<usize>())
+            .sum();
+        assert!(visited * 100 < full, "visited {visited} of {full} inputs");
     }
 }

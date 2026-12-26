@@ -1645,6 +1645,27 @@ class UpkeepTests(unittest.TestCase):
                     response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
 
+    def test_fetch_rejects_a_final_read_after_the_deadline(self):
+        payload = b"package"
+        source = ("downloads.claude.ai", "/fake.zip", u.hashlib.sha256(payload).hexdigest())
+        clock = {"now": 0.0}
+
+        def read(size):
+            clock["now"] = 11.0
+            return payload
+
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u.time, "monotonic", lambda: clock["now"]),
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = str(len(payload))
+            response.read.side_effect = read
+            with self.assertRaisesRegex(u.Refusal, "preflight_timeout"):
+                u.fetch_package(source, self.root / "late.zip", 10.0)
+            http.return_value.close.assert_called_once()
+
     def test_fetch_rejects_non_ascii_publisher_checksum(self):
         source = ("downloads.cursor.com", "/lab/1.0/darwin/arm64/agent-cli-package.tar.gz", "d" * 64)
         with (
