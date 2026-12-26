@@ -655,9 +655,18 @@ fn cleanup_timeout_after_refusal_reports_both_problems() {
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     let message = error.downcast_ref::<String>().unwrap();
-    assert!(message.contains("reader did not finish cleaning up"), "{message}");
-    assert!(message.contains("an example is no longer valid"), "{message}");
-    assert!(message.contains("broaden the reader or correct the example"), "{message}");
+    assert!(
+        message.contains("reader did not finish cleaning up"),
+        "{message}"
+    );
+    assert!(
+        message.contains("an example is no longer valid"),
+        "{message}"
+    );
+    assert!(
+        message.contains("broaden the reader or correct the example"),
+        "{message}"
+    );
 }
 
 #[test]
