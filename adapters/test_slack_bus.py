@@ -520,6 +520,24 @@ class SlackTests(unittest.TestCase):
             response.read.return_value = b'{"ok":true}'
             self.assertTrue(bus.api(Token("x" * 2000), "auth.test", {})["ok"])
 
+    def test_long_message_validation_does_not_iterate_over_characters(self):
+        class Text(str):
+            def __iter__(self):
+                raise AssertionError("message validation iterated over characters")
+
+        body = Text("line one\n\t" + "x" * 3900)
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=body)
+        row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text=body)
+        self.assertEqual(bus.proof(packet, row, True)["text"], body)
+        preview = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=body, expect="2" * 64)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
+                                data if action == "deliver" else preview)
+        sent = dict(user=USER, ts="1700000000.000001", text=body)
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api", return_value=response):
+            self.assertEqual(bus.publish(local, TOKEN, "issue", preview["expect"], USER)["text"], body)
+
     def test_blank_or_whitespace_tokens_hold_as_missing_oauth_before_connecting(self):
         for token in (None, "", "   ", "xoxb-token ", " xoxb-token", "xoxb token", "xoxb\ntoken"):
             with self.subTest(token=token), patch.object(bus.http.client, "HTTPSConnection") as http:

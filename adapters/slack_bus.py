@@ -267,7 +267,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
     if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
     check(isinstance(message, str) and message.strip()
-          and all(sign.isprintable() or sign in "\n\t" for sign in message)
+          and (message.isprintable() or message.replace("\n", "").replace("\t", "").isprintable())
           and len(message.encode("utf8")) <= 4096)
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
@@ -299,7 +299,7 @@ def publish(local, token, msg, digest, sender):
     check(preview["expect"] == digest, "preview_changed")
     text = preview.get("text")
     check(isinstance(text, str) and text.strip()
-          and all(sign.isprintable() or sign in "\n\t" for sign in text)
+          and (text.isprintable() or text.replace("\n", "").replace("\t", "").isprintable())
           and len(text.encode("utf8")) <= 4096)
     text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
