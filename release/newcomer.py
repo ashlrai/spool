@@ -260,7 +260,8 @@ def tail(log, most):
                 break
             start = esc
         part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
-        part = "".join(c for c in part if c in "\n\t" or unicodedata.category(c)[0] != "C").strip()
+        part = "".join(c for c in part if c in "\n\t" or " " <= c <= "~"
+                       or (ord(c) >= 128 and unicodedata.category(c)[0] != "C")).strip()
         if len(part) >= most or not start:
             break
         start = max(0, end - 2 * (end - start))

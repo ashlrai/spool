@@ -198,6 +198,19 @@ class IssueTests(unittest.TestCase):
         for system in newcomer.SYSTEMS:
             self.assertIn(system, visible)
 
+    def test_ascii_logs_need_no_unicode_category_lookups(self):
+        checked = []
+        category = newcomer.unicodedata.category
+
+        def counted(char):
+            checked.append(char)
+            return category(char)
+
+        with patch.object(newcomer.unicodedata, "category", counted):
+            shown = newcomer.tail("x" * 1000 + "é\x00\x7f\x85last", 2000)
+        self.assertEqual(shown, "    " + "x" * 1000 + "élast")
+        self.assertEqual(checked, ["é", "\x85"])
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category
