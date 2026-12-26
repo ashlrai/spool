@@ -813,7 +813,9 @@ class VaultTests(unittest.TestCase):
             conn.shutdown(socket.SHUT_WR)
             reply = http.client.HTTPResponse(conn)
             reply.begin()
-            self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
+            error = reply.read()
+            self.assertEqual((reply.status, b"Transfer-Encoding" in error), (400, True))
+            self.assertIn(b"send only one of them", error)
         self.assertFalse(self.mark.exists())
 
     def test_a_folded_request_header_goes_no_further(self):
