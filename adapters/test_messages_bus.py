@@ -735,6 +735,17 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(bus.available(name))
         self.assertEqual(access.call_count, 0)
 
+    def test_shortcut_list_requires_complete_utf8(self):
+        name = "Spool iMessage - instinct"
+        needle = name.encode() + b"\n"
+        for names, expected in [(b"\xff\n" + needle, False),
+                                (needle + b"\xc3", False),
+                                (b"x" * 1023 + "é\n".encode() + needle, True)]:
+            listed = SimpleNamespace(returncode=0, stdout=names)
+            with patch.object(bus.sys, "platform", "darwin"), \
+                    patch.object(bus.subprocess, "run", return_value=listed):
+                self.assertEqual(bus.available(name), expected)
+
     def test_null_bytes_in_shortcut_list_are_rejected(self):
         name = "Spool iMessage - instinct"
         for names in [b"Other\x00hidden\n" + name.encode() + b"\n",

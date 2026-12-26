@@ -5,6 +5,7 @@ Preview contains the private body. Submit consumes a durable bus claim before
 running the Shortcut. A successful run provides no delivery receipt.
 """
 import argparse
+import codecs
 import json
 import os
 from pathlib import Path
@@ -104,6 +105,13 @@ def available(name):
     except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
         return False
     if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024 or b"\x00" in listed.stdout:
+        return False
+    try:
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        for offset in range(0, len(listed.stdout), 1024):
+            decoder.decode(listed.stdout[offset:offset + 1024])
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
         return False
     exact = re.compile(rb"(?:\A|[\n\r])" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
     first = exact.search(listed.stdout)
