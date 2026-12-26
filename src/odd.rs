@@ -221,42 +221,18 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
     );
-    let mut bytes = Vec::new();
-    let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
-    let mut runs = 0usize;
-    let mut packed = HashMap::new();
-    for text in valid {
-        let text = text.as_ref();
-        // Keep every position for seeded picks. Consecutive copies need no hash.
-        if let Some(last) = ranges.last() {
-            if &bytes[last.clone()] == text {
-                ranges.push(last.clone());
-                continue;
-            }
-        }
-        let key = fingerprint(text);
-        if let Some(&i) = packed.get(&key) {
-            let range: &Range<usize> = &ranges[i];
-            if &bytes[range.clone()] == text {
-                ranges.push(range.clone());
-                continue;
-            }
-        }
-        packed.insert(key, ranges.len());
-        runs += 1;
-        let start = bytes.len();
-        bytes.extend_from_slice(text);
-        ranges.push(start..bytes.len());
-    }
-    drop(packed);
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();
     let now = given.clone();
     let stopped = stop.clone();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let packed_runs = runs.clone();
     std::thread::spawn(move || {
         hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (bytes, ranges, runs) = pack(valid);
+            packed_runs.store(runs, Ordering::Release);
             let valid: Vec<&[u8]> = ranges.into_iter().map(|range| &bytes[range]).collect();
             let mut known = HashMap::with_capacity(runs.saturating_add(MANY));
             let mut give = |text: &[u8]| {
@@ -290,6 +266,10 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     });
     let last = || {
         let (input, bytes, _) = *given.lock().unwrap();
+        if input == 0 {
+            return "the first input while preparing examples".to_string();
+        }
+        let runs = runs.load(Ordering::Acquire);
         let mut name = format!("input {input} ({bytes} bytes)");
         if input > runs {
             name.push_str(&format!(
@@ -344,4 +324,35 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         "took only {took} of {MANY} odd texts (need more than {}); add valid examples or broaden the reader",
         MANY / 100
     );
+}
+
+fn pack<S: AsRef<[u8]>>(valid: Vec<S>) -> (Vec<u8>, Vec<Range<usize>>, usize) {
+    let mut bytes = Vec::new();
+    let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
+    let mut runs = 0usize;
+    let mut packed = HashMap::new();
+    for text in valid {
+        let text = text.as_ref();
+        // Keep every position for seeded picks. Consecutive copies need no hash.
+        if let Some(last) = ranges.last() {
+            if &bytes[last.clone()] == text {
+                ranges.push(last.clone());
+                continue;
+            }
+        }
+        let key = fingerprint(text);
+        if let Some(&i) = packed.get(&key) {
+            let range: &Range<usize> = &ranges[i];
+            if &bytes[range.clone()] == text {
+                ranges.push(range.clone());
+                continue;
+            }
+        }
+        packed.insert(key, ranges.len());
+        runs += 1;
+        let start = bytes.len();
+        bytes.extend_from_slice(text);
+        ranges.push(start..bytes.len());
+    }
+    (bytes, ranges, runs)
 }

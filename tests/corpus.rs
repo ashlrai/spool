@@ -635,6 +635,36 @@ fn reader_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn copying_an_example_does_not_print_its_private_text() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "example_panic_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-example-text"));
+    assert!(log.contains("preparing examples"));
+}
+
+#[test]
+#[ignore]
+fn example_panic_in_a_process_of_its_own() {
+    struct Example;
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            panic!("private-example-text");
+        }
+    }
+    let failed = std::panic::catch_unwind(|| odd::each_from(vec![Example], |_| true));
+    assert!(failed.is_err());
+}
+
+#[test]
 fn a_reader_panic_names_the_odd_text_after_duplicate_examples() {
     let failed = std::panic::catch_unwind(|| {
         odd::each_from(vec!["[1]", "[1]", "[2]"], |text| {
