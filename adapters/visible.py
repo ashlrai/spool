@@ -74,6 +74,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     if (!document.body) return '';
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [], namePattern = /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/;
+    const amountPattern = /[$%]/;
     let range;
     const excluded = new Map();
     const isExcluded = el => {
@@ -87,7 +88,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
         const overlong = line.length > 160;
-        const possibleAmount = !overlong && (line.includes('$') || line.includes('%'));
+        const possibleAmount = !overlong && amountPattern.test(line);
         const match = possibleAmount ? /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line) : null;
         const label = (overlong || match) ? null : line.replace(/\s*:$/, '');
         const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))

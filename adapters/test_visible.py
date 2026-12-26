@@ -410,7 +410,7 @@ if (hits !== 2) process.exit(2);
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
 function capture(texts) {
-    let reads = 0, next = 0, current = null;
+    let reads = 0, probes = 0, next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
@@ -422,13 +422,20 @@ function capture(texts) {
         createRange:()=>({selectNodeContents:()=>null,
             getClientRects:()=>{ reads++; return [rect]; }}),
         elementFromPoint:()=>current.parentElement};
+    const original = String.prototype.includes;
+    String.prototype.includes = function(search) {
+        if (search === "$" || search === "%") probes++;
+        return original.call(this, search);
+    };
     const result = BODY;
-    return {reads, result};
+    String.prototype.includes = original;
+    return {reads, probes, result};
 }
 const other = Array(20).fill("Reset soon!");
 const plain = capture([...other, "Promotional credits", "$5"]);
 if (plain.result !== '[["Promotional credits","$5"]]') process.exit(1);
 if (plain.reads !== 2) process.exit(2);
+if (plain.probes !== 0) process.exit(5);
 // The first other line after a label still separates it from the amount.
 const split = capture(["Promotional credits", ...other, "$5"]);
 if (split.result !== "[]") process.exit(3);
