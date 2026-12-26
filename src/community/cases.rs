@@ -316,7 +316,7 @@ impl Challenge {
             ("Busy slot · ", "-unit gap"),
             ("Changed file · ", " checks run"),
             ("Expiring credit · B loses ", ""),
-            ("Paused account · A waits ", " min longer"),
+            ("Paused account · A waits ", " min after the first units return"),
             ("Deadline tie · B loses ", ""),
             ("Slower worker · ", " min more a try"),
             ("Weekly plan · B gets ", ""),

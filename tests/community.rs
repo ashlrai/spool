@@ -1262,6 +1262,22 @@ fn next_worker_replays_do_not_make_a_project_file_writable() {
 }
 
 #[test]
+fn paused_account_titles_measure_the_wait_from_the_first_return() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let list = cli(root, &["community", "list"]);
+    let rows = list["challenges"].as_array().unwrap();
+    let row = rows.iter().find(|c| c["id"] == "pause-2").unwrap();
+    assert_eq!(
+        row["title"],
+        "Paused account · A waits 2 min after the first units return"
+    );
+    let record = cli(root, &["community", "demo", "pause-2"]);
+    assert_eq!(record["evidence"]["before"], json!([302, 300]));
+    assert_eq!(record["evidence"]["after"], json!([301, 300]));
+}
+
+#[test]
 fn paused_account_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
