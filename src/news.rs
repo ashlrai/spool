@@ -742,6 +742,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     } else {
         format!(", choose from {}", ready.join(", "))
     };
+    let mut active = Vec::new();
     let mut units = 0u32;
     let mut largest = 0;
     for id in by {
@@ -749,16 +750,28 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             solo.contains(id.as_str()),
             "no solo action for {id}{choices}"
         );
+        if pool.resources[id].disabled {
+            continue;
+        }
         units = units.saturating_add(pool.resources[id].units);
         largest = largest.max(pool.resources[id].units);
+        active.push(id.clone());
     }
+    ensure!(
+        !active.is_empty(),
+        "no enabled reader in {}{choices}",
+        by.join(", ")
+    );
     // One reader at a time, but a slow one must not block the desktop's view.
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news-read.lock")).context("a worker is already reading")?;
     let news = News::load(state)?;
     // Every chosen worker must be able to take over with the same input. Leave
     // room for the goal and for escaping.
-    let limit = by.iter().map(|id| pool.resources[id].input_limit()).min();
+    let limit = active
+        .iter()
+        .map(|id| pool.resources[id].input_limit())
+        .min();
     let room = (limit.unwrap_or(0) / 2).saturating_sub(4_000).min(BATCH);
     ensure!(
         room >= 2_000,
@@ -834,7 +847,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         timeout_ms: 240_000,
         attempts: 1,
         requires: vec![],
-        allow_resources: by.to_vec(),
+        allow_resources: active,
         public: false,
         last_time: String::new(),
         limits: Map::new(),
@@ -851,7 +864,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         plans: Default::default(),
     };
     if permissions.all_in && !pool.collectors.is_empty() {
-        let keys = by.iter().collect();
+        let keys = mission.allow_resources.iter().collect();
         meter::QueueMeters::default().refresh(pool, state, &mut Ledger::load(state)?, &keys)?;
     }
     let choice = lead::choose(&engine)?;

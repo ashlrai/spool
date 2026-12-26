@@ -1167,6 +1167,34 @@ fn a_reader_with_too_little_input_is_told_what_to_choose() {
     );
 }
 
+#[test]
+fn disabled_readers_do_not_block_or_shrink_an_enabled_reader() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut small = pool["resources"]["solo"].clone();
+    small["disabled"] = json!(true);
+    small["context_bytes"] = json!(8192);
+    pool["resources"]["small"] = small;
+    pool["actions"]["small"] = json!({"writer":"small","max_attempts":4});
+    fs::write(&path, pool.to_string()).unwrap();
+
+    let out = f.run(&["news", "read", "--resource", "small", "--live"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no enabled reader in small"), "{err}");
+    assert!(err.contains("choose from solo"), "{err}");
+
+    f.arrive(&[("ollama", "v0.40", "Structured output can now stream.")]);
+    f.answer(json!([{"change":0,"kind":"feature","summary":"Structured output streams.",
+        "advice":"Use it.","spool":false}]));
+    let read = f.json(&["news", "read", "--resource", "small,solo", "--live"]);
+    assert_eq!(read["status"], "read", "{read}");
+    assert_eq!(read["read"]["by"], "solo", "{read}");
+    assert_eq!(read["read"]["found"], 1, "{read}");
+    assert_eq!(read["unread"], 0, "{read}");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unreadable_maintenance_receipt_is_replaced_by_the_next_pass() {
