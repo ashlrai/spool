@@ -159,7 +159,7 @@ def unique(pairs):
 @lru_cache(maxsize=128)
 def integer(text):
     if len(text) > 64:
-        raise ValueError()
+        require(False)
     return int(text)
 
 

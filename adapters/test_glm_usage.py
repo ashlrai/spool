@@ -413,6 +413,13 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *args, reason="malformed")
                 self.invoke(data, *args, reason="--fetch")
 
+    def test_oversized_json_integer_names_a_malformed_response(self):
+        raw = json.dumps(envelope(SHORT)).encode().replace(b"200", b"1" * 65, 1)
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(raw, *args, reason="malformed")
+                self.invoke(raw, *args, reason="--fetch")
+
     def test_inconsistent_envelopes_and_ambiguous_windows(self):
         data = envelope(SHORT)
         for bad in (
