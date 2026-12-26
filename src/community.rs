@@ -151,7 +151,9 @@ fn require_open(catalog: &Catalog, c: Challenge) -> Result<()> {
     match catalog.get(&c) {
         Some(None) => Ok(()),
         Some(_) => bail!(COVERED),
-        None => bail!("challenge opens when the smaller sizes are covered. Run `spool community list` to find an open one."),
+        None => bail!(
+            "challenge opens when the smaller sizes are covered. Run `spool community list` to find an open one."
+        ),
     }
 }
 
