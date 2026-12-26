@@ -928,6 +928,19 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *MAPS, expected=expected)
         self.assertEqual(parse_args.call_count, 1)
 
+    def test_repeated_observations_check_each_mapped_window_name_once(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.addCleanup(glm_usage.parse_arguments.cache_clear)
+        expected = {
+            "short": {"remaining_bps": 8765, "reset_at": NOW + 600},
+            "week": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+        }
+        with patch.object(glm_usage, "WINDOW_NAME", wraps=glm_usage.WINDOW_NAME) as names:
+            for _ in range(10):
+                self.invoke(envelope(SHORT, WEEK), *MAPS, expected=expected)
+        self.assertEqual(names.fullmatch.call_count, 2)
+        self.assertEqual(self.stdin.buffer.read.call_count, 10)
+
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
