@@ -1379,6 +1379,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(told.refused, {str(folder): "was still being measured when time ran out, so it was left alone, "
                                        "clean again with more seconds"})
 
+    def test_a_disk_error_marks_a_measurement_incomplete(self):
+        folder = self.target()
+        told = storage.Storage(60)
+        row = storage.Row("caches", str(folder), storage.tagged)
+        with patch.object(told, "measure", side_effect=OSError(5, "Input/output error")):
+            self.assertIsNone(told.look(row))
+        self.assertFalse(told.complete)
+        self.assertIn("was not measured in full", told.refused[str(folder)])
+        self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
+
     def test_a_folder_that_was_not_measured_says_what_to_check(self):
         folder = self.target()
         told = storage.Storage(60)

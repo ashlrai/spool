@@ -540,13 +540,13 @@ class Storage:
                 "was still being measured when time ran out, so it was left alone, "
                 "clean again with more seconds")
             return None
-        except PermissionError:
+        except FileNotFoundError:
+            return None
+        except OSError:
             self.complete = False
             self.refused[row.path] = (
                 "was not measured in full, so it was left alone, check that it and everything inside belong to this user, "
                 "can be read and lie on one disk, and clean again")
-            return None
-        except OSError:
             return None
         for lock in [] if row.active or row.stays else row.locks:
             try:
