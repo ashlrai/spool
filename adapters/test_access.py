@@ -666,7 +666,7 @@ class Readiness(unittest.TestCase):
         expected = os.pathsep.join(folders)
         for _ in range(20):
             self.assertEqual(access.join_search_path(search), expected)
-        self.assertEqual(len(conversions), 40)
+        self.assertEqual(len(conversions), 20)
 
     def test_path_separator_in_a_directory_cannot_add_a_search_folder(self):
         folder = self.root / ("trusted" + os.pathsep + ".")

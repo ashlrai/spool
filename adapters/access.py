@@ -125,8 +125,9 @@ def cached(fn):
 @cached
 def _join_search_path(search):
     # A resolved directory name must not introduce another PATH entry.
-    require(all(os.pathsep not in str(folder) for folder in search))
-    return os.pathsep.join(map(str, search))
+    search = tuple(map(str, search))
+    require(all(os.pathsep not in folder for folder in search))
+    return os.pathsep.join(search)
 
 
 def join_search_path(search):
