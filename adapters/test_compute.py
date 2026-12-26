@@ -1190,8 +1190,8 @@ class ComputeTests(unittest.TestCase):
             row = host.memory()
             self.assertEqual(row["commit_limit_bytes"], 16000 * 4096)
             self.assertEqual(row["commit_used_bytes"], 14000 * 4096)
-            self.assertEqual(row["swap_total_bytes"], 3000 * 4096)
-            self.assertEqual(row["swap_used_bytes"], 800 * 4096)
+            self.assertEqual(row["swap_total_bytes"], 3000)
+            self.assertEqual(row["swap_used_bytes"], 800)
             self.assertEqual(row["memory_pressure"], "elevated")
             with patch.object(host.kernel, "K32EnumPageFilesW", return_value=0):
                 missing = host.memory()
@@ -1479,10 +1479,10 @@ class ComputeTests(unittest.TestCase):
         again.assert_not_called()
         self.assertEqual((usage.total, usage.used, usage.free), (10 * m.GIB, 4 * m.GIB, 3 * m.GIB))
 
-    def test_windows_pagefile_sizes_are_pages_and_not_bytes(self):
+    def test_windows_pagefile_sizes_are_bytes_and_not_pages(self):
         counters = m.Performance(physical=1_000_000, available=900_000, limit=2_000_000,
                                  committed=100, page_size=4096)
-        report = m.windows_memory(counters, (500_000, 100))
+        report = m.windows_memory(counters, (500_000 * 4096, 100 * 4096))
         self.assertEqual(report["swap_total_bytes"], 500_000 * 4096)
         self.assertEqual(report["swap_used_bytes"], 100 * 4096)
 
@@ -1492,7 +1492,7 @@ class ComputeTests(unittest.TestCase):
         report = m.windows_memory(counters, (100_000, 100))
         self.assertEqual(report["memory_pressure"], "normal")
         self.assertIsNone(report["commit_used_bytes"])
-        self.assertEqual(report["swap_used_bytes"], 100 * 4096)
+        self.assertEqual(report["swap_used_bytes"], 100)
         near = m.Performance(physical=1_000_000, available=300_000, limit=900_000,
                              committed=899_999, page_size=4096)
         self.assertEqual(m.windows_memory(near, (100_000, 100))["memory_pressure"], "critical")
