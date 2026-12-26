@@ -1675,7 +1675,14 @@ fn absolute_peer_model_path_names_the_missing_peer_port() {
     let root = tmp.path();
     let err = invoke(
         root,
-        &["init", "kit", "--model", "writer", "--peer", "cedar=/models/reader"],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar=/models/reader",
+        ],
         2,
     );
     let text = err.as_str().unwrap();
