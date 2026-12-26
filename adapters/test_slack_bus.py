@@ -9,7 +9,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, Mock, patch
 
 import slack_bus as bus
 
@@ -481,6 +481,25 @@ class SlackTests(unittest.TestCase):
                     bus.publish(local, TOKEN, "issue", packet["expect"], USER)
                 self.assertEqual([item[0] for item in calls], ["auth.test", "conversations.info"])
                 self.assertNotIn(BODY, json.dumps([item[1] for item in calls]))
+
+    def test_read_only_calls_retry_once_when_a_reused_connection_drops(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            first = Mock(name="first")
+            second = Mock(name="second")
+            http.side_effect = [first, second]
+            response = first.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            params = {"channel": ROUTE["target"]}
+            self.assertTrue(bus.api(TOKEN, "conversations.info", params)["ok"])
+            first.request.side_effect = TimeoutError()
+            response = second.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            self.assertTrue(bus.api(TOKEN, "conversations.info", params)["ok"])
+            self.assertEqual(http.call_count, 2)
+            first.close.assert_called_once()
+            second.request.assert_called_once()
 
     def test_broken_connections_hold_as_service_unavailable(self):
         for method, failure in [

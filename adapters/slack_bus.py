@@ -105,7 +105,7 @@ def _retry_details(response):
 
 
 def api(token, method, params):
-    """The origin and method set are fixed. Redirects and retries are disabled."""
+    """The origin and method set are fixed. Redirects are disabled. Reads may retry once."""
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
                      "conversations.history", "conversations.replies"))
     if not (isinstance(token, str) and token and len(token) < 2048
@@ -114,6 +114,7 @@ def api(token, method, params):
         raise Hold("missing_oauth", variable="SPOOL_SLACK_TOKEN",
                    next="set_token", cause=cause)
     global _CONNECTION
+    reused = _CONNECTION is not None
     if _CONNECTION is None:
         try:
             _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
@@ -162,6 +163,8 @@ def api(token, method, params):
         return data
     except (http.client.HTTPException, OSError):
         _drop(conn)
+        if reused and method != "chat.postMessage":
+            return api(token, method, params)
         raise Hold("service_unavailable")
     except Exception:
         _drop(conn)
