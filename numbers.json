@@ -2,24 +2,24 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "10e769ac66e897c0cab4791f2670bcab1c70a9ea",
- "read_at": "2026-12-25T21:58:53Z",
+ "commit": "5dcf1f3879f49e4a1028be1ed53e95c92e27fe29",
+ "read_at": "2026-12-26T02:25:15Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 4,
- "changes": 5163,
- "verified": 5030,
+ "changes": 5324,
+ "verified": 5191,
  "verified_since": "2026-12-22T08:44:16Z",
- "written_by_loop": 3588,
+ "written_by_loop": 3735,
  "last_7_days": {
-  "changes": 5163,
-  "verified": 5030
+  "changes": 5324,
+  "verified": 5191
  },
- "merges": 634,
- "verified_merges": 619,
+ "merges": 649,
+ "verified_merges": 634,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 74,
+ "minutes_to_land": 70,
  "releases": 13,
  "stars": 1,
  "agents": [
@@ -33,13 +33,13 @@
    "id": "agy",
    "name": "Antigravity",
    "mark": "antigravity",
-   "changes": 1514
+   "changes": 1579
   },
   {
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 1222
+   "changes": 1266
   },
   {
    "id": "anthropic",
@@ -66,6 +66,12 @@
    "changes": 40
   },
   {
+   "id": "codex",
+   "name": "Codex",
+   "mark": "codex",
+   "changes": 38
+  },
+  {
    "id": "instinct",
    "name": "Instinct",
    "mark": "instinct",
@@ -87,7 +93,7 @@
  "people": [
   "masonwyatt23"
  ],
- "people_without_account": 1,
+ "people_without_account": 2,
  "lent": [],
  "history": {
   "step": "hour",
@@ -765,9 +771,39 @@
     1
    ],
    [
-    "2026-12-25T21:58:53Z",
+    "2026-12-25T22:00:00Z",
     5163,
     5030,
+    1
+   ],
+   [
+    "2026-12-25T23:00:00Z",
+    5246,
+    5113,
+    1
+   ],
+   [
+    "2026-12-26T00:00:00Z",
+    5318,
+    5185,
+    1
+   ],
+   [
+    "2026-12-26T01:00:00Z",
+    5319,
+    5186,
+    1
+   ],
+   [
+    "2026-12-26T02:00:00Z",
+    5322,
+    5189,
+    1
+   ],
+   [
+    "2026-12-26T02:25:15Z",
+    5324,
+    5191,
     1
    ]
   ]
@@ -1969,6 +2005,61 @@
     1798235100,
     16,
     16
+   ],
+   [
+    1798236000,
+    29,
+    29
+   ],
+   [
+    1798236900,
+    20,
+    20
+   ],
+   [
+    1798237800,
+    27,
+    27
+   ],
+   [
+    1798238700,
+    7,
+    7
+   ],
+   [
+    1798239600,
+    12,
+    12
+   ],
+   [
+    1798240500,
+    32,
+    32
+   ],
+   [
+    1798241400,
+    28,
+    28
+   ],
+   [
+    1798245900,
+    1,
+    1
+   ],
+   [
+    1798246800,
+    1,
+    1
+   ],
+   [
+    1798248600,
+    2,
+    2
+   ],
+   [
+    1798250400,
+    2,
+    2
    ]
   ]
  },
