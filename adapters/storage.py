@@ -635,13 +635,9 @@ class Storage:
         model_trees = sorted(os.path.normcase(model) for model in models.found if isinstance(model, str))
         model_paths = set(model_trees)
         for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
-            if marker not in unseen:
-                continue
-            if within(marker, model_paths):
+            if marker not in unseen or within(marker, model_paths) or within(os.path.dirname(root), found):
                 continue
             try:
-                if within(os.path.dirname(root), found):
-                    continue
                 disk, stack = os.lstat(root).st_dev, [(root, False)]
             except OSError:
                 continue
