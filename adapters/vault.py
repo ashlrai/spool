@@ -392,7 +392,7 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
         if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in self.headers.defects) or any(not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name) for name in self.headers):
             raise Refused(400, "header names must only contain valid token characters")
-        if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for value in self.headers.values() for c in value):
+        if any(re.search(r"[\x00-\x08\x0a-\x1f\x7f]", value) for value in self.headers.values()):
             raise Refused(400, "header values must not contain control characters or line breaks")
         if any("websocket" in value.lower() for value in self.headers.get_all("Upgrade", ())):
             raise Refused(501, "WebSockets are not supported; configure the client to use HTTP requests instead")

@@ -904,6 +904,15 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(self.mark.exists())
         self.assertFalse(hasattr(self.service, "seen"))
 
+    def test_request_header_values_need_no_python_character_calls(self):
+        self.ask(Authorization=TICKET).read()
+        headers = {f"X_Note_{i}": "plain text" for i in range(20)}
+        with patch.object(vault, "ord", wraps=ord, create=True) as character:
+            reply = self.ask(Authorization=TICKET, **headers)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(character.call_count, 4)
+
     def test_control_bytes_in_request_headers_go_no_further(self):
         for control in ("\x00", "\x01", "\x0b", "\x0c", "\x1f", "\x7f"):
             with self.subTest(control=control):
