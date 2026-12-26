@@ -377,7 +377,10 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileTypeExt;
-        ensure!(!meta.file_type().is_socket(), "expected a regular case file");
+        ensure!(
+            !meta.file_type().is_socket(),
+            "expected a regular case file"
+        );
     }
     ensure!(
         !meta.file_type().is_symlink() && !meta.is_dir(),
