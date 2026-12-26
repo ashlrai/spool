@@ -1247,6 +1247,18 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "run", side_effect=subprocess.TimeoutExpired("spool", 60)):
             self.assertIsNone(publish.written("v0.1.0", []))
 
+    def test_a_lost_factory_answer_does_not_end_the_release_notes_wait(self):
+        answers = [
+            json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]}),
+            "{}",
+            subprocess.TimeoutExpired("spool", 60),
+            '{"status": "verified"}',
+            '{"edits": {"entry.md": "Better."}}',
+        ]
+        with patch.multiple(publish, ROOT=self.root), \
+                patch.object(publish, "run", side_effect=answers), patch.object(publish.time, "sleep"):
+            self.assertEqual(publish.written("v0.1.0", []), "Better.")
+
     def test_malformed_factory_output_does_not_stop_the_release_notes(self):
         answer = json.dumps({"factories": None})
         with patch.object(publish, "run", return_value=answer):

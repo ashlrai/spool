@@ -501,10 +501,20 @@ def written(before, changes):
                 if time.monotonic() >= end:
                     break
                 spool("--pool", pool, "queue", "add", f"{room}/mission.json", "--id", job, "--priority", "255")
+                lost = 0
                 while time.monotonic() < end:
                     time.sleep(5)
-                    row = spool("--pool", pool, "queue", "status", job)
-                    status = row["status"]
+                    try:
+                        row = spool("--pool", pool, "queue", "status", job)
+                        status = row["status"]
+                        require(isinstance(status, str), "The factory returned a malformed job status.")
+                    except (OSError, ValueError, KeyError, TypeError, ReleaseError,
+                            subprocess.SubprocessError):
+                        lost += 1
+                        if lost == 15:
+                            return None
+                        continue
+                    lost = 0
                     if status == "verified":
                         text = spool("--pool", pool, "queue", "patch", job, "--json")["edits"]["entry.md"]
                         require(isinstance(text, str) and text.strip(), "The release note job returned no text.")
