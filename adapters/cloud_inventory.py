@@ -287,8 +287,9 @@ def help_fields(text, usage):
         if line and not line[0].isspace():
             # Cobra and the like qualify the table, e.g. "Available Commands:".
             heading = line.strip()
-            section = (heading.rsplit(None, 1)[-1].lower() in ("commands:", "subcommands:")
-                       or (usage == "devin" and heading.lower() == "sessions:"))
+            section = heading.endswith(":") and (
+                heading.rsplit(None, 1)[-1].lower() in ("commands:", "subcommands:")
+                or (usage == "devin" and heading.lower() == "sessions:"))
         if section and line and line[0].isspace() and not line[:5].isspace():
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)

@@ -1236,6 +1236,27 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(sizes, [len("COMMANDS:")] * 16)
 
+    def test_plain_text_lines_skip_command_heading_splitting(self):
+        splits = []
+
+        class Line(str):
+            def strip(self):
+                return self
+
+            def rsplit(self, *args):
+                splits.append(self)
+                return super().rsplit(*args)
+
+        class Text(str):
+            def splitlines(self):
+                return list(map(Line, super().splitlines()))
+
+        text = Text("Usage: codex [OPTIONS]\n" + "Run tasks from the terminal.\n" * 16
+                    + "Commands:\n  exec  Run\n")
+        _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(splits, ["Commands:"])
+
     def test_qualified_commands_headings_are_command_tables(self):
         for heading in ("Available Commands:", "Additional Commands:", "Available\tCommands:"):
             _, commands = cloud.help_fields(f"Usage:\n  codex [command]\n\n{heading}\n  exec   Run\n", "codex")
