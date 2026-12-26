@@ -565,6 +565,21 @@ class ComputeTests(unittest.TestCase):
         host.kernel = Mock(GetSystemPowerStatus=Mock(return_value=0))
         self.assertIsNone(host.on_battery())
 
+    def test_linux_absent_batteries_do_not_make_power_status_unknown(self):
+        host = m.Linux.__new__(m.Linux)
+        with tempfile.TemporaryDirectory() as root:
+            host.supplies = Path(root)
+            battery = host.supplies / "BAT0"
+            battery.mkdir()
+            (battery / "type").write_text("Battery\n")
+            (battery / "present").write_text("0\n")
+            (battery / "status").write_text("Unknown\n")
+            self.assertIs(host.on_battery(), False)
+            (battery / "present").write_text("1\n")
+            self.assertIsNone(host.on_battery())
+            (battery / "status").write_text("Discharging\n")
+            self.assertIs(host.on_battery(), True)
+
     def test_linux_missing_battery_status_stays_unknown(self):
         host = m.Linux.__new__(m.Linux)
         with tempfile.TemporaryDirectory() as root:

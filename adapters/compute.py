@@ -472,6 +472,8 @@ class Linux:
                     unknown = True
                 if kind != "Battery" or told(supply, "scope") == "Device":
                     continue
+                if told(supply, "present") == "0":
+                    continue
                 status = told(supply, "status")
                 if status == "Discharging":
                     return True
