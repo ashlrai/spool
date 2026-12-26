@@ -1382,6 +1382,13 @@ class WatchTests(unittest.TestCase):
         pkg.symlink_to(outside)
         self.assertEqual(self.once(code=1)[0]["event"], "unstable")
 
+    def test_shared_source_with_multiple_links_is_unstable(self):
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        mark, digest = mission.previous[0]
+        linked = (*mark[:5], 2)
+        self.assertIsNone(mission.sample({self.source: (linked, digest)}))
+
     def test_source_hardlink_cannot_reach_git_metadata(self):
         git = self.root / ".git"
         git.mkdir()

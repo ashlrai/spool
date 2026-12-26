@@ -282,7 +282,7 @@ class Mission:
                         entry = self.cache[path]
                         seen[path] = entry
                 remaining -= entry[0][2]
-                require(remaining >= 0)
+                require(remaining >= 0 and entry[0][5] == 1)
                 marks.append(entry)
             if updates:
                 for folder in self.dirs:
