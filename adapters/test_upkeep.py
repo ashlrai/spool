@@ -307,6 +307,26 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.probed("claude", self.claude.path, self.root)
 
+    def test_public_refuses_a_release_that_arrives_too_slowly(self):
+        clock = {"now": 0.0}
+        chunks = [b"2", b".", b"1"]
+
+        def read(size):
+            clock["now"] += 9
+            return chunks.pop(0) if chunks else b""
+
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u.time, "monotonic", lambda: clock["now"]),
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = None
+            response.read.side_effect = read
+            with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                u.public("downloads.claude.ai", "/claude-code-releases/stable")
+            http.return_value.close.assert_called_once()
+
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value

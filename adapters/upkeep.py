@@ -154,10 +154,17 @@ def get(conn, path):
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
         response = get(conn, path)
-        raw = online(read_upto, response, LIMIT)
+        deadline = time.monotonic() + 20
+        raw = bytearray()
+        while len(raw) <= LIMIT:
+            require(time.monotonic() < deadline, "release_unavailable")
+            block = online(response.read, LIMIT + 1 - len(raw))
+            if not block:
+                break
+            raw += block
         require(len(raw) <= LIMIT, "release_unavailable")
         require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
-        return raw
+        return bytes(raw)
 
 
 def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=False, package_files=False):
