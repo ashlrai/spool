@@ -1473,16 +1473,24 @@ mod tests {
         assert!(keeper.edit(|_| false).unwrap());
         assert_eq!(keeper.edit_reads, 1);
 
-        fs::write(&record, r#"{"version":1,"commands":{"usage":{"args":["usage"]}}}"#).unwrap();
+        fs::write(
+            &record,
+            r#"{"version":1,"commands":{"usage":{"args":["usage"]}}}"#,
+        )
+        .unwrap();
         keeper.book = keeper.load().unwrap().unwrap();
         fs::remove_file(&record).unwrap();
         fs::create_dir(&record).unwrap();
         keeper.marked = stamp(&record);
         assert!(keeper.marked.is_some());
-        assert!(keeper.edit(|book| {
-            book.commands.clear();
-            true
-        }).is_err());
+        assert!(
+            keeper
+                .edit(|book| {
+                    book.commands.clear();
+                    true
+                })
+                .is_err()
+        );
         assert!(keeper.book.commands.contains_key("usage"));
     }
 
