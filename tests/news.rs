@@ -2332,3 +2332,34 @@ printf '{{"workspace_root":"%s","packages":[{{"manifest_path":"%s/Cargo.toml","d
         r#"[ -z "${RUSTUP_HOME+x}" ] || exit 1"#,
     );
 }
+
+#[test]
+fn reading_old_entries_prunes_them_from_the_record() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("32768", "100000")).unwrap();
+    let names: Vec<_> = (0..700).map(|n| format!("v{n}")).collect();
+    let rows: Vec<_> = names.iter().map(|n| ("ollama", n.as_str(), "")).collect();
+    f.arrive(&rows);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let old = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 2 * 86_400;
+    for (n, entry) in news["entries"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .enumerate()
+    {
+        entry["at"] = json!(old - n as u64);
+    }
+    fs::write(&path, news.to_string()).unwrap();
+    f.answer(json!([]));
+    while f.json(&["news", "read", "--resource", "solo", "--live"])["status"] == "read" {}
+    let news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let kept = news["entries"].as_object().unwrap().len();
+    assert_eq!(kept, 64);
+    assert!(kept * 10 <= rows.len());
+    let status = f.json(&["news", "status"]);
+    assert_eq!(status["unread"], 0);
+}

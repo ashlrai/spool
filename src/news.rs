@@ -338,11 +338,7 @@ impl News {
             }
             let site = fixed_host(&id);
             feed.url = safe_link(page.url, site.as_deref());
-            // Many pages name only the day, so the last reading's own day counts too.
-            let since = match feed.read_at {
-                last if last == 0 || last > at => at.saturating_sub(14 * DAY),
-                last => last.saturating_sub(DAY),
-            };
+            let since = since(feed.read_at, at);
             feed.read_at = at;
             let mut standing = BTreeSet::new();
             page.entries.retain(|row| {
@@ -431,22 +427,7 @@ impl News {
                     e.text = None;
                 }
             }
-            // Remember what can still return as new, and some of what has left
-            // the page, without growing forever.
-            let mut old: Vec<_> = self
-                .entries
-                .iter()
-                .filter(|(key, e)| {
-                    e.source == id
-                        && e.text.is_none()
-                        && (!standing.contains(*key) || e.at.is_none_or(|at| at < since))
-                })
-                .map(|(key, e)| (std::cmp::Reverse((e.found_at, e.age())), key.clone()))
-                .collect();
-            old.sort();
-            for (_, key) in old.into_iter().skip(64) {
-                self.entries.remove(&key);
-            }
+            prune(&mut self.entries, &id, since, Some(&standing));
             feed.undated.retain(|key| !self.entries.contains_key(key));
         }
         self.checked_at = fetched.observed_at.min(at);
@@ -532,6 +513,37 @@ impl News {
             ));
         }
         view
+    }
+}
+
+/// Many pages name only the day, so the last reading's own day counts too.
+fn since(read_at: u64, at: u64) -> u64 {
+    match read_at {
+        last if last == 0 || last > at => at.saturating_sub(14 * DAY),
+        last => last.saturating_sub(DAY),
+    }
+}
+
+/// Remember what can still return as new, and some of what has left the page,
+/// without growing forever.
+fn prune(entries: &mut Map<Entry>, id: &str, since: u64, standing: Option<&BTreeSet<String>>) {
+    let mut old: Vec<_> = entries
+        .iter()
+        .filter(|(key, e)| {
+            e.source == id
+                && e.text.is_none()
+                && match standing {
+                    Some(standing) => {
+                        !standing.contains(*key) || e.at.is_none_or(|at| at < since)
+                    }
+                    None => e.at.is_some_and(|at| at < since),
+                }
+        })
+        .map(|(key, e)| (std::cmp::Reverse((e.found_at, e.age())), key.clone()))
+        .collect();
+    old.sort();
+    for (_, key) in old.into_iter().skip(64) {
+        entries.remove(&key);
     }
 }
 
@@ -954,10 +966,16 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         });
         found += 1;
     }
+    let mut touched = BTreeSet::new();
     for id in &ids {
         if let Some(e) = news.entries.get_mut(id) {
             e.text = None;
+            touched.insert(e.source.clone());
         }
+    }
+    for source in touched {
+        let cutoff = since(news.sources.get(&source).map_or(0, |f| f.read_at), at);
+        prune(&mut news.entries, &source, cutoff, None);
     }
     let extra = news.findings.len().saturating_sub(200);
     news.findings.drain(..extra);
