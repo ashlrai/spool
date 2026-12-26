@@ -257,7 +257,7 @@ def attempt(person, newest):
             if code or not first:
                 if not code:
                     log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
-                failed["app"] = f"{log}Before: {first}\nAfter:  {first}"
+                failed["app"] = log
             elif error := repeat(person, person.app_line, person.app, first):
                 failed["app"] = error
     return failed

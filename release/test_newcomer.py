@@ -990,6 +990,13 @@ class MainTests(unittest.TestCase):
         self.assertEqual(category.call_count, 3)
         self.assertEqual({call.args[0] for call in category.call_args_list}, set(text))
 
+    def test_a_failed_app_install_does_not_claim_the_app_is_missing(self):
+        person = unittest.mock.Mock(app=newcomer.MAC)
+        person.install.side_effect = [(0, ["spool"], ""), (0, ["spool"], ""), (1, None, "disk full\n")]
+        person.spool.side_effect = [(0, "spool 9.8.7", ""), (0, '{"status":"verified","promoted":true}', "")]
+        person.verify.return_value = (0, "", "")
+        self.assertEqual(newcomer.attempt(person, "v9.8.7"), {"app": "disk full\n"})
+
     def test_plain_output_needs_no_unicode_category_lookups(self):
         plain = "plain output " * 1000
         with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:
@@ -1324,7 +1331,7 @@ class PersonTests(unittest.TestCase):
 
     def test_an_app_that_fails_is_missing_or_changes_is_named(self):
         fails = "echo 'It runs.' >&2; exit 1"
-        for app, says in ((fails, "Before: None"), ("true", "Before: None"), (APP, "After:"), (fails, "It runs.")):
+        for app, says in ((fails, "It runs."), ("true", "nothing is at"), (APP, "After:")):
             with self.subTest(app=app):
                 self.app = app
                 failed = self.tried()
