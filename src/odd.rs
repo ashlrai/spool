@@ -195,7 +195,16 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
             break;
         }
         inspected();
-        if escaped {
+        if let Some((from, _)) = open
+            && b.is_ascii_control()
+            && apart(&b)
+        {
+            if at >= from && at <= i {
+                return from..i;
+            }
+            open = None;
+            escaped = false;
+        } else if escaped {
             escaped = false;
         } else if open.is_some() && b == b'\\' {
             escaped = true;

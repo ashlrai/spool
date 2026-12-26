@@ -410,6 +410,17 @@ fn unit_separators_keep_fields_apart_in_odd_text() {
 }
 
 #[test]
+fn unfinished_quotes_do_not_cross_control_separators() {
+    let text = b"\"file\0other";
+    assert_eq!(odd::word(text, 2), 0..5);
+    assert_eq!(odd::word(text, 8), 6..11);
+    let text = b"\"job\r\nnext";
+    assert_eq!(odd::word(text, 2), 0..4);
+    assert_eq!(odd::word(text, 7), 6..10);
+    assert_eq!(odd::word(b"\"one\x1etwo", 6), 5..8);
+}
+
+#[test]
 fn nul_bytes_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"a\0123", 0), 0..1);
     assert_eq!(odd::word(b"a\0 123", 4), 3..6);
