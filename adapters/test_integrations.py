@@ -517,6 +517,39 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
             self.assertEqual(substitute.call_count, 1)
 
+    def test_python_sdks_copy_only_prefixes_for_unrelated_distributions(self):
+        copied = []
+
+        class Name(str):
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                return Name(value) if isinstance(key, slice) else value
+
+            def lower(self):
+                copied.append(len(self))
+                return super().lower()
+
+        marker = SimpleNamespace(
+            name=Name("OpenAI-1.dist-info"),
+            is_dir=lambda **kwargs: True,
+        )
+        rows = [
+            SimpleNamespace(name=Name("z" * 4096 + "-1.dist-info"))
+            for _ in range(32)
+        ]
+        rows.append(marker)
+        with (
+            patch("integrations.WINDOWS", False),
+            patch("integrations.sysconfig.get_path", return_value=os.path.abspath("site")),
+            patch("integrations.site.getusersitepackages", return_value=None),
+            patch("integrations.site.getsitepackages", return_value=[]),
+            patch("integrations.os.path.islink", return_value=False),
+            patch("integrations.os.scandir") as entries,
+        ):
+            entries.return_value.__iter__.return_value = iter(rows)
+            self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+        self.assertEqual(sum(copied), 33 * 10 + 33 * 9 + len(marker.name))
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),

@@ -295,6 +295,7 @@ def python_sdks():
     }
 
     prefixes = {name.split("_")[0] for name in PYTHON}
+    width = max(map(len, prefixes))
 
     def scan(root):
         try:
@@ -305,9 +306,10 @@ def python_sdks():
             for entry in entries:
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
-                lower = entry.name.lower()
-                if lower.split("-", 1)[0].split("_", 1)[0] not in prefixes:
+                head = entry.name[:width].lower()
+                if head.split("-", 1)[0].split("_", 1)[0] not in prefixes:
                     continue
+                lower = entry.name.lower()
                 name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
                 name = name.replace("-", "_")
                 with suppress(FileNotFoundError, NotADirectoryError):
