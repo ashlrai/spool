@@ -1438,10 +1438,16 @@ class PublishTests(unittest.TestCase):
         (root / publish.CHANGELOG).write_text("# Changelog\n\n## v0.1.0 (2026-01-01)\n\nOld.\n", encoding="utf-8")
         (root / "docs" / "empty.md").write_text("", encoding="utf-8")
         (root / "docs" / "page.md").write_text("# Page\n", encoding="utf-8")
+        secret = self.root / "private.md"
+        secret.write_text("# Private account key\n", encoding="utf-8")
+        (root / "docs" / "outside.md").symlink_to(secret)
+        captured = {}
 
         def run(*argv, **_):
             if argv[1] == "factories":
                 return json.dumps({"factories": [dict(pool=str(root / "pool.json"), state="working")]})
+            if "add" in argv:
+                captured.update(json.loads((Path(argv[5]).parent / "pages.json").read_text(encoding="utf-8")))
             if "patch" in argv:
                 return '{"edits": {"entry.md": "Better."}}'
             if "status" in argv:
@@ -1450,6 +1456,7 @@ class PublishTests(unittest.TestCase):
 
         with patch.multiple(publish, ROOT=root, run=run), patch.object(publish.time, "sleep"):
             self.assertEqual(publish.written("v0.1.0", []), "Better.")
+        self.assertEqual(captured, {"empty": "", "page": "Page"})
 
 
 if __name__ == "__main__":
