@@ -1754,7 +1754,9 @@ fn entries_that_grew_too_old_do_not_accumulate_on_their_page() {
 fn dismissing_a_finding_again_does_not_rewrite_the_news() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v1", "A fix.")]);
-    f.answer(json!([{"change":0,"kind":"fix","summary":"A fix.","advice":"Use it.","spool":false}]));
+    f.answer(
+        json!([{"change":0,"kind":"fix","summary":"A fix.","advice":"Use it.","spool":false}]),
+    );
     let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
     let id = read["findings"][0]["id"].as_str().unwrap();
     let args = ["news", "dismiss", id];
