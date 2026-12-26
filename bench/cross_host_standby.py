@@ -18,7 +18,7 @@ TTL = 1
 WORKER = """
 import time
 
-started = time.monotonic_ns()
+started = time.time_ns()
 
 import json
 from pathlib import Path
@@ -194,7 +194,8 @@ def measure(spool, control=False):
                 if not control:
                     now = time.monotonic()
                     primary.journal.expire_at(epoch, now, now + TTL)
-                cut = time.monotonic_ns()
+                until = time.monotonic() + TARGET_SECONDS
+                cut = time.time_ns()
             finally:
                 if shift.poll() is None:
                     shift.kill()
@@ -202,7 +203,6 @@ def measure(spool, control=False):
                 hold.unlink()
         reserve = None
         if not control:
-            until = cut / 1_000_000_000 + TARGET_SECONDS
             while reserve is None:
                 reserve = standby.journal.take(time.monotonic(), TARGET_SECONDS)
                 if time.monotonic() >= until:
@@ -211,7 +211,7 @@ def measure(spool, control=False):
                     time.sleep(0.05)
         for key in ("done", "interrupted", "standby"):
             standby.run(key, reserve)
-        restored = time.monotonic_ns()
+        restored = time.time_ns()
         returned = None if control else standby.journal.hand_back(
             reserve, time.monotonic(), "primary", TARGET_SECONDS,
         )

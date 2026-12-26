@@ -189,7 +189,8 @@ fast-forward push. It keeps verified receipts and marks abandoned intents
 uncertain rather than replaying them. The fake writer records effects before
 returning, so a crash between the effect and receipt is visible. Timing starts
 at the primary crash or the explicit handback and ends at the first new job's
-fake worker start.
+fake worker start. These cross-process stamps use the same machine's wall
+clock, so a clock adjustment can affect the measurement.
 
 This is a protocol rehearsal, not a coordinator option. It uses a one-second
 expiry on one machine's clock, explicit handback after a drain, and

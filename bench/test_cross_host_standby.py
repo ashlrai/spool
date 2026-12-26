@@ -1,12 +1,22 @@
 from pathlib import Path
-import subprocess
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
-from cross_host_standby import Journal
+from cross_host_standby import Journal, WORKER
 
 
 class CrossHostFenceTest(unittest.TestCase):
+    def test_worker_marker_uses_the_shared_wall_clock(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            with patch.object(time, "time_ns", return_value=123), \
+                    patch.object(time, "monotonic_ns", return_value=456), \
+                    patch("json.load", return_value={"goal": "standby"}), patch("builtins.print"):
+                exec(WORKER, {"__file__": str(root / "worker.py")})
+            self.assertEqual((root / "standby.started").read_text(encoding="ascii"), "123")
+
     def test_takeover_fences_both_stale_owners_and_stale_writes(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
