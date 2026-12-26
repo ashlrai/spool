@@ -1074,9 +1074,7 @@ pub(crate) fn brief(state: &Path) -> Result<Vec<Value>> {
     for (n, f) in news.findings.iter().enumerate() {
         readings.insert((f.found_at, &f.reading), n);
     }
-    open.sort_by_key(|f| {
-        std::cmp::Reverse((f.found_at, readings[&(f.found_at, &f.reading)]))
-    });
+    open.sort_by_key(|f| std::cmp::Reverse((f.found_at, readings[&(f.found_at, &f.reading)])));
     Ok(open
         .into_iter()
         .take(8)
@@ -1493,13 +1491,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = now();
         let findings: Vec<_> = (0..10)
-            .map(|n| json!({"id":n.to_string(),"source":"ollama","title":n.to_string(),
+            .map(|n| {
+                json!({"id":n.to_string(),"source":"ollama","title":n.to_string(),
                 "at":null,"url":"","kind":"fix","summary":"A fix.","advice":"Use it.",
                 "spool":false,"by":"solo","found_at":at,
-                "reading":if n < 8 { "old" } else { "new" }}))
+                "reading":if n < 8 { "old" } else { "new" }})
+            })
             .collect();
-        fs::write(dir.path().join("news.json"), json!({"version":1,"checked_at":0,
-            "sources":{},"entries":{},"findings":findings}).to_string()).unwrap();
+        fs::write(
+            dir.path().join("news.json"),
+            json!({"version":1,"checked_at":0,
+            "sources":{},"entries":{},"findings":findings})
+            .to_string(),
+        )
+        .unwrap();
         let brief = brief(dir.path()).unwrap();
         let entries: Vec<_> = brief.iter().map(|f| f["entry"].as_str().unwrap()).collect();
         assert_eq!(entries, ["8", "9", "0", "1", "2", "3", "4", "5"]);

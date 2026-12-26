@@ -2871,8 +2871,16 @@ fn the_leader_hears_the_most_important_findings_first() {
         0
     );
     assert_eq!(brief.matches(".rev()").count(), 0);
-    assert_eq!(brief.matches("readings.insert((f.found_at, &f.reading), n)").count(), 1);
-    assert_eq!(brief.matches("readings[&(f.found_at, &f.reading)]").count(), 1);
+    assert_eq!(
+        brief
+            .matches("readings.insert((f.found_at, &f.reading), n)")
+            .count(),
+        1
+    );
+    assert_eq!(
+        brief.matches("readings[&(f.found_at, &f.reading)]").count(),
+        1
+    );
 }
 
 #[test]
