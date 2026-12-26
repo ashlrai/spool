@@ -285,6 +285,16 @@ test("grant duplicate checks do not compare every earlier row", () => {
     { labels: [] }), null);
 });
 
+test("grant cells cannot carry text from embedded controls", () => {
+  for (const control of [button("private note"), element("a", { href: "#note" }, [], "private note")]) {
+    const t = table([["Sample grant private note", ...promo.slice(1)]], true);
+    const name = t.tBodies[0].rows[0].cells[0];
+    control.parentElement = name;
+    name.children.push(control);
+    assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
+  }
+});
+
 test("reject grant names supplied by a custom text box", () => {
   const t = table([["private note", ...promo.slice(1)]], true);
   const name = t.tBodies[0].rows[0].cells[0];

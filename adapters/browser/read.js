@@ -305,6 +305,8 @@ function readDashboard(source, account, labels, offers) {
         if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
             !cells.every(c => rendered(c) && c.colSpan === 1 && c.rowSpan === 1)) return null;
         const row = cells.map(text);
+        if (cells.some((cell, i) => [...cell.querySelectorAll('button,[role="button"],a[href],[role="link"]')]
+          .some(control => rendered(control) && text(control) && row[i].includes(text(control))))) return null;
         const key = JSON.stringify(row);
         if (!row.every(valid) || row.some(v => /^(?:loading(?:\.\.\.|…)?|\.\.\.|…)$/i.test(v)) ||
             seen.has(key)) return null;
