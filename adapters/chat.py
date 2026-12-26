@@ -852,7 +852,7 @@ def deliver(link, row, ended):
                 return None
             # Parts that already arrived are not sent again.
             text = e.rest or text
-        except STRANGE:
+        except STRANGE + (OverflowError,):
             if not row.get("typing"):
                 say(event="trouble", state="unexpected_reply")
             return None

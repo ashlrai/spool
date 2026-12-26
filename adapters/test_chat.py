@@ -881,6 +881,17 @@ class ChatTests(unittest.TestCase):
             chat.deliver(fake, row, Never())
             self.assertEqual(fake.tries, tries, states)
 
+    def test_an_infinite_recipient_does_not_stop_later_replies(self):
+        ended = chat.threading.Event()
+        bot = chat.Telegram(TELEGRAM)
+        wire, on = through((200, dict(ok=True, result={})))
+        with on, patch.object(chat, "say") as said:
+            chat.deliver(bot, dict(chat=float("inf"), text="bad"), ended)
+            chat.deliver(bot, dict(chat="70", text="hi"), ended)
+        said.assert_called_once_with(event="trouble", state="unexpected_reply")
+        self.assertEqual(len(wire.sent), 1)
+        self.assertEqual(wire.sent[0][3]["text"], "hi")
+
     def test_an_unexpected_answer_to_a_reply_is_reported(self):
         class Never:
             def wait(self, _):
