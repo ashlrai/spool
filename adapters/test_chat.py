@@ -455,6 +455,19 @@ class ChatTests(unittest.TestCase):
             self.assertIsNone(box.parse(raw))
         parsed.assert_called_once_with(["other@example.com"])
 
+    def test_mail_to_another_address_stops_after_reading_recipients(self):
+        box = chat.Email(EMAIL)
+        raw = self.letter(box, To="me@gmail.com")
+        m = chat.email.message_from_bytes(raw, policy=chat.email.policy.default)
+        with patch.object(chat.email, "message_from_bytes", return_value=m), \
+             patch.object(m, "get_all", wraps=m.get_all) as scanned, \
+             patch.object(m, "get", wraps=m.get) as checked:
+            for _ in range(20):
+                self.assertIsNone(box.parse(raw))
+        self.assertEqual([call.args[0] for call in scanned.call_args_list],
+                         ["From", "To"] * 20)
+        checked.assert_not_called()
+
     def test_mail_with_a_spaced_dmarc_failure_is_ignored(self):
         box = chat.Email(EMAIL)
         for verdict in ("dmarc = fail", "dmarc= fail", "DMARC\t=\tFAIL"):
