@@ -826,7 +826,7 @@ fn a_size_that_is_not_open_yet_can_be_checked_but_not_published() {
     for args in [&check[..], &prepare[..4], &prepare[..]] {
         assert_eq!(
             refusal(root, args),
-            "challenge opens when the smaller sizes are covered"
+            "challenge opens when the smaller sizes are covered. Run `spool community list` to find an open one."
         );
     }
     assert!(!root.join("work").exists());
