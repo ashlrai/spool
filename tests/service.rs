@@ -2266,3 +2266,31 @@ fn status_and_stop_name_and_quote_another_pool_in_their_hints() {
         assert_eq!(words(line), ["--pool", pool, "service", "start"]);
     }
 }
+
+#[test]
+fn start_replaces_a_sign_in_entry_that_others_can_change() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let entry = fs::canonicalize(&place.entries()[0]).unwrap();
+    let copy = place.at("entry-copy");
+    fs::copy(&entry, &copy).unwrap();
+    let check = || {
+        place.start("usage --watch 60");
+        let file = fs::symlink_metadata(&entry).unwrap();
+        assert!(file.file_type().is_file());
+        assert_eq!(file.nlink(), 1);
+        assert_eq!(file.mode() & 0o22, 0);
+    };
+
+    fs::remove_file(&entry).unwrap();
+    symlink(&copy, &entry).unwrap();
+    check();
+
+    fs::remove_file(&entry).unwrap();
+    fs::hard_link(&copy, &entry).unwrap();
+    check();
+
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o666)).unwrap();
+    check();
+    place.end();
+}

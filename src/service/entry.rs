@@ -70,7 +70,8 @@ impl Entry {
             unit(program_text, pool_text)
         };
         let known = self.known();
-        let same = fs::read(&self.file).is_ok_and(|old| old.as_slice() == text.as_bytes());
+        let same = own_file(&self.file)
+            && fs::read(&self.file).is_ok_and(|old| old.as_slice() == text.as_bytes());
         if same && known && alive {
             return Ok(());
         }
@@ -168,6 +169,24 @@ impl Entry {
             reload.and_then(|()| tool("systemctl", &["--user", "stop", &self.name]))
         };
     }
+}
+
+/// Whether this path is a plain file that only this person can write to.
+fn own_file(path: &Path) -> bool {
+    let Ok(file) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !file.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.nlink() != 1 || file.mode() & 0o22 != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Where launchd keeps what belongs to the desktop of this person.
