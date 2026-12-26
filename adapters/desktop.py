@@ -129,20 +129,20 @@ def read_rows():
         raw = bytearray()
         deadline = time.monotonic() + 15
         try:
-            fd = child.stdout.fileno()
-            while len(raw) <= 512:
-                try:
+            try:
+                fd = child.stdout.fileno()
+                while len(raw) <= 512:
                     ready, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
                     if not ready:
                         raise subprocess.TimeoutExpired(child.args, 15)
                     chunk = os.read(fd, 513 - len(raw))
-                except OSError:
-                    raise Failure(
-                        "No display reading. The macOS reader's output could not be read. Try again."
-                    )
-                if not chunk:
-                    break
-                raw.extend(chunk)
+                    if not chunk:
+                        break
+                    raw.extend(chunk)
+            except (OSError, ValueError):
+                raise Failure(
+                    "No display reading. The macOS reader's output could not be read. Try again."
+                )
             if len(raw) > 512:
                 # Oversized helper output is a desktop.swift problem, not a panel problem.
                 raise Failure(

@@ -332,6 +332,25 @@ class DesktopTests(unittest.TestCase):
         )
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
+    def test_out_of_range_helper_fd_is_named(self):
+        for failure in (
+            lambda: setattr(self.select, "side_effect", ValueError(PRIVATE)),
+            lambda: setattr(self.child.stdout.fileno, "side_effect", ValueError(PRIVATE)),
+        ):
+            self.select.side_effect = None
+            self.child.stdout.fileno.side_effect = None
+            self.killpg.reset_mock()
+            failure()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(
+                err.getvalue(),
+                "No display reading. The macOS reader's output could not be read. Try again.\n",
+            )
+            self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_interrupted_helper_read_stops_reader_descendants(self):
         self.select.side_effect = KeyboardInterrupt()
         with self.assertRaises(KeyboardInterrupt):
