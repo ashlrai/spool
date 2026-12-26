@@ -377,6 +377,9 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     disabled = []
     exhausted = False
     for source, target in mappings.items():
+        if provider == "agy" and source not in limits:
+            raise Reason("The configured agy window is not in the usage report. Check the "
+                         "group's windows with --inventory.")
         window = limits[source]
         require(isinstance(window, dict))
         if provider in ("agy", "antigravity"):

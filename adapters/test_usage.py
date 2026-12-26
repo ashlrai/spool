@@ -1179,7 +1179,10 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check(data, *AGY, "--map", "weekly=week", short=9876, week=100)
         self.reject(data, "agy", "--map", "5h=short")
         self.reject(data, "agy", "--group", "Gemini", "--map", "5h=short", why=NO_GROUP)
-        self.reject(data, *AGY, "--map", "unknown=second")
+        self.reject(data, *AGY, "--map", "unknown=second", why=(
+            "The configured agy window is not in the usage report. Check the "
+            "group's windows with --inventory."
+        ))
         self.reject(dict(data, status="ERROR"), *AGY)
         self.reject(dict(data, num_turns=1), *AGY)
         self.reject(dict(data, num_turns=False), *AGY)
