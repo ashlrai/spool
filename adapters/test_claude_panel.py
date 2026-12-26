@@ -713,13 +713,16 @@ func result(_ expected: String = label) -> [[String]]? {
 let captured = try result().unwrap()
 let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
-var titleReads = 0
+var titleReads = 0, barRoleReads = 0, barBusyReads = 0
 let counted = try grokRows(area,account:label,field:{ node, key in
     if key == "AXTitle" { titleReads += 1 }
+    if node === bar && key == "AXRole" { barRoleReads += 1 }
+    if node === bar && key == kAXElementBusyAttribute { barBusyReads += 1 }
     return node.field(key)
 },descend:{ $0.items })
 // Check the meter title for a conflicting name too.
 precondition(counted.rows == expected && titleReads == 4)
+precondition(barRoleReads == 1 && barBusyReads == 1)
 precondition(result() == expected && result("Other") == nil)
 let precomposed = "Caf\u{E9} Plan"
 let decomposed = "Cafe\u{301} Plan"

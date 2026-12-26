@@ -322,7 +322,7 @@ func grokRows<Element>(
             field(node,$0)?.utf8.elementsEqual(wanted.utf8) == true
         }
     }
-    var accounts = 0, panels = [Element](), bars = [Element](), resets = [String]()
+    var accounts = 0, panels = [Element](), bars = [(Element,String)](), resets = [String]()
     var pending = [(area, GrokScope.document)]
     var budget = 1800
     while let (node, scope) = pending.popLast() {
@@ -357,7 +357,7 @@ func grokRows<Element>(
         case "AXLevelIndicator", "AXProgressIndicator":
             if scope == .weekly {
                 try check(field(node,kAXElementBusyAttribute) == nil)
-                bars.append(node)
+                bars.append((node,role))
             }
             continue
         case "AXStaticText":
@@ -383,11 +383,11 @@ func grokRows<Element>(
         pending.append(contentsOf:items.map { ($0,next) })
     }
     try check(accounts == 1, .accountMismatch)
-    let bar = try only(bars), panel = try only(panels), reset = try only(resets)
+    let (bar,barRole) = try only(bars), panel = try only(panels), reset = try only(resets)
     // Chrome reports a zero numeric range on a text-valued meter. Require
     // both strings to match. Never derive capacity from min/max alone.
-    guard field(bar,"AXRole") == "AXLevelIndicator", field(bar,"AXSubrole") == "AXMeter",
-          field(bar,kAXElementBusyAttribute) == nil, hasName(bar,label), let used = field(bar,"AXValue"),
+    guard barRole == "AXLevelIndicator", field(bar,"AXSubrole") == "AXMeter",
+          hasName(bar,label), let used = field(bar,"AXValue"),
           used == field(bar,"AXValueDescription"),
           matches(used,#"\A(?:0|[1-9][0-9]?|100)% used\z"#),
           matches(reset,#"\AResets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4} \(UTC\)\z"#)
