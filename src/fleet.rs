@@ -76,10 +76,7 @@ pub fn allowed(pool: &Pool, host: &str) -> Result<()> {
                 .values()
                 .any(|r| !r.disabled && r.host.as_deref() == Some(host)),
         "{host} is not local or an enabled SSH alias; use one of: {}",
-        std::iter::once(LOCAL.to_owned())
-            .chain(hosts(pool))
-            .collect::<Vec<_>>()
-            .join(", ")
+        machines(pool).join(", ")
     );
     Ok(())
 }
