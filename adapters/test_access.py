@@ -1230,6 +1230,26 @@ class Readiness(unittest.TestCase):
         self.assertIn("could not write its usage: standard output is closed",
                       stderr.getvalue())
 
+    def test_a_full_disk_says_why_usage_was_not_written_and_what_to_do(self):
+        class Full(io.StringIO):
+            def flush(self):
+                raise OSError(28, "No space left on device")
+
+        stderr = io.StringIO()
+        patches = (patch.object(sys, "argv", [access.__file__, "--help"]),
+                   patch.object(sys, "stdout", Full()),
+                   patch.object(sys, "stderr", stderr))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        source = Path(access.__file__).read_text()
+        with self.assertRaises(SystemExit) as ended:
+            exec(compile(source, access.__file__, "exec"),
+                 {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 1)
+        self.assertIn("could not write its usage: No space left on device. Run it again",
+                      stderr.getvalue())
+
     def test_a_closed_pipe_on_both_streams_still_exits_with_status_one(self):
         class Closed(io.StringIO):
             def write(self, s):

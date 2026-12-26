@@ -444,6 +444,8 @@ if __name__ == "__main__":
                 print(usage, flush=True)
             except BrokenPipeError:
                 closed_pipe("usage")
+            except OSError as error:
+                closed_pipe("usage", error.strerror)
             raise SystemExit(0)
         with suppress(BrokenPipeError):
             print("No programs were checked: names must start with a lowercase letter and contain "
