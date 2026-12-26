@@ -403,6 +403,7 @@ def server(child, found):
             frame = decode(raw)
             require(isinstance(frame, dict))
             if "id" not in frame and isinstance(frame.get("method"), str):
+                require("result" not in frame and "error" not in frame)
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)

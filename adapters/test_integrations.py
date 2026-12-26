@@ -772,6 +772,19 @@ class Integrations(unittest.TestCase):
             {"state": "ok", "items": [scan.item("slack", reachable=True, tools=1)], "other": 0},
         )
 
+    def test_rpc_notifications_cannot_hide_results_or_errors(self):
+        for field in ("result", "error"):
+            child = wire(
+                {"method": "status", field: {}},
+                response(2, apps=[]),
+                response(3, marketplaces=[]),
+                page(4),
+            )
+            found = {}
+            with self.assertRaises(ValueError):
+                scan.server(child, found)
+            self.assertEqual(found, {})
+
     def test_malformed_rpc_error_code_fails_the_probe(self):
         child = wire(dict(id=2, error=dict(code=-32601.0, message=PRIVATE)))
         found = {}
