@@ -180,7 +180,7 @@ def bridge(args):
 
 
 def main(argv=None):
-    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser = Parser(prog="messages_bus.py", description=__doc__, allow_abbrev=False)
     parser.add_argument("--spool", type=Path, required=True, help="absolute path to trusted spool")
     parser.add_argument("--pool", type=Path, required=True, help="absolute path to pool.json")
     parser.add_argument("--expect-pool", required=True, help="reviewed pool_sha256")

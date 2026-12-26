@@ -1341,6 +1341,20 @@ class PacketTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", errors.getvalue())
         runner.assert_not_called()
 
+    def test_help_does_not_echo_the_invocation_path(self):
+        prefix = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json",
+                  "--expect-pool", "a" * 64, "--id", "task", "--target", "instinct"]
+        for argv in [["--help"], prefix + ["submit", "--help"]]:
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(bus.sys, "argv", ["/PRIVATE/\x1b[2J/messages_bus.py"]), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as exited:
+                    bus.main(argv)
+            self.assertEqual(exited.exception.code, 0)
+            self.assertIn("usage: messages_bus.py", stdout.getvalue())
+            self.assertNotIn("PRIVATE", stdout.getvalue() + stderr.getvalue())
+            self.assertNotIn("\x1b", stdout.getvalue() + stderr.getvalue())
+
     def test_preview_rejects_abbreviated_flags(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]
