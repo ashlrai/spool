@@ -1679,6 +1679,20 @@ class IncludedTests(unittest.TestCase):
         repeated = json.dumps(obj).replace('"version":', '"version":1,"version":', 1)
         self.read(repeated.encode(), "max", error=message)
 
+    def test_unsupported_input_version_is_named(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        for version in (0, 2, True, "1", 1.0, None):
+            with self.subTest(version=version):
+                self.read(
+                    dict(obj, version=version), "max",
+                    error=(
+                        "No reading. The input version must be integer 1. "
+                        "Use the input format shown in --demo."
+                    ),
+                )
+        self.read(obj, "max", valid=True)
+
     def test_plan_mismatch_in_stdin_is_named(self):
         for input_plan, cli_plan in (("pro", "max"), ("max", "pro")):
             example = desktop.demo(input_plan)["input"]

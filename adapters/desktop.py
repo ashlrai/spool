@@ -260,7 +260,11 @@ def normalize(data, plan, now):
             "in the input format shown in --demo."
         )
     require(data.keys() == {"version", "plan", "observed_at", "included"})
-    require(type(data["version"]) is int and data["version"] == 1)
+    if type(data["version"]) is not int or data["version"] != 1:
+        raise Failure(
+            "No reading. The input version must be integer 1. "
+            "Use the input format shown in --demo."
+        )
     if data["plan"] != plan:
         raise Failure(
             f"No reading. The input plan does not match --plan {plan}. "
