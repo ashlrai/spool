@@ -1572,6 +1572,8 @@ fn prepare_builds_the_resource_set_once() {
         .0;
     let builds = prepare.matches("resources.iter().collect").count();
     assert_eq!(builds, 1, "built the resource set {builds} times");
+    let scans = prepare.matches("resources.iter()").count();
+    assert_eq!(scans, 1, "scanned the resource list {scans} times");
 }
 
 #[test]

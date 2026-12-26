@@ -502,7 +502,7 @@ fn prepare(
     }
     let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
-        resources.iter().all(|k| !k.is_empty()) && keys.len() == resources.len(),
+        keys.first().is_some_and(|k| !k.is_empty()) && keys.len() == resources.len(),
         "select distinct, enabled resources from --pool"
     );
     let exe = std::env::current_exe()?;
