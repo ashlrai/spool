@@ -930,6 +930,7 @@ struct Keeper<'a> {
     book: Book,
     marked: Stamp,
     reads: u64,
+    edit_reads: u64,
     writes: u64,
     stop_checks: u64,
     order_checks: usize,
@@ -944,6 +945,7 @@ impl<'a> Keeper<'a> {
             book: Book::default(),
             marked: None,
             reads: 1,
+            edit_reads: 0,
             writes: 0,
             stop_checks: 0,
             order_checks: 0,
@@ -971,8 +973,15 @@ impl<'a> Keeper<'a> {
 
     fn edit(&mut self, change: impl FnOnce(&mut Book) -> bool) -> Result<bool> {
         let _hold = hold(self.state)?;
-        let Some(mut book) = self.load()? else {
-            return Ok(false);
+        let mut book = if stamp(&self.record) == self.marked {
+            std::mem::take(&mut self.book)
+        } else {
+            let Some(book) = self.load()? else {
+                return Ok(false);
+            };
+            self.reads += 1;
+            self.edit_reads += 1;
+            book
         };
         if change(&mut book) {
             store(self.state, &mut book)?;
@@ -1058,7 +1067,7 @@ impl<'a> Keeper<'a> {
                 if self.book.wanted().next().is_none() {
                     let _ = fs::remove_file(&self.record);
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
-                    self.log(json!({"event":"finished", "error":error, "record_reads":self.reads, "record_writes":self.writes, "stop_checks":self.stop_checks, "order_checks":self.order_checks}));
+                    self.log(json!({"event":"finished", "error":error, "record_reads":self.reads, "edit_reads":self.edit_reads, "record_writes":self.writes, "stop_checks":self.stop_checks, "order_checks":self.order_checks}));
                     drop(life);
                     entry.unload();
                     return Ok(Value::Null);
