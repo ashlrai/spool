@@ -93,7 +93,10 @@ def api(token, method, params):
         raise Hold("missing_oauth", variable="SPOOL_SLACK_TOKEN", next="set_token")
     global _CONNECTION
     if _CONNECTION is None:
-        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
+        try:
+            _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
+        except (http.client.HTTPException, OSError):
+            raise Hold("service_unavailable")
     conn = _CONNECTION
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
