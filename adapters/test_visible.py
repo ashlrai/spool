@@ -875,7 +875,7 @@ function project() {
     const visible = () => { checks++; return true; };
     const text = item => item.value;
     const rows = [], accounts = [], list = [];
-    for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
+    for (let i = 0; i < 20; i++) list.push(makeTable(["Received", "State", "Balance", "Notes"]));
     list.push(makeTable(["Received", "State", "Balance", "Expires"]));
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
