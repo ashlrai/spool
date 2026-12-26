@@ -82,6 +82,9 @@ pub fn allowed(pool: &Pool, host: &str) -> Result<()> {
 }
 
 pub fn parallel<T: Send>(hosts: &[String], f: impl Fn(&str) -> T + Sync) -> Map<T> {
+    if let [host] = hosts {
+        return Map::from([(host.clone(), f(host))]);
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut rows = thread::scope(|s| {
         let handles: Vec<_> = (0..hosts.len().min(4))

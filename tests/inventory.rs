@@ -3081,6 +3081,24 @@ fn first_machine_sample_never_trusts_reported_model_server_idle_time() {
 }
 
 #[test]
+fn single_machine_scans_reuse_the_calling_thread() {
+    let caller = std::thread::current().id();
+    let other = std::sync::atomic::AtomicUsize::new(0);
+    for n in 0..32 {
+        let hosts = [format!("host-{n}")];
+        let rows = fleet_transport::parallel(&hosts, |host| {
+            if std::thread::current().id() != caller {
+                other.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            host.to_owned()
+        });
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[&hosts[0]], hosts[0]);
+    }
+    assert_eq!(other.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
 fn fleet_scan_reuses_threads_for_all_machines() {
     let hosts: Vec<_> = (0..40).map(|n| format!("host-{n}")).collect();
     let threads = std::sync::Mutex::new(std::collections::HashSet::new());
