@@ -663,7 +663,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
     let left = book.wanted().next().is_some();
     if left || alive {
         // The supervisor drops what has finished, and the record at the end.
-        if !alive || !stopped.is_empty() || already.is_empty() {
+        if !alive || !stopped.is_empty() || book.version == 0 {
             store(state, &mut book)?;
         }
     } else {
