@@ -176,10 +176,12 @@ def works():
                        for arg in map(os.path.normpath, (arg for arg in args.split() if basename in arg)))
         # A small Linux has no ps.
         uid = os.geteuid()
+        deadline = time.monotonic() + 20
         suffix = b"/" + name
         basename = name.rpartition(b"/")[2]
         cached = (None, None)
         for number in filter(str.isdecimal, os.listdir("/proc")):
+            require(time.monotonic() < deadline)
             with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                 if os.fstat(called.fileno()).st_uid == uid:
                     for arg in called.read().split(b"\0"):
@@ -190,6 +192,7 @@ def works():
                         arg = cached[1]
                         if arg == name or arg.endswith(suffix):
                             return True
+        require(time.monotonic() < deadline)
     except FileNotFoundError:
         raise ValueError()
     return False

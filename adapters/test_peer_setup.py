@@ -1293,3 +1293,17 @@ class PeerSetupTests(unittest.TestCase):
                 patch.object(peer.os, "geteuid", wraps=os.geteuid) as geteuid:
             self.assertFalse(self.works())
         self.assertEqual(geteuid.call_count, 1)
+
+    def test_linux_process_scan_stops_after_twenty_seconds(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"):
+            with patch.object(peer.os, "listdir", return_value=["123"]):
+                with patch.object(peer.os, "fstat", return_value=info):
+                    with patch("builtins.open", return_value=Cmdline(b"python\0other.py\0")):
+                        with patch.object(peer.time, "monotonic", side_effect=[0.0, 0.0, 21.0]):
+                            with self.assertRaises(ValueError):
+                                self.works()
