@@ -966,6 +966,15 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_missing_stdout_is_reported_on_stderr_and_fails(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        err = io.StringIO()
+        with patch.object(glm_usage.sys, "stdout", None), redirect_stderr(err):
+            code = glm_usage.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("standard output", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
             def result(self, timeout):

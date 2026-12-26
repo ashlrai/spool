@@ -402,6 +402,8 @@ def observe(argv):
 
 def show(line):
     try:
+        if sys.stdout is None:
+            raise ValueError()
         print(line, flush=True)
     except (OSError, ValueError):
         try:
