@@ -537,9 +537,11 @@ def agy_models(binary, cwd, env, timeout=10):
         end = said.find(b"\n", start)
         if end < 0:
             end = len(said)
-        line = said[start:end].decode(errors="replace")
+        line = said[start:end]
         start = end + 1
-        match = next(_AGY_MODEL.finditer(line), None)
+        if b"gemini-" not in line:
+            continue
+        match = next(_AGY_MODEL.finditer(line.decode(errors="replace")), None)
         if match is None:
             continue
         name = match.group(1)
