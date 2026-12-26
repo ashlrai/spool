@@ -90,29 +90,17 @@ def regular_file(path):
         or not os.access(path, os.R_OK)
     ):
         return False
-    try:
-        folder = path.parent.lstat()
-    except OSError:
-        return False
-    if (
-        not stat.S_ISDIR(folder.st_mode)
-        or folder.st_uid not in owners
-        or folder.st_mode & writable
-    ):
-        return False
-    ancestor = os.path.abspath(os.path.dirname(path.parent))
-    while True:
+    for i, folder in enumerate(path.parents):
         try:
-            info_ancestor = os.lstat(ancestor)
+            info = folder.lstat()
         except OSError:
             return False
-        if (not stat.S_ISDIR(info_ancestor.st_mode) or info_ancestor.st_uid not in owners
-                or (info_ancestor.st_mode & writable and not info_ancestor.st_mode & stat.S_ISVTX)):
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid not in owners
+            or (info.st_mode & writable and (i == 0 or not info.st_mode & stat.S_ISVTX))
+        ):
             return False
-        parent = os.path.dirname(ancestor)
-        if parent == ancestor:
-            break
-        ancestor = parent
     return True
 
 
