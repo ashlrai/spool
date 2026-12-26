@@ -257,8 +257,7 @@ def formula(release):
     path = ROOT / FORMULA
     if path.is_file() and f"https://github.com/{REPO}/releases/download/{tag}/" in path.read_text(encoding="utf-8"):
         return None
-    text = formula_text(tag, checksums(tag))
-    return put(f"Spool {tag} in Homebrew", FORMULA, text)
+    return put(f"Spool {tag} in Homebrew", FORMULA, formula_text(tag, checksums(tag)))
 
 
 def website(release):
