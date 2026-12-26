@@ -1532,3 +1532,18 @@ class ComputeTests(unittest.TestCase):
         raw = "some avg10=bad avg60=0.00\nfull avg10=2.50 avg60=0.00\n"
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
+
+    def test_linux_processor_streams_string_input_instead_of_splitting_all_lines(self):
+        scanned = []
+        real = io.StringIO
+
+        def counted(text):
+            for line in real(text):
+                scanned.append(line)
+                yield line
+
+        first = ["processor\t: 0\n", "model name\t: Example CPU\n"]
+        raw = "".join(first + ["processor\t: 1\n", "vendor_id\t: ExampleVendor\n"] * 100)
+        with patch.object(m.io, "StringIO", counted):
+            self.assertEqual(m.linux_processor(raw), "Example CPU")
+        self.assertEqual(scanned, first)

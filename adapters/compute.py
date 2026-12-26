@@ -214,7 +214,7 @@ def read_label(path):
 
 
 def linux_processor(raw):
-    lines = raw.splitlines() if isinstance(raw, str) else raw or ()
+    lines = io.StringIO(raw) if isinstance(raw, str) else raw or ()
     for line in lines:
         key, _, value = line.partition(":")
         if key.strip().lower() in ("model name", "cpu model", "hardware"):
