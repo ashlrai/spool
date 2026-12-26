@@ -253,7 +253,7 @@ def readings(rows, now, *, summary=False):
             windows[period]["state"] = summary_state(row, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
-    if all(window.get("state") == "disabled" for window in windows.values()):
+    if not summary and all(window.get("state") == "disabled" for window in windows.values()):
         raise QuotaError("A quota period is disabled. " + LOOK)
     if summary:
         return {period: windows.get(period, {"state": "missing"}) for period in DURATIONS}

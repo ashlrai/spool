@@ -778,9 +778,20 @@ class GlmTests(unittest.TestCase):
                 self.invoke(envelope(), *args, reason="No model quota")
 
     def test_only_disabled_rows_report_disabled_not_missing(self):
-        for args in ((), ("--summary",), MAPS):
+        data = envelope(dict(SHORT, disabled=True), dict(WEEK, disabled=True))
+        for args in ((), MAPS):
             with self.subTest(args=args):
-                self.invoke(envelope(dict(SHORT, disabled=True), dict(WEEK, disabled=True)), *args, reason="disabled")
+                self.invoke(data, *args, reason="disabled")
+        self.invoke(
+            data,
+            "--summary",
+            expected={"5h": {"state": "disabled"}, "weekly": {"state": "disabled"}},
+        )
+        self.invoke(
+            envelope(dict(SHORT, disabled=True)),
+            "--summary",
+            expected={"5h": {"state": "disabled"}, "weekly": {"state": "missing"}},
+        )
 
     def test_envelope_code_is_read_once_per_observation(self):
         class CountingDict(dict):
