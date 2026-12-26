@@ -204,7 +204,7 @@ _BUTTONS = r"""
             ((b.tagName || '').toUpperCase() === 'A' &&
              /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        const paging = [name, aria.trim().replace(/\s+/g, ' ')].some(v =>
+        const paging = [name, aria && aria.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         if (paging) return '';
         // An open menu offers other accounts. Only a button outside it can name this one.

@@ -1077,6 +1077,34 @@ if (scans !== 2) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_empty_account_aria_labels_skip_normalization(self):
+        harness = r"""
+function project(aria) {
+    let replacements = 0;
+    const buttons = Array.from({length:20}, (_, i) => ({value:"Org " + i,
+        getAttribute:()=>aria, closest:()=>null, querySelector:()=>null}));
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:()=>buttons};
+    const original = String.prototype.replace;
+    String.prototype.replace = function(search, replacement) {
+        replacements++;
+        return original.call(this, search, replacement);
+    };
+    try {
+        const result = (() => { BODY return accounts; })();
+        return {replacements, result};
+    } finally {
+        String.prototype.replace = original;
+    }
+}
+const plain = project(null);
+if (plain.result.length !== 20 || plain.result[19] !== "Org 19") process.exit(1);
+if (plain.replacements !== 0) process.exit(2);
+const paging = project(" Next\n  page ");
+if (paging.result !== "" || paging.replacements !== 1) process.exit(3);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_account_button_aria_labels_are_read_once(self):
         harness = r"""
 function project() {
