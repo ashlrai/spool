@@ -341,11 +341,6 @@ func grokRows<Element>(
     field: (Element, String) -> String?, descend: (Element) throws -> [Element]
 ) throws -> (panel: Element, rows: [[String]]) {
     let label = "Weekly included usage"
-    func hasName(_ node: Element, _ wanted: String) -> Bool {
-        return ["AXDescription","AXTitle"].contains {
-            field(node,$0)?.utf8.elementsEqual(wanted.utf8) == true
-        }
-    }
     var accounts = 0, panels = [Element](), bars = [(Element,String)](), resets = [String]()
     var pending = [(area, GrokScope.document)]
     var budget = 1800
@@ -412,13 +407,13 @@ func grokRows<Element>(
     let (bar,barRole) = try only(bars), panel = try only(panels), reset = try only(resets)
     // Chrome reports a zero numeric range on a text-valued meter. Require
     // both strings to match. Never derive capacity from min/max alone.
-    guard barRole == "AXLevelIndicator", field(bar,"AXSubrole") == "AXMeter",
-          hasName(bar,label), let used = field(bar,"AXValue"),
+    try check(barRole == "AXLevelIndicator" && field(bar,"AXSubrole") == "AXMeter")
+    let names = ["AXDescription","AXTitle"].compactMap { field(bar,$0) }.filter { !$0.isEmpty }
+    guard names.contains(where: { $0.utf8.elementsEqual(label.utf8) }), let used = field(bar,"AXValue"),
           used == field(bar,"AXValueDescription"),
           matches(used,#"\A(?:0|[1-9][0-9]?|100)% used\z"#),
           matches(reset,#"\AResets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4} \(UTC\)\z"#)
     else { throw PanelError.unavailable }
-    let names = ["AXDescription","AXTitle"].compactMap { field(bar,$0) }.filter { !$0.isEmpty }
     try check(names.allSatisfy { $0.utf8.elementsEqual(label.utf8) })
     // dashboard.normalize validates the UTC calendar date and seven-day horizon.
     return (panel,[["weekly",used,reset]])
