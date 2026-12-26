@@ -193,7 +193,7 @@ def setup(worker_sha256, expected, payload_hex):
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
         require(payload_hex is not None or expected == worker_sha256)
         payload = unhex(payload_hex, worker_sha256) if payload_hex is not None else None
-        fence_data = unhex(fence_hex, sha256) if sha256 else None
+        fence_data = None
 
     # A login record may end HOME with a slash. It names the same folder.
     home = os.environ.get("HOME", "").rstrip("/")
@@ -226,6 +226,8 @@ def setup(worker_sha256, expected, payload_hex):
                 require(os.access(".", os.W_OK, dir_fd=root))
                 return "missing", None, None
             unchanged(expected == "absent")
+            if sha256:
+                fence_data = unhex(fence_hex, sha256)
             if works():
                 return "busy", None, None
             umask = os.umask(0o077)
@@ -309,6 +311,8 @@ def setup(worker_sha256, expected, payload_hex):
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
         if stale:
+            if fence_data is None:
+                fence_data = unhex(fence_hex, sha256)
             # First, so that a new worker never meets an old one.
             publish(folder, BESIDE, fence_data, fence, guard)
         if old == worker_sha256:

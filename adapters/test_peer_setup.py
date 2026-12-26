@@ -150,6 +150,25 @@ class PeerSetupTests(unittest.TestCase):
             self.call("changed", AFTER, PAYLOAD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
 
+    def test_a_current_fence_is_not_decoded_during_a_worker_upgrade(self):
+        self.prior()
+        fence_data = b"unused fence " * 80
+        pin = hashlib.sha256(fence_data).hexdigest(), [], fence_data.hex()
+        (self.folder / "fence.py").write_bytes(fence_data)
+        decoded = []
+        original = peer.unhex
+
+        def count(text, sha256):
+            decoded.append(len(text or "") // 2)
+            return original(text, sha256)
+
+        with patch.object(peer, "FENCE", pin), patch.object(peer, "unhex", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        before = len(NEW) + len(fence_data)
+        after = sum(decoded)
+        self.assertEqual(after, len(NEW))
+        self.assertGreaterEqual(before, 10 * after)
+
     def test_a_fence_that_a_person_changed_stays(self):
         self.prior()
         fence = self.fence(b"mine", b"old fence")
