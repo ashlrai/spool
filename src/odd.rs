@@ -74,22 +74,31 @@ impl Odd {
     }
 
     fn fill<S: AsRef<[u8]>>(&mut self, valid: &[S], text: &mut Vec<u8>) {
+        self.fill_with(valid.len(), |i| &valid[i], text);
+    }
+
+    fn fill_with<'a, S: AsRef<[u8]> + 'a>(
+        &mut self,
+        len: usize,
+        get: impl Fn(usize) -> &'a S,
+        text: &mut Vec<u8>,
+    ) {
         text.clear();
-        if valid.is_empty() || self.below(16) == 0 {
+        if len == 0 || self.below(16) == 0 {
             for _ in 0..self.below(12) {
                 text.extend(self.pick(&PIECES).bytes());
                 text.push(self.below(256) as u8);
             }
         } else {
-            let first = self.below(valid.len());
-            let bytes = valid[first].as_ref();
+            let first = self.below(len);
+            let bytes = get(first).as_ref();
             text.extend_from_slice(bytes);
             for _ in 0..=self.below(3) {
-                let other = self.below(valid.len());
+                let other = self.below(len);
                 if other == first {
                     self.change(text, &bytes);
                 } else {
-                    self.change(text, &valid[other]);
+                    self.change(text, get(other));
                 }
             }
         }
@@ -264,13 +273,18 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     std::thread::spawn(move || {
         let _reading = hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (bytes, ranges, runs) = pack(valid, &stopped);
+            let (bytes, unique, runs) = pack(valid, &stopped);
             if stopped.load(Ordering::Acquire) {
                 return Err(0);
             }
-            packed_runs.store(runs, Ordering::Release);
-            let valid: Vec<&[u8]> = ranges.into_iter().map(|range| &bytes[range]).collect();
-            let mut known = HashMap::with_capacity(runs.saturating_add(MANY));
+            let distinct = unique.len();
+            packed_runs.store(distinct, Ordering::Release);
+            let total = runs.last().map_or(0, |&(_, end)| end);
+            let examples: Vec<&[u8]> = unique
+                .iter()
+                .map(|(range, _)| &bytes[range.clone()])
+                .collect();
+            let mut known = HashMap::with_capacity(distinct.saturating_add(MANY));
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
                 unseen(&mut known, fingerprint(text), |_| {
@@ -278,16 +292,21 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     read(text)
                 })
             };
-            for (i, &text) in valid.iter().enumerate() {
+            for (&text, &(_, position)) in examples.iter().zip(&unique) {
                 if stopped.load(Ordering::Acquire) || give(text) == Some(false) {
-                    return Err(i + 1);
+                    return Err(position);
                 }
             }
+            drop(unique);
             let mut odd = Odd::new(5);
             let mut text = Vec::new();
+            let pick = |i: usize| {
+                let run = runs.partition_point(|&(_, end)| end <= i);
+                &examples[runs[run].0]
+            };
             Ok(std::iter::from_fn(|| {
                 (!stopped.load(Ordering::Acquire)).then(|| {
-                    odd.fill(&valid, &mut text);
+                    odd.fill_with(total, pick, &mut text);
                     give(&text)
                 })
             })
@@ -373,7 +392,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
 fn pack<S: AsRef<[u8]>>(
     valid: Vec<S>,
     stopped: &AtomicBool,
-) -> (Vec<u8>, Vec<Range<usize>>, usize) {
+) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
     pack_until(valid, fingerprint, Some(stopped))
 }
 
@@ -381,63 +400,78 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
     valid: Vec<S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
 ) -> (Vec<u8>, Vec<Range<usize>>, usize) {
-    pack_until(valid, fingerprint, None)
+    let (bytes, unique, runs) = pack_until(valid, fingerprint, None);
+    let total = runs.last().map_or(0, |&(_, end)| end);
+    let mut ranges = Vec::with_capacity(total);
+    let mut start = 0;
+    for (id, end) in runs {
+        let range = unique[id].0.clone();
+        for _ in start..end {
+            ranges.push(range.clone());
+        }
+        start = end;
+    }
+    (bytes, ranges, unique.len())
 }
 
 fn pack_until<S: AsRef<[u8]>>(
     valid: Vec<S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
     stopped: Option<&AtomicBool>,
-) -> (Vec<u8>, Vec<Range<usize>>, usize) {
-    let mut runs = 0usize;
+) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
     let mut bytes = Vec::new();
-    let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
+    let mut unique: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut packed = HashMap::new();
     let mut recent: Vec<(usize, usize, [u64; 2], usize)> = Vec::new();
+    let mut position = 0usize;
     for text in valid {
         if stopped.is_some_and(|stop| stop.load(Ordering::Acquire)) {
             break;
         }
+        position += 1;
         let text = text.as_ref();
         // Keep every position for seeded picks. Consecutive copies need no hash.
-        if let Some(last) = ranges.last()
-            && &bytes[last.clone()] == text
+        if let Some((last_id, end)) = runs.last_mut()
+            && &bytes[unique[*last_id].0.clone()] == text
         {
-            ranges.push(last.clone());
+            *end = position;
             continue;
         }
         let address = text.as_ptr() as usize;
-        if let Some(&(_, _, _, i)) = recent.iter().find(|&&(address_before, len, key, i)| {
+        if let Some(&(_, _, _, id)) = recent.iter().find(|&&(address_before, len, key, id)| {
             address_before == address
                 && len == text.len()
-                && packed.get(&key) == Some(&i)
-                && &bytes[ranges[i].clone()] == text
+                && packed.get(&key) == Some(&id)
+                && &bytes[unique[id].0.clone()] == text
         }) {
-            ranges.push(ranges[i].clone());
+            runs.push((id, position));
             continue;
         }
         let key = fingerprint(text);
-        if let Some(&i) = packed.get(&key) {
-            let range: &Range<usize> = &ranges[i];
-            if &bytes[range.clone()] == text {
-                ranges.push(range.clone());
+        if let Some(&id) = packed.get(&key) {
+            if &bytes[unique[id].0.clone()] == text {
+                runs.push((id, position));
                 continue;
             }
-            if let Some(range) = ranges.iter().find(|range| &bytes[(*range).clone()] == text) {
-                ranges.push(range.clone());
+            if let Some(id) = unique
+                .iter()
+                .position(|(range, _)| &bytes[range.clone()] == text)
+            {
+                runs.push((id, position));
                 continue;
             }
         }
-        let i = ranges.len();
-        packed.insert(key, i);
+        let id = unique.len();
+        packed.insert(key, id);
         if recent.len() == 2 {
             recent.remove(0);
         }
-        recent.push((address, text.len(), key, i));
-        runs += 1;
+        recent.push((address, text.len(), key, id));
         let start = bytes.len();
         bytes.extend_from_slice(text);
-        ranges.push(start..bytes.len());
+        unique.push((start..bytes.len(), position));
+        runs.push((id, position));
     }
-    (bytes, ranges, runs)
+    (bytes, unique, runs)
 }
