@@ -637,9 +637,16 @@ class Readiness(unittest.TestCase):
         with patch.object(access, "SEARCH", ()):
             for status in (False, True):
                 env = access.environment(self.root, status)
-                self.assertEqual(env["PATH"], os.devnull)
+                self.assertEqual(env["PATH"], str(self.root / os.devnull))
                 self.assertTrue(all(Path(entry).is_absolute()
                                     for entry in env["PATH"].split(os.pathsep)))
+
+    def test_relative_null_device_keeps_search_path_absolute(self):
+        with patch.object(access, "SEARCH", ()), patch.object(access.os, "devnull", "nul"):
+            env = access.environment(self.root, False)
+        self.assertEqual(env["PATH"], str(self.root / "nul"))
+        self.assertTrue(Path(env["PATH"]).is_absolute())
+        self.assertFalse(Path(env["PATH"]).is_dir())
 
     def test_status_environment_rejects_a_relative_working_folder(self):
         with self.assertRaises(access.Unavailable):
