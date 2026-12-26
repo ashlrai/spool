@@ -582,6 +582,18 @@ fn what_keeps_duet_from_being_read_is_remembered() {
 }
 
 #[test]
+fn mismatched_claude_balances_say_how_to_retry() {
+    let (p, mut l, mut view) = fixture();
+    view.remaining_bps = 1000;
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert!(!e.matched);
+    assert_eq!(
+        unread(&view, &e, 100, true),
+        "The usage page and Claude Code show different numbers. Check that both use the same account, then take new readings."
+    );
+}
+
+#[test]
 fn invalid_duet_values_are_not_reported_as_conflicting_with_previous_numbers() {
     let (p, mut l, mut view) = fixture();
     view.duet.get_mut("duet-day").unwrap().reset_at = 100;

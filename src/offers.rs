@@ -634,7 +634,7 @@ fn unread(p: &Panel, e: &Evidence, at: u64, current: bool) -> &'static str {
         if !current {
             "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree."
         } else {
-            "The usage page and Claude Code show different numbers. Are both signed in to the same account?"
+            "The usage page and Claude Code show different numbers. Check that both use the same account, then take new readings."
         }
     } else if p.duet.is_empty() {
         "Claude's usage page shows no numbers for Duet."
