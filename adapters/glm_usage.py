@@ -64,8 +64,12 @@ def require(ok):
         raise QuotaError("The quota response is malformed. " + RETRY_FETCH)
 
 
+class Deadline(Exception):
+    """Not an OSError: connecting would catch it and try the next address."""
+
+
 def deadline(*_):
-    raise TimeoutError()
+    raise Deadline()
 
 
 def windows_fetch(timeout):
@@ -444,7 +448,7 @@ def main(argv):
         output = ENCODER.encode(observe(argv))
     except QuotaError as error:
         reason = str(error)
-    except (TimeoutError, FutureTimeout, socket.timeout):
+    except (Deadline, TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except InterruptedError:
         reason = "The quota check was interrupted. Try again."

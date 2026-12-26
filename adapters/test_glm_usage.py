@@ -273,6 +273,23 @@ class GlmTests(unittest.TestCase):
         self.response.read.assert_not_called()
         self.assertEqual(self.connection.close.call_count, 3)
 
+    def test_deadline_while_connecting_does_not_try_the_next_address(self):
+        tried = []
+
+        def connect(address):
+            tried.append(address)
+            if len(tried) == 1:
+                glm_usage.deadline()
+
+        addresses = [(2, 1, 6, "", ("192.0.2.1", 443)), (2, 1, 6, "", ("192.0.2.2", 443))]
+        self.mock("glm_usage.socket.getaddrinfo", return_value=addresses)
+        self.mock("glm_usage.socket.socket").return_value.connect.side_effect = connect
+        self.connection.request.side_effect = lambda *args, **kwargs: (
+            glm_usage.socket.create_connection(("api.z.ai", 443))
+        )
+        self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        self.assertEqual(len(tried), 1)
+
     def test_dns_failure_names_the_host_and_how_to_recover(self):
         self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
         self.invoke(
