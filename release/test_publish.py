@@ -1321,6 +1321,19 @@ class PublishTests(unittest.TestCase):
                 patch.object(publish, "run", side_effect=answers), patch.object(publish.time, "sleep"):
             self.assertEqual(publish.written("v0.1.0", []), "Better.")
 
+    def test_a_lost_answer_does_not_throw_away_a_finished_release_note(self):
+        answers = [
+            json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]}),
+            "{}",
+            '{"status": "verified"}',
+            subprocess.TimeoutExpired("spool", 60),
+            '{"status": "verified"}',
+            '{"edits": {"entry.md": "Better."}}',
+        ]
+        with patch.multiple(publish, ROOT=self.root), \
+                patch.object(publish, "run", side_effect=answers), patch.object(publish.time, "sleep"):
+            self.assertEqual(publish.written("v0.1.0", []), "Better.")
+
     def test_repeated_lost_answers_cancel_the_release_note_job(self):
         jobs, cancelled = [], []
 

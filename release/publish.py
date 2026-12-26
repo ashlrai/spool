@@ -512,6 +512,8 @@ def written(before, changes):
                         row = spool("--pool", pool, "queue", "status", job)
                         status = row["status"]
                         require(isinstance(status, str), "The factory returned a malformed job status.")
+                        if status == "verified":
+                            text = spool("--pool", pool, "queue", "patch", job, "--json")["edits"]["entry.md"]
                     except (OSError, ValueError, KeyError, TypeError, ReleaseError,
                             subprocess.SubprocessError):
                         lost += 1
@@ -521,7 +523,6 @@ def written(before, changes):
                         continue
                     lost = 0
                     if status == "verified":
-                        text = spool("--pool", pool, "queue", "patch", job, "--json")["edits"]["entry.md"]
                         require(isinstance(text, str) and text.strip(), "The release note job returned no text.")
                         return text
                     if status == "unanswered":
