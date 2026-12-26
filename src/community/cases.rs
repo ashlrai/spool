@@ -773,9 +773,15 @@ fn starts([a, b, c, s]: Numbers) -> Result<[[u64; 2]; 2]> {
             "resources":{"a":worker("both", a.into()),"b":worker("both", b.into())}
         }))
     };
+    let resources = ["a".to_owned(), "b".to_owned()];
     let accepts = |pool: &Pool, ledger: &Ledger, id: &str, at| {
         let mut next = ledger.clone();
-        next.stage_at(pool, &[id.to_owned()], at).ok().map(|_| next)
+        let resource = if id == "a" {
+            &resources[..1]
+        } else {
+            &resources[1..]
+        };
+        next.stage_at(pool, resource, at).ok().map(|_| next)
     };
     let before = setup(u64::from(s))?;
     let after = setup(u64::from(s) + 1)?;

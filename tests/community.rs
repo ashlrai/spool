@@ -2747,3 +2747,36 @@ fn case_merge_test_isolates_git_from_outer_repositories() {
     assert!(merge.contains("\"GIT_WORK_TREE\""), "{merge}");
     assert!(merge.contains("\"GIT_COMMON_DIR\""), "{merge}");
 }
+
+#[test]
+fn paused_account_replay_reuses_worker_names_across_ledger_probes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let case = json!({"version":1,"challenge":"pause-15","values":[31,2,1,32]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let record = cli(root, &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([315, 300]));
+    assert_eq!(record["evidence"]["after"], json!([314, 300]));
+    let source = include_str!("../src/community/cases.rs");
+    let starts = source
+        .split_once("fn starts([a, b, c, s]: Numbers)")
+        .unwrap()
+        .1
+        .split_once("\n/// Who gets the next job")
+        .unwrap()
+        .0;
+    let accepts = starts
+        .split_once("let accepts =")
+        .unwrap()
+        .1
+        .split_once("let before =")
+        .unwrap()
+        .0;
+    let allocations = accepts.matches(".to_owned()").count()
+        + accepts.matches(".to_string()").count()
+        + accepts.matches("String::from(").count();
+    assert_eq!(
+        allocations, 0,
+        "allocated {allocations} worker name strings per ledger probe"
+    );
+}
