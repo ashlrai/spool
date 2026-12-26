@@ -449,7 +449,7 @@ def written(before, changes):
         with tempfile.TemporaryDirectory() as room:
             for name, text in {**files, "mission.json": json.dumps(mission)}.items():
                 Path(room, name).write_text(text, encoding="utf-8")
-            first = f"changelog-{int(time.time())}"
+            first = f"changelog-{Path(room).name}"
             say("An agent writes what is new")
             end = time.monotonic() + PATIENCE * 60
             for job in (first, f"{first}-retry"):

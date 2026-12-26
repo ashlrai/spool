@@ -1057,6 +1057,25 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(written({}, "verified", factories=[(name, "working") for name in folders]), "Better.")
             self.assertEqual({argv[2] for argv in asked[1:]}, {f"{here}/pool.json"})
 
+    def test_release_notes_started_in_the_same_second_have_distinct_job_ids(self):
+        jobs = []
+
+        def run(*argv, **_):
+            if argv[1] == "factories":
+                return json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]})
+            if argv[3:5] == ("queue", "add"):
+                jobs.append(argv[argv.index("--id") + 1])
+                return "{}"
+            if argv[3:5] == ("queue", "status"):
+                return '{"status": "verified"}'
+            return '{"edits": {"entry.md": "Better."}}'
+
+        with patch.multiple(publish, ROOT=self.root, run=run), \
+                patch.object(publish.time, "sleep"), patch.object(publish.time, "time", return_value=123):
+            for _ in range(2):
+                self.assertEqual(publish.written("v0.1.0", []), "Better.")
+        self.assertEqual(len(set(jobs)), 2)
+
     def test_empty_change_text_is_not_copied_to_fit_long_titles(self):
         slices, captured = [], {}
 
