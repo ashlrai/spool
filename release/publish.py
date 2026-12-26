@@ -70,7 +70,9 @@ def version(root):
 def bump(root, new):
     """Write one version everywhere it is stated, and nowhere else."""
     first = (root / "Cargo.toml").read_text(encoding="utf-8")
-    old = re.search(r'^version = "([0-9.]+)"$', first, re.M)[1]
+    found = re.search(r'^version = "(\d+\.\d+\.\d+)"$', first, re.M)
+    require(found, "Cargo.toml must state a version in the form X.Y.Z.")
+    old = found[1]
     saved = []
     try:
         for name in VERSIONED:
