@@ -194,7 +194,7 @@ fn fingerprint(text: &[u8]) -> [u64; 2] {
     })
 }
 
-/// Readers at work. Threads they start have no name and no flag of their own.
+/// Readers at work. Threads they start have no flag of their own.
 static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Reading;
@@ -217,7 +217,7 @@ fn hide_reader_panics() -> Reading {
             if READER.try_with(|reader| reader.get()).unwrap_or(false) {
                 return;
             }
-            if std::thread::current().name().is_none() && READING.load(Ordering::Acquire) > 0 {
+            if READING.load(Ordering::Acquire) > 0 {
                 if let Some(at) = info.location() {
                     eprintln!("a thread panicked at {at}; its message is hidden");
                 }
