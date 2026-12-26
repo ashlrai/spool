@@ -157,6 +157,20 @@ print(commands[tuple(sys.argv[2:])])
                 (env["TEMP"], env["TMP"]), (env["TMPDIR"], env["TMPDIR"])
             )
 
+    def test_harmless_noncanonical_path_entries_are_normalized_and_searched(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        os.environ["PATH"] = str(self.root) + os.sep
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)) as which,
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "ok")
+        which.assert_called_once_with(str(self.root / name))
+        self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
+
     def test_unnormalized_path_entries_are_not_searched_or_inherited(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         if grok.WINDOWS:
