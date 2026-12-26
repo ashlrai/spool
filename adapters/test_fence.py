@@ -1116,6 +1116,21 @@ class CommandTests(unittest.TestCase):
                 fence.wait_for_the_rest(status, ours)
             read_text.assert_not_called()
 
+    def test_macos_rules_are_not_copied_again_for_every_folder(self):
+        copied = [0]
+
+        class Counted(str):
+            def __add__(self, other):
+                copied[0] += len(self) + len(other)
+                return Counted(super().__add__(other))
+
+        folders = {f"/writable/{number}": number for number in range(100)}
+        no_terminal = OSError(errno.ENXIO, "no terminal")
+        with patch("fence.RULES", Counted(fence.RULES)):
+            with patch("os.open", side_effect=no_terminal), patch("fence.aside"):
+                fence.on_mac(folders, ["true"])
+        self.assertLess(copied[0], 50 * len(fence.RULES))
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError) as error:

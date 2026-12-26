@@ -149,7 +149,7 @@ def on_mac(folders, program, local=False):
     import termios
 
     name = "spool-fence-" + os.urandom(8).hex()
-    rules, settings = RULES, ["-D", "NAME=" + name]
+    rules, settings = [RULES], ["-D", "NAME=" + name]
     if local:
         # On macOS 27, netstat gets an empty list and no error below a program
         # without a developer's signature, such as a Spool built here. So this asks
@@ -167,9 +167,9 @@ def on_mac(folders, program, local=False):
         if own not in taken:
             raise OSError("nettop did not list this computer's own test server. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.")
         others = " ".join(f'(remote {kind}{ip} "localhost:{port}")' for kind, port in taken - {own} for ip in "46")
-        rules += LOCAL.format(others and f"(deny network-outbound {others})")  # Without a port, it would refuse all.
+        rules.append(LOCAL.format(others and f"(deny network-outbound {others})"))  # Without a port, it would refuse all.
     for number, folder in enumerate(folders):
-        rules += FOLDER.format(f"FOLDER{number}")
+        rules.append(FOLDER.format(f"FOLDER{number}"))
         settings += ["-D", f"FOLDER{number}={folder}"]
     # It could type into the terminal that this was started from.
     try:
@@ -183,7 +183,7 @@ def on_mac(folders, program, local=False):
         finally:
             os.close(terminal)
     aside(end_the_rest, name, os.getpid(), os.getppid())
-    return ["/usr/bin/sandbox-exec", *settings, "-p", rules, "--", *program]
+    return ["/usr/bin/sandbox-exec", *settings, "-p", "".join(rules), "--", *program]
 
 
 def wait_for_the_rest(status, ours):
