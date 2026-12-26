@@ -565,7 +565,8 @@ class CodexTests(unittest.TestCase):
             stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
             return FakeRun()
 
-        keys = dict.fromkeys([hosted.CLAUDE_KEY, hosted.DEVIN_KEY, hosted.GROK_KEY], KEY)
+        keys = dict.fromkeys([hosted.CLAUDE_KEY, hosted.DEVIN_KEY, hosted.GROK_KEY,
+                              "OTHER_JOB_SECRET"], KEY)
         with patch.dict(os.environ, keys), patch.object(hosted.subprocess, "Popen", start):
             said = hosted.codex_start(args, self.job)
         self.assertEqual(said["id"], "0199-synthetic")
