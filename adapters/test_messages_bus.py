@@ -364,7 +364,7 @@ class PacketTests(unittest.TestCase):
                         self.assertEqual(bus.main(prefix + action), 2)
                     self.assertEqual(json.loads(stdout.getvalue()), {
                         "state": "held", "reason": "engine_unavailable", "check_local_receipt": True,
-                        "next": ("The engine could not be started or did not answer in time, so this run "
+                        "next": ("The engine could not be started, was interrupted, or did not answer in time, so this run "
                                  "wrote no claim and sent nothing. Confirm that the trusted spool binary "
                                  "runs, then retry.")})
                     self.assertEqual(runner.call_count, 1)
@@ -389,6 +389,19 @@ class PacketTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE", stdout.getvalue())
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
+
+    def test_interrupted_engine_guidance_explains_the_failure(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        stdout = io.StringIO()
+        with patch.object(bus, "bridge", side_effect=bus.Hold("engine_unavailable")), \
+                redirect_stdout(stdout):
+            self.assertEqual(bus.main(cmd), 2)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["reason"], "engine_unavailable")
+        self.assertIn("was interrupted", result["next"])
+        self.assertIn("wrote no claim and sent nothing", result["next"])
+        self.assertIn("then retry", result["next"])
 
     def test_engine_never_runs_in_the_callers_directory(self):
         output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())

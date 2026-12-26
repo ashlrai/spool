@@ -178,7 +178,7 @@ def main(argv=None):
             "local_hold": ("The engine refused, so this run %s. To see why, run the trusted "
                            "binary given as --spool: SPOOL --pool POOL bus --expect-pool "
                            "POOL_SHA256 preview --id ID" % nothing),
-            "engine_unavailable": ("The engine could not be started or did not answer in time, so this run %s. "
+            "engine_unavailable": ("The engine could not be started, was interrupted, or did not answer in time, so this run %s. "
                                    "Confirm that the trusted spool binary runs, then retry." % nothing),
             "review_required": ("The reviewed values were not confirmed, so this run %s. "
                                 "Run preview again, then pass its expect digest as --expect "
