@@ -204,7 +204,7 @@ def codex_window(window, now):
     require(type(reset) is int and now < reset <= 253402300799)
     used = window["usedPercent"]
     remaining = remaining_bps(used)
-    require(used == 100 or not codex_out(window))
+    require(not codex_out(window) or used == 100)
     return remaining, reset, duration
 
 

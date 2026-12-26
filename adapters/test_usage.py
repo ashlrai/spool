@@ -1315,6 +1315,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         window["usedPercent"] = 100
         self.check({"rateLimits": {"primary": window}}, *CODEX, short=0)
 
+    def test_exhausted_codex_window_rejects_invalid_permission_flags(self):
+        window = {"usedPercent": 100, "resetsAt": RESET}
+        for allowed in (0, 1, "false"):
+            with self.subTest(allowed=allowed):
+                data = {"rateLimits": {"limitId": "codex", "primary": dict(
+                    window, ordinaryUsageAllowed=allowed)}}
+                self.reject(data, *CODEX)
+                self.reject(data, *CODEX_INVENTORY)
+        self.check({"rateLimits": {"primary": dict(window, ordinaryUsageAllowed=False)}},
+                   *CODEX, short=0)
+
     def test_codex_errors_never_authorize_work(self):
         window = {"usedPercent": 0, "resetsAt": RESET}
         limit = {"limitId": "codex", "primary": window}
