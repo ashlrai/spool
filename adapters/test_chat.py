@@ -1057,6 +1057,20 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(chat.Email.fresh(text), words.strip())
         self.assertLessEqual(Counted.copies, len(text))
 
+    def test_a_long_plain_line_search_stops_at_the_text_limit(self):
+        class Counted(str):
+            searched = 0
+
+            def find(self, sub, start=0, end=None):
+                stop = len(self) if end is None else end
+                Counted.searched += stop - start
+                return super().find(sub, start, stop)
+
+        text = Counted("x" * 200000)
+        self.assertEqual(chat.Email.fresh(text), "x" * chat.TEXT)
+        self.assertEqual(Counted.searched, chat.TEXT + 1)
+        self.assertLess(Counted.searched, len(text) // 10)
+
     def test_a_long_quoted_line_is_not_searched(self):
         class Counted(str):
             searched = 0
