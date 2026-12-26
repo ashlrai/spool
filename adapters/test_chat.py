@@ -505,6 +505,18 @@ class ChatTests(unittest.TestCase):
         self.assertGreaterEqual(box.after, 6)
         self.assertTrue(any(m.get("event") == "cursor" and m["cursor"] == "8:5" for m in rows))
 
+    def test_mail_parse_failure_does_not_advance_the_cursor(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        mail = self.mailbox(8, 6, {5: self.letter(box)})
+        parse = box.parse
+        with patch.object(box, "inbox", return_value=mail), \
+             patch.object(box, "parse", side_effect=[ValueError("bad mail"), parse(self.letter(box))]):
+            with self.assertRaises(ValueError):
+                list(box.read())
+            self.assertEqual(box.after, 4)
+            self.assertEqual([row["text"] for row in box.read()], ["status"])
+        self.assertEqual(mail.fetches, [5, 5])
+
     def test_a_refused_fetch_is_offline_and_not_a_hole(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         mail = self.mailbox(8, 6, {5: self.letter(box)})
