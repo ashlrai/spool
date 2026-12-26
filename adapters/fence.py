@@ -82,6 +82,12 @@ LONGEST = 1200
 # A line without an end is not kept without end either.
 LONGEST_LINE = 1 << 20
 PARSE_ERROR = json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}) + "\n"
+BLOCKED_SOCKETS = (
+    "/run/docker.sock",
+    "/run/systemd/journal/dev-log",
+    "/run/systemd/journal/socket",
+    "/run/systemd/journal/stdout",
+)
 # On macOS and Linux, select cannot watch a file descriptor numbered this high.
 SELECT_FDS = 1 << 10
 RUN = {
@@ -268,8 +274,8 @@ def on_linux(folders, program, local=False, bwrap=None):
     for folder, held in folders.items():
         os.set_inheritable(held, True)
         binds += ("--bind-fd", str(held), folder)
-    if not local and os.path.exists("/run/docker.sock"):
-        hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
+    if not local:
+        hidden += [word for path in BLOCKED_SOCKETS if os.path.exists(path) for word in ("--ro-bind", "/dev/null", path)]
     return [
         bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
         *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,

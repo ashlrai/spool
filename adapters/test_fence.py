@@ -315,11 +315,28 @@ class CommandTests(unittest.TestCase):
             self.assertIn("Use -- PROGRAM to run a program, or --write FOLDER --serve to start a server.", said.getvalue())
             self.assertIn("Do not combine --serve with a program.", said.getvalue())
 
+    def test_system_journal_sockets_do_not_enter_the_fence(self):
+        held = os.open(os.path.dirname(__file__), os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
+                patch("fence.aside") as aside:
+            argv = fence.on_linux({"/tmp/a": held}, ["true"])
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+        blocked = [argv[at + 2] for at, word in enumerate(argv) if word == "--ro-bind" and argv[at + 1] == "/dev/null"]
+        self.assertEqual(blocked, [
+            "/run/docker.sock", "/run/systemd/journal/dev-log",
+            "/run/systemd/journal/socket", "/run/systemd/journal/stdout"])
+
     def test_bubblewrap_opens_the_folders_last(self):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user --ro-bind /dev/null /run/docker.sock", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
+            (False, "/run/user --ro-bind /dev/null /run/docker.sock"
+                    " --ro-bind /dev/null /run/systemd/journal/dev-log"
+                    " --ro-bind /dev/null /run/systemd/journal/socket"
+                    " --ro-bind /dev/null /run/systemd/journal/stdout", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
             (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
             with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
