@@ -638,6 +638,8 @@ fn unread(p: &Panel, e: &Evidence, at: u64, current: bool) -> &'static str {
         && !p.duet_valid(at)
     {
         "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
+    } else if p.duet.len() != 2 {
+        "Claude's usage page shows incomplete numbers for Duet. Spool looks again."
     } else {
         "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     }

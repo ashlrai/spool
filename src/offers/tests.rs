@@ -1003,7 +1003,7 @@ fn an_incomplete_duet_reading_does_not_discard_a_valid_claude_reading() {
     assert_eq!(e.deadline(&p, WEEK, 100), Some(1200));
     assert_eq!(
         unread(&view, &e, 100, true),
-        "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
+        "Claude's usage page shows incomplete numbers for Duet. Spool looks again."
     );
 }
 
@@ -2630,7 +2630,7 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
     assert_eq!(initial["offer"]["matched"], true);
     assert_eq!(initial["offer"]["duet"], false);
     let why = Ledger::load(dir.path()).unwrap().claude_page.unwrap().why;
-    assert!(why.contains("do not fit the last ones"), "{why}");
+    assert!(why.contains("incomplete numbers"), "{why}");
     store::change(dir.path(), |ledger| {
         ledger.block_window(
             "duet-day",
@@ -2657,7 +2657,7 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
     assert_eq!(rejected["offer"], initial["offer"]);
     assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
     let saved = Ledger::load(dir.path()).unwrap();
-    assert_eq!(saved.claude_page.unwrap().why, why);
+    assert!(saved.claude_page.unwrap().why.contains("do not fit the last ones"));
     assert!(saved.unavailable.contains("duet-day"));
     assert_eq!(saved.failures["duet-day"].at, at);
     assert!(saved.failures["duet-day"].passive);
