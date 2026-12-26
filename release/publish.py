@@ -592,7 +592,7 @@ def publish(given, every=0, at_once=False):
         release = None
     starting = not (at or release or active)
     if starting and (failed := red()):
-        require(every, f"main is red: {failed}")
+        require(every, f"main is red: {failed}. Open the link, repair the cause, then run this again.")
         return say(f"main is red, so {tag} waits: {failed}")
     # Spool's own loop begins this once a judge has read what it made up to here.
     seen = os.environ.get("SPOOL_COMMIT")

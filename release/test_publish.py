@@ -424,6 +424,13 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(self.run_all("failure", every=24))
         self.assertFalse([d for d in self.did if "git tag" in d])
 
+    def test_red_main_says_how_to_carry_on(self):
+        with self.assertRaises(publish.ReleaseError) as stopped:
+            self.run_all("failure")
+        self.assertEqual(str(stopped.exception),
+                         "main is red: u. Open the link, repair the cause, then run this again.")
+        self.assertFalse([d for d in self.did if "gh workflow run" in d])
+
     def test_checks_that_need_action_or_could_not_start_make_main_red(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         for conclusion in ("action_required", "startup_failure"):
