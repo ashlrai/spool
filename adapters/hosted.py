@@ -233,7 +233,8 @@ def api(host, name, method, path, body=None, headers=None):
     """One request to a maker's own service. No redirect is followed."""
     key = token(name)
     if not key:
-        raise Refused(f"{name} is not set.")
+        raise Refused(f"{name} is not set." if not os.environ.get(name) else
+                      f"{name} is not a valid API key. Check it for spaces, newlines or truncation.")
     line = http.client.HTTPSConnection(host, timeout=30, context=trust())
     try:
         try:

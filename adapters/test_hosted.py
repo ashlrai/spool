@@ -969,6 +969,14 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(204, b" \n")]
         self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="stopped"))
 
+    def test_api_distinguishes_a_malformed_key_from_a_missing_one(self):
+        with patch.dict(os.environ, {hosted.GROK_KEY: ""}), self.assertRaises(hosted.Refused) as raised:
+            hosted.grok("GET", "/bc-1")
+        self.assertIn("not set", str(raised.exception))
+        with patch.dict(os.environ, {hosted.GROK_KEY: "bad key"}), self.assertRaises(hosted.Refused) as raised:
+            hosted.grok("GET", "/bc-1")
+        self.assertIn("not a valid API key", str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
