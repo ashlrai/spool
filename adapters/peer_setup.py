@@ -214,8 +214,8 @@ def works():
                         cmdline = called.read(LIMIT + 1)
                         require(len(cmdline) <= LIMIT)
                         require(os.fstat(called.fileno()).st_uid == owner)
-                        for arg in cmdline.split(b"\0"):
-                            if matches(arg):
+                        for arg in re.finditer(b"[^\0]+", cmdline):
+                            if matches(arg.group()):
                                 return True
             require(time.monotonic() < deadline)
     except FileNotFoundError:

@@ -335,6 +335,47 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(normalize.call_count, 2)
         self.assertGreaterEqual(len(args), 10 * normalize.call_count)
 
+    def test_linux_process_scan_copies_only_arguments_before_a_match(self):
+        copied = []
+        original = peer.re.finditer
+
+        class Arguments(bytes):
+            def split(self, separator):
+                parts = super().split(separator)
+                copied.extend(parts)
+                return parts
+
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+            def read(self, size=-1):
+                return Arguments(super().read(size))
+
+        class Match:
+            def __init__(self, match):
+                self.match = match
+
+            def group(self):
+                value = self.match.group()
+                copied.append(value)
+                return value
+
+        def scan(pattern, data):
+            return (Match(match) for match in original(pattern, data))
+
+        worker = b"spool-home/worker.py"
+        args = [worker] + [b"other.py"] * 20
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", return_value=Cmdline(b"\0".join(args))), \
+                patch.object(peer.re, "finditer", side_effect=scan):
+            self.assertTrue(self.works())
+        self.assertEqual(copied, [worker])
+        self.assertGreaterEqual(len(args), 10 * len(copied))
+
     def test_linux_process_scan_bounds_process_arguments(self):
         class Cmdline(io.BytesIO):
             def fileno(self):
