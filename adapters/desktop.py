@@ -295,6 +295,8 @@ def main(argv):
                 try:
                     raw = bytearray()
                     stream = sys.stdin.buffer
+                    # A timed-out reader must not hold stdin's buffered shutdown lock.
+                    stream = getattr(stream, "raw", stream)
                     error = [None]
 
                     def read_stdin():

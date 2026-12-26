@@ -1060,6 +1060,33 @@ class IncludedTests(unittest.TestCase):
                 "Close it after the included balance shown in --demo.\n",
             )
 
+    def test_open_stdin_pipe_exits_cleanly(self):
+        script = (
+            "import sys, threading; sys.path.insert(0, sys.argv[1]); import desktop; "
+            "join = threading.Thread.join; "
+            "threading.Thread.join = lambda self, timeout: join(self, 0.1); "
+            "sys.exit(desktop.main(['devin', '--plan', 'max', '--stdin']))"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", script, str(desktop.HELPER.parent)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as child:
+            try:
+                child.wait(timeout=5)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                out, err = child.communicate()
+        self.assertEqual(child.returncode, 1, err)
+        self.assertEqual(out, b"")
+        self.assertEqual(
+            err,
+            b"No reading. Standard input did not finish within 15 seconds. "
+            b"Close it after the included balance shown in --demo.\n",
+        )
+
     def test_high_fd_stdin_is_read(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
