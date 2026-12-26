@@ -311,7 +311,7 @@ def pull_request(items, field, remote):
         if link[len(base):end].casefold() != expected:
             continue
         found = re.fullmatch(
-            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
+            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/[0-9]+", link)
         if found and found[1].casefold() == own:
             return link
 

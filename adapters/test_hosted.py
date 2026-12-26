@@ -999,6 +999,12 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(hosted.pull_request(items, "pr_url", self.job["remote"]), PULL)
         self.assertEqual(match.call_count, 1)
 
+    def test_pull_request_rejects_non_ascii_numbers(self):
+        wrong = "https://github.com/ashlrai/spool/pull/٥٥"
+        self.assertIsNone(hosted.pull_request([dict(pr_url=wrong)], "pr_url", self.job["remote"]))
+        self.assertEqual(hosted.pull_request([dict(pr_url=wrong), dict(pr_url=PULL)],
+                                             "pr_url", self.job["remote"]), PULL)
+
     def test_pull_request_folds_the_repository_once(self):
         class Repository(str):
             calls = 0
