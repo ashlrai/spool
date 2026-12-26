@@ -1763,6 +1763,15 @@ fn model_names_and_paths_cannot_be_urls_or_network_paths() {
     for args in [
         &["init", "kit", "--model", "https://evil.invalid/model"][..],
         &["init", "kit", "--model", "file:///etc/passwd"],
+        &["init", "kit", "--model", "//server/share/model"],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar=//server/share/model",
+        ],
         &[
             "init",
             "kit",
