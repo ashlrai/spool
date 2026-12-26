@@ -568,7 +568,7 @@ fn capture(input: impl Read) -> Result<Panel> {
     input
         .take(8193)
         .read_to_end(&mut bytes)
-        .context("browser reader output could not be read; run it again")?;
+        .map_err(|_| anyhow::anyhow!("browser reader output could not be read; run it again"))?;
     ensure!(
         bytes.len() <= 8192,
         "browser reader output exceeds 8192 bytes"

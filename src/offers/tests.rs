@@ -594,12 +594,13 @@ fn an_unreadable_browser_reading_says_it_could_not_be_read() {
         fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
-                "closed",
+                "private browser diagnostic",
             ))
         }
     }
+    let error = capture(Broken).unwrap_err();
     assert_eq!(
-        capture(Broken).unwrap_err().to_string(),
+        format!("{error:#}"),
         "browser reader output could not be read; run it again"
     );
 }
