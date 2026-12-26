@@ -1497,6 +1497,15 @@ class PublishTests(unittest.TestCase):
         publish.bump(self.root, "9.8.7")
         self.assertEqual(self.brew(), kept)
 
+    def test_a_draft_with_duplicate_file_names_is_not_published(self):
+        tag = f"v{self.now}"
+        draft = self.draft(tag)
+        draft["assets"][-1] = dict(draft["assets"][0])
+        self.rows, self.tags = [draft], {tag: NEW}
+        with self.assertRaisesRegex(publish.ReleaseError, "duplicate file names. Delete the draft and run this again"):
+            self.run_all()
+        self.assertEqual(self.out, [])
+
     def test_an_incomplete_draft_says_to_delete_it_and_run_again(self):
         tag = f"v{self.now}"
         draft = self.draft(tag)
