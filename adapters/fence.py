@@ -330,7 +330,7 @@ def serve(folders, room):
     def take(frame):
         method, given = frame.get("method"), frame.get("params")
         given = given if isinstance(given, dict) else {}
-        if method == "notifications/cancelled" and "requestId" in given:
+        if method == "notifications/cancelled" and "id" not in frame and "requestId" in given:
             for call in by_id.pop(frozen(given["requestId"]), ()):
                 call.request = cancelled
                 call.stop()

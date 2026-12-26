@@ -537,6 +537,21 @@ class CommandTests(unittest.TestCase):
         running.stop.assert_not_called()
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
 
+    def test_a_cancellation_with_its_own_id_does_not_stop_a_call(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(id=2, method="notifications/cancelled", params=dict(requestId=1))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        running.stop.assert_not_called()
+        refused, finished = map(json.loads, said.getvalue().splitlines())
+        self.assertEqual((refused["id"], refused["error"]["code"]), (2, -32601))
+        self.assertEqual(finished, {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
     def test_cancelling_with_one_point_zero_stops_call_one(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         cancel = dict(method="notifications/cancelled", params=dict(requestId=1.0))
