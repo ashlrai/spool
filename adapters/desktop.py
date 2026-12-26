@@ -136,16 +136,20 @@ def read_rows():
         )
     with reader as child:
         raw = bytearray()
-        deadline = time.monotonic() + 15
+        monotonic = time.monotonic
+        deadline = monotonic() + 15
         try:
             try:
                 fd = child.stdout.fileno()
                 read = os.read
+                wait_ready = select.select
+                fds = [fd]
+                empty = []
                 while len(raw) <= 512:
-                    remaining = deadline - time.monotonic()
+                    remaining = deadline - monotonic()
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(child.args, 15)
-                    ready, _, _ = select.select([fd], [], [], remaining)
+                    ready, _, _ = wait_ready(fds, empty, empty, remaining)
                     if not ready:
                         raise subprocess.TimeoutExpired(child.args, 15)
                     chunk = read(fd, 513 - len(raw))
@@ -162,7 +166,7 @@ def read_rows():
                     "No display reading. desktop.swift printed more than 512 bytes. "
                     "Restore the original file or use an offline mode listed in --help."
                 )
-            remaining = deadline - time.monotonic()
+            remaining = deadline - monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(child.args, 15)
             code = child.wait(timeout=remaining)

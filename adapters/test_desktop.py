@@ -414,6 +414,35 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(lookups), 1)
         self.assertEqual(read.call_count, 513)
 
+    def test_fragmented_helper_output_looks_up_select_and_monotonic_once(self):
+        payload = json.dumps([WEEK]).encode().ljust(512)
+        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
+        select_lookups = []
+        monotonic_lookups = []
+        real_select = desktop.select
+        wait_ready = self.select
+        monotonic = self.monotonic
+
+        class SelectModule:
+            def __getattr__(self, name):
+                if name == "select":
+                    select_lookups.append(True)
+                    return wait_ready
+                return getattr(real_select, name)
+
+        class TimeModule:
+            def __getattr__(self, name):
+                if name == "monotonic":
+                    monotonic_lookups.append(True)
+                    return monotonic
+                return getattr(time, name)
+
+        with patch("desktop.select", SelectModule()), patch("desktop.time", TimeModule()):
+            self.assertEqual(desktop.read_rows(), [WEEK])
+        self.assertEqual(len(select_lookups), 1)
+        self.assertEqual(len(monotonic_lookups), 1)
+        self.assertEqual(wait_ready.call_count, 513)
+
     def test_fragmented_helper_output_is_read_to_end(self):
         payload = json.dumps([WEEK]).encode()
         self.read.side_effect = [payload[:7], payload[7:19], payload[19:], b""]
