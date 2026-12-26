@@ -208,7 +208,11 @@ class Local:
         self.scope = args.expect_pool
         check(re.fullmatch(SCOPE, self.scope), "pool_changed")
         for path in (args.pool, args.spool):
-            check(path.is_absolute() and path.is_file() and not path.is_symlink(), "invalid_paths")
+            try:
+                ok = path.is_absolute() and path.is_file() and not path.is_symlink()
+            except OSError:
+                ok = False
+            check(ok, "invalid_paths")
         self.argv = [str(args.spool), "--pool", str(args.pool), "bus", "--expect-pool", self.scope]
         self.environment = {name: os.environ[name] for name in ("SystemRoot", "TMP", "TEMP", "TMPDIR")
                             if name in os.environ}

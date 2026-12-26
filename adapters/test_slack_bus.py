@@ -838,6 +838,19 @@ class SlackTests(unittest.TestCase):
                 pending.assert_not_called()
                 api.assert_not_called()
 
+    def test_unreadable_local_paths_hold_as_invalid_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pool = root / "pool.json"
+            spool = root / "spool"
+            pool.write_text("{}")
+            spool.write_text("")
+            for method in ("is_file", "is_symlink"):
+                with self.subTest(method=method), \
+                        patch.object(Path, method, side_effect=PermissionError("denied")):
+                    with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                        bus.Local(SimpleNamespace(expect_pool="0" * 64, pool=pool, spool=spool))
+
     def test_timed_out_or_failed_local_calls_hold_as_local_hold(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
