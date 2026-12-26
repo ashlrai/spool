@@ -350,15 +350,13 @@ class Mission:
     def poll(self, app, pins, index, seen):
         current = self.sample(seen)
         previous, self.previous = self.previous, current
-        if current is None or (app.once and (
-            previous is None
+        unstable = (
+            current is None or previous is None
             or [digest for _, digest in current] != [digest for _, digest in previous]
-        )):
+        )
+        if current is None or (app.once and unstable):
             return "unstable", 1, "input_unstable"
-        if (not app.once and (
-            previous is None
-            or [digest for _, digest in current] != [digest for _, digest in previous]
-        )) or current == self.settled:
+        if unstable or current == self.settled:
             return None, 0, None
         if self.pending and self.pending[3] == current:
             contents = self.pending[0]
