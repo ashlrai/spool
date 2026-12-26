@@ -63,6 +63,8 @@ class Readiness(unittest.TestCase):
         for tool, code, text, expected in [
             ("codex", 0, "Logged in using ChatGPT", IN),
             ("codex", 0, "WARNING: proceeding, could not create PATH PRIVATE\nLogged in using an API key - PRIVATE", IN),
+            ("codex", 0, "WARNING: could not create PATH PRIVATE\nLogged in using an API key - PRIVATE", IN),
+            ("codex", 0, "WARNING: proceeding, could not create PATH\nLogged in using an API key - PRIVATE", IN),
             ("codex", 1, "Not logged in", OUT),
             ("agy", 0, "Signed in as PRIVATE (PRIVATE ACCOUNT)", IN),
             ("agy", 1, "Error: not signed in; run 'agy login' to sign in", OUT),
