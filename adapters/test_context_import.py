@@ -320,6 +320,16 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
 
+    def test_zip_without_member_says_to_use_member(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("note.md", ANS)]))
+        args = self.args("claude-memory", bundle)
+        with self.assertRaisesRegex(converter.Refused,
+                                    "^member_required_use_member_with_exact_zip_path$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"],
+                         "member_required_use_member_with_exact_zip_path")
+
     def test_empty_member_flag_is_refused_for_regular_file(self):
         args = self.args("markdown", self.note, "--member", "")
         with self.assertRaisesRegex(converter.Refused, "select_one_member"):

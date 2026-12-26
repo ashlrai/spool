@@ -268,7 +268,7 @@ def read_source(args):
     member = args.member
     if path.suffix.lower() == ".zip":
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
-        require(member, "select_one_member")
+        require(member, "member_required_use_member_with_exact_zip_path")
         require(len(member) <= 512 and all(p not in ("", ".", "..") for p in member.split("/"))
                 and "\\" not in member and ":" not in member and member.isprintable(), "invalid_member")
         name = member.split("/")[-1]
