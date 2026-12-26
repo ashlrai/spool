@@ -433,7 +433,7 @@ impl Options {
         } else {
             ensure!(
                 on_path(exe_arg),
-                "invalid repair verifier executable {exe_arg:?}: not found on PATH"
+                "invalid repair verifier executable {exe_arg:?}: not found on PATH; install it or correct the verifier command"
             );
         }
         let mut missing_pins = BTreeSet::new();
