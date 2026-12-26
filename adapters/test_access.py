@@ -546,6 +546,13 @@ class Readiness(unittest.TestCase):
                 access.environment(self.root, False)
         self.assertEqual(len(joins), 1)
 
+    def test_search_path_cache_uses_list_identity(self):
+        search = ["first"]
+        self.assertEqual(access.join_search_path(search), "first")
+        search.append("second")
+        self.assertEqual(access.join_search_path(search), "first")
+        self.assertEqual(access.join_search_path(list(search)), os.pathsep.join(search))
+
     def test_status_environment_rejects_a_relative_working_folder(self):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
