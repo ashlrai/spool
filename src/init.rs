@@ -920,14 +920,10 @@ pub fn init(options: Options) -> Result<Value> {
         // Validate the identifier offline. Model entitlement belongs to the operator.
         ensure!(
             name.len() <= 128
-                && name
-                    .to_ascii_lowercase()
-                    .strip_prefix("glm-")
-                    .is_some_and(|id| {
-                        id.split(['.', '-']).all(|part| {
-                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
-                        })
-                    }),
+                && name.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("glm-"))
+                && name[4..].split(['.', '-']).all(|part| {
+                    !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
+                }),
             "expected a GLM model ID from your Coding Plan"
         );
     }

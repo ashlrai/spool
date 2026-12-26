@@ -924,6 +924,26 @@ fn a_port_does_not_make_a_cloud_model_local() {
 }
 
 #[test]
+fn glm_model_validation_does_not_copy_the_name() {
+    let source = include_str!("../src/init.rs");
+    assert_eq!(source.matches(".to_ascii_lowercase()").count(), 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let model = format!("GlM-{}", "1".repeat(124));
+    let kit = invoke(
+        tmp.path(),
+        &["init", "kit", "--track", "glm", "--all-in", "--connect", "glm", "--glm-model", &model],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["glm"]));
+    let err = invoke(
+        tmp.path(),
+        &["init", "other", "--track", "glm", "--all-in", "--connect", "glm", "--glm-model", "GlM-4..7"],
+        2,
+    );
+    assert!(err.as_str().unwrap().contains("expected a GLM model ID"));
+}
+
+#[test]
 fn a_pinned_model_cannot_be_a_name_that_moves() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
