@@ -202,6 +202,31 @@ class DevinCatalogTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertEqual(devin.parse_plan(text + chr(code)), "unknown")
 
+    def test_ascii_plan_checks_controls_in_the_signout_evidence_scan(self):
+        scans = 0
+        real_search = devin.re.search
+        controls = devin.re.compile(r"[^\x20-\x7e\t\r\n]")
+
+        def search(*args, **kwargs):
+            nonlocal scans
+            scans += 1
+            return real_search(*args, **kwargs)
+
+        def control_search(text):
+            nonlocal scans
+            scans += 1
+            return controls.search(text)
+
+        with (
+            patch.object(devin.re, "search", side_effect=search),
+            patch.object(
+                devin, "ASCII_CONTROL", SimpleNamespace(search=control_search), create=True
+            ),
+        ):
+            for _ in range(100):
+                self.assertEqual(devin.parse_plan("Logged in\nPlan: Max\n"), "max")
+        self.assertEqual(scans, 100)
+
     def test_plain_plan_skips_terminal_cleanup(self):
         real = devin.re.sub
         with patch.object(devin.re, "sub", wraps=real) as cleanup:
