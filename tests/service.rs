@@ -2225,8 +2225,15 @@ fn a_pool_name_starting_with_a_dash_stays_a_value_in_service_hints() {
     let place = Place::new();
     fs::copy(place.at("pool.json"), place.at("-other.json")).unwrap();
     let status = place.json(&["--pool", "./-other.json", "service", "status"]);
-    assert!(says(&status, "summary", "spool --pool=-other.json service start"));
-    assert_eq!(place.json(&["--pool=-other.json", "service", "status"]), status);
+    assert!(says(
+        &status,
+        "summary",
+        "spool --pool=-other.json service start"
+    ));
+    assert_eq!(
+        place.json(&["--pool=-other.json", "service", "status"]),
+        status
+    );
 }
 
 #[test]
