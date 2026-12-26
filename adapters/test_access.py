@@ -666,6 +666,30 @@ class Readiness(unittest.TestCase):
             self.assertIsNone(access.executable(Name("codex")))
         self.assertEqual(len(additions), 1)
 
+    def test_executable_skips_path_joins_for_unlisted_folders(self):
+        joins = []
+
+        class TrackedPath(type(self.root)):
+            def __truediv__(self, key):
+                joins.append((self, key))
+                return super().__truediv__(key)
+
+        folders = []
+        for i in range(20):
+            folder = self.root / f"folder{i}"
+            folder.mkdir()
+            folders.append(TrackedPath(folder))
+        exe = folders[-1] / ("codex.exe" if access.WINDOWS else "codex")
+        exe.touch()
+        exe.chmod(0o700)
+        joins.clear()
+        entries = access.path_listings()
+        with patch.object(access, "SEARCH", tuple(folders)), \
+                patch.object(access.PATH_LISTINGS, "current", entries, create=True):
+            self.assertEqual(access.executable("codex"), exe)
+            self.assertIsNone(access.executable("claude"))
+        self.assertEqual(len(joins), 1)
+
     def test_repeated_path_entries_are_searched_once(self):
         folders = [self.root / "first", self.root / "second"]
         spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)
