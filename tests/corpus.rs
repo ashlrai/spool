@@ -528,6 +528,12 @@ fn unquoted_words_stop_at_adjacent_quotes() {
 }
 
 #[test]
+fn unquoted_word_after_single_quoted_text_starts_after_the_quote() {
+    assert_eq!(odd::word(b"'a b'c", 5), 5..6);
+    assert_eq!(odd::word(b"'a b'c", 6), 5..6);
+}
+
+#[test]
 fn word_clamps_an_index_past_the_end_of_text() {
     assert_eq!(odd::word(b"a b", 10), 2..3);
     assert_eq!(odd::word(br#""a b""#, 10), 0..5);

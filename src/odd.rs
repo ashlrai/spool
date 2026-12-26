@@ -212,6 +212,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
     };
     let mut open = None;
     let mut escaped = false;
+    let mut boundary = 0;
     for (i, &b) in text.iter().enumerate() {
         if i > at && open.is_none() {
             break;
@@ -234,6 +235,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
         } else if let Some((from, quote)) = open {
             if b == quote {
                 open = None;
+                boundary = i + 1;
                 let end = at == i + 1 && (at == text.len() || apart(&text[at]));
                 if at >= from && (at <= i || end) {
                     return from..i + 1;
@@ -249,7 +251,10 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
         return from..text.len();
     }
     let stop = |b: &u8| apart(b) || *b == b'"';
-    let from = text[..at].iter().rposition(stop).map_or(0, |i| i + 1);
+    let from = text[boundary.min(at)..at]
+        .iter()
+        .rposition(stop)
+        .map_or(boundary.min(at), |i| boundary.min(at) + i + 1);
     let to = text[at..].iter().position(stop);
     from..to.map_or(text.len(), |i| at + i)
 }
