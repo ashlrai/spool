@@ -1244,7 +1244,11 @@ pub fn init(options: Options) -> Result<Value> {
             })
         })
         .collect();
-    let steps = setup_steps(&root, &pool, all_in && (!own.is_empty() || console));
+    let steps = setup_steps(
+        &root,
+        &pool,
+        all_in && (!own.is_empty() || !described.is_empty() || console),
+    );
     let enabled: Vec<_> = pool
         .resources
         .iter()

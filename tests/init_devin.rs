@@ -203,6 +203,12 @@ fn console_all_in_setup_includes_the_forecast_step() {
     assert_eq!(forecast["contacts"], json!([]));
 }
 
+#[test]
+fn forecast_includes_connected_project_agents() {
+    let source = include_str!("../src/init.rs");
+    assert!(source.contains("all_in && (!own.is_empty() || !described.is_empty() || console)"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
