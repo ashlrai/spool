@@ -1472,6 +1472,32 @@ print(json.dumps(%r))
         self.assertEqual(len(report["groups"]), 32)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_agy_inventory_reads_each_reset_time_once(self):
+        reads = []
+
+        class Bucket(dict):
+            def get(self, key, default=None):
+                if key == "reset_time":
+                    reads.append(self["window"])
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                if key == "reset_time":
+                    reads.append(self["window"])
+                return super().__getitem__(key)
+
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        groups[-1]["buckets"] = [
+            Bucket(window=window, remaining_fraction=1, reset_time=STAMP)
+            for window in ("5h", "weekly")
+        ]
+        report = usage.agy_inventory(data, RESET - 60)
+        group = report["groups"][-1]
+        self.assertEqual(group["5h"]["reset_at"], RESET)
+        self.assertEqual(group["weekly"]["reset_at"], RESET)
+        self.assertEqual(reads, ["5h", "weekly"])
+
     def inventory(self, data, *args):
         before = int(time.time())
         result = self.invoke(data, *INVENTORY, *args)

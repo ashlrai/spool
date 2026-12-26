@@ -294,8 +294,9 @@ def agy_reading(bucket, disabled, now):
         fraction = bucket.get("remaining_fraction")
         bps = remaining_bps(fraction, fraction=True)
         result = {"remaining_bps": bps}
-        if bucket.get("reset_time") is not None:
-            reset = reset_seconds(bucket["reset_time"])
+        stamp = bucket.get("reset_time")
+        if stamp is not None:
+            reset = reset_seconds(stamp)
             require(now < reset <= 253402300799)
             result["reset_at"] = reset
     except (ValueError, TypeError, OverflowError, OSError):
