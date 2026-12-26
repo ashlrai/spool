@@ -259,6 +259,18 @@ class GlmTests(unittest.TestCase):
                     reason="Set ZAI_CODING_PLAN_KEY",
                 )
 
+    def test_server_closure_before_response_says_to_retry(self):
+        self.connection.getresponse.side_effect = glm_usage.http.client.RemoteDisconnected(PRIVATE)
+        for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(
+                    envelope(SHORT),
+                    *args,
+                    reason="closed the connection before sending a response. Try again.",
+                )
+        self.response.read.assert_not_called()
+        self.assertEqual(self.connection.close.call_count, 3)
+
     def test_dns_failure_names_the_host_and_how_to_recover(self):
         self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
         self.invoke(

@@ -440,6 +440,8 @@ def main(argv):
         reason = "The quota check was interrupted. Try again."
     except socket.gaierror:
         reason = "Could not resolve api.z.ai. Check your network and DNS settings, then try again."
+    except http.client.RemoteDisconnected:
+        reason = "The quota server closed the connection before sending a response. Try again."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
