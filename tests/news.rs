@@ -2516,6 +2516,22 @@ fn a_new_reading_keeps_earlier_findings() {
 }
 
 #[test]
+fn a_reading_indexes_existing_findings_once() {
+    let source = include_str!("../src/news.rs");
+    let reading = source
+        .split("    let mut found = 0usize;")
+        .nth(1)
+        .unwrap()
+        .split("    let mut touched = BTreeSet::new();")
+        .next()
+        .unwrap();
+    assert_eq!(reading.matches("news.findings.iter()").count(), 1);
+    let loop_body = reading.split("    for p in picked {").nth(1).unwrap();
+    assert_eq!(loop_body.matches("news.findings.iter()").count(), 0);
+    assert_eq!(loop_body.matches("existing.insert(").count(), 1);
+}
+
+#[test]
 fn duplicate_findings_in_a_reading_are_counted_once() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v0.40", "Structured output can now stream.")]);

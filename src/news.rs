@@ -980,12 +980,13 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let mut news = News::load(state)?;
     let at = now();
     let mut found = 0usize;
+    let mut existing: BTreeSet<_> = news.findings.iter().map(|f| f.id.clone()).collect();
     for p in picked {
         let Some(e) = news.entries.get(&ids[p.change]) else {
             continue;
         };
         let id = hash(&(&ids[p.change], &p.summary))?[..12].to_owned();
-        if news.findings.iter().any(|f| f.id == id) {
+        if !existing.insert(id.clone()) {
             continue;
         }
         news.findings.push(Finding {
