@@ -536,7 +536,8 @@ def scan(cli, binary, keys, deadline, path=None):
     except Unsupported:
         fallback = "unsupported"
     except FileNotFoundError:
-        fallback = "missing"
+        if not os.path.exists(binary):
+            fallback = "missing"
     except Exception:
         # Never send a provider's error, stderr or paths across this boundary.
         pass

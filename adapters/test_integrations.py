@@ -911,6 +911,13 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_cli_that_cannot_start_is_failed_not_missing(self):
+        with patch("integrations.run_cli", side_effect=FileNotFoundError(PRIVATE)):
+            result = scan.scan("claude", sys.executable, ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("failed"))
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Retry without --refresh"),
