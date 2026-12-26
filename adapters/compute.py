@@ -705,16 +705,20 @@ class Windows:
         return shutil._ntuple_diskusage(total.value, total.value - whole.value, available.value)
 
     def identity(self):
-        def read(path, name):
-            key = optional(lambda: winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path))
-            if key is None:
-                return None
-            try:
-                return optional(lambda: winreg.QueryValueEx(key, name)[0])
-            finally:
-                winreg.CloseKey(key)
+        keys = {}
 
-        return windows_identity(read)
+        def read(path, name):
+            if path not in keys:
+                keys[path] = optional(lambda: winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path))
+            key = keys[path]
+            return optional(lambda: winreg.QueryValueEx(key, name)[0]) if key is not None else None
+
+        try:
+            return windows_identity(read)
+        finally:
+            for key in keys.values():
+                if key is not None:
+                    winreg.CloseKey(key)
 
 
 def disk_fields(machine):

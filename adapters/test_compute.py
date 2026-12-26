@@ -1686,7 +1686,23 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m, "winreg", WinReg()):
             said = host.identity()
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
-        self.assertEqual(len(closed), 3)
+        self.assertEqual(len(closed), 2)
+
+    def test_windows_identity_opens_each_registry_key_once(self):
+        registry = Mock()
+        registry.OpenKey.side_effect = [11, 22]
+        registry.QueryValueEx.side_effect = [
+            ("Surface Laptop 7", 1), ("Microsoft Corporation", 1), ("Snapdragon X Elite", 1),
+        ]
+        host = m.Windows.__new__(m.Windows)
+        with patch.object(m, "winreg", registry):
+            said = host.identity()
+        self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
+        self.assertEqual(registry.OpenKey.call_count, 2)
+        self.assertEqual([call.args for call in registry.QueryValueEx.call_args_list], [
+            (11, "SystemProductName"), (11, "SystemManufacturer"), (22, "ProcessorNameString"),
+        ])
+        self.assertEqual([call.args for call in registry.CloseKey.call_args_list], [(11,), (22,)])
 
     def test_windows_identity_ignores_a_registry_list_in_the_model_field(self):
         def read(_path, name):
