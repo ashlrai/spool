@@ -2237,8 +2237,16 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     assert_eq!(held["scan_failed"], true);
     assert_eq!(held["fresh"], false);
     assert_eq!(held["providers"]["devin"]["state"], "signed_in");
-    write(&marker, json!(true).to_string());
-    assert_eq!(p.ok(&["access"])["machines"]["local"]["scan_failed"], true);
+    for damaged in ["", "true"] {
+        write(&marker, damaged);
+        let held = &p.ok(&["access"])["machines"]["local"];
+        assert_eq!(held["scan_failed"], true);
+        assert_eq!(held["fresh"], false);
+        assert_eq!(held["providers"]["devin"]["state"], "signed_in");
+        let error = held["scan_error"].as_str().unwrap();
+        assert!(error.contains("invalid sign-in marker"), "{error}");
+        assert!(error.contains("run access --host local --refresh"), "{error}");
+    }
 }
 
 #[test]

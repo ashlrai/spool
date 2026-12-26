@@ -259,6 +259,7 @@ fn scan_with_hash(
             }
         } else {
             let mut dir_error = None;
+            let mut reason = "last sign-in check did not finish";
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
             path.and_then(|path| {
@@ -293,6 +294,9 @@ fn scan_with_hash(
                 let started = fs::read_to_string(&failed)
                     .ok()
                     .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
+                if started.is_none() {
+                    reason = "invalid sign-in marker: could not read the previous observation time";
+                }
                 let row = Access::open(&path)?;
                 let written_after = modified(&path)
                     .zip(modified(&failed))
@@ -308,10 +312,7 @@ fn scan_with_hash(
                 };
                 Ok((row, finished))
             })
-            .map(|(row, finished)| {
-                let reason = "last sign-in check did not finish";
-                (row, None, (!finished).then(|| reason.to_owned()))
-            })
+            .map(|(row, finished)| (row, None, (!finished).then(|| reason.to_owned())))
             .unwrap_or_else(|_| {
                 let reason = match dir_error {
                     Some(error) => format!("saved sign-in report could not be read: {error}"),
