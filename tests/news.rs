@@ -1631,6 +1631,18 @@ fn an_edit_to_an_entry_from_before_the_last_check_is_not_new() {
 }
 
 #[test]
+fn an_unreadable_changelog_record_is_named() {
+    let f = Factory::new();
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    fs::create_dir(f.root().join(".spool/news.json")).unwrap();
+    let out = f.run(&["news", "status"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("cannot read changelog record"), "{err}");
+    assert!(err.contains("news.json"), "{err}");
+}
+
+#[test]
 fn a_truncated_changelog_record_is_named_and_left_untouched() {
     let f = Factory::new();
     f.arrive(&[]);
