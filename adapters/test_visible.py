@@ -1614,11 +1614,21 @@ class VisibleTests(unittest.TestCase):
             ("chrome", "https://example.com/usage", LABEL,
              "^Unsupported URL\\. Use an exact URL from PAGES\\.$"),
             ("chrome", URL, "bad;label",
-             "^Invalid label\\. Pass 1 to 96 characters matching the allowed label format\\.$"),
+             "^Invalid label\\. Use 1 to 96 ASCII letters, digits, spaces or \\(\\)/\\._-; "
+             "start with a letter or digit and omit surrounding spaces\\.$"),
         )
         for browser, url, label, pattern in cases:
             with self.assertRaisesRegex(ValueError, pattern):
                 visible.read_visible(browser, url, label)
+        self.spawn.assert_not_called()
+
+    def test_invalid_label_guidance_describes_characters_and_spacing(self):
+        for label in (" credits", "credits ", "_credits", "crédits", "credits;", "x" * 97):
+            with self.assertRaises(ValueError) as caught:
+                visible.read_visible("chrome", URL, label)
+            self.assertEqual(str(caught.exception),
+                             "Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
+                             "start with a letter or digit and omit surrounding spaces.")
         self.spawn.assert_not_called()
 
     def test_read_visible_reports_timeout_read_failure_and_no_observation(self):

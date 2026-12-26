@@ -430,7 +430,8 @@ def read_visible(browser, url, label):
     if url not in PAGES:
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
-        raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
+        raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
+                         "start with a letter or digit and omit surrounding spaces.")
     try:
         return _read(browser, _SCRIPT, url, 64, label)
     except Exception as error:
