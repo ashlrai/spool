@@ -1599,6 +1599,21 @@ class Integrations(unittest.TestCase):
             self.assertEqual(result["codex_plugins"], scan.source("failed"))
             cli.assert_not_called()
 
+    def test_windows_refresh_keeps_the_user_profile_when_home_differs(self):
+        fixed = os.path.abspath(os.sep)
+        home, profile = os.path.abspath("home"), os.path.abspath("profile")
+        with (
+            patch("integrations.WINDOWS", True),
+            patch.dict(
+                os.environ,
+                {"HOME": home, "USERPROFILE": profile, "PATH": fixed, "SYSTEMROOT": fixed},
+            ),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        env = cli.call_args[0][2]
+        self.assertEqual((env["HOME"], env["USERPROFILE"]), (home, profile))
+
     def test_valid_path_does_not_require_a_system_default(self):
         fixed = os.path.abspath(os.sep)
         path = os.pathsep.join(["", ".", fixed, "bin", fixed])

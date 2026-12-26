@@ -556,7 +556,10 @@ def scan(cli, binary, keys, deadline, path=None):
         if WINDOWS:
             systemroot = os.environ.get("SYSTEMROOT")
             require(systemroot and absolute_entry(systemroot))
-            env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
+            profile = os.environ.get("USERPROFILE")
+            if not profile or not absolute_entry(profile):
+                profile = home
+            env.update(USERPROFILE=profile, SYSTEMROOT=systemroot)
         scratch = tempfile.TemporaryDirectory(prefix="spool-integrations-")
         try:
             cwd = scratch.name
