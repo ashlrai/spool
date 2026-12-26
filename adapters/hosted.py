@@ -166,7 +166,10 @@ def codex_events(lines, *kinds):
         if (typed and (not mentioned or not typed.search(line))
                 and not codex_escaped(line, (b"type", *need))):
             continue
-        text = line.decode("utf-8", "replace")
+        try:
+            text = line.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
         if any(end in text for end in ("\x85", "\u2028", "\u2029")):
             continue
         for part in text.splitlines():

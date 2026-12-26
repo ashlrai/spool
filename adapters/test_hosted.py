@@ -410,6 +410,15 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertEqual(splits, [path.stat().st_size])
 
+    def test_codex_look_ignores_a_completion_with_invalid_utf_8(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.completed","text":"\xff"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write(b'{"type":"turn.completed"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_codex_look_recognizes_an_escaped_event_name(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
