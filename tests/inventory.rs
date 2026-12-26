@@ -199,7 +199,7 @@ mod fleet {
         Ok(())
     }
 
-    pub trait Snapshot: Sized {
+    pub trait Snapshot: Sized + serde::de::DeserializeOwned {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
         fn validate(&self) -> Result<()>;
@@ -214,8 +214,13 @@ mod fleet {
             let path = Self::path(state, pool, host)?;
             Self::open(&path)
         }
-        fn open(_: &Path) -> Result<Option<Self>> {
+        fn open(path: &Path) -> Result<Option<Self>> {
             READS.fetch_add(1, Ordering::SeqCst);
+            if path.is_file() {
+                let row: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+                row.validate()?;
+                return Ok(Some(row));
+            }
             bail!("unreadable")
         }
         fn store_at(&self, _: &Path) -> Result<()> {
@@ -959,6 +964,23 @@ fn sign_in_scan_classifies_each_selected_worker_once() {
         view["peer2.invalid"]["providers"]["devin"]["workers"],
         json!(["c"])
     );
+}
+
+#[test]
+fn an_unfinished_sign_in_scan_does_not_supply_an_expiry() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pool = spec::Pool::default();
+    let path = dir.path().join("local");
+    let mut report = sign_ins(1);
+    report["providers"]["devin"]["ends_at"] = json!(123);
+    write(&path, report.to_string());
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), Some(123));
+    let marker = path.with_extension("failed");
+    write(&marker, "1");
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
+    fs::remove_file(marker).unwrap();
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), Some(123));
 }
 
 #[test]

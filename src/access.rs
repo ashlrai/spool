@@ -155,7 +155,15 @@ fn refresh_host(
 
 /// From when on a sign-in can end at any moment, by the last report.
 pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Option<u64> {
-    let said = Access::cached(state, pool, host).ok()??;
+    let path = Access::path(state, pool, host).ok()?;
+    if !fleet::check_dir(&path).ok()? {
+        return None;
+    }
+    match fs::symlink_metadata(path.with_extension("failed")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    let said = Access::open(&path).ok()??;
     said.providers.get(tool)?.ends_at
 }
 
