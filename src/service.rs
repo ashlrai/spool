@@ -566,16 +566,31 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     while !held(&life) && Instant::now() < end {
         thread::sleep(Duration::from_millis(50));
     }
+    let record = state.join(RECORD);
+    let mut marked = stamp(&record);
+    let mut reads = 0;
     drop(hold);
     // Say right away if a file is missing or a port is in use.
     let kept = loop {
-        let kept = load(state)?.commands.remove(name);
-        let kept = kept.with_context(|| format!("somebody stopped {name} again"))?;
-        let settled = kept
-            .since
-            .map_or(kept.ended_at.is_some(), |at| now() > at.saturating_add(1));
-        if settled || kept.after || Instant::now() > end {
-            break kept;
+        let mark = stamp(&record);
+        if mark != marked {
+            book = load(state)?;
+            reads += 1;
+            marked = mark;
+        }
+        let (settled, after) = {
+            let kept = book
+                .commands
+                .get(name)
+                .with_context(|| format!("somebody stopped {name} again"))?;
+            (
+                kept.since
+                    .map_or(kept.ended_at.is_some(), |at| now() > at.saturating_add(1)),
+                kept.after,
+            )
+        };
+        if settled || after || Instant::now() > end {
+            break book.commands.remove(name).unwrap();
         }
         thread::sleep(Duration::from_millis(100));
     };
@@ -593,6 +608,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     };
     row["version"] = json!(1);
     row["name"] = json!(name);
+    row["record_reads"] = json!(reads);
     row["summary"] = json!(format!(
         "{}\n{again}{linger}\nTo end it: spool {}service stop {}",
         kept.text(name, name.len(), alive),

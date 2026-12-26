@@ -1007,6 +1007,15 @@ fn starting_the_same_command_again_leaves_the_sign_in_entry_in_place() {
 }
 
 #[test]
+fn start_reads_the_record_once_while_it_waits_for_the_first_run() {
+    let place = Place::new();
+    let row = place.start("usage --watch 60");
+    assert_eq!(row["status"], "running");
+    assert_eq!(row["record_reads"], json!(1));
+    place.end();
+}
+
+#[test]
 fn a_quiet_round_is_not_read_again_and_again() {
     let place = Place::new();
     place.start("usage --watch 60");
