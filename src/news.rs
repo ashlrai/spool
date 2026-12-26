@@ -422,17 +422,25 @@ impl News {
                 .filter(|(key, e)| e.source == id && standing.contains(*key))
                 .filter_map(|(_, e)| Some((&e.title, &e.url, e.text.as_ref()?)))
                 .collect();
-            let covered: Vec<_> = self.entries.iter().filter_map(|(key, e)| {
-                (e.source == id && !standing.contains(key) && e.text.as_ref().is_some_and(|old| {
-                    !old.is_empty()
-                        && !e.url.is_empty()
-                        && newer.iter().any(|(title, url, text)| {
-                            **title == e.title
-                                && **url == e.url
-                                && text[..floor(text, excerpt(2_000))].contains(old.as_str())
-                        })
-                })).then(|| key.clone())
-            }).collect();
+            let covered: Vec<_> = self
+                .entries
+                .iter()
+                .filter_map(|(key, e)| {
+                    (e.source == id
+                        && !standing.contains(key)
+                        && e.text.as_ref().is_some_and(|old| {
+                            !old.is_empty()
+                                && !e.url.is_empty()
+                                && newer.iter().any(|(title, url, text)| {
+                                    **title == e.title
+                                        && **url == e.url
+                                        && text[..floor(text, excerpt(2_000))]
+                                            .contains(old.as_str())
+                                })
+                        }))
+                    .then(|| key.clone())
+                })
+                .collect();
             for key in covered {
                 self.entries.get_mut(&key).unwrap().text = None;
             }

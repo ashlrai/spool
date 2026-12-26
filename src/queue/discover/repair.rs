@@ -514,14 +514,11 @@ impl Options {
                     continue;
                 }
             };
-            for arg in self.verify[1..]
-                .iter_mut()
-                .filter(|arg| {
-                    root.join(arg.as_str())
-                        .canonicalize()
-                        .is_ok_and(|p| same_file(&p, &file))
-                })
-            {
+            for arg in self.verify[1..].iter_mut().filter(|arg| {
+                root.join(arg.as_str())
+                    .canonicalize()
+                    .is_ok_and(|p| same_file(&p, &file))
+            }) {
                 *arg = path.into();
             }
             pins.insert(file);
