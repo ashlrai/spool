@@ -114,7 +114,7 @@ function readDashboard(source, account, labels, offers) {
       (offers ? "," + group + ",button" : "");
     const matches = [];
     for (const d of document.querySelectorAll(dialog)) {
-      if (d.closest(unsafe + ',[role="alertdialog"]') ||
+      if (d.closest(unsafe + ',[role="alertdialog"],[role="progressbar"]') ||
           d.parentElement?.closest('dialog')) continue;
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();

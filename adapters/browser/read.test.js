@@ -993,6 +993,12 @@ test("Claude usage rejects a card containing a progress bar", () => {
   assert.equal(run("claude", [p]), null);
 });
 
+test("Claude usage ignores a dialog inside a progress bar", () => {
+  const wrapped = element("div", { role: "progressbar" }, [panel()]);
+  assert.equal(run("claude", [wrapped]), null);
+  assert.deepEqual(run("claude", [panel(), wrapped]), [week]);
+});
+
 test("Claude usage rejects a reset supplied by a nested dialog", () => {
   const p = panel();
   const card = p.children[1];
