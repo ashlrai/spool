@@ -350,6 +350,15 @@ fn record_separators_keep_json_values_apart_in_odd_text() {
 }
 
 #[test]
+fn file_and_group_separators_keep_fields_apart_in_odd_text() {
+    for separator in [b'\x1c', b'\x1d'] {
+        let text = [b'a', separator, b'1', b'2', b'3'];
+        assert_eq!(odd::word(&text, 0), 0..1);
+        assert_eq!(odd::word(&text, 3), 2..5);
+    }
+}
+
+#[test]
 fn unit_separators_keep_fields_apart_in_odd_text() {
     let text = b"name\x1f123";
     assert_eq!(odd::word(text, 2), 0..4);

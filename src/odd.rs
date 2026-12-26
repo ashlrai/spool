@@ -181,7 +181,7 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
 
 pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> Range<usize> {
     let at = at.min(text.len());
-    let apart = |b: &u8| b" ,:;=?&#|/\\{}[]()<>\t\r\n\x0b\x0c\x1e\x1f\0".contains(b);
+    let apart = |b: &u8| b" ,:;=?&#|/\\{}[]()<>\t\r\n\x0b\x0c\x1c\x1d\x1e\x1f\0".contains(b);
     let mut open = None;
     let mut escaped = false;
     for (i, &b) in text.iter().enumerate() {
