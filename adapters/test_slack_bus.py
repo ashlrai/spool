@@ -1152,6 +1152,16 @@ class SlackTests(unittest.TestCase):
             spool.write_text("")
             local = bus.Local(SimpleNamespace(expect_pool="0" * 64, pool=pool, spool=spool))
             base = dict(ROUTE, version=1, pool_sha256="0" * 64, id="issue", expect="2" * 64)
+            for version in (True, 1.0):
+                for action, returncode, state in (("preview", 0, "pool_changed"),
+                                                 ("receive-page", 1, "invalid_receipt")):
+                    item = dict(base, version=version, state="mailbox_full", check_local_receipt=True)
+                    completed = SimpleNamespace(returncode=returncode,
+                                                stdout=json.dumps(item).encode("utf8"))
+                    with self.subTest(version=version, action=action), \
+                            patch.object(bus.subprocess, "run", return_value=completed):
+                        with self.assertRaisesRegex(bus.Hold, state):
+                            local.call(action, "issue")
             for key in ("workspace", "target", "expect"):
                 for bad in (None, 123, "missing"):
                     item = dict(base)

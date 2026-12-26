@@ -254,7 +254,8 @@ class Local:
             raise Hold("local_hold")
         if completed.returncode == 1 and action == "receive-page":
             item = decode(completed.stdout)
-            check(item.get("version") == 1 and item.get("pool_sha256") == self.scope
+            check(type(item.get("version")) is int and item["version"] == 1
+                  and item.get("pool_sha256") == self.scope
                   and item.get("id") == msg and item.get("check_local_receipt") is True
                   and item.get("state") in ("mailbox_full", "page_changed", "reconcile_required"))
             if item["state"] == "reconcile_required":
@@ -264,7 +265,8 @@ class Local:
             raise Hold(item["state"])
         check(completed.returncode == 0, "local_hold")
         item = decode(completed.stdout)
-        check(item.get("version") == 1 and item.get("pool_sha256") == self.scope, "pool_changed")
+        check(type(item.get("version")) is int and item["version"] == 1
+              and item.get("pool_sha256") == self.scope, "pool_changed")
         if action in ("preview", "claim", "thread", "pending"):
             check(item.get("id") == msg and item.get("transport") == "slack"
                   and all(isinstance(item.get(key), str) and re.fullmatch(pattern, item[key])
