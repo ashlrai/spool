@@ -642,7 +642,7 @@ def main():
             for key in keys
         ):
             raise TypeError
-    except (json.JSONDecodeError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         print(
             "Spool vault: expected one line of JSON with a keys list; "
             "each key needs name, secret, ticket, hosts and mark",

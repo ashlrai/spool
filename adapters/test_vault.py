@@ -1559,6 +1559,15 @@ class VaultTests(unittest.TestCase):
         message = "".join(call.args[0] for call in errors.write.call_args_list)
         self.assertIn("Spool vault: could not open a local port", message)
 
+    def test_unreadable_startup_config_exits_with_a_clear_message(self):
+        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
+            source.readline.side_effect = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            with self.assertRaises(SystemExit) as stopped:
+                vault.main()
+        self.assertEqual(stopped.exception.code, 1)
+        message = "".join(call.args[0] for call in errors.write.call_args_list)
+        self.assertIn("Spool vault: expected one line of JSON with a keys list", message)
+
     def test_malformed_startup_config_exits_with_a_clear_message(self):
         path = Path(vault.__file__)
         for bad in ("", "not json\n", "{}\n", '{"keys": "bad"}\n', '{"keys": [{}]}\n'):
