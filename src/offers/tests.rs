@@ -510,6 +510,21 @@ fn a_reader_that_closes_early_is_not_called_malformed() {
 }
 
 #[test]
+fn a_delay_cannot_make_an_out_of_range_reset_valid() {
+    let (p, mut l, mut view) = fixture();
+    view.reset_at = view.observed_at + 7 * 86400 + 1;
+    assert!(decide(&p, &mut l, &view, 130, false).is_err());
+
+    view.reset_at = 12000;
+    view.duet.get_mut("duet-day").unwrap().reset_at = view.observed_at + 86400 + 1;
+    DUET_UPDATES.with(|count| count.set(0));
+    let e = decide(&p, &mut l, &view, 130, false).unwrap();
+    assert!(e.matched);
+    assert!(!e.duet);
+    assert_eq!(DUET_UPDATES.with(|count| count.get()), 0);
+}
+
+#[test]
 fn an_expired_value_in_a_reading_asks_for_a_new_one() {
     let (p, mut l, mut view) = fixture();
     view.reset_at = 100;

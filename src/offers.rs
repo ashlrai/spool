@@ -354,7 +354,7 @@ fn check_panel(p: &Panel, at: u64) -> Result<()> {
         at - p.observed_at
     );
     ensure!(
-        p.valid(at),
+        p.valid(at) && p.valid(p.observed_at),
         "Claude usage reading has an expired or invalid value; take a new reading"
     );
     Ok(())
@@ -429,7 +429,11 @@ fn decide(
     } else {
         None
     };
-    let duet = coupled && tracks_duet(pool) && p.duet_valid(at) && update_duet(pool, l, at, p);
+    let duet = coupled
+        && tracks_duet(pool)
+        && p.duet_valid(at)
+        && p.duet_valid(p.observed_at)
+        && update_duet(pool, l, at, p);
     Ok((
         Evidence {
             pool_sha256: key.into(),
