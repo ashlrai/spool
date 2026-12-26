@@ -659,6 +659,17 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_cpu(Lines()), (6, 4))
         self.assertEqual(visited, ["cpu 1 2 3 4"])
 
+    def test_linux_cpu_stops_scanning_stat_after_the_cpu_section(self):
+        visited = []
+
+        def lines():
+            for line in ["cpu 1 2 3 4\n", "cpu0 1 0 0 1\n", "intr 0\n"] + ["ctxt 1\n"] * 100:
+                visited.append(line)
+                yield line
+
+        self.assertIsNone(m.linux_cpu(lines(), {1}))
+        self.assertEqual(visited, ["cpu 1 2 3 4\n", "cpu0 1 0 0 1\n", "intr 0\n"])
+
     def test_proc_reads_only_the_lines_a_counter_parser_needs(self):
         read = []
 
