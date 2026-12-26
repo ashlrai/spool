@@ -540,6 +540,20 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "ROOT", self.root):
             self.assertEqual(publish.unlisted(), {"PREVIOUS": worker})
 
+    def test_a_last_worker_hash_needs_no_trailing_comma(self):
+        path = self.root / publish.WORKERS
+        for comment in ("", " // Released"):
+            with self.subTest(comment=comment):
+                text = "\n".join(
+                    f'const {name}: &[&str] = &[\n'
+                    f'    "{hashlib.sha256((self.root / file).read_bytes()).hexdigest()}"{comment}\n];'
+                    for name, file in publish.SENT.items())
+                path.write_text(text, encoding="utf-8")
+                with patch.object(publish, "ROOT", self.root):
+                    self.assertEqual(publish.unlisted(), {})
+                    publish.state(f"v{self.now}", "")
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+
     def test_a_hash_in_a_comment_does_not_hide_a_worker(self):
         worker = hashlib.sha256((self.root / publish.SENT["PREVIOUS"]).read_bytes()).hexdigest()
         path = self.root / publish.WORKERS

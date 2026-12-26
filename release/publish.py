@@ -562,7 +562,7 @@ def unlisted(known=None):
         return found[1]
 
     return {name: digest for name, digest in sent.items()
-            if not re.search(rf'^\s*"{digest}"\s*,', listed(name), re.M)}
+            if not re.search(rf'^\s*"{digest}"\s*(?:,|(?://[^\n]*\n\s*)?\])', listed(name) + "]", re.M)}
 
 
 def state(tag, text):
