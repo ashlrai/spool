@@ -332,6 +332,8 @@ def setup(worker_sha256, expected, payload_hex):
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
+        if stale and fence_data is None:
+            fence_data = unhex(fence_hex, sha256)
         if works():
             return "busy", None, None
         # A killed install leaves its stage file, and earlier upgrades leave old backups.
@@ -352,8 +354,6 @@ def setup(worker_sha256, expected, payload_hex):
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
         if stale:
-            if fence_data is None:
-                fence_data = unhex(fence_hex, sha256)
             # First, so that a new worker never meets an old one.
             publish(folder, BESIDE, fence_data, fence, guard)
         if old == worker_sha256:

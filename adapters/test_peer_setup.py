@@ -1173,6 +1173,15 @@ class PeerSetupTests(unittest.TestCase):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertEqual(list(self.home.iterdir()), [])
 
+    def test_malformed_fence_is_rejected_before_scanning_workers(self):
+        self.prior()
+        self.at_work.return_value = True
+        with patch.object(peer, "FENCE", (AFTER, (), "xyz")):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.at_work.assert_not_called()
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_malformed_fence_digest_is_unsafe_during_check(self):
         self.prior()
         for bad in ((AFTER.upper(), (), ""), ("not-a-digest", (), ""), (1, (), "")):
