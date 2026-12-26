@@ -155,7 +155,7 @@ def api(token, method, params):
                 details = {"variable": "SPOOL_SLACK_TOKEN", "next": "set_token"}
                 needed = data.get("needed")
                 if (code == "missing_scope" and isinstance(needed, str)
-                        and re.fullmatch(r"[a-z][a-z0-9:._-]{0,63}", needed)):
+                        and re.fullmatch(r"[a-z][a-z0-9:._-]{0,63}(?:,[a-z][a-z0-9:._-]{0,63}){0,15}", needed)):
                     details["needed_scope"] = needed
                 raise Hold(code, **details)
             raise Hold(code if code in ("not_in_channel", "channel_not_found",
