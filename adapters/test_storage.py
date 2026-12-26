@@ -1741,6 +1741,21 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(models.found), 40)
         self.assertEqual(sum(shifted), 0)
 
+    def test_malformed_usage_dates_hide_no_omlx_models(self):
+        import sqlite3
+        base = self.home / ".omlx"
+        for name in ("bad", "good", "negative"):
+            self.file(base / f"models/{name}/model.safetensors")
+        with contextlib.closing(sqlite3.connect(base / "usage.sqlite3")) as db:
+            db.execute("create table model_usage_hourly (timestamp_hour integer, model_id text)")
+            db.executemany("insert into model_usage_hourly values (?, ?)",
+                           [("not a date", "bad"), (7200, "good"), (-1, "negative")])
+            db.commit()
+        report = self.sweep("--free", 0)
+        self.assertEqual({row["name"]: row["used_at"] for row in report["models"]},
+                         {"bad": None, "good": 7200, "negative": None})
+        self.assertEqual(report["refused"], {})
+
     def test_a_usage_list_that_cannot_be_read_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         # Made and never filled, and interrupted while it was made.
