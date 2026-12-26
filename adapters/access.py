@@ -59,11 +59,38 @@ def result(state="unknown", evidence="unavailable"):
 def path_listings():
     cache, lock = {}, Lock()
 
+    class Listing:
+        def __init__(self, entries):
+            self.ascii_by_length = {}
+            self.other = []
+            for entry in entries:
+                if entry.isascii():
+                    self.ascii_by_length.setdefault(len(entry), set()).add(entry)
+                else:
+                    self.other.append(entry)
+            self.folded_by_length = {}
+            self.folded_other = None
+            self.lock = Lock()
+
+        def __contains__(self, name):
+            if name in self.ascii_by_length.get(len(name), ()):
+                return True
+            with self.lock:
+                folded = self.folded_by_length.get(len(name))
+                if folded is None:
+                    entries = self.ascii_by_length.pop(len(name), ())
+                    folded = {entry.casefold() for entry in entries}
+                    self.folded_by_length[len(name)] = folded
+                if self.folded_other is None:
+                    self.folded_other = {entry.casefold() for entry in self.other}
+                    self.other = ()
+                return name in folded or name in self.folded_other
+
     def entries(parent):
         with lock:
             if parent not in cache:
                 try:
-                    cache[parent] = {entry.casefold() for entry in os.listdir(parent)}
+                    cache[parent] = Listing(os.listdir(parent))
                 except OSError:
                     cache[parent] = None
             return cache[parent]

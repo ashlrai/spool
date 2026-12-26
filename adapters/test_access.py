@@ -870,6 +870,27 @@ class Readiness(unittest.TestCase):
         self.assertEqual(len(checked), len(set(checked)))
         self.assertEqual(list(dict.fromkeys(path.parent for path in checked)), folders)
 
+    def test_path_listings_casefold_only_entries_of_matching_length(self):
+        folded = []
+
+        class Entry(str):
+            def casefold(self):
+                folded.append(self)
+                return super().casefold()
+
+        names = [Entry(f"path-entry-{i}") for i in range(40)]
+        names.append(Entry("other"))
+        entries = access.path_listings()
+        patches = (patch.object(access.os, "listdir", return_value=names),
+                   patch.object(access, "WINDOWS", False),
+                   patch.object(access.PATH_LISTINGS, "current", entries, create=True),
+                   patch.object(os.path, "isfile", return_value=False))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        self.assertIsNone(access.executable("codex"))
+        self.assertEqual(folded, ["other"])
+
     def test_observe_scans_path_folders_once_for_all_providers(self):
         folders = [self.root / f"folder{i}" for i in range(10)]
         for folder in folders:
