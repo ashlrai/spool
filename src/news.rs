@@ -465,15 +465,15 @@ impl News {
             by.retain(|_, rows| {
                 if let Some((id, e)) = rows.pop() {
                     let text = e.text.as_deref().unwrap_or("");
-                    let size = if text.len() <= 100 {
-                        json!({"change":out.len(),"source":e.source,"title":e.title,
-                            "published":date(e.at),"text":text})
-                        .to_string()
-                        .len()
-                            + 1
-                    } else {
-                        text.len().min(excerpt(room)) + e.title.len().max(200)
-                    };
+                    let shown = &text[..floor(text, excerpt(room))];
+                    let mut size = json!({"change":out.len(),"source":e.source,"title":e.title,
+                        "published":date(e.at),"text":shown})
+                    .to_string()
+                    .len()
+                        + 1;
+                    if text.len() > 100 {
+                        size = size.max(shown.len() + 200);
+                    }
                     if size <= left && out.len() < 480 {
                         left -= size;
                         out.push((id, e));

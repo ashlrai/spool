@@ -1257,6 +1257,21 @@ fn an_unread_entry_with_longer_text_and_oversized_title_is_reported() {
 }
 
 #[test]
+fn an_unread_entry_with_longer_text_and_escaped_oversized_title_is_reported() {
+    let f = Factory::new();
+    let title = "\"".repeat(8_000);
+    let text = "y".repeat(200);
+    f.arrive(&[("ollama", &title, &text)]);
+    f.answer(json!([]));
+    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("unread changelog entries do not fit"), "{err}");
+    assert_eq!(f.json(&["news", "status"])["unread"], 1);
+    assert!(f.asked().is_empty());
+}
+
+#[test]
 fn no_news_needs_no_reader_input_capacity() {
     let f = Factory::new();
     let path = f.root().join("pool.json");
