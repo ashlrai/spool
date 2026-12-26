@@ -1675,6 +1675,12 @@ class ChatTests(unittest.TestCase):
             chat.Email.leave(mail)
             self.assertEqual(mail.closed, 1)
 
+    def test_fresh_skips_original_message_regex_on_normal_lines(self):
+        text = "\n".join(f"line {i}" for i in range(100))
+        with patch.object(chat.re, "fullmatch", wraps=chat.re.fullmatch) as matched:
+            self.assertEqual(chat.Email.fresh(text), text)
+        self.assertEqual(matched.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
