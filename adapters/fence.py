@@ -311,8 +311,7 @@ class Call:
         late = self.ends == float("inf") and code == -signal.SIGKILL  # It may have ended by itself just before.
         text = f"Stopped after {self.seconds:g} seconds, with all that it started. For longer commands, set seconds up to {LONGEST}." if late else f"Exit code {code if code >= 0 else 128 - code}."
         if self.size > KEPT:
-            text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end."
-            text += " Write long output to a file and read that file in parts."
+            text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end. Write long output to a file and read that file in parts."
         kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept).decode(errors="replace")
         return {"content": [{"type": "text", "text": text + "\n" + kept}], "isError": late or code != 0}
 
