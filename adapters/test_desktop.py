@@ -489,6 +489,16 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.assert_not_called()
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
+    def test_reader_times_out_when_read_uses_remaining_time(self):
+        self.monotonic.side_effect = [0, 0, 15]
+        self.read.side_effect = [b"[", b"]", b""]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            desktop.read_rows()
+        self.assertEqual(self.select.call_count, 1)
+        self.assertEqual(self.read.call_count, 1)
+        self.child.wait.assert_not_called()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_reader_timeout_is_named(self):
         self.child.wait.return_value = 1
         for step in (self.tools, self.child.wait):
