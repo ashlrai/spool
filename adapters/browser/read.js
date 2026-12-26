@@ -199,13 +199,9 @@ function readDashboard(source, account, labels, offers) {
         const label = text(b);
         if (table && turnsPage(b, label)) return false;
         if (label === wanted && (!table || b.matches(button))) {
-          const child = b.querySelector(unsafe + "," + busy);
-          if (child?.matches(busy)) return false;
-          if (!child) {
-            const hit = b.closest(unsafe + "," + busy);
-            if (hit?.matches(busy)) return false;
-            if (!hit && ++count > 1) return false;
-          }
+          const hit = b.querySelector(unsafe + "," + busy) || b.closest(unsafe + "," + busy);
+          if (hit?.matches(busy)) return false;
+          if (!hit && ++count > 1) return false;
         }
       } else if (table) {
         if (!owners.has(container)) {
