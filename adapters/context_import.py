@@ -111,14 +111,15 @@ def safe_text(text):
     if ascii_only:
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
-        categories = {}
-        for c in text:
-            if c not in "\t\n\r" and not " " <= c <= "~":
-                category = categories.get(c)
-                if category is None:
-                    category = unicodedata.category(c)
-                    categories[c] = category
-                require(category not in ("Cc", "Cf", "Cs"), "control_characters")
+        if not text.translate({9: None, 10: None, 13: None}).isprintable():
+            categories = {}
+            for c in text:
+                if c not in "\t\n\r" and not " " <= c <= "~":
+                    category = categories.get(c)
+                    if category is None:
+                        category = unicodedata.category(c)
+                        categories[c] = category
+                    require(category not in ("Cc", "Cf", "Cs"), "control_characters")
     size = len(text) if ascii_only else len(text.encode())
     require(text.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")

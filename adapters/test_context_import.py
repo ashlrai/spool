@@ -451,8 +451,8 @@ class Import(unittest.TestCase):
                     converter.safe_text("x" * size)
             self.assertEqual(scan.call_count, 0)
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
-            converter.safe_text("é" * (converter.NOTE_LIMIT // 2))
-        self.assertEqual(scan.call_count, 1)
+            converter.safe_text("\u00a0" + "é" * (converter.NOTE_LIMIT // 2 - 1))
+        self.assertEqual(scan.call_count, 2)
 
     def test_printable_ascii_skips_unicode_category_lookups(self):
         category = converter.unicodedata.category
@@ -461,7 +461,7 @@ class Import(unittest.TestCase):
             converter.safe_text(note)
         self.assertEqual(scan.call_count, 0)
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
-            converter.safe_text(note + "é")
+            converter.safe_text(note + "\u00a0")
         self.assertEqual(scan.call_count, 1)
 
     def test_printable_ascii_skips_per_character_validation(self):
@@ -474,6 +474,21 @@ class Import(unittest.TestCase):
                     yield c
 
         converter.safe_text(Text("Keep\t" + ANS))
+        self.assertEqual(Text.steps, 0)
+
+    def test_printable_unicode_skips_per_character_validation(self):
+        class Text(str):
+            steps = 0
+
+            def __iter__(self):
+                for c in str.__iter__(self):
+                    Text.steps += 1
+                    yield c
+
+        category = converter.unicodedata.category
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text(Text("é" * 64))
+        self.assertEqual(scan.call_count, 0)
         self.assertEqual(Text.steps, 0)
 
     def test_printable_ascii_skips_unicode_normalization(self):
@@ -489,7 +504,7 @@ class Import(unittest.TestCase):
     def test_repeated_characters_lookup_their_category_once(self):
         category = converter.unicodedata.category
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
-            converter.safe_text("é" * 64 + "\n" + ANS)
+            converter.safe_text("\u00a0" * 64 + "\n" + ANS)
         self.assertEqual(scan.call_count, 1)
 
     def test_preview_entry_encodes_the_selected_note_once(self):
