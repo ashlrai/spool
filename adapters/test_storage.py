@@ -1400,6 +1400,12 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(scanned), 0)
         self.assertTrue((folder / "report.txt").exists())
 
+    def test_a_working_folder_that_cannot_be_read_is_treated_as_unknown(self):
+        error = OSError(5, "Input/output error")
+        with patch.object(storage, "WINDOWS", False):
+            with patch.object(storage.os, "stat", side_effect=error):
+                self.assertIsNone(self.opened())
+
     def test_a_linux_scan_does_not_open_its_own_file_descriptor_folder(self):
         info = storage.argparse.Namespace(st_dev=1, st_ino=2)
         with patch.object(storage.os, "getpid", return_value=42), \

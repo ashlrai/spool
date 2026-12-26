@@ -184,8 +184,8 @@ def opened():
     """What this user's other programs have open. None when that cannot be told."""
     if WINDOWS:
         return set()  # It refuses to move a folder that is in use.
-    own = str(os.getpid()), key(os.stat("."))
     try:
+        own = str(os.getpid()), key(os.stat("."))
         listed = set(open_on_mac() if MAC else open_on_linux())
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
