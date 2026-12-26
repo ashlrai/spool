@@ -1402,6 +1402,9 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+let unread = node("AXGroup")
+fields[unread]!["AXChildren"] = "unread"
+precondition(!confirms([unread]))
 // A confirmation that is still loading is read again, never confirmed while busy.
 slowPolls = 2
 precondition(confirms([]))
