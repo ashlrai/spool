@@ -239,6 +239,14 @@ fn pipes_separate_words_in_odd_text() {
 }
 
 #[test]
+fn angle_brackets_separate_words_in_odd_text() {
+    let text = b"<count>123</count>";
+    assert_eq!(odd::word(text, 2), 1..6);
+    assert_eq!(odd::word(text, 8), 7..10);
+    assert_eq!(odd::word(br#""a<b>c""#, 3), 0..7);
+}
+
+#[test]
 fn parentheses_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"f(123)", 0), 0..1);
     assert_eq!(odd::word(b"f(123)", 3), 2..5);
