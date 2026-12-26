@@ -462,7 +462,7 @@ def observe(names=COMMANDS):
 if __name__ == "__main__":
     def closed_pipe(kind, why="standard output is closed"):
         with suppress(OSError):
-            print(f"access.py could not write its {kind}: {why}. Run it again with a writable output.",
+            print(f"access.py could not write its {kind}: {why or 'output failed'}. Run it again with a writable output.",
                   file=sys.stderr)
         with suppress(OSError):
             sys.stdout.close()
@@ -481,7 +481,7 @@ if __name__ == "__main__":
             except BrokenPipeError:
                 closed_pipe("usage")
             except OSError as error:
-                closed_pipe("usage", error.strerror)
+                closed_pipe("usage", error.strerror or str(error))
             raise SystemExit(0)
         with suppress(OSError):
             print("No programs were checked: names must start with a lowercase letter and contain "
@@ -493,4 +493,4 @@ if __name__ == "__main__":
     except BrokenPipeError:
         closed_pipe("report")
     except OSError as error:
-        closed_pipe("report", error.strerror)
+        closed_pipe("report", error.strerror or str(error))

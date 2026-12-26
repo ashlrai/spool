@@ -1329,6 +1329,28 @@ class Readiness(unittest.TestCase):
         self.assertIn("could not write its report: No space left on device. Run it again",
                       stderr.getvalue())
 
+    def test_an_os_error_without_errno_still_explains_why_writing_failed(self):
+        class Broken(io.StringIO):
+            def flush(self):
+                raise OSError("write failed")
+
+        stderr = io.StringIO()
+        patches = (patch.object(sys, "argv", [access.__file__]),
+                   patch.object(sys, "stdout", Broken()),
+                   patch.object(sys, "stderr", stderr),
+                   patch.dict(os.environ, PATH=str(self.root)))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        source = Path(access.__file__).read_text()
+        with self.assertRaises(SystemExit) as ended:
+            exec(compile(source, access.__file__, "exec"),
+                 {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 1)
+        self.assertIn("could not write its report: write failed. Run it again",
+                      stderr.getvalue())
+        self.assertNotIn("None", stderr.getvalue())
+
     def test_a_closed_help_pipe_says_usage_could_not_be_written(self):
         class Closed(io.StringIO):
             def write(self, s):
