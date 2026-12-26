@@ -265,7 +265,8 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(out.getvalue(), "")
             self.assertEqual(
                 err.getvalue(),
-                "No display reading. desktop.swift did not print one UTF-8 JSON document.\n",
+                "No display reading. desktop.swift did not print one UTF-8 JSON document. "
+                "Restore the original file or use an offline mode listed in --help.\n",
             )
 
     def test_oversized_helper_output_is_named(self):

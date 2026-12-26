@@ -386,7 +386,8 @@ def main(argv):
                 rows = read_rows()
             except (UnicodeDecodeError, json.JSONDecodeError):
                 raise Failure(
-                    "No display reading. desktop.swift did not print one UTF-8 JSON document."
+                    "No display reading. desktop.swift did not print one UTF-8 JSON document. "
+                    "Restore the original file or use an offline mode listed in --help."
                 )
             result = report(rows, int(time.time()), plan)
         if output is None:
