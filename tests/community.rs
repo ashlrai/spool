@@ -1463,6 +1463,17 @@ fn paused_account_titles_measure_the_wait_from_the_first_return() {
 }
 
 #[test]
+fn paused_account_prompt_explains_the_unused_extra_unit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "pause-1"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("With one extra unit, B makes the same calls and leaves one unit unused."),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn paused_account_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

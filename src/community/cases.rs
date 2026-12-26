@@ -420,6 +420,7 @@ impl Challenge {
                      five hours later. A call of A costs a units (1 to 32) and a call of B costs b \
                      units (2 to 8), with b < a <= s. B starts a call at minute 0 and another every \
                      c minutes (1 to 149). These calls use up all s units, so s is a multiple of b. \
+                     With one extra unit, B makes the same calls and leaves one unit unused. \
                      The next call of B, at minute c*s/b, comes before minute 300 and is refused. \
                      B then stops, and A waits for enough units for one call. A must be able to \
                      start exactly {n} {minutes} after the first units come back, and one more unit \
