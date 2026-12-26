@@ -580,9 +580,9 @@ class Server(socketserver.ThreadingTCPServer):
         self.server_address = self.socket.getsockname()
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
         self.pool = {}
         self.pool_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
 
     def borrow(self, host):
         with self.pool_lock:

@@ -1481,6 +1481,11 @@ class VaultTests(unittest.TestCase):
             child.stdin.close()
             self.assertEqual(child.wait(5), 0)
 
+    def test_a_bind_failure_keeps_the_original_error(self):
+        with patch.object(vault.Server, "server_bind", side_effect=OSError("bind failed")):
+            with self.assertRaisesRegex(OSError, "bind failed"):
+                vault.serve([])
+
     def test_a_local_port_failure_exits_with_a_clear_message(self):
         with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
             source.readline.return_value = '{"keys":[]}\n'
