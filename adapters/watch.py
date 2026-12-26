@@ -235,12 +235,15 @@ class Mission:
         self.dirs = []
         seen_dirs = {self.root}
         seen_sources = set()
+        validated = set()
         for name in files:
-            windows = PureWindowsPath(name)
-            if "\\" in name or windows.is_absolute() or windows.drive or not all(
-                p.lower() not in ("", ".", "..", ".git") for p in name.split("/")
-            ):
-                raise Refused("invalid", "mission")
+            if name not in validated:
+                windows = PureWindowsPath(name)
+                if "\\" in name or windows.is_absolute() or windows.drive or not all(
+                    p.lower() not in ("", ".", "..", ".git") for p in name.split("/")
+                ):
+                    raise Refused("invalid", "mission")
+                validated.add(name)
             path = self.root / name
             self.sources.append(path)
             if path in seen_sources:

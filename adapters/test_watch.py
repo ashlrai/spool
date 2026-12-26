@@ -1200,6 +1200,14 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertEqual(outside, [])
 
+    def test_duplicate_source_names_are_validated_once(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b"] * 100)))
+        with patch.object(watch, "PureWindowsPath", wraps=watch.PureWindowsPath) as parse:
+            mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(parse.call_count, 1)
+        self.assertEqual(mission.sources, [self.source] * 100)
+
     def test_duplicate_sources_walk_parent_chain_once(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, files=["a b"] * 100)))
