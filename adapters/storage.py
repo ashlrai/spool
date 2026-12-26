@@ -719,6 +719,7 @@ class Storage:
                         rows.append(Row("leftovers", item.path, quiet=12 * HOUR))
         except OSError as error:
             # What went before this still has to be reported.
+            self.complete = False
             self.refused[base] = f"cannot be read ({error.strerror}), check that this temp folder exists and is yours"
             return
         with ThreadPoolExecutor(8) as pool:

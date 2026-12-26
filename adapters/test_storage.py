@@ -954,6 +954,13 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(list(report["refused"]), [str(lost)])
         self.assertIn("check that this temp folder exists", report["refused"][str(lost)])
 
+    def test_an_unreadable_temp_folder_marks_the_sweep_incomplete(self):
+        lost = self.temp / "deleted"
+        self.given["TEMP"] = str(lost)
+        report = self.sweep()
+        self.assertFalse(report["complete"])
+        self.assertEqual(list(report["refused"]), [str(lost)])
+
     def test_a_folder_that_a_build_takes_away_does_not_hide_what_was_freed(self):
         busy, inner, work = self.target("busy"), self.target("busy/other"), self.made()
         (busy / "incremental").mkdir()
