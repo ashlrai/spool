@@ -25,6 +25,9 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 8 * 1024 * 1024
+TIMEOUT_MESSAGE = (
+    "Devin did not answer within 20 seconds; check the connection and try again"
+)
 DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
@@ -265,7 +268,7 @@ def inventory(included_only=False):
         def call(*args, stderr=False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("Devin inventory deadline exceeded")
+                raise TimeoutError(TIMEOUT_MESSAGE)
             try:
                 output = tempfile.TemporaryFile(dir=tmp)
             except OSError as err:
@@ -283,7 +286,7 @@ def inventory(included_only=False):
                         **detached
                     )
                 except subprocess.TimeoutExpired as err:
-                    raise TimeoutError("Devin inventory deadline exceeded") from err
+                    raise TimeoutError(TIMEOUT_MESSAGE) from err
                 except TimeoutError:
                     raise
                 except OSError as err:
@@ -388,7 +391,7 @@ if __name__ == "__main__":
     try:
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
-        sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
+        sys.exit(TIMEOUT_MESSAGE)
     except (MissingCLI, MissingEnvironment, UnusableCatalog, FailedCommand) as err:
         sys.exit(str(err))
     except Exception:

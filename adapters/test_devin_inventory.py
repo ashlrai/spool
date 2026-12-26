@@ -1293,13 +1293,23 @@ class DevinCommandTests(unittest.TestCase):
             devin.inventory()
 
     def test_expired_inventory_command_is_reported_as_a_deadline(self):
+        message = (
+            "Devin did not answer within 20 seconds; check the connection and try again"
+        )
         with (
             patch(
                 "subprocess.run", side_effect=subprocess.TimeoutExpired("devin", 1)
             ),
-            self.assertRaises(TimeoutError),
+            self.assertRaises(TimeoutError) as stopped,
         ):
             devin.inventory()
+        self.assertEqual(str(stopped.exception), message)
+        with (
+            patch("devin_inventory.time.monotonic", side_effect=[1, 25]),
+            self.assertRaises(TimeoutError) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(str(stopped.exception), message)
 
     def test_timeout_is_reported_apart_from_other_failures(self):
         message = "Devin did not answer within 20 seconds; check the connection and try again"
