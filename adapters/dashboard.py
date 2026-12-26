@@ -495,6 +495,18 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
     return {"version": 1, "observed_at": now, "windows": windows}
 
 
+@contextlib.contextmanager
+def reader_errors(kind):
+    try:
+        yield
+    except BaseException as error:
+        if type(error) is KeyboardInterrupt and not error.args:
+            raise
+        if isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
+            raise
+        raise kind() from None
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise InvalidCommand(message)
@@ -553,29 +565,15 @@ def main():
             "WINDOW is 1-96 letters, "
             "digits, '_' or '-' (weekly=WINDOW for grok, credit=WINDOW for anthropic and openai)"
         )
-    with discard_output():
-        try:
-            capture = runpy.run_path(str(Path(__file__).resolve().with_name("visible.py")))[
-                "capture_dashboard"
-            ]
-            require(callable(capture))
-        except BaseException as error:
-            if type(error) is KeyboardInterrupt and not error.args:
-                raise
-            if isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
-                raise
-            raise ReaderUnavailable() from None
+    with discard_output(), reader_errors(ReaderUnavailable):
+        capture = runpy.run_path(str(Path(__file__).resolve().with_name("visible.py")))[
+            "capture_dashboard"
+        ]
+        require(callable(capture))
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
-    with discard_output():
-        try:
-            rows = capture(args.browser, args.source, args.account)
-        except BaseException as error:
-            if type(error) is KeyboardInterrupt and not error.args:
-                raise
-            if isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
-                raise
-            raise CaptureFailed() from None
+    with discard_output(), reader_errors(CaptureFailed):
+        rows = capture(args.browser, args.source, args.account)
     try:
         observation = json.dumps(
             normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
