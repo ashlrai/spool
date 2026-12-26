@@ -458,8 +458,7 @@ def write_packet(path, packet):
         raise Refused("output_not_writable_check_permissions")
     try:
         with os.fdopen(fd, "wb") as target:
-            raw = packet + b"\n"
-            view = memoryview(raw)
+            view = memoryview(packet + b"\n")
             written = 0
             while written < len(view):
                 count = target.write(view[written:])
