@@ -55,10 +55,6 @@ def require(ok, message="Devin inventory unavailable"):
         raise ValueError(message)
 
 
-def unique(pairs):
-    return unique_pairs(pairs, lambda: require(False))
-
-
 def parse_plan(text):
     plain = text
     if any(char in text for char in "\x1b\x9b\x9d\x90\x98\x9e\x9f"):
@@ -136,7 +132,7 @@ def project(raw, plan):
     keys = ("families", "slug", "variants", "model_uid", "cost_tier")
 
     def project_object(pairs):
-        obj = unique(pairs)
+        obj = unique_pairs(pairs, lambda: require(False))
         return {key: obj[key] for key in keys if key in obj}
 
     families = field(json.loads(raw, object_pairs_hook=project_object), "families", list)
