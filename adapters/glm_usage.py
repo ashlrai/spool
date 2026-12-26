@@ -70,7 +70,10 @@ def windows_fetch(timeout):
         return pending.result(timeout=timeout)
     except FutureTimeout:
         for connection in connections:
-            connection.close()
+            try:
+                connection.close()
+            except OSError:
+                pass  # Cleanup must not hide the timeout.
         raise
 
 
