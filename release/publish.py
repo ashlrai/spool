@@ -81,7 +81,7 @@ def bump(root, new):
             if name.endswith("lock"):
                 text = re.sub(rf'(name = "(?:ashlr-spool|spool-desktop)"\nversion = ")[0-9.]+"', rf'\g<1>{new}"', text)
             elif name.endswith("Cargo.toml"):
-                text = text.replace(f'\nversion = "{old}"', f'\nversion = "{new}"', 1)
+                text = re.sub(rf'^version = "{re.escape(old)}"$', f'version = "{new}"', text, count=1, flags=re.M)
             elif name.endswith(".md"):
                 text = re.sub(rf"\bv{re.escape(old)}(?![0-9]|\.[0-9])", f"v{new}", text)
             else:

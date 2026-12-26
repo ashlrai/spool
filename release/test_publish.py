@@ -119,6 +119,15 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(len(reads), 1)
         self.assertEqual(publish.version(self.root), "9.8.7")
 
+    def test_bumping_a_version_on_the_first_line(self):
+        path = self.root / "Cargo.toml"
+        text = f'version = "{self.now}"\n'
+        path.write_text(text, encoding="utf-8")
+        with patch.object(publish, "check_versions"):
+            publish.bump(self.root, "9.8.7")
+        self.assertEqual(path.read_text(encoding="utf-8"), 'version = "9.8.7"\n')
+        self.assertEqual(publish.version(self.root), "9.8.7")
+
     def test_bumping_to_the_current_version_does_not_rewrite_files(self):
         writes = []
         real = Path.write_text
