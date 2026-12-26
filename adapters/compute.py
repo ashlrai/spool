@@ -719,7 +719,7 @@ class Windows:
         finally:
             for key in keys.values():
                 if key is not None:
-                    winreg.CloseKey(key)
+                    optional(winreg.CloseKey, key)
 
 
 def disk_fields(machine):
