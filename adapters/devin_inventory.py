@@ -284,17 +284,17 @@ def inventory(included_only=False):
         def __init__(self, storage):
             self.storage = storage
 
-        def __enter__(self):
+        def call(self, method, *args):
             try:
-                return self.storage.__enter__()
+                return method(*args)
             except (OSError, ValueError):
                 raise FailedCommand(storage_failure) from None
 
+        def __enter__(self):
+            return self.call(self.storage.__enter__)
+
         def __exit__(self, *exc):
-            try:
-                return self.storage.__exit__(*exc)
-            except (OSError, ValueError):
-                raise FailedCommand(storage_failure) from None
+            return self.call(self.storage.__exit__, *exc)
 
     with Storage(scratch) as tmp:
 
