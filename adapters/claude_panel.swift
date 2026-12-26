@@ -169,9 +169,7 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
 
 func parent(_ n: AXUIElement) throws -> AXUIElement {
     if let known=knownParents[n] { return known }
-    guard let value=attr(n,"AXParent"), CFGetTypeID(value)==AXUIElementGetTypeID() else {
-        throw PanelError.unavailable
-    }
+    guard let value=attr(n,"AXParent"), CFGetTypeID(value)==AXUIElementGetTypeID() else { throw PanelError.unavailable }
     return value as! AXUIElement
 }
 func ancestors(of panel: AXUIElement, in area: AXUIElement) throws -> [AXUIElement] {
@@ -1072,7 +1070,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
 func parentArea(_ n: AXUIElement) throws -> AXUIElement {
     var p=n
     for _ in 0..<40 {
-        if let known=knownParents[p] {p=known} else {p=try parent(p)}
+        p=try parent(p)
         if role(p)=="AXWebArea" {return p}
     }
     throw PanelError.unavailable
