@@ -108,12 +108,16 @@ def available(name):
 def bridge(args):
     check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
+    euid = None
     for path in (args.spool, args.pool):
         check(path.is_absolute(), "invalid_paths")
         try:
             info = os.lstat(path)
-            valid = (stat.S_ISREG(info.st_mode)
-                     and (info.st_uid == 0 or info.st_uid == os.geteuid())
+            valid = stat.S_ISREG(info.st_mode)
+            if valid and info.st_uid != 0 and euid is None:
+                euid = os.geteuid()
+            valid = (valid
+                     and (info.st_uid == 0 or info.st_uid == euid)
                      and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         except (OSError, ValueError):
             valid = False
