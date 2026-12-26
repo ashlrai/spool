@@ -199,7 +199,10 @@ class Telegram:
         self.token = field(setup, "secret", r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", "bad_secret")
         # `after` is the offset Telegram has been allowed to forget.
         # `pending` has been handed to the engine and is not stored yet.
-        self.after = int(setup.get("cursor") or 0)
+        try:
+            self.after = int(setup.get("cursor") or 0)
+        except (TypeError, ValueError, OverflowError):
+            self.after = 0
         self.pending = self.after
         self.gate = threading.Condition()
 
@@ -286,7 +289,10 @@ class Discord:
         self.person = field(setup, "person", r"[0-9]{16,20}", "bad_person")
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
-        self.after = int(setup.get("cursor") or recent)
+        try:
+            self.after = int(setup.get("cursor") or recent)
+        except (TypeError, ValueError, OverflowError):
+            self.after = recent
 
     def api(self, method, path, body=None):
         status, data = call(self.host, method, "/api/v10" + path, self.headers, body)
@@ -365,7 +371,15 @@ class Slack:
         token = field(setup, "secret", r"xoxb-[A-Za-z0-9-]{20,200}", "bad_secret")
         self.person = field(setup, "person", r"[UW][A-Z0-9]{7,23}", "bad_person")
         self.headers = {"Authorization": "Bearer " + token}
-        self.after = setup.get("cursor") or f"{int(time.time()) - 600}.000000"
+        recent = f"{int(time.time()) - 600}.000000"
+        cursor = setup.get("cursor")
+        try:
+            ts = float(cursor)
+            if ts != ts or abs(ts) == float("inf"):
+                raise ValueError("non-finite")
+            self.after = str(cursor)
+        except (TypeError, ValueError, OverflowError):
+            self.after = recent
 
     def api(self, method, get=False, **params):
         path = "/api/" + method
@@ -531,8 +545,12 @@ class Email:
         raw = setup.get("cursor")
         if raw:
             first, sep, uid = str(raw).partition(":")
-            self.validity = int(first) if sep else None
-            self.after = int(uid if sep else first)
+            try:
+                validity = int(first) if sep else None
+                after = int(uid if sep else first)
+                self.validity, self.after = validity, after
+            except (ValueError, OverflowError):
+                pass
         self.subjects = {}
 
     def inbox(self):

@@ -1989,6 +1989,21 @@ class ChatTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in got], ["new"])
         self.assertEqual(bot.after, snow + 1)
 
+    def test_a_malformed_cursor_falls_back_to_a_fresh_start(self):
+        for bad in ("bad", "nan", "inf", []):
+            self.assertEqual(chat.Telegram(dict(TELEGRAM, cursor=bad)).after, 0)
+            discord = chat.Discord(dict(DISCORD, cursor=bad))
+            self.assertIsInstance(discord.after, int)
+            self.assertGreater(discord.after, 0)
+            slack = chat.Slack(dict(SLACK, cursor=bad))
+            self.assertRegex(slack.after, r"^[0-9]+\.000000$")
+            mail = chat.Email(dict(EMAIL, cursor=bad))
+            self.assertIsNone(mail.validity)
+            self.assertEqual(mail.after, 0)
+        mail = chat.Email(dict(EMAIL, cursor="8:bad"))
+        self.assertIsNone(mail.validity)
+        self.assertEqual(mail.after, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
