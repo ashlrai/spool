@@ -355,7 +355,8 @@ def section(lines, title):
             if match:
                 # Closing marks after a space are not part of the title.
                 label = (match[2] or "").strip(" \t")
-                label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip(" \t")
+                if label.endswith("#"):
+                    label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip(" \t")
                 headings.append((i, len(match[1]), label or None))
         elif i and stripped.startswith(("=", "-")):
             # An underlined heading also ends a section, but has no selectable title.

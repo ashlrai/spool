@@ -424,6 +424,17 @@ class Import(unittest.TestCase):
         self.assertEqual(match.call_count, 0)
         self.assertEqual(fullmatch.call_count, 2)
 
+    def test_heading_scan_skips_closing_mark_regex_without_trailing_hash(self):
+        lines = ["# Summary", ANS, *(f"# Section {i}" for i in range(50))]
+        with mock.patch.object(converter.re, "sub", wraps=converter.re.sub) as sub:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[:2])
+        self.assertEqual(sub.call_count, 0)
+        with mock.patch.object(converter.re, "sub", wraps=converter.re.sub) as sub:
+            chosen = converter.section(["# Summary ##", ANS, "# Other"], "Summary")
+        self.assertEqual(chosen, ["# Summary ##", ANS])
+        self.assertEqual(sub.call_count, 1)
+
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
         link = zipfile.ZipInfo("link.md")
