@@ -543,7 +543,8 @@ def entry(tag, before):
     cutoff = noted.strip()
     sent, own = merged(cutoff if re.fullmatch("[a-f0-9]{7,40}", cutoff) else added or before)
     # The Git author name used for grouping does not establish who made a change or how it was verified.
-    return (written(before, sent + own) or changelog.titles(sent + own, before, tag)).strip()
+    changes = sent + own
+    return (written(before, changes) or changelog.titles(changes, before, tag)).strip()
 
 
 def read_workers():

@@ -1087,6 +1087,31 @@ class PublishTests(unittest.TestCase):
         self.run_all()
         self.assertFalse([d for d in self.did if f"-m Spool v{self.now}\n" in d])
 
+    def test_an_entry_combines_changes_once_even_without_agent_notes(self):
+        copied = []
+
+        class Changes(list):
+            def __add__(self, other):
+                copied.append(len(self) + len(other))
+                return super().__add__(other)
+
+        sent = Changes([dict(title="Sent")] * 100)
+        own = [dict(title="Own")] * 100
+        for answer in (None, "Agent notes."):
+            with self.subTest(answer=answer):
+                copied.clear()
+                with patch.object(publish, "run", return_value=NEW + "\0" + OLD), \
+                        patch.object(publish, "merged", return_value=(sent, own)), \
+                        patch.object(publish, "written", return_value=answer) as written, \
+                        patch.object(changelog, "titles", return_value="Commit titles.") as titles:
+                    self.assertEqual(publish.entry("v0.1.1", "v0.1.0"), answer or "Commit titles.")
+                self.assertEqual(copied, [200])
+                self.assertEqual(written.call_args[0][1], [*sent, *own])
+                if answer is None:
+                    self.assertIs(titles.call_args[0][0], written.call_args[0][1])
+                else:
+                    titles.assert_not_called()
+
     def test_an_entry_without_a_cutoff_ends_at_the_commit_that_added_it(self):
         repo = self.root / "repo"
         repo.mkdir()
