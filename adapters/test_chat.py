@@ -770,6 +770,17 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(text, "status", page)
             self.assertNotIn("unlink", text)
 
+    def test_html_the_parser_rejects_does_not_hold_back_later_mail(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        mail = self.mailbox(8, 7, {5: self.html(box, "<p>broken</p>"), 6: self.letter(box)})
+        for error in (AssertionError, NotImplementedError):
+            box.after = 4
+            with patch.object(box, "inbox", return_value=mail), \
+                 patch.object(chat.HTMLParser, "feed", side_effect=error):
+                got = list(box.read())
+            self.assertEqual([(row.get("text"), row["cursor"]) for row in got],
+                             [(None, "8:5"), ("status", "8:6")])
+
     def html(self, box, html):
         m = EmailMessage()
         m["From"], m["To"] = "Me <me@gmail.com>", box.tagged

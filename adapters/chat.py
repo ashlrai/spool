@@ -782,7 +782,9 @@ class Email:
                 if part is not None:
                     text = html_text(part.get_content())
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
-        except STRANGE + (LookupError, OverflowError, RecursionError, OSError):
+        # HTMLParser raises the last two on some malformed `<![` sections.
+        except STRANGE + (LookupError, OverflowError, RecursionError, OSError,
+                          AssertionError, NotImplementedError):
             return None
         if key:
             self.subjects[key] = subject
