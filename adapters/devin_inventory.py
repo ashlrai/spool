@@ -235,6 +235,7 @@ def inventory(included_only=False):
         if os.pathsep not in home:
             entries.append(str(Path(home) / ".local/bin"))
         entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
+    entries = list(dict.fromkeys(entries))
     env["PATH"] = path = os.pathsep.join(entries)
     # Absolute candidates prevent Windows which() from searching the current directory.
     if os.name == "nt":

@@ -1508,6 +1508,18 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(str(stopped.exception), message)
         self.assertEqual(self.args, [])
 
+    def test_inventory_windows_checks_each_missing_directory_once(self):
+        with (
+            patch.object(devin.os, "name", "nt"),
+            patch.object(devin, "Path", type(self.home)),
+            patch.dict(os.environ, {"PATH": os.pathsep.join([str(self.home)] * 100)}),
+            patch("shutil.which", return_value=None) as which,
+            self.assertRaises(devin.MissingCLI),
+        ):
+            devin.inventory()
+        which.assert_called_once_with(str(self.binary), path=str(self.home))
+        self.assertEqual(self.args, [])
+
     def test_inventory_windows_lookup_uses_an_absolute_candidate(self):
         def lookup(command, path):
             self.assertEqual(command, str(self.binary))
