@@ -300,7 +300,10 @@ impl News {
         match fs::read(state.join("news.json")) {
             Ok(raw) => {
                 let news: Self = transport::object(&raw).with_context(|| {
-                    format!("invalid changelog record in {}", state.join("news.json").display())
+                    format!(
+                        "invalid changelog record in {}",
+                        state.join("news.json").display()
+                    )
                 })?;
                 ensure!(news.version == 1, "unsupported changelog record version");
                 Ok(news)
