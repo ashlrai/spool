@@ -813,6 +813,30 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(mail.fetch_calls, 1)
         self.assertEqual(box.after, 36)
 
+    def test_mail_reads_a_batch_with_uid_before_or_after_the_body(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        first = self.letter(box, body="first\n", Message_ID="<first@mail>")
+        second = self.letter(box, body="second\n", Message_ID="<second@mail>")
+        mail = self.mailbox(8, 7, {5: first, 6: second})
+        real = mail.uid
+
+        def uid(command, *args):
+            if command == "FETCH":
+                self.assertEqual(args[0], "5,6")
+                return ("OK", [
+                    (b"1 (BODY[]<0> {%d}" % len(first), first), b" UID 5)",
+                    (b"2 (UID 6 BODY[]<0> {%d}" % len(second), second), b")"])
+            return real(command, *args)
+
+        with patch.object(mail, "uid", side_effect=uid) as called, \
+             patch.object(box, "inbox", return_value=mail):
+            got = list(box.read())
+        self.assertEqual([(m["text"], m["cursor"]) for m in got],
+                         [("first", "8:5"), ("second", "8:6")])
+        self.assertEqual(called.call_count, 2)
+        self.assertEqual(box.misses, {})
+        self.assertEqual(box.after, 6)
+
     def test_mail_parse_failure_does_not_advance_the_cursor(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         mail = self.mailbox(8, 6, {5: self.letter(box)})

@@ -687,18 +687,20 @@ class Email:
             raise Trouble("offline") from None
         if status != "OK":
             raise Trouble("offline")
-        found = {}
+        found, raw = {}, None
         for part in parts or ():
-            if not isinstance(part, tuple) or len(part) <= 1:
-                continue
-            head = part[0]
+            if isinstance(part, tuple) and len(part) > 1:
+                head, raw = part[0], part[1]
+            else:
+                head = part
             if isinstance(head, str):
                 head = head.encode()
             if not isinstance(head, bytes):
                 continue
             match = re.search(rb"\bUID\s+([0-9]+)\b", head, re.I)
-            if match and part[1] is not None:
-                found[int(match.group(1))] = part[1]
+            if match and raw is not None:
+                found[int(match.group(1))] = raw
+                raw = None
         return found
 
     def read(self):
