@@ -284,11 +284,16 @@ class Mission:
             require(len(raw) <= MAX)
             spec = decode(raw)
             files, checks = spec["files"], spec.get("verify_files", [])
-            require(isinstance(files, list) and isinstance(checks, list) and 1 <= len(files) <= 512)
+            require(isinstance(files, list) and isinstance(checks, list) and 1 <= len(files))
+            if len(files) > 512:
+                raise Refused("invalid", "mission",
+                              action="reduce files to 512 entries or fewer, then restart watch")
             paths = [spec["root"], *files, *checks]
             for p in dict.fromkeys(paths):
                 require(isinstance(p, str) and "\x00" not in p)
                 os.fsencode(p)
+        except Refused:
+            raise
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root", pins.contained)

@@ -609,6 +609,22 @@ class WatchTests(unittest.TestCase):
         })
         self.assertFalse(self.calls.exists())
 
+    def test_too_many_source_files_explains_the_limit(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b"] * 513)))
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="invalid",
+                component="mission",
+                action="reduce files to 512 entries or fewer, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_incomplete_mission_is_named(self):
         for spec in (
             {},
