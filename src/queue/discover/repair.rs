@@ -66,6 +66,26 @@ fn same_file(a: &Path, b: &Path) -> bool {
     same
 }
 
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            let path = dir.join(name);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                path.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(windows)]
+            {
+                path.is_file() || dir.join(format!("{name}.exe")).is_file()
+            }
+            #[cfg(not(any(unix, windows)))]
+            path.is_file()
+        })
+    })
+}
+
 impl Options {
     fn mission(
         mut self,
@@ -265,7 +285,10 @@ impl Options {
             );
             Some(exe)
         } else {
-            root.join(exe_arg).canonicalize().ok()
+            root.join(exe_arg)
+                .canonicalize()
+                .ok()
+                .filter(|exe| !exe.is_dir() || !on_path(exe_arg))
         };
         if let Some(exe) = &exe {
             ensure!(

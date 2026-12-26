@@ -1587,6 +1587,14 @@ fn unpinned_verifier_executable_inside_root_is_refused_before_checking() {
 }
 
 #[test]
+fn bare_verifier_runs_from_path_when_a_local_directory_has_its_name() {
+    let r = Repo::new();
+    fs::create_dir(r.root().join(PYTHON)).unwrap();
+    assert_eq!(r.repair(&[], 0)["state"], "finding");
+    assert_eq!(r.read("count").lines().count(), 2);
+}
+
+#[test]
 fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
     let r = Repo::new();
     let missing_abs = r.0.path().join("missing-checker.sh");
