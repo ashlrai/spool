@@ -334,6 +334,9 @@ class Readiness(unittest.TestCase):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         self.assertFalse(access.advertised(text, "codex", "log.n"))
         self.assertFalse(access.advertised(text, "codex", ".*"))
+        self.assertFalse(access.advertised(text.replace("  login", "  LOGIN"), "codex", "login"))
+        self.assertFalse(access.advertised(
+            "Usage: agy login [flags]\nFlags:\n  --STATUS  Check", "agy login", "--status"))
 
     def test_grok_status_scans_a_model_list_in_one_pass(self):
         lines = ["You are not authenticated.",
