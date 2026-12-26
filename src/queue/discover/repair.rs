@@ -179,7 +179,10 @@ impl Options {
         enabled.sort();
         let mut resources = BTreeSet::new();
         for key in &self.resource {
-            ensure!(resources.insert(key), "duplicate repair resource {key:?}");
+            ensure!(
+                resources.insert(key),
+                "duplicate repair resource {key:?}; list each resource once"
+            );
             let Some(r) = pool.resources.get(key) else {
                 if enabled.is_empty() {
                     anyhow::bail!(

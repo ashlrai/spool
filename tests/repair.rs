@@ -774,7 +774,7 @@ fn bad_repair_resource_is_named_before_checking() {
     assert!(error.contains("ghost"), "{error}");
     let duplicate = r.repair(&["--resource", "rule"], 2);
     let error = duplicate["error"].as_str().unwrap();
-    assert!(error.contains("rule"), "{error}");
+    assert!(error.contains("rule") && error.contains("list each resource once"), "{error}");
     let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
     pool["resources"]["rule"]["disabled"] = json!(true);
     r.write("pool.json", &pool.to_string());
