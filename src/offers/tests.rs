@@ -17,7 +17,10 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
             44,
             "Claude reader skipped the background read: Chrome was active. Switch to another app and retry.",
         ),
-        (45, "Claude reader reported no matching usage page."),
+        (
+            45,
+            "Claude reader reported no matching usage page. Open the Claude Usage dialog in Chrome and retry.",
+        ),
         (
             46,
             "Claude reader could not confirm one complete usage panel.",
@@ -43,6 +46,16 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
             "No reliable Claude usage reading. The reader did not identify the cause."
         );
     }
+}
+
+#[test]
+fn a_missing_usage_page_says_what_to_open_before_retrying() {
+    let error = swift_error(&["--reload"], Some(45), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(
+        why.contains("Open the Claude Usage dialog in Chrome and retry."),
+        "{why}"
+    );
 }
 
 #[test]
