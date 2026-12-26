@@ -2432,3 +2432,24 @@ fn upkeep_uses_a_kept_pool_after_the_first_pool_is_stopped() {
     );
     place.end();
 }
+
+#[test]
+fn a_large_saved_start_time_does_not_overflow() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    {
+        let lock = File::open(place.at(".spool/service-edit.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut book = place.record();
+        book["commands"]["usage"]["since"] = json!(u64::MAX);
+        book["commands"]["usage"]["error"] = json!("signal: 9");
+        fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    }
+
+    let status = place.json(&["status"]);
+    assert!(status.is_object(), "{status}");
+    let row = place.start("usage --watch 60");
+    assert_eq!(row["status"], "running", "{row}");
+    assert_eq!(row["since"], json!(u64::MAX), "{row}");
+    place.end();
+}

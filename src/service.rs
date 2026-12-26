@@ -410,7 +410,7 @@ pub(crate) fn keeps(state: &Path, name: &str) -> bool {
 /// and whether it is the queue.
 pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
     // One that only just started can fail as it did before.
-    let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
+    let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at.saturating_add(SOON));
     let bad = |(name, kept): (&String, &Kept)| {
         let why = kept.failure().filter(|_| bad(kept))?;
         Some((name.clone(), why.clone(), kept.is_queue()))
@@ -563,7 +563,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
         let kept = kept.with_context(|| format!("somebody stopped {name} again"))?;
         let settled = kept
             .since
-            .map_or(kept.ended_at.is_some(), |at| now() > at + 1);
+            .map_or(kept.ended_at.is_some(), |at| now() > at.saturating_add(1));
         if settled || kept.after || Instant::now() > end {
             break kept;
         }
