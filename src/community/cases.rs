@@ -718,12 +718,22 @@ fn runs([a, b, c, d]: Numbers) -> [[u64; 2]; 2] {
             (file.clone(), (file, String::new()))
         })
         .collect();
+    let imports: Vec<_> = (1..=a)
+        .map(|k| {
+            if k + b <= a {
+                let mut import = b"import ".to_vec();
+                import.extend_from_slice(names[k + b - 1].trim_end_matches(".py").as_bytes());
+                import.push(b'\n');
+                import
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
     let text = (1..=a)
         .zip(names)
-        .map(|(k, file)| {
-            let import = (k + b <= a).then(|| format!("import file{}\n", k + b));
-            (file, import.unwrap_or_default().into_bytes())
-        })
+        .zip(imports)
+        .map(|((_, file), import)| (file, import))
         .collect();
     let edited = [name(c.into()), name(d.into())];
     let links = checks::links(&files, &text);

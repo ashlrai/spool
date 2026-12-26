@@ -1443,6 +1443,27 @@ fn changed_file_text_reuses_names_in_numeric_order() {
 }
 
 #[test]
+fn changed_file_imports_reuse_formatted_names() {
+    let source = include_str!("../src/community/cases.rs");
+    let runs = source
+        .split_once("fn runs([a, b, c, d]: Numbers)")
+        .unwrap()
+        .1
+        .split_once("\nfn worker(")
+        .unwrap()
+        .0;
+    let imports = runs.split_once("let imports:").unwrap().1;
+    assert_eq!(imports.matches("format!(").count(), 0);
+    assert!(imports.contains("names[k + b - 1]"));
+    let tmp = tempfile::tempdir().unwrap();
+    let case = json!({"version":1,"challenge":"checks-50","values":[150,2,99,100]});
+    fs::write(tmp.path().join("case.json"), case.to_string()).unwrap();
+    let record = cli(tmp.path(), &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([50, 100]));
+    assert_eq!(record["evidence"]["after"], json!([100, 50]));
+}
+
+#[test]
 fn changed_file_fixtures_import_only_files_that_exist() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);
@@ -1450,10 +1471,10 @@ fn changed_file_fixtures_import_only_files_that_exist() {
     assert!(prompt.contains("if there is one"), "{prompt}");
     let source = include_str!("../src/community/cases.rs");
     let fixture = source
-        .split_once("let text = (1..=a)")
+        .split_once("let imports: Vec<_> = (1..=a)")
         .unwrap()
         .1
-        .split_once("let edited")
+        .split_once("let text = (1..=a)")
         .unwrap()
         .0;
     assert!(fixture.contains("k + b <= a"), "{fixture}");
