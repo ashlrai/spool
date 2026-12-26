@@ -1282,6 +1282,18 @@ class VaultTests(unittest.TestCase):
         self.assertIsNot(idle, conn)
         self.assertTrue(conn.closed)
 
+    def test_a_second_wave_of_requests_opens_no_new_connections(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        wave = [MagicMock(sock=left) for _ in range(100)]
+        for conn in wave:
+            self.door.give_back(self.host, conn)
+        with patch.object(vault, "connect") as connect:
+            for _ in wave:
+                self.door.borrow(self.host)
+        self.assertEqual(connect.call_count, 0)
+
     def test_a_stale_pooled_connection_is_replaced_with_a_fresh_one(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)

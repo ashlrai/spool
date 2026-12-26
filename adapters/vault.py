@@ -602,7 +602,8 @@ class Server(socketserver.ThreadingTCPServer):
         if conn.sock is not None:
             with self.pool_lock:
                 idle = self.pool.setdefault(host, [])
-                if len(idle) < 16:
+                # Agents ask many things at once, and each connection closed here is a new handshake later.
+                if len(idle) < 128:
                     idle.append(conn)
                     return
         conn.close()
