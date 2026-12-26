@@ -822,6 +822,10 @@ class Dashboard(unittest.TestCase):
         for row, message in (
             (closed, "every matching grant is spent, inactive or expired"),
             (["?", *closed[1:]], "Check the focused page"),
+            (
+                ["Dec 1, 2029", "Active", "$0.01 / $120.00", "Jan 4, 2030"],
+                "too small to measure in basis points",
+            ),
         ):
             visible = {"capture_dashboard": lambda *args: [row]}
             output = io.StringIO()

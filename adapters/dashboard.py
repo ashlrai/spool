@@ -312,6 +312,10 @@ class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
 
 
+class GrantTooSmall(ValueError):
+    """A positive grant balance is too small to measure in basis points."""
+
+
 class ObservationUnwritten(ValueError):
     """The completed observation could not be written to standard output."""
 
@@ -393,7 +397,8 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     # A single unscoped meter can report zero *usable* basis points.
     # A sub-unit balance never proves depletion for rollover, and cannot
     # be skipped to select a different grant.
-    require(bps > 0 or evidence is None and len(issued) == 1)
+    if bps == 0 and (evidence is not None or len(issued) != 1):
+        raise GrantTooSmall()
     if evidence is not None:
         def identity(end):
             _, start, total, scopes = issued[end]
@@ -648,6 +653,11 @@ if __name__ == "__main__":
                 NoEligibleGrant: (
                     "The grant table was read, but every matching grant is spent, inactive or expired. "
                     "Select an account or grant with available credit, then run again."
+                ),
+                GrantTooSmall: (
+                    "The grant table was read, but a positive balance is too small "
+                    "to measure in basis points. Select an account or grant with at least "
+                    "0.01% of its credit remaining, then run again."
                 ),
                 ObservationUnwritten: (
                     "The page was read, but the completed observation "
