@@ -302,8 +302,10 @@ class DesktopTests(unittest.TestCase):
 
     def test_displayed_reset_fits_its_quota_period(self):
         for label, key, good, bad in (
-            ("Daily quota", "daily", ("1 day", "25 hours"), ("4 days", "26 hours")),
-            ("Weekly quota", "weekly", ("7 days", "169 hours"), ("8 days", "170 hours")),
+            ("Daily quota", "daily", ("1 day", "25 hours", "1440 minutes", "1500 minutes"),
+             ("4 days", "26 hours", "1501 minutes")),
+            ("Weekly quota", "weekly", ("7 days", "169 hours", "10080 minutes", "10140 minutes"),
+             ("8 days", "170 hours", "10141 minutes")),
         ):
             for length in good:
                 hint = "Resets in " + length

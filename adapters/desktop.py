@@ -42,7 +42,7 @@ MAX_PERIOD = {"daily": 25 * 3600, "weekly": 169 * 3600}
 UNITS = {"day": 86400, "hour": 3600, "minute": 60}
 MAX_BYTES = 4096
 USED_RE = re.compile(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used")
-RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)")
+RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,4}) (day|hour|minute)(s?)")
 
 
 class Failure(ValueError):
