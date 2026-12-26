@@ -535,6 +535,27 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(said["id"], "0199-synthetic")
         self.assertEqual(sum(read), path.stat().st_size)
 
+    def test_codex_start_recognizes_a_rare_line_end_without_more_output(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
+        now = [0.0]
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\v')
+            stdout.flush()
+            return FakeRun()
+
+        def wait(seconds):
+            now[0] += seconds
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+
     def test_codex_start_scans_a_long_unfinished_line_once(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
