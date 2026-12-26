@@ -1402,6 +1402,10 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+// The dialog search reads a group's children once, and the check of the confirmation once.
+let counted = node("AXGroup",[:],[node("AXStaticText",["AXValue":"Once"])])
+childReads = [:]
+precondition(confirms([counted]) && childReads[counted] == 2)
 let unread = node("AXGroup")
 fields[unread]!["AXChildren"] = "unread"
 precondition(!confirms([unread]))
