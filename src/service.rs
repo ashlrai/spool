@@ -1347,7 +1347,9 @@ fn pool_flag(pool: &Path, folder: Option<&Path>) -> String {
         None => Some(pool),
     };
     pool.map_or_else(String::new, |path| {
-        format!("--pool {} ", quote(&path.to_string_lossy()))
+        let path = path.to_string_lossy();
+        let gap = if path.starts_with('-') { "=" } else { " " };
+        format!("--pool{gap}{} ", quote(&path))
     })
 }
 
