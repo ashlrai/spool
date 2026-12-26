@@ -159,6 +159,7 @@ def public(host, path):
         while len(raw) <= LIMIT:
             require(time.monotonic() < deadline, "release_unavailable")
             block = online(response.read, LIMIT + 1 - len(raw))
+            require(time.monotonic() < deadline, "release_unavailable")
             if not block:
                 break
             raw += block

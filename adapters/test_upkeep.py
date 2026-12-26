@@ -327,6 +327,25 @@ class UpkeepTests(unittest.TestCase):
                 u.public("downloads.claude.ai", "/claude-code-releases/stable")
             http.return_value.close.assert_called_once()
 
+    def test_public_refuses_a_late_end_of_response(self):
+        clock = {"now": 0.0}
+
+        def read(size):
+            clock["now"] = 21.0
+            return b""
+
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u.time, "monotonic", lambda: clock["now"]),
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = None
+            response.read.side_effect = read
+            with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                u.public("downloads.claude.ai", "/claude-code-releases/stable")
+            http.return_value.close.assert_called_once()
+
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
