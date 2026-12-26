@@ -668,14 +668,16 @@ class Email:
     def parse(self, raw):
         try:
             m = email.message_from_bytes(raw, policy=email.policy.default)
-            to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
+            if sender != [self.me]:
+                return None
+            to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             # The provider writes the first one. Later ones came with the mail.
             verdict = str(m.get("Authentication-Results", "")).lower()
             automatic = any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
             ) or bool(m.get_all("X-Spool"))
-            if sender != [self.me] or self.tagged not in to or re.search(r"\bdmarc\s*=\s*fail\b", verdict) or automatic:
+            if self.tagged not in to or re.search(r"\bdmarc\s*=\s*fail\b", verdict) or automatic:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))

@@ -418,6 +418,14 @@ class ChatTests(unittest.TestCase):
         # With no text, a phone's subject line is the message.
         self.assertEqual(box.parse(self.letter(box, body="", Subject="pause"))["text"], "pause")
 
+    def test_mail_from_another_sender_does_not_parse_recipients(self):
+        box = chat.Email(EMAIL)
+        recipients = [box.tagged] + [f"person{i}@example.com" for i in range(99)]
+        raw = self.letter(box, From="other@example.com", To=", ".join(recipients))
+        with patch.object(chat, "getaddresses", wraps=chat.getaddresses) as parsed:
+            self.assertIsNone(box.parse(raw))
+        parsed.assert_called_once_with(["other@example.com"])
+
     def test_mail_with_a_spaced_dmarc_failure_is_ignored(self):
         box = chat.Email(EMAIL)
         for verdict in ("dmarc = fail", "dmarc= fail", "DMARC\t=\tFAIL"):
