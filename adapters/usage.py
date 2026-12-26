@@ -389,7 +389,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
             disabled.append(target)
             continue
         if provider == "claude":
-            require("error" not in window)
+            require("error" not in window and window.get("disabled", False) is False)
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
         elif provider == "codex":
