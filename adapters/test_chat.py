@@ -430,6 +430,11 @@ class ChatTests(unittest.TestCase):
                      self.letter(box))
         self.assertIsNone(box.parse(raw))
 
+    def test_mail_too_deep_to_parse_is_ignored(self):
+        box = chat.Email(EMAIL)
+        with patch.object(chat.email, "message_from_bytes", side_effect=RecursionError):
+            self.assertIsNone(box.parse(self.letter(box)))
+
     def test_mail_setup_reports_secret_before_malformed_address(self):
         for secret in (None, 123, "", "bad\tsecret"):
             self.trouble("bad_secret", lambda: chat.Email(dict(EMAIL, person="malformed", secret=secret)))

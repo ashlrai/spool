@@ -667,8 +667,8 @@ class Email:
             raise
 
     def parse(self, raw):
-        m = email.message_from_bytes(raw, policy=email.policy.default)
         try:
+            m = email.message_from_bytes(raw, policy=email.policy.default)
             to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
             # The provider writes the first one. Later ones came with the mail.
@@ -686,7 +686,7 @@ class Email:
                 if part is not None:
                     text = html_text(part.get_content())
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
-        except STRANGE + (LookupError, OverflowError):
+        except STRANGE + (LookupError, OverflowError, RecursionError):
             return None
         if key:
             self.subjects[key] = subject
