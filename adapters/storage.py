@@ -69,6 +69,12 @@ def full(home, path):
     return home + path[1:] if path == "~" or path.startswith("~/") else path
 
 
+def within(path, paths):
+    while path not in paths and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    return path in paths
+
+
 def key(info):
     return info.st_dev, info.st_ino
 
@@ -619,16 +625,10 @@ class Storage:
         for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
             if marker not in unseen:
                 continue
-            parent = marker
-            while parent not in model_paths and parent != os.path.dirname(parent):
-                parent = os.path.dirname(parent)
-            if parent in model_paths:
+            if within(marker, model_paths):
                 continue
             try:
-                parent = os.path.dirname(root)
-                while parent not in found and parent != os.path.dirname(parent):
-                    parent = os.path.dirname(parent)
-                if parent in found:
+                if within(os.path.dirname(root), found):
                     continue
                 disk, stack = os.lstat(root).st_dev, [(root, False)]
             except OSError:
