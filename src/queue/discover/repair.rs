@@ -176,32 +176,32 @@ impl Options {
         let mut file_errors = Vec::new();
         for (name, result) in resolved_files {
             let checked = (|| -> Result<()> {
-            let path = result.with_context(|| {
+                let path = result.with_context(|| {
                 format!(
                     "invalid repair file {name:?}; restore the file or correct --write or --context"
                 )
             })?;
-            let path = checked_file(
-                &root,
-                state,
-                pool_file,
-                name,
-                path,
-                "repair file",
-                "repair files",
-            )?;
-            let rel = path
-                .strip_prefix(&root)
-                .ok()
-                .and_then(|item| item.to_str())
-                .context("expected a UTF-8 path")?;
-            #[cfg(unix)]
-            ensure!(
-                !rel.contains('\\'),
-                "repair file {rel:?} contains a literal backslash"
-            );
-            *name = rel.replace('\\', "/");
-            Ok(())
+                let path = checked_file(
+                    &root,
+                    state,
+                    pool_file,
+                    name,
+                    path,
+                    "repair file",
+                    "repair files",
+                )?;
+                let rel = path
+                    .strip_prefix(&root)
+                    .ok()
+                    .and_then(|item| item.to_str())
+                    .context("expected a UTF-8 path")?;
+                #[cfg(unix)]
+                ensure!(
+                    !rel.contains('\\'),
+                    "repair file {rel:?} contains a literal backslash"
+                );
+                *name = rel.replace('\\', "/");
+                Ok(())
             })();
             if let Err(error) = checked {
                 file_errors.push(error);
@@ -211,7 +211,14 @@ impl Options {
             return Err(file_errors.remove(0));
         }
         if !file_errors.is_empty() {
-            anyhow::bail!("{}", file_errors.iter().map(|e| format!("{e:#}")).collect::<Vec<_>>().join("; "));
+            anyhow::bail!(
+                "{}",
+                file_errors
+                    .iter()
+                    .map(|e| format!("{e:#}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
         }
         // Option order has no meaning and must not fund the same repair twice.
         self.write.sort();

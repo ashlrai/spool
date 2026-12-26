@@ -1210,7 +1210,13 @@ fn one_refusal_names_all_invalid_existing_repair_files() {
     }
     let refused = r.repair(&args, 2);
     let error = refused["error"].as_str().unwrap();
-    assert_eq!(dirs.iter().filter(|dir| error.matches(dir.as_str()).count() == 1).count(), 12, "{error}");
+    assert_eq!(
+        dirs.iter()
+            .filter(|dir| error.matches(dir.as_str()).count() == 1)
+            .count(),
+        12,
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
