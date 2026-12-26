@@ -552,9 +552,8 @@ class Email:
         if raw:
             first, sep, uid = str(raw).partition(":")
             try:
-                validity = int(first) if sep else None
-                after = int(uid if sep else first)
-                self.validity, self.after = validity, after
+                self.validity, self.after = (int(first) if sep else None,
+                                            int(uid if sep else first))
             except (ValueError, OverflowError):
                 pass
         self.subjects = {}
