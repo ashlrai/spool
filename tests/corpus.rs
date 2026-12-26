@@ -919,6 +919,44 @@ fn odd_each_memory_in_a_process_of_its_own() {
 }
 
 #[test]
+fn odd_each_shares_consecutive_identical_examples() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--test-threads=1",
+            "odd_each_duplicate_memory_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore]
+fn odd_each_duplicate_memory_in_a_process_of_its_own() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let before = LIVE.load(Ordering::Relaxed);
+    let kept = Arc::new(AtomicUsize::new(0));
+    let seen = kept.clone();
+    let failed = std::panic::catch_unwind(move || {
+        odd::each_from(vec![&[b'x'; 4096][..]; 4096], move |_| {
+            seen.store(
+                LIVE.load(Ordering::Relaxed).saturating_sub(before),
+                Ordering::Relaxed,
+            );
+            false
+        });
+    });
+    assert!(failed.is_err());
+    let kept = kept.load(Ordering::Relaxed);
+    assert!(kept > 0 && kept < 4096 * 4096 / 10, "kept {kept} bytes");
+}
+
+#[test]
 fn odd_each_reuses_one_buffer_for_generated_texts() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

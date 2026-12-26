@@ -223,11 +223,19 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         "no valid examples were given; pass at least one valid example"
     );
     let mut bytes = Vec::new();
-    let mut ends = Vec::with_capacity(valid.len() + 1);
-    ends.push(0);
+    let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
     for text in valid {
-        bytes.extend_from_slice(text.as_ref());
-        ends.push(bytes.len());
+        let text = text.as_ref();
+        // Keep every position for seeded picks, but share consecutive copies.
+        if let Some(last) = ranges.last() {
+            if &bytes[last.clone()] == text {
+                ranges.push(last.clone());
+                continue;
+            }
+        }
+        let start = bytes.len();
+        bytes.extend_from_slice(text);
+        ranges.push(start..bytes.len());
     }
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
@@ -237,7 +245,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     std::thread::spawn(move || {
         hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let valid: Vec<&[u8]> = ends.windows(2).map(|w| &bytes[w[0]..w[1]]).collect();
+            let valid: Vec<&[u8]> = ranges.into_iter().map(|range| &bytes[range]).collect();
             let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
