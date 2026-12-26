@@ -54,11 +54,9 @@ def decode(body):
 
 def _within_text_limit(text):
     length = len(text)
-    if length > 4096:
-        return False
     try:
-        return (length <= 4096 // 4 or text.isascii()
-                or len(text.encode("utf8")) <= 4096)
+        return (length <= 4096 // 4 or length <= 4096 and
+                (text.isascii() or len(text.encode("utf8")) <= 4096))
     except UnicodeEncodeError:
         return False
 
