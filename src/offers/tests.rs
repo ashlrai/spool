@@ -1935,6 +1935,23 @@ fn readings_without_duet_windows_skip_duet_updates() {
     assert_eq!(DUET_UPDATES.with(|count| count.get()), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn offer_lock_rejects_a_hard_link_to_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    let path = dir.path().join("offers.lock");
+    fs::hard_link(&victim, &path).unwrap();
+    assert!(offer_lock_path(dir.path()).is_err());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "").unwrap();
+    assert_eq!(offer_lock_path(dir.path()).unwrap(), path);
+}
+
 #[test]
 fn offer_lock_does_not_follow_a_symlink_or_accept_a_directory() {
     let (p, _, mut view) = fixture();

@@ -707,11 +707,22 @@ fn prune(dir: &Path, at: u64) {
 
 fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
     let path = state.join("offers.lock");
-    ensure!(
-        meta(&path)?.is_none_or(|m| m.file_type().is_file()),
-        "offer lock path {} is not a regular file; remove it and retry",
-        path.display()
-    );
+    if let Some(m) = meta(&path)? {
+        ensure!(
+            m.file_type().is_file(),
+            "offer lock path {} is not a regular file; remove it and retry",
+            path.display()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                m.nlink() == 1,
+                "offer lock path {} has multiple links; remove it and retry",
+                path.display()
+            );
+        }
+    }
     Ok(path)
 }
 
