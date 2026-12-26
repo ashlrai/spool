@@ -536,11 +536,9 @@ class Storage:
                     if s.st_nlink > 1 and not folder:
                         shared = once.setdefault(key(s), [0, s.st_nlink, size])
                         shared[0] += 1
+                        row.bytes += shared[2] * (shared[0] == shared[1])
                         continue
                     row.bytes += size
-        for count, copies, size in once.values():
-            if count >= copies:
-                row.bytes += size
         if not stat.S_ISDIR(top.st_mode) and top.st_nlink > 1:
             row.bytes = 0
 
