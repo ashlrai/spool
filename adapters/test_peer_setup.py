@@ -1025,6 +1025,16 @@ class PeerSetupTests(unittest.TestCase):
             with patch.object(peer, "FENCE", bad):
                 self.call("unsafe", sha=BEFORE)
 
+    def test_fence_validation_uses_unpacked_values(self):
+        class Indexed(tuple):
+            def __getitem__(self, index):
+                return 1
+
+        data = b"new fence"
+        record = Indexed((hashlib.sha256(data).hexdigest(), [], data.hex()))
+        with patch.object(peer, "FENCE", record):
+            self.call("missing")
+
     def test_malformed_fence_never_creates_directories(self):
         for bad in ((AFTER, (), OLD.hex()), (AFTER, (), "xyz"), (AFTER, (), ""),
                     (AFTER.upper(), (), PAYLOAD), (AFTER, (), PAYLOAD.upper())):

@@ -190,9 +190,10 @@ def setup(worker_sha256, expected, payload_hex):
     import fcntl
 
     install = expected is not None or payload_hex is not None
-    require(FENCE is None or (isinstance(FENCE, (list, tuple)) and len(FENCE) == 3 and valid_digest(FENCE[0])
-            and isinstance(FENCE[1], (list, tuple)) and all(valid_digest(item) for item in FENCE[1])))
+    require(FENCE is None or (isinstance(FENCE, (list, tuple)) and len(FENCE) == 3))
     sha256, older, fence_hex = (None, (), "") if FENCE is None else FENCE
+    require(FENCE is None or (valid_digest(sha256)
+            and isinstance(older, (list, tuple)) and all(valid_digest(item) for item in older)))
     if install:
         require(expected == "absent" or valid_digest(expected))
         require(payload_hex is not None or expected == worker_sha256)
