@@ -1370,6 +1370,45 @@ class IncludedTests(unittest.TestCase):
                 "Close it after the included balance shown in --demo.\n",
             )
 
+    def test_interrupted_stdin_reader_does_not_keep_draining(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+        threads = []
+
+        class OpenInput:
+            @property
+            def buffer(self):
+                return self
+
+            def read(self, _limit):
+                calls.append(True)
+                entered.set()
+                release.wait()
+                return b" "
+
+        def join(reader, _timeout):
+            threads.append(reader)
+            self.assertTrue(entered.wait(2))
+            raise KeyboardInterrupt()
+
+        try:
+            with (
+                patch("desktop.sys.stdin", OpenInput()),
+                patch("threading.Thread.join", join),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                desktop.main(["devin", "--plan", "max", "--stdin"])
+        finally:
+            release.set()
+            for reader in threads:
+                reader.join(2)
+        self.assertEqual(calls, [True])
+        self.assertTrue(threads)
+        self.assertFalse(threads[0].is_alive())
+
     def test_timed_out_stdin_reader_does_not_keep_draining(self):
         import threading
 

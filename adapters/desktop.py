@@ -349,10 +349,11 @@ def main(argv):
 
                     reader = threading.Thread(target=read_stdin, daemon=True)
                     reader.start()
-                    reader.join(15)
-                    timed_out = reader.is_alive()
-                    if timed_out:
+                    try:
+                        reader.join(15)
+                    finally:
                         stopped.set()
+                    timed_out = reader.is_alive()
                     if not timed_out and error[0] is not None:
                         raise OSError("Standard input could not be read") from None
                 except (AttributeError, OSError, ValueError):
