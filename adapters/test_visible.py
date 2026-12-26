@@ -1070,6 +1070,24 @@ if (project() !== "") process.exit(1);
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_pagination_buttons_skip_account_container_scans(self):
+        harness = r"""
+function project() {
+    let scans = 0;
+    const button = {value:"Next page", getAttribute:()=>null,
+        closest:()=>{ scans++; return null; },
+        querySelector:()=>{ scans++; return null; }};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [button]};
+    const result = (() => { BODY return "accepted"; })();
+    return {scans, result};
+}
+const {scans, result} = project();
+if (result !== "") process.exit(1);
+if (scans !== 0) process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_irrelevant_buttons_skip_visibility_checks(self):
         harness = r"""
 function project() {

@@ -204,11 +204,11 @@ _BUTTONS = r"""
         const name = text(b);
         const paging = [name, ariaLabel(b).trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
+        if (paging) return '';
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&
             !b.closest('form,table,[role="menu"],[role="listbox"]') &&
             !b.querySelector('iframe,object,embed,input,textarea,select,[contenteditable]');
-        if (paging) return '';
         if (!candidate || !visible(b)) continue;
         accounts.push(name);
         if (accounts.length > 64) return '';
