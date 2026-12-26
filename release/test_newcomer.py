@@ -757,6 +757,16 @@ class IssueTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_an_inspected_path_cannot_be_an_attestation_option(self):
+        person = newcomer.Person.__new__(newcomer.Person)
+        person.inside = []
+        with patch.object(newcomer, "start", return_value=(0, "", "")) as start:
+            person.verify("--help")
+        argv = start.call_args.args
+        self.assertEqual(argv[:3], ("gh", "attestation", "verify"))
+        self.assertEqual(argv[3], os.path.abspath("--help"))
+        self.assertIn("--deny-self-hosted-runners", argv)
+
     def test_try_explains_when_result_json_cannot_be_written(self):
         with patch.object(newcomer, "need", return_value="v9.8.7"), \
                 patch.object(newcomer, "Person"), patch.object(newcomer, "attempt", return_value={}), \

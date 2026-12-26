@@ -173,7 +173,7 @@ class Person:
                         "Fix the Docker error above, then run try again.\n")
                 return code, out, log
             path = copy
-        return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",
+        return start("gh", "attestation", "verify", os.path.abspath(path), "--repo", REPO, "--source-ref", "refs/heads/main",
                      "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
 
 
