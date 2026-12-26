@@ -133,7 +133,7 @@ def api(token, method, params):
             elif code in ("internal_error", "fatal_error", "request_timeout"):
                 # The same state as an HTTP 5xx: Slack failed, it did not refuse.
                 code = "service_unavailable"
-            if code in ("invalid_auth", "token_revoked"):
+            if code in ("invalid_auth", "token_revoked", "missing_scope"):
                 raise Hold(code, variable="SPOOL_SLACK_TOKEN", next="set_token")
             raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
                                         "invalid_auth", "token_revoked",

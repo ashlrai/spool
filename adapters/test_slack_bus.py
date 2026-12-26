@@ -622,6 +622,16 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 self.assertEqual(str(held.exception), state)
 
+    def test_missing_scopes_name_the_credential_and_next_step(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":false,"error":"missing_scope"}'
+            with self.assertRaisesRegex(bus.Hold, "missing_scope") as held:
+                bus.api(TOKEN, "auth.test", {})
+            self.assertEqual(held.exception.details,
+                             {"variable": "SPOOL_SLACK_TOKEN", "next": "set_token"})
+
     def test_rejected_tokens_name_the_credential_and_next_step(self):
         for code in ("invalid_auth", "token_revoked", "token_expired", "account_inactive", "not_authed"):
             with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
