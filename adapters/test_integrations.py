@@ -1321,6 +1321,21 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertEqual(cli.call_args[0][2]["PATH"], fixed)
 
+    def test_windows_refresh_rejects_empty_or_relative_systemroot(self):
+        fixed = os.path.abspath(os.sep)
+        for systemroot in ("", ".", "relative"):
+            with (
+                patch("integrations.WINDOWS", True),
+                patch.dict(
+                    os.environ,
+                    {"HOME": fixed, "PATH": fixed, "SYSTEMROOT": systemroot},
+                ),
+                patch("integrations.run_cli", side_effect=AssertionError) as cli,
+            ):
+                result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+            self.assertEqual(result["codex_plugins"], scan.source("failed"))
+            cli.assert_not_called()
+
     def test_duplicate_path_entries_are_not_resolved_repeatedly(self):
         fixed = os.path.abspath(os.sep)
         repeated = os.pathsep.join([fixed] * 10)

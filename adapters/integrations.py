@@ -533,7 +533,9 @@ def scan(cli, binary, keys, deadline, path=None):
         # Relative or empty entries resolve against the scratch directory below.
         env = {"HOME": home, "PATH": path or search_path()}
         if WINDOWS:
-            env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
+            systemroot = os.environ.get("SYSTEMROOT")
+            require(systemroot and os.path.isabs(systemroot))
+            env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
             # Scratch files must not land in the shared system temp directory.
             env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
