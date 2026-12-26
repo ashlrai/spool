@@ -1215,6 +1215,28 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 15
         )
 
+    def test_idle_polls_do_not_scan_unchanged_snapshot_digests(self):
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        scans = 0
+
+        class CountingMarks(list):
+            def __iter__(self):
+                nonlocal scans
+                scans += 1
+                return super().__iter__()
+
+        marks = CountingMarks(mission.previous)
+        mission.previous = mission.settled = marks
+        with patch.object(mission, "sample", return_value=marks):
+            for _ in range(100):
+                self.assertEqual(
+                    mission.poll(SimpleNamespace(once=False), pins, 1, {}),
+                    (None, 0, None),
+                )
+        self.assertEqual(scans, 0)
+        self.assertFalse(self.calls.exists())
+
     def test_idle_ticks_do_not_rehash_settled_sources(self):
         ticks = iter(range(1, 6))
         clock = SimpleNamespace(sleep=lambda _: next(ticks))

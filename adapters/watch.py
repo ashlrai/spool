@@ -359,7 +359,8 @@ class Mission:
         previous, self.previous = self.previous, current
         unstable = (
             current is None or previous is None
-            or [digest for _, digest in current] != [digest for _, digest in previous]
+            or (current != previous
+                and [digest for _, digest in current] != [digest for _, digest in previous])
         )
         if current is None or (app.once and unstable):
             return "unstable", 1, "input_unstable"
