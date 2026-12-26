@@ -159,7 +159,8 @@ class Import(unittest.TestCase):
     def test_rejects_invisible_tool_and_nontext_messages(self):
         for diff in (
             dict(author=dict(role="tool")), dict(metadata={"is_visually_hidden_from_conversation": True}),
-            dict(metadata={"attachments": [{}]}), dict(channel="analysis"), dict(recipient="tool"),
+            dict(metadata={"attachments": [{}]}), dict(attachments=[{}]), dict(tool_calls=[{}]),
+            dict(channel="analysis"), dict(recipient="tool"),
             dict(content=dict(content_type="multimodal_text", parts=[ANS])),
             dict(content=dict(content_type="text", parts=[{"text": ANS}])),
             dict(status="in_progress"), dict(id="alien"),

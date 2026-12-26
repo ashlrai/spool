@@ -325,7 +325,8 @@ def chatgpt(raw, args):
             and all(data.get(flag, False) is False for data in (selected, meta)
                     for flag in ("is_visually_hidden_from_conversation", "is_hidden", "is_redacted",
                                  "is_user_system_message"))
-            and not meta.get("attachments") and not meta.get("tool_calls"), "visible_text_only")
+            and all(not data.get(field) for data in (selected, meta)
+                    for field in ("attachments", "tool_calls")), "visible_text_only")
     content = selected.get("content")
     pieces = content.get("parts") if isinstance(content, dict) else None
     require(isinstance(content, dict) and content.get("content_type") == "text" and isinstance(pieces, list)
