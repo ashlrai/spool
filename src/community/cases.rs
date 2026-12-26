@@ -1105,7 +1105,18 @@ mod tests {
             }
             let mut git = Command::new("git");
             git.current_dir(tmp.path())
-                .args(["merge-file", "ours", "base", "theirs"]);
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .args([
+                    "-c",
+                    "core.autocrlf=false",
+                    "merge-file",
+                    "ours",
+                    "base",
+                    "theirs",
+                ]);
             let conflicts = git.status().unwrap().code().unwrap();
             (
                 conflicts,

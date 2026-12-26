@@ -2449,3 +2449,20 @@ fn oversized_search_request_is_refused_before_parsing_truncated_json() {
     let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(reply["error"], "expected a fresh community mission");
 }
+
+#[test]
+fn case_merge_test_isolates_git_from_host_config() {
+    let source = include_str!("../src/community/cases.rs");
+    let merge = source
+        .split_once("let mut git = Command::new(\"git\");")
+        .unwrap()
+        .1
+        .split_once("let conflicts = git.status()")
+        .unwrap()
+        .0;
+    assert!(merge.contains("\"GIT_CONFIG_NOSYSTEM\""), "{merge}");
+    assert!(merge.contains("\"GIT_CONFIG_GLOBAL\""), "{merge}");
+    assert!(merge.contains("\"GIT_CONFIG_COUNT\""), "{merge}");
+    assert!(merge.contains("\"GIT_CONFIG_PARAMETERS\""), "{merge}");
+    assert!(merge.contains("\"core.autocrlf=false\""), "{merge}");
+}
