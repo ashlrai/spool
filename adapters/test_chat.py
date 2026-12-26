@@ -2025,6 +2025,13 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["saved"])
         self.assertEqual(bot.after, 1)
 
+    def test_discord_boolean_cursors_fall_back_to_a_fresh_start(self):
+        with patch.object(chat.time, "time", return_value=1700000000):
+            recent = (1700000000 * 1000 - 600_000 - chat.Discord.epoch) << 22
+            for cursor in (True, False):
+                bot = chat.Discord(dict(DISCORD, cursor=cursor))
+                self.assertEqual(bot.after, recent)
+
     def test_slack_boolean_cursors_fall_back_to_a_fresh_start(self):
         with patch.object(chat.time, "time", return_value=1700000000):
             for cursor in (True, False):

@@ -289,8 +289,11 @@ class Discord:
         self.person = field(setup, "person", r"[0-9]{16,20}", "bad_person")
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
+        cursor = setup.get("cursor")
         try:
-            self.after = int(recent if setup.get("cursor") is None else setup["cursor"])
+            if isinstance(cursor, bool):
+                raise ValueError("boolean cursor")
+            self.after = int(recent if cursor is None else cursor)
         except (TypeError, ValueError, OverflowError):
             self.after = recent
 
