@@ -1419,8 +1419,7 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(SystemExit) as raised:
             run(path, run_name="__main__")
         self.assertEqual(raised.exception.code, expected)
-        self.assertGreater(len(calls), 0)
-        self.assertLessEqual(len(calls), 257)
+        self.assertEqual(len(calls), 1)
 
     def test_destinations_checks_unique_windows_without_linear_scans(self):
         comparisons = 0
