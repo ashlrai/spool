@@ -917,6 +917,26 @@ fn a_kept_command_ends_kindly_once_nobody_holds_its_input() {
 }
 
 #[test]
+fn a_superseded_run_does_not_write_the_record_when_it_ends() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    let next = place.start("--name queue usage --watch 60");
+    assert_eq!(next["status"], "waiting");
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until_status("queue", "running");
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    // Both starts and only the last end change the record.
+    assert_eq!(finished["record_writes"], 3, "{finished}");
+    place.end();
+}
+
+#[test]
 fn starting_a_waiting_command_again_keeps_it_waiting() {
     let place = Place::new();
     place.hold();

@@ -851,34 +851,26 @@ enum Note {
 }
 
 impl Note {
-    fn apply(self, book: &mut Book) {
+    fn apply(self, book: &mut Book) -> bool {
+        let (name, order) = match &self {
+            Self::Started { name, order, .. } | Self::Ended { name, order, .. } => (name, order),
+        };
+        let Some(kept) = book.commands.get_mut(name).filter(|kept| &kept.order == order) else {
+            return false;
+        };
         match self {
-            Self::Started { name, order, at } => {
-                if let Some(kept) = book
-                    .commands
-                    .get_mut(&name)
-                    .filter(|kept| kept.order == order)
-                {
-                    kept.starts = kept.starts.saturating_add(1);
-                    (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
-                }
+            Self::Started { at, .. } => {
+                kept.starts = kept.starts.saturating_add(1);
+                (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
             }
             Self::Ended {
-                name,
-                order,
                 status,
                 error,
                 quick,
-            } => {
-                if let Some(kept) = book
-                    .commands
-                    .get_mut(&name)
-                    .filter(|kept| kept.order == order)
-                {
-                    kept.finish(status, error, quick);
-                }
-            }
+                ..
+            } => kept.finish(status, error, quick),
         }
+        true
     }
 }
 
@@ -926,16 +918,17 @@ impl<'a> Keeper<'a> {
         }
     }
 
-    fn edit(&mut self, change: impl FnOnce(&mut Book)) -> Result<bool> {
+    fn edit(&mut self, change: impl FnOnce(&mut Book) -> bool) -> Result<bool> {
         let _hold = hold(self.state)?;
         let Some(mut book) = self.load()? else {
             return Ok(false);
         };
-        change(&mut book);
-        store(self.state, &mut book)?;
+        if change(&mut book) {
+            store(self.state, &mut book)?;
+            self.writes += 1;
+        }
         self.book = book;
         self.marked = stamp(&self.record);
-        self.writes += 1;
         Ok(true)
     }
 
@@ -994,6 +987,7 @@ impl<'a> Keeper<'a> {
                     kept.ended = Some("cut off".into());
                     (kept.since, kept.ended_at, kept.error) = (None, None, None);
                 }
+                true
             })?
         {
             return Ok(Value::Null);
@@ -1062,11 +1056,14 @@ impl<'a> Keeper<'a> {
             }
             if !ended.is_empty()
                 && !self.edit(|book| {
+                    let mut changed = false;
                     for note in ended {
-                        note.apply(book);
+                        changed |= note.apply(book);
                     }
+                    let before = book.commands.len();
                     book.commands
                         .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+                    changed || book.commands.len() != before
                 })?
             {
                 return Ok(false);
@@ -1096,6 +1093,7 @@ impl<'a> Keeper<'a> {
                         kept.stopped |= kept.halted(stops);
                     }
                     book.commands.retain(|name, kept| !gone(name, kept));
+                    true
                 })?
             {
                 return Ok(false);
@@ -1149,9 +1147,11 @@ impl<'a> Keeper<'a> {
             }
             if !started.is_empty()
                 && !self.edit(|book| {
+                    let mut changed = false;
                     for note in started {
-                        note.apply(book);
+                        changed |= note.apply(book);
                     }
+                    changed
                 })?
             {
                 return Ok(false);
