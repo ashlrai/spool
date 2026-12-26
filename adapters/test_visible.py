@@ -1009,14 +1009,15 @@ if (project(button(astral)) !== JSON.stringify([astral])) process.exit(4);
         harness = r"""
 function project(embedded) {
     const button = {value:"Selected Org", getAttribute:()=>null, closest:()=>null,
-        querySelector:s => embedded && s.split(",").includes("iframe") ? {} : null};
+        querySelector:s => embedded && s.split(",").includes(embedded) ? {} : null};
     const visible = () => true, text = b => b.value, accounts = [];
     const document = {querySelectorAll:() => [button]};
     BODY
     return JSON.stringify(accounts);
 }
 if (project(false) !== '["Selected Org"]') process.exit(1);
-if (project(true) !== "[]") process.exit(2);
+for (const tag of ["iframe", "object", "embed"])
+    if (project(tag) !== "[]") process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
 
