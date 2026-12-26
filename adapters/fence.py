@@ -191,9 +191,8 @@ def wait_for_the_rest(status, ours):
     if type(first) is not int or first < 1:
         return
     pidfd = None
-    if hasattr(os, "pidfd_open"):
-        with suppress(OSError):
-            pidfd = os.pidfd_open(first)
+    with suppress(AttributeError, OSError):
+        pidfd = os.pidfd_open(first)
     if pidfd is not None:
         try:
             select.select([pidfd], [], [])
