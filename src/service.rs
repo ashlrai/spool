@@ -1290,11 +1290,20 @@ impl<'a> Keeper<'a> {
     /// Nothing runs now, so agents' programs and Spool itself can be replaced.
     /// Before it is time this does nothing, and other programs need permission.
     fn upkeep(&self) -> Result<()> {
+        let pool = self
+            .book
+            .wanted()
+            .find(|(_, kept)| kept.order.pool == self.pool)
+            .or_else(|| self.book.wanted().next())
+            .map(|(_, kept)| kept.order.pool.as_path());
+        let Some(pool) = pool else {
+            return Ok(());
+        };
         let orders = || {
             self.book
                 .wanted()
                 .map(|(_, kept)| &kept.order)
-                .filter(|order| order.pool == self.pool)
+                .filter(|order| order.pool == pool)
         };
         let mut command = apart(if cfg!(windows) {
             env::current_exe()?
@@ -1303,7 +1312,7 @@ impl<'a> Keeper<'a> {
         });
         #[cfg(windows)]
         command.env(crate::upkeep::ORIGINAL, &self.book.program);
-        command.arg("--pool").arg(self.pool);
+        command.arg("--pool").arg(pool);
         command.args(["upkeep", "maintain", "--if-due"]);
         // It may use what the commands of this pool may use.
         for flag in ["--all-in", "--live"] {

@@ -2413,3 +2413,22 @@ fn start_replaces_a_matching_entry_owned_by_another_user() {
     assert_eq!(new.mode() & 0o077, 0);
     place.end();
 }
+
+#[test]
+fn upkeep_uses_a_kept_pool_after_the_first_pool_is_stopped() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    fs::copy(place.at("pool.json"), place.at("other.json")).unwrap();
+    let other = "--pool other.json service start queue work --live --all-in --for-seconds 1";
+    place.json(&other.split(' ').collect::<Vec<_>>());
+    place.json(&["service", "stop", "usage"]);
+    place.until("end of usage", || place.kept() == ["queue"]);
+    place.update();
+    place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
+    let args = &place.calls(" upkeep ")[0][4];
+    assert!(
+        args.contains("other.json upkeep maintain --if-due --all-in --live"),
+        "{args}"
+    );
+    place.end();
+}
