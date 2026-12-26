@@ -55,7 +55,10 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
 fn missing_chrome_automation_says_where_to_restore_access() {
     let error = swift_error(&["--reload"], Some(42), None);
     let why = missed_reason(&error, || panic!("do not probe again"));
-    assert!(why.contains("Allow the launcher to control Google Chrome"), "{why}");
+    assert!(
+        why.contains("Allow the launcher to control Google Chrome"),
+        "{why}"
+    );
     assert!(why.contains("Privacy & Security > Automation"), "{why}");
 }
 
