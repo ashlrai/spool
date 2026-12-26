@@ -469,20 +469,19 @@ def answer(args):
             return dict(state="unavailable", evidence=missing)
         return dict(state="available", evidence="worker_ready", billing_class=BILLING[args.maker],
                     target=dict(kind="hosted_session", provider=args.maker))
+    fallback = "unknown" if args.action == "look" else "by_hand"
     try:
         job = json.load(sys.stdin)
         if not isinstance(job, dict):
             raise ValueError("expected a JSON object")
     except ValueError as failed:
-        why = f"The job is not valid JSON: {failed}."
-        if args.action == "start":
-            return dict(state="refused", why=why)
-        return dict(state="unknown" if args.action == "look" else "by_hand", why=why)
+        return dict(state="refused" if args.action == "start" else fallback,
+                    why=f"The job is not valid JSON: {failed}.")
     act = ACTIONS[args.maker].get(args.action)
     if not act:
-        return dict(state="unknown" if args.action == "look" else "by_hand",
+        return dict(state=fallback,
                     why=f"Spool cannot {args.action} a {args.maker} session. "
-                        f"Open {PAGES[args.maker]} to { 'check' if args.action == 'look' else 'stop'} it.")
+                        f"Open {PAGES[args.maker]} to {'check' if args.action == 'look' else 'stop'} it.")
     if args.action == "start":
         try:
             missing = lacks(args)
@@ -509,14 +508,12 @@ def answer(args):
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
-        if act:
-            said = act(args, job)
-            return said if args.action == "look" else dict(state="stopped")
+        said = act(args, job)
+        return said if args.action == "look" else dict(state="stopped")
     except Refused as no:
-        return dict(state="unknown" if args.action == "look" else "by_hand", why=str(no))
+        return dict(state=fallback, why=str(no))
     except Exception:
-        pass
-    return dict(state="unknown" if args.action == "look" else "by_hand")
+        return dict(state=fallback)
 
 
 def main():
