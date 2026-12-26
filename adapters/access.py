@@ -81,14 +81,13 @@ def posix_user():
         return str(os.geteuid())
 
 
-def cached(fn, key=lambda *args: args):
+def cached(fn):
     cache, lock = [], Lock()
 
     def call(*args):
-        token = key(*args)
         with lock:
-            if not cache or cache[0] != token:
-                cache[:] = [token, fn(*args)]
+            if not cache or cache[0] != args:
+                cache[:] = [args, fn(*args)]
             return cache[1]
 
     return call
