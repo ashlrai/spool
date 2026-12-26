@@ -1051,6 +1051,7 @@ pub fn init(options: Options) -> Result<Value> {
             "fable" => "claude-cli or claude-cli-dual with fable",
             "devin" => "devin-pro, devin-max or devin-max-cli",
             "grok" => "grok or grok-cli",
+            "codex" => "codex or codex-dual",
             _ => id.as_str(),
         };
         let r = pool

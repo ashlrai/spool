@@ -460,6 +460,18 @@ fn connect_without_matching_track_names_the_account_and_profile() {
                 "init",
                 "kit",
                 "--track",
+                "claude",
+                "--all-in",
+                "--connect",
+                "codex",
+            ],
+            "--connect codex requires --track codex or codex-dual and --all-in",
+        ),
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
                 "codex",
                 "--all-in",
                 "--connect",
