@@ -535,7 +535,8 @@ def notes(tag, before, release, sent=()):
     """The page of a release: where to get it, and what the changelog says about it."""
     text = entry_for(ROOT / CHANGELOG, tag)
     # Without an entry somebody tagged it by hand.
-    first, _, rest = (text or f"[What changed]({changelog.SOURCE}/compare/{before}...{tag})").partition("\n\n")
+    fallback = f"[What changed]({changelog.SOURCE}/compare/{before}...{tag})" if before else "The first release."
+    first, _, rest = (text or fallback).partition("\n\n")
     files = f"https://github.com/{REPO}/releases/download/{tag}"
     rows = "\n".join(f"| {system} | [{app}]({files}/{app_name(tag, target)}) | [spool]({files}/{names(tag, target)[0]}) |"
                      for target, (system, app) in SYSTEMS.items())
