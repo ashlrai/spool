@@ -861,7 +861,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         !options.redeem_free || (options.refresh && options.all_in),
         "free weekly reset requires a native refresh with --all-in"
     );
-    if !options.refresh && !options.capture
+    if !options.refresh
+        && !options.capture
         && let Some(m) = meta(state)?
     {
         ensure!(
