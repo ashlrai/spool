@@ -765,7 +765,7 @@ class Site(unittest.TestCase):
         self.assertNotIn("/story.", (OUT / "docs.html").read_text())
         first = ["index.html", *files[:2], "spool.woff2", "mark.svg"]
         systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
-        for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000)):
+        for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000), (["factory/compact.svg", "factory/wide.svg"], 1_500)):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):

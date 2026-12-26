@@ -343,15 +343,18 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 .footer-egg > summary::-webkit-details-marker {display: none}
 .footer-egg > summary:focus-visible {outline-offset: -4px}
 .footer-egg .huge {display: block}
-.footer-terminal {max-width: 36rem; margin: 16px auto 40px; padding: 16px; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font: 14px/1.5 monospace}
+.footer-terminal {max-width: 48rem; margin: 16px auto 40px; padding: 16px; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font: 14px/1.5 monospace}
 .footer-terminal .views {margin: 0; justify-content: center}
 .footer-terminal label:hover {color: var(--ink)}
-.footer-terminal pre {position: relative; width: max-content; max-width: 100%; margin: 12px auto; padding: 0; white-space: pre; color: #a2afff; line-height: 1.25}
-.footer-terminal pre b {position: absolute; left: 2ch; top: 0; color: #fff}
-.footer-terminal:has(#sf-v:checked) pre b {left: 8ch}
-.footer-terminal:has(#sf-s:checked) pre b {left: 14ch}
-.footer-terminal details summary {color: inherit; padding: 12px 0}
-@media (prefers-reduced-motion: no-preference) {.footer-terminal pre b {transition: left .3s ease}}
+.sf-art {position: relative; max-width:23rem; margin:auto; aspect-ratio:35/44}
+details[open] .sf-art {background:url(/factory/compact.svg) center/contain no-repeat}
+.sf-art b {position:absolute; left:16%; top:47.727%; width:1.5%; aspect-ratio:1; border-radius:50%; background:#fff; translate:-50% -50%}
+.footer-terminal:has(#sf-v:checked) b {left:47.5%}
+.footer-terminal:has(#sf-s:checked) b {left:79%}
+@media (min-width:760px) {
+  .sf-art {max-width:none; aspect-ratio:72/44}
+  details[open] .sf-art {background-image:url(/factory/wide.svg)}
+}
 
 @media (max-width: 900px) {
   .beside, .change, .pair, .ways {grid-template-columns: minmax(0, 1fr)}

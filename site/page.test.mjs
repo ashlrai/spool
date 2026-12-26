@@ -58,13 +58,14 @@ after(async () => {
 })
 
 /** Open the first page from disk, with the server's security policy. */
-async function withPage({ missing, ...options }, fn, first = '') {
+async function withPage({ missing, requests, ...options }, fn, first = '') {
   const context = await browser.newContext({ baseURL: 'https://spool.ashlr.ai', ...options })
   const wrong = []
   try {
     await context.addInitScript(first)
     await context.route('**', route => {
       const { pathname } = new URL(route.request().url())
+      requests?.push(pathname)
       if (missing?.test(pathname)) return route.abort()
       const name = pathname === '/' ? 'index.html' : pathname.includes('.') ? pathname : `${pathname}.html`
       return route.fulfill({ path: join(out, name), headers: { [policy.key]: policy.value } })
@@ -411,77 +412,82 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await marks(), away, 'offscreen animation stops')
   }))
 
-  test('The footer wordmark reveals and closes a small note by keyboard without changing its links', () => withPage({viewport: {width: 1280, height: 800}}, async page => {
-    const footer = page.locator('footer'), egg = footer.locator('.footer-egg'), summary = egg.locator(':scope > summary'), note = egg.locator('.footer-terminal')
-    const destinations = () => footer.locator('nav a').evaluateAll(links => links.map(link => link.getAttribute('href')))
-    const before = await destinations()
-    assert.ok(before.includes('/docs') && before.includes('https://github.com/ashlrai/spool') && before.includes('https://discord.gg/rtBcPuDJxG'))
-    await expect(summary).toHaveAccessibleName('Discover a hidden note from Spool')
-    await expect(summary.locator('.huge')).toHaveText('spool')
-    await expect(note).toBeHidden()
-    await summary.focus()
-    await expect(summary).toBeFocused()
-    await summary.press('Enter')
-    await expect(egg).toHaveAttribute('open', '')
-    await expect(note).toBeVisible()
-    await expect(note).toContainText('SOFTWARE FACTORY')
-    await expect(note).toContainText('one per verified outcome by T')
-    const assign = note.getByRole('radio', {name:'Assign'}), verify = note.getByRole('radio', {name:'Verify'}), ship = note.getByRole('radio', {name:'Ship'})
-    const bead = note.locator('pre b'), left = () => bead.evaluate(el => parseFloat(getComputedStyle(el).left))
-    await expect(assign).toBeChecked()
-    const start = await left()
-    await assign.focus()
-    await assign.press('ArrowRight')
-    await expect(verify).toBeChecked()
-    await expect.poll(left).toBeCloseTo(4*start, 1)
-    await verify.press('ArrowRight')
-    await expect(ship).toBeChecked()
-    await expect.poll(left).toBeCloseTo(7*start, 1)
-    const shipped = await left()
-    await wait(150)
-    assert.equal(await left(), shipped, 'a chosen station stays put')
-    await ship.press('ArrowRight')
-    await expect(assign).toBeChecked()
-    await expect.poll(left).toBeCloseTo(start, 1)
-    const reveal = note.getByText('SF // SOFTWARE FACTORY', {exact:true})
-    await reveal.focus()
-    await reveal.press('Enter')
-    await expect(note.getByText('Software factory, with a wink at San Francisco.')).toBeVisible()
-    await expect(note.locator('pre')).toHaveAttribute('aria-hidden', 'true')
-    await summary.focus()
-    await summary.press('Space')
-    await expect(note).toBeHidden()
-    await expect(summary).toBeFocused()
-    assert.deepEqual(await destinations(), before)
-  }))
+  // The art is CSS-gated on the native disclosure rather than a lazy-load hint.
+  // Its text is decorative; the ordinary caption remains usable if the asset fails.
+  for (const width of [320, 375, 1280]) for (const reducedMotion of ['reduce', 'no-preference']) {
+    test(`The footer loads only the chosen artwork on disclosure at ${width}px (${reducedMotion})`, async () => {
+      const requests = [], expected = width < 760 ? 'compact' : 'wide'
+      await withPage({ viewport: {width, height: 800}, javaScriptEnabled: false, hasTouch: width < 760, reducedMotion, requests }, async page => {
+        const footer = page.locator('footer'), egg = footer.locator('.footer-egg'), summary = egg.locator(':scope > summary')
+        const note = egg.locator('.footer-terminal'), art = note.locator('.sf-art'), bead = art.locator('b')
+        const destinations = () => footer.locator('nav a').evaluateAll(links => links.map(link => link.getAttribute('href')))
+        const before = await destinations()
+        const artwork = () => requests.filter(path => /^\/factory\/(compact|wide)\.svg$/.test(path))
+        await expect(summary).toHaveAccessibleName('Discover a hidden note from Spool')
+        await expect(summary.locator('.huge')).toHaveText('spool')
+        await expect(note).toBeHidden()
+        await summary.scrollIntoViewIfNeeded()
+        await wait(150)
+        assert.deepEqual(artwork(), [], 'no artwork when closed, even at the footer')
+        await summary.focus()
+        await summary.press('Enter')
+        await expect(note).toBeVisible()
+        await expect(note).toContainText('SOFTWARE FACTORY')
+        await expect(note).toContainText('San Francisco')
+        await expect(note).toContainText('one per verified outcome by T')
+        await expect.poll(artwork).toEqual([`/factory/${expected}.svg`])
+        await expect(art).toHaveAttribute('aria-hidden', 'true')
+        const stations = [...readFileSync(at(`factory/${expected}.svg`), 'utf8').match(/y="215"[^>]*>(.*?)<\/text>/)[1].matchAll(/\[ \]/g)].map(m => m.index + 1.5)
+        const columns = expected === 'compact' ? 35 : 72
+        const check = async i => {
+          const result = await note.evaluate(el => {
+            const rect = el.getBoundingClientRect(), a = el.querySelector('.sf-art').getBoundingClientRect()
+            const b = el.querySelector('.sf-art b').getBoundingClientRect()
+            return {x:(b.left+b.width/2-a.left)/a.width, y:(b.top+b.height/2-a.top)/a.height,
+              fits:rect.left>=0&&rect.right<=innerWidth&&a.left>=rect.left&&a.right<=rect.right&&el.scrollWidth<=el.clientWidth+1}
+          })
+          assert.ok(result.fits)
+          assert.ok(Math.abs(result.x * columns - stations[i]) < .5, 'bead centered in empty track slot')
+          assert.ok(Math.abs(result.y * 440 - 210) < 1, 'bead on station row')
+        }
+        const radios = ['Assign','Verify','Ship'].map(name => note.getByRole('radio',{name}))
+        await expect(radios[0]).toBeChecked()
+        await check(0)
+        for (let i=1;i<3;i++) {
+          await radios[i-1].focus()
+          await radios[i-1].press('ArrowRight')
+          await expect(radios[i]).toBeChecked()
+          await check(i)
+        }
+        await expect(bead).toHaveCSS('transition-duration', '0s')
+        if (width<760) {
+          await note.locator('label[for="sf-a"]').evaluate(el => el.scrollIntoView({behavior:'instant',block:'center'}))
+          await note.locator('label[for="sf-a"]').tap()
+          await expect(radios[0]).toBeChecked()
+          await check(0)
+        }
+        await summary.focus()
+        await summary.press('Space')
+        await expect(note).toBeHidden()
+        await expect(summary).toBeFocused()
+        assert.deepEqual(await destinations(), before)
+      })
+    })
+  }
 
-  test('The footer note works by touch without scripts or motion at narrow phone width', () => withPage({
-    viewport: {width: 320, height: 640}, hasTouch: true, javaScriptEnabled: false, reducedMotion: 'reduce', colorScheme: 'dark',
+  test('The footer caption and controls survive a missing artwork file without JavaScript', () => withPage({
+    viewport:{width:320,height:640}, hasTouch:true, javaScriptEnabled:false, reducedMotion:'reduce', missing:/^\/factory\/compact\.svg$/,
   }, async page => {
-    const egg = page.locator('.footer-egg'), summary = egg.locator(':scope > summary'), note = egg.locator('.footer-terminal')
-    await expect(note).toBeHidden()
+    const egg=page.locator('.footer-egg'), summary=egg.locator(':scope > summary'), note=egg.locator('.footer-terminal')
     await summary.scrollIntoViewIfNeeded()
-    const click = await summary.boundingBox()
-    assert.ok(click && click.width >= 44 && click.height >= 44 && click.x >= 0 && click.x + click.width <= 320)
+    const target=await summary.boundingBox()
+    assert.ok(target && target.width>=44 && target.height>=44 && target.x>=0 && target.x+target.width<=320)
     await summary.tap()
     await expect(note).toBeVisible()
-    await note.scrollIntoViewIfNeeded()
-    await expect(note).toBeInViewport({ratio: 0.5})
-    await expect(note.locator('pre b')).toHaveCSS('transition-duration', '0s')
+    await expect(note).toContainText('San Francisco: brief, assign, verify evidence, ship, reuse.')
+    await note.locator('label[for="sf-v"]').evaluate(el => el.scrollIntoView({behavior:'instant',block:'center'}))
     await note.locator('label[for="sf-v"]').tap()
-    await expect(note.getByRole('radio', {name:'Verify'})).toBeChecked()
-    await note.locator('label[for="sf-s"]').tap()
-    await expect(note.getByRole('radio', {name:'Ship'})).toBeChecked()
-    await note.locator('label[for="sf-a"]').tap()
-    await expect(note.getByRole('radio', {name:'Assign'})).toBeChecked()
-    await note.getByText('SF // SOFTWARE FACTORY', {exact:true}).tap()
-    await expect(note.getByText('Software factory, with a wink at San Francisco.')).toBeVisible()
-    const fits = await note.evaluate(el => {
-      const {left, right} = el.getBoundingClientRect()
-      const art = el.querySelector('pre').getBoundingClientRect()
-      return left >= 0 && right <= innerWidth && art.left >= left && art.right <= right && el.scrollWidth <= el.clientWidth + 1
-    })
-    assert.ok(fits, 'the entire terminal note and ASCII art fit the narrow viewport')
+    await expect(note.getByRole('radio',{name:'Verify'})).toBeChecked()
     await summary.scrollIntoViewIfNeeded()
     await summary.tap()
     await expect(note).toBeHidden()
