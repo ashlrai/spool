@@ -62,7 +62,7 @@ _PREAMBLE = r"""
             if (p === el && invisible.get(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
             const fill = style.webkitTextFillColor || style.color;
-            blank.set(p, !!fill && fill.startsWith('rgba(') && fill.endsWith(', 0)')); 
+            blank.set(p, !!fill && (/^rgba\(.*?, 0\)$/.test(fill) || /\/\s*0\)$/.test(fill)));
         }
         for (const p of path) concealed.set(p, result);
         return invisible.get(el) || result;
