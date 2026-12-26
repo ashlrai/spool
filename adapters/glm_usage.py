@@ -42,6 +42,10 @@ DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
+TOO_LARGE = (
+    "The quota response is too large. "
+    "Pipe in the original JSON response or try again with --fetch."
+)
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -116,7 +120,7 @@ def fetch(connections=None):
             raise QuotaError(NO_READING)
         size = response.length
         if size is not None and size > MAX_BYTES:
-            raise QuotaError("The quota response is too large.")
+            raise QuotaError(TOO_LARGE)
         require(size is None or size >= 0)
         try:
             raw = response.read(MAX_BYTES + 1)
@@ -179,7 +183,7 @@ ENCODER = json.JSONEncoder(separators=(",", ":"))
 
 def limits(raw):
     if len(raw) > MAX_BYTES:
-        raise QuotaError("The quota response is too large.")
+        raise QuotaError(TOO_LARGE)
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
     require(isinstance(data, dict) and ("code" in data or "success" in data))

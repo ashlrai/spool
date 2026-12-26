@@ -870,6 +870,13 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--fetch", reason="too large")
         self.assertEqual(self.response.read.call_count, 1)
 
+    def test_oversize_response_says_what_to_do_next(self):
+        oversize = b" " * (glm_usage.MAX_BYTES + 1)
+        self.invoke(oversize, reason="--fetch")
+        self.invoke(oversize, "--fetch", reason="--fetch")
+        self.response.length = glm_usage.MAX_BYTES + 1
+        self.invoke(envelope(SHORT), "--fetch", reason="--fetch")
+
     def test_observe_reuses_argument_parser_across_calls(self):
         data = envelope(SHORT, WEEK)
         short = {"remaining_bps": 8765, "reset_at": NOW + 600}
