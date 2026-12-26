@@ -1125,6 +1125,23 @@ class InventoryTests(unittest.TestCase):
             providers = cloud.report()["providers"]
         self.assertEqual(providers, {tool: cloud.empty("ok") for tool in VERSION})
 
+    def test_unstarted_reader_closes_child_stdout_and_stops_child(self):
+        started = []
+        real = subprocess.Popen
+
+        def popen(*args, **kw):
+            started.append(real(*args, **kw))
+            return started[-1]
+
+        with patch.object(subprocess, "Popen", popen), \
+                patch.object(cloud, "background", side_effect=RuntimeError("PRIVATE_threads")):
+            with self.assertRaises(RuntimeError):
+                cloud.run(sys.executable, ["-I", "-S", "-c", "import time;time.sleep(10)"],
+                          self.root, time.monotonic() + 5)
+        child, = started
+        self.assertTrue(child.stdout.closed)
+        self.assertNotEqual(child.wait(timeout=5), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

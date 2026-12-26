@@ -217,8 +217,11 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         with child.stdout as stream:
             return stream.read(limit + 1)
 
+    started = False
     try:
-        body = background(read).result(timeout=max(0, until - time.monotonic()))
+        task = background(read)
+        started = True
+        body = task.result(timeout=max(0, until - time.monotonic()))
         require(len(body) <= limit)
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
@@ -245,6 +248,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                 child.wait(timeout=0.3)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        if not started:
+            child.stdout.close()
         raise
     finally:
         if not WINDOWS:
