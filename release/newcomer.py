@@ -469,7 +469,17 @@ def main(argv):
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
     try:
-        Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+        fd, temp = tempfile.mkstemp(dir=".", prefix="result.json.")
+        os.close(fd)
+        try:
+            Path(temp).write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+            os.replace(temp, "result.json")
+        except OSError:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+            raise
     except OSError as error:
         return f"Cannot write result.json: {error}. Fix the filesystem error, then run try again from a writable directory."
     return "It fails: " + ", ".join(failed) if failed else None

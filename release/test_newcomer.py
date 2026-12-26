@@ -953,6 +953,29 @@ class MainTests(unittest.TestCase):
         self.assertIn("Fix the filesystem error", message)
         self.assertIn("then run try again from a writable directory", message)
 
+    def test_an_interrupted_result_write_keeps_the_file_unchanged(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        root = Path(room.name).resolve()
+        old = root / "result.json"
+        old.write_text("previous result", encoding="utf-8")
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(root)
+        real_write_text = Path.write_text
+
+        def interrupted(path, text, *args, **kwargs):
+            real_write_text(path, text[:5], *args, **kwargs)
+            raise OSError("No space left on device")
+
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person"), patch.object(newcomer, "attempt", return_value={}), \
+                patch.object(Path, "write_text", interrupted):
+            message = newcomer.main(["try", FEDORA])
+        self.assertIn("Cannot write result.json", message)
+        self.assertEqual(old.read_text(encoding="utf-8"), "previous result")
+        self.assertEqual([path.name for path in root.iterdir()], ["result.json"])
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):
