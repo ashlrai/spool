@@ -151,6 +151,7 @@ def publish(folder, name, payload, previous, guard):
             current = lookup(folder, name)
             if current and stamp(current) == staged[0]:
                 move(folder, name, stage, swap)
+                os.fsync(folder)
             raise
         if swap:
             cleanup = previous[0]

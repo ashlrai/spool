@@ -615,8 +615,18 @@ class PeerSetupTests(unittest.TestCase):
                 raise OSError("private diagnostic")
             return value
 
-        with patch.object(peer, "read", readback):
+        original_sync = os.fsync
+        folder = self.folder.stat()
+        synced = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), folder):
+                synced.append(self.worker.read_bytes())
+            original_sync(fd)
+
+        with patch.object(peer, "read", readback), patch.object(os, "fsync", sync):
             self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(synced, [OLD, OLD])  # Backup publication, then worker rollback.
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(stat.S_IMODE(self.worker.stat().st_mode), 0o755)
         self.assertEqual(self.backup.read_bytes(), OLD)
