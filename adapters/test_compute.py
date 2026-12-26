@@ -164,6 +164,16 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(lib.CFRelease.call_args_list[0].args[0].value, 33)
             self.assertEqual(lib.CFRelease.call_args_list[1].args, (22,))
 
+    def test_mac_available_leaves_a_missing_capacity_unknown(self):
+        lib = Mock()
+        lib.CFURLCreateFromFileSystemRepresentation.return_value = 22
+        lib.CFURLCopyResourcePropertyForKey.return_value = False
+        with patch.object(m.c, "CDLL", return_value=lib), \
+                patch.object(m.c.c_void_p, "in_dll", return_value=c.c_void_p(11)):
+            self.assertIsNone(m.mac_available("/Users/example"))
+        lib.CFNumberGetValue.assert_not_called()
+        lib.CFRelease.assert_called_once_with(22)
+
     def test_mac_available_releases_the_url_when_the_capacity_key_is_missing(self):
         lib = Mock()
         lib.CFURLCreateFromFileSystemRepresentation.return_value = 22
@@ -199,7 +209,7 @@ class ComputeTests(unittest.TestCase):
         usage = self.usage(Path.home())
         room = m.mac_available(Path.home())
         self.assertTrue(usage.free - m.GIB <= room <= usage.total, (usage, room))
-        self.assertEqual(m.mac_available("/no/such/folder"), 0)
+        self.assertIsNone(m.mac_available("/no/such/folder"))
 
     def test_native_read_only_sample_matches_closed_public_shape(self):
         raw = Path(m.__file__).read_bytes()
