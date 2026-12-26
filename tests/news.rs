@@ -2224,3 +2224,88 @@ fn undated_entries_do_not_accumulate_on_their_page() {
     assert_eq!(check_news(&f)["unread"], 3);
     assert!(saved_news(&f)["entries"]["v699"].get("text").is_none());
 }
+
+#[test]
+#[cfg(unix)]
+fn cargo_repair_ignores_empty_rustup_environment_variables() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let home = fs::canonicalize(&home).unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("Cargo.lock"), "version = 4\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "Cargo.toml", "Cargo.lock"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let path = std::env::join_paths(
+        std::iter::once(root.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let cargo = root.path().join("cargo");
+    let check = |home_env: &std::ffi::OsStr, rustup_check: &str| {
+        fs::write(
+            &cargo,
+            format!(
+                r#"#!/bin/sh
+[ "$*" = 'metadata --locked --offline --no-deps --format-version 1' ] || exit 1
+{rustup_check}
+[ -z "${{RUSTUP_TOOLCHAIN+x}}" ] || exit 1
+printf '{{"workspace_root":"%s","packages":[{{"manifest_path":"%s/Cargo.toml","dependencies":[]}}]}}\n' "$PWD" "$PWD"
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .env("PATH", &path)
+            .env("HOME", home_env)
+            .env("RUSTUP_HOME", "")
+            .env("RUSTUP_TOOLCHAIN", "")
+            .args(["news", "repair", ".", "--ecosystem", "cargo", "--all"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["checked"], 0);
+        assert_eq!(report["repairs"], json!([]));
+    };
+    check(
+        home.as_os_str(),
+        r#"[ "$RUSTUP_HOME" = "$(cd "${0%/*}" && pwd -P)/home/.rustup" ] || exit 1"#,
+    );
+    check(
+        std::ffi::OsStr::new(""),
+        r#"[ -z "${RUSTUP_HOME+x}" ] || exit 1"#,
+    );
+}

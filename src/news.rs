@@ -1133,14 +1133,19 @@ fn run_repair(
             }
             if matches!(ecosystem, RepairEcosystem::Cargo) {
                 let rustup = std::env::var_os("RUSTUP_HOME")
+                    .filter(|value| !value.is_empty())
                     .map(PathBuf::from)
                     .or_else(|| {
-                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup"))
+                        std::env::var_os("HOME")
+                            .filter(|value| !value.is_empty())
+                            .map(|home| PathBuf::from(home).join(".rustup"))
                     });
                 if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
                     child.env("RUSTUP_HOME", rustup);
                 }
-                if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+                if let Some(toolchain) =
+                    std::env::var_os("RUSTUP_TOOLCHAIN").filter(|value| !value.is_empty())
+                {
                     child.env("RUSTUP_TOOLCHAIN", toolchain);
                 }
             }
