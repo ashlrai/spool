@@ -501,6 +501,7 @@ def read_codex(child, *, want_models=True):
         # limits count without it.
         with suppress(Exception):
             found = {}
+            named, checked = set(), None  # Models share a few effort names.
             # Spool's worker always goes to OpenAI, whatever the settings name.
             rows = ask("model/list", 3, {"modelProvider": "openai"})["data"]
             require(isinstance(rows, list) and len(rows) <= 800)
@@ -514,7 +515,8 @@ def read_codex(child, *, want_models=True):
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours.
                 require(effort not in ("ultra", "persistent"))
-                require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
+                require(isinstance(effort, str) and (effort == checked or _EFFORT.fullmatch(effort)))
+                checked = effort
                 efforts = []
                 seen = set()
                 for item in row.get("supportedReasoningEfforts") or ():
@@ -525,8 +527,7 @@ def read_codex(child, *, want_models=True):
                     if level not in seen:
                         seen.add(level)
                         efforts.append(level)
-                        if level != effort:
-                            require(_EFFORT.fullmatch(level))
+                named |= seen
                 uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] in ("fast", "priority") for tier in row.get("serviceTiers") or ())
                 found[model] = uses
@@ -536,6 +537,7 @@ def read_codex(child, *, want_models=True):
                     require("default" not in found)
                     found["default"] = uses
             require("default" in found)
+            require(all(map(_EFFORT.fullmatch, named)))
             models = found
     return limits, models
 

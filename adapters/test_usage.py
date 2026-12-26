@@ -2417,7 +2417,40 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(len(models), 9)
         self.assertEqual(models["gpt-6.0-sol"]["efforts"], ["medium", "low"])
-        self.assertEqual(checked, ["medium", "low"] * 8)
+        self.assertEqual(sorted(checked), ["low", "medium", "medium"])
+
+    def test_read_codex_checks_effort_names_per_list_not_per_model(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": level} for level in ("low", "medium", "high", "max")
+                ],
+            }
+            for i in range(80)
+        ]
+        checked = []
+        pattern = usage._EFFORT
+
+        class Efforts:
+            def fullmatch(self, value):
+                checked.append(value)
+                return pattern.fullmatch(value)
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ), patch.object(usage, "_EFFORT", Efforts()):
+            _, models = usage.read_codex(Mock())
+            self.assertEqual(len(models), 81)
+            self.assertEqual(len(checked), 5)
+            # A bad name in the last row still drops the whole list.
+            rows[-1]["supportedReasoningEfforts"].append({"reasoningEffort": "--flag"})
+            self.assertEqual(usage.read_codex(Mock()), ({}, {}))
 
     def test_read_codex_never_validates_efforts_it_drops(self):
         rows = [
@@ -2447,7 +2480,7 @@ print(json.dumps(%r))
         ), patch.object(usage, "_EFFORT", Efforts()):
             _, models = usage.read_codex(Mock())
         self.assertEqual(len(models), 9)
-        self.assertEqual(checked, ["medium", "low"] * 8)
+        self.assertEqual(checked, ["medium", "low"])
 
     def test_agy_models_keeps_a_row_whose_label_has_invalid_utf8(self):
         payload = b"gemini-4-neon-low\tGemini \xffNeon (Low)\n"
