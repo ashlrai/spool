@@ -1173,6 +1173,57 @@ fn an_empty_browser_pin_does_not_hash_the_pool() {
 }
 
 #[test]
+fn wrong_length_browser_pins_do_not_hash_the_pool() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..20 {
+        let error = run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some("short".into()),
+                all_in: false,
+            },
+            &b""[..],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "pool changed since this browser reading started; review the pool and take a new reading"
+        );
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
+    assert!(!dir.path().join("offers.lock").exists());
+
+    let error = run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some("0".repeat(64)),
+            all_in: false,
+        },
+        &b""[..],
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "pool changed since this browser reading started; review the pool and take a new reading"
+    );
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 1);
+}
+
+#[test]
 fn capturing_after_a_pool_change_explains_what_happened_and_what_to_do() {
     let (mut p, _, _) = fixture();
     let dir = tempfile::tempdir().unwrap();

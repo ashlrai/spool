@@ -802,7 +802,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     };
     let key = if let Some(pin) = options.pool_sha256.as_deref() {
         ensure!(
-            !pin.is_empty() && pin == pool_hash(pool)?,
+            pin.len() == 64 && pin == pool_hash(pool)?,
             "pool changed since this browser reading started; review the pool and take a new reading"
         );
         ensure!(supported, "Track the Claude weekly subscription first");
