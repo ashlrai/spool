@@ -87,6 +87,7 @@ def forms(secret):
              escaped_html.encode(),
              escaped_html.replace("&#x27;", "'").encode(),
              escaped_html.replace("&#x27;", "&#39;").encode(),
+             escaped_html.replace("&#x27;", "&apos;").encode(),
              html.escape(text, quote=False).encode()}
     for ascii_only in (True, False):
         escaped = json.dumps(text, ensure_ascii=ascii_only)[1:-1]
