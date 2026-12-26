@@ -95,8 +95,9 @@ somebody else's data, and messages in their name.
 
 ## How it is written
 
-- The simplest code that solves the whole problem. Look for what already exists
-  before you add something. Deleting code is good.
+- Question the requirement first. Remove what is not needed before adding
+  anything, reuse what exists, and simplify what remains. Automate proven
+  repeatable work and keep the checks that prove the result.
 - No new dependency without a reason that survives a second look.
 - Rust 1.89, or 1.92 for the app, and edition 2024. Python 3.9 and
   newer. The app has to work in Safari 15.4.
