@@ -107,6 +107,25 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
             self.assertEqual(opened.call_count, 1)
 
+    def test_codex_retry_does_not_recover_a_thread_from_a_missing_log(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        hosted.codex_write_json(hosted.codex_thread(path), "old-thread")
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        with patch.object(hosted.subprocess, "Popen", return_value=FakeRun()) as opened, \
+                patch.object(hosted.time, "monotonic", side_effect=[0, 1]):
+            with self.assertRaises(TimeoutError):
+                hosted.codex_start(args, self.job)
+            with self.assertRaises(FileExistsError):
+                hosted.codex_start(args, self.job)
+        self.assertEqual(opened.call_count, 1)
+        self.assertFalse(hosted.codex_thread(path).exists())
+
     def test_a_second_codex_start_reads_no_log_bytes(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)

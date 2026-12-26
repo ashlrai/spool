@@ -174,6 +174,7 @@ def codex_start(args, job):
     with log:
         try:
             codex_mark(path).unlink(missing_ok=True)
+            codex_thread(path).unlink(missing_ok=True)
             env = {key: value for key, value in os.environ.items()
                    if key in ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG",
                               "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
