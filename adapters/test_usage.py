@@ -2705,6 +2705,26 @@ print(json.dumps(%r))
             self.assertEqual(limits, {})
             self.assertEqual(models, {})
 
+    def test_read_codex_recognizes_both_fast_service_tiers(self):
+        for tier in ("fast", "priority"):
+            row = {
+                "model": "gpt-6.3-astra",
+                "isDefault": True,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+                "serviceTiers": [{"id": tier}],
+            }
+
+            def ask(method, request_id, params):
+                return {"data": [row]} if method == "model/list" else {}
+
+            with self.subTest(tier=tier), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
+                _, models = usage.read_codex(Mock())
+            self.assertFalse(models["default"]["fast"])
+            self.assertTrue(models["default"]["faster"])
+
     def test_read_codex_rejects_more_than_one_default_model(self):
         valid = {
             "model": "gpt-6.3-astra",
