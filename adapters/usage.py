@@ -609,9 +609,9 @@ def stop(child):
     # Let app-server shut down on EOF before escalating. A hung process
     # may have children holding a pipe, so signal the private process group.
     if child.stdin:
-        with suppress(OSError):
+        with suppress(OSError, ValueError):
             child.stdin.close()
-    with suppress(OSError):
+    with suppress(OSError, ValueError):
         child.stdout.close()
     if WINDOWS:
         try:

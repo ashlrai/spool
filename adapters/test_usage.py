@@ -846,16 +846,17 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
             usage.stop(child)
         self.assertEqual(child.wait.call_count, 1)
 
-    def test_stop_still_reaps_child_when_closing_pipes_raises_oserror(self):
+    def test_stop_still_reaps_child_when_closing_pipes_raises(self):
         for stream in ("stdin", "stdout"):
-            child = Mock(pid=1234)
-            getattr(child, stream).close.side_effect = OSError("closed")
-            with self.subTest(stream=stream), _DIRECT, patch.multiple(
-                usage, WINDOWS=False, os=Mock(killpg=Mock(side_effect=ProcessLookupError))
-            ):
-                usage.stop(child)
-            child.stdout.close.assert_called_once_with()
-            child.wait.assert_called_once_with(timeout=0.5)
+            for error in (OSError, ValueError):
+                child = Mock(pid=1234)
+                getattr(child, stream).close.side_effect = error("closed")
+                with self.subTest(stream=stream, error=error), _DIRECT, patch.multiple(
+                    usage, WINDOWS=False, os=Mock(killpg=Mock(side_effect=ProcessLookupError))
+                ):
+                    usage.stop(child)
+                child.stdout.close.assert_called_once_with()
+                child.wait.assert_called_once_with(timeout=0.5)
 
     def test_stop_on_windows_tolerates_exited_kill_and_stuck_wait(self):
         child = Mock(pid=1234)
