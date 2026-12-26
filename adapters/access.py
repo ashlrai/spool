@@ -361,8 +361,7 @@ def inspect(tool, deadline):
             # Installed by its long name, it also calls itself that.
             return code, text.replace("antigravity", "agy") if tool == "agy" else text
 
-        said = command("--version")[1]
-        matched = re.fullmatch(version, said)
+        matched = re.fullmatch(version, command("--version")[1])
         require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
         if not advertised(command("--help")[1], tool, group):
