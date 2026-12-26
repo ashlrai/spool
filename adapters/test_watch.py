@@ -827,6 +827,30 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_timeout_explains_automatic_retry(self):
+        output = io.StringIO()
+        timeout = subprocess.TimeoutExpired([str(self.controller), "queue", "inspect"], 10)
+        ticks = iter(range(1))
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=lambda _: next(ticks))), patch.object(
+                subprocess, "run", side_effect=timeout
+            ) as run:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        run.assert_called_once()
+        (failure,) = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="inspect_failed",
+                mission=1,
+                code=124,
+                reason="spool_timeout",
+                action="check that spool responds; watch retries on the next tick",
+            ),
+        )
+
     def test_spool_exit_codes_124_and_tempfail_are_reported_as_spool_exit(self):
         for code in (124, watch.EX_TEMPFAIL):
             with self.subTest(code=code):
