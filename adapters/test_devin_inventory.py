@@ -1577,6 +1577,23 @@ class DevinCommandTests(unittest.TestCase):
             runpy.run_path(devin.__file__, run_name="__main__")
         self.assertEqual(stopped.exception.code, message)
 
+    def test_unsupported_cli_path_explains_how_to_fix_it(self):
+        message = (
+            "Devin CLI lookup returned an unsupported path; "
+            "install the Devin CLI at an absolute path (an .exe on Windows) and try again"
+        )
+        for binary in ("relative/devin.exe", str(self.home / "devin.cmd")):
+            with (
+                patch.object(devin.os, "name", "nt"),
+                patch.object(devin, "Path", type(self.home)),
+                patch.object(sys, "argv", [devin.__file__]),
+                patch("shutil.which", return_value=binary),
+                self.assertRaises(devin.MissingCLI) as stopped,
+            ):
+                devin.inventory()
+            self.assertEqual(str(stopped.exception), message)
+        self.assertEqual(self.args, [])
+
     def test_unstartable_cli_is_reported_apart_from_other_failures(self):
         message = (
             "Could not start the Devin CLI; "
