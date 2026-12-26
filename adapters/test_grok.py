@@ -908,6 +908,29 @@ print(commands[tuple(sys.argv[2:])])
             ("missing", None, "missing"),
         )
 
+    def test_local_probes_allow_the_remaining_deadline_for_exit(self):
+        def wait(timeout):
+            if timeout <= 1:
+                raise subprocess.TimeoutExpired("grok", timeout)
+            return 0
+
+        with patch("grok.stop_child"):
+            for scan in (None, grok.UsageScan()):
+                child = Mock()
+                child.stdout = io.BytesIO(b"no matching help\n")
+                child.wait.side_effect = wait
+                with patch("grok.subprocess.Popen", return_value=child):
+                    deadline = time.monotonic() + 5
+                    if scan is None:
+                        self.assertEqual(
+                            grok.local_command("grok", (), str(self.root), {}, deadline),
+                            b"no matching help\n",
+                        )
+                    else:
+                        self.assertFalse(
+                            grok.local_scan("grok", (), str(self.root), {}, deadline, scan)
+                        )
+
     def test_a_stalled_local_cli_is_reported_as_timeout(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)

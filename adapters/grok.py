@@ -234,7 +234,7 @@ def local_command(binary, args, cwd, env, deadline):
     def consume(child):
         raw = child.stdout.read(128 * 1024 + 1)
         require(len(raw) <= 128 * 1024, "oversized")
-        require(child.wait(timeout=1) == 0, "failed")
+        require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0, "failed")
         return raw
 
     return local_process(binary, args, cwd, env, deadline, consume)
@@ -253,7 +253,7 @@ def local_scan(binary, args, cwd, env, deadline, scan):
             if scan.done():
                 # The matched line is the evidence. Stop the CLI there.
                 return True
-        require(child.wait(timeout=1) == 0)
+        require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0)
         return scan.end()
 
     return local_process(binary, args, cwd, env, deadline, consume)
