@@ -103,7 +103,7 @@ def available(name):
         listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
         return False
-    if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024:
+    if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024 or b"\x00" in listed.stdout:
         return False
     exact = re.compile(rb"(?:\A|[\n\r])" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
     first = re.search(exact, listed.stdout)
