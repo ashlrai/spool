@@ -2,13 +2,14 @@
 """Report the local CLIs' own sign-in status. No account data leaves the host."""
 
 from concurrent.futures import Future, TimeoutError
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
 import selectors
+import shutil
 import signal
 import subprocess
 import sys
@@ -349,6 +350,16 @@ def advertised(text, usage, name):
     ))
 
 
+@contextmanager
+def scratch():
+    folder = tempfile.mkdtemp()
+    try:
+        yield folder
+    finally:
+        # A process left behind can still hold it. That must not lose the answer.
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def inspect(tool, deadline):
     exe = executable(tool)
     if exe is None:
@@ -357,7 +368,7 @@ def inspect(tool, deadline):
         return result(evidence="unsupported")
     args, version = COMMANDS[tool]
     group = args[0]
-    with tempfile.TemporaryDirectory() as temporary:
+    with scratch() as temporary:
         # Each command gets its own folder, so no probe sees another's files.
         def identity():
             st = exe.stat()

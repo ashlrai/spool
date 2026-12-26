@@ -501,6 +501,17 @@ class Readiness(unittest.TestCase):
         self.assertEqual(len(seen), 4)
         self.assertTrue(all(folder.is_absolute() for folder in seen))
 
+    def test_a_probe_folder_that_cannot_be_removed_keeps_the_answer(self):
+        self.stub("grok")
+        steps = [(0, VERSIONS["grok"]),
+                 (0, "Usage: grok\nCommands:\n  models  List models"),
+                 (0, "You are logged in with PRIVATE.")]
+        # The folders that stay behind go away with the test's own folder.
+        with patch.object(access.tempfile, "tempdir", str(self.root)), \
+                patch.object(access, "run", side_effect=steps), \
+                patch.object(os, "rmdir", side_effect=OSError(16, "Device or resource busy")):
+            self.assertEqual(access.inspect("grok", 100), told("grok", IN))
+
     def test_grok_status_skips_a_help_probe_with_no_extra_argument(self):
         self.stub("grok")
         steps = [(0, VERSIONS["grok"]),
