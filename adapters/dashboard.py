@@ -542,7 +542,7 @@ def main():
         output = observation + "\n"
         require(sys.stdout.write(output) == len(output))
         sys.stdout.flush()
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         raise ObservationUnwritten()
 
 

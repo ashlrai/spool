@@ -940,6 +940,28 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(D["ObservationUnwritten"]):
             D["main"]()
 
+    def test_text_rejecting_stdout_is_reported_as_unwritten(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        class Binary:
+            def write(self, text):
+                raise TypeError("bytes required")
+
+            def flush(self):
+                pass
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch.object(D["sys"], "stdout", Binary()), \
+                self.assertRaises(D["ObservationUnwritten"]):
+            D["main"]()
+
     def test_closed_stdout_is_never_reported_as_success(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
         argv = [
