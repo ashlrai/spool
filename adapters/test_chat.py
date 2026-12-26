@@ -1306,6 +1306,13 @@ class ChatTests(unittest.TestCase):
             bot = chat.Telegram(TELEGRAM)
             self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 45)
 
+    def test_a_rate_limit_waits_as_long_as_a_service_body_says(self):
+        _, on = through((429, dict(message="slow down", retry_after=4)))
+        with on:
+            bot = chat.Discord(DISCORD)
+            trouble = self.trouble("slow_down", lambda: bot.api("GET", "/users/@me"))
+        self.assertEqual(trouble.wait, 4)
+
     def test_a_zero_retry_after_waits_one_second_instead_of_thirty(self):
         _, on = through((429, dict(ok=False, parameters=dict(retry_after=0))))
         with on:

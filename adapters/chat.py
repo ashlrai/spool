@@ -115,7 +115,10 @@ def call(host, method, path, headers, body=None, timeout=20):
         if retry is None:
             # Telegram says how long in the body.
             try:
-                retry = json.loads(raw)["parameters"]["retry_after"]
+                body = json.loads(raw)
+                retry = body.get("retry_after")
+                if retry is None:
+                    retry = (body.get("parameters") or {}).get("retry_after")
             except STRANGE + (RecursionError,):
                 pass
         try:
