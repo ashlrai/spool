@@ -763,6 +763,26 @@ class Integrations(unittest.TestCase):
                 scan.mcp(row)
         self.assertEqual(substitute.call_count, 0)
 
+    def test_noncanonical_labels_are_normalized_in_one_pass(self):
+        lowered, translated = [], []
+
+        class Name(str):
+            def lower(self):
+                lowered.append(self)
+                return super().lower()
+
+            def translate(self, table):
+                translated.append(self)
+                return super().translate(table)
+
+        names = [Name("GitHub"), Name("Google Drive")] * 16
+        self.assertEqual(
+            [scan.label(name) for name in names],
+            ["github", "google-drive"] * 16,
+        )
+        self.assertEqual(lowered, [])
+        self.assertEqual(translated, names)
+
     def test_non_canonical_labels_do_not_scan_every_row_with_a_regex(self):
         names = ["Google Drive", "phantom_secrets_mcp", "GitHub", PRIVATE] * 8
         with patch("integrations.re.sub", wraps=scan.re.sub) as substitute:
