@@ -1127,6 +1127,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.reject(data, *AGY)
         self.reject(data, *INVENTORY)
 
+    def test_agy_inventory_rejects_duplicate_unreported_windows(self):
+        data = agy()
+        buckets = data["command"]["data"]["groups"][-1]["buckets"]
+        buckets.append({"window": "daily"})
+        self.assertEqual(self.inventory(data)[-1]["5h"]["state"], "reported")
+        buckets.append({"window": "daily"})
+        self.reject(data, *AGY)
+        self.reject(data, *INVENTORY)
+
     def test_agy_inventory_reports_a_bucket_error_as_unknown(self):
         data = agy()
         bucket = data["command"]["data"]["groups"][-1]["buckets"][-1]

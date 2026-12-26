@@ -339,7 +339,7 @@ def agy_inventory(data, now):
         buckets = group["buckets"]
         require(isinstance(buckets, list) and len(buckets) <= 32)
         selected = unique(
-            [(b["window"], b) for b in buckets if b.get("window") in ("5h", "weekly")]
+            [(b["window"], b) for b in buckets]
         )
         rows.append({"name": name, **{period: agy_reading(selected.get(period, {}), disabled, now) for period in ("5h", "weekly")}})
     # Deliberately no top-level windows. This report cannot fund dispatch.
