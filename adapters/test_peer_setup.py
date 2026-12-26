@@ -1038,6 +1038,23 @@ class PeerSetupTests(unittest.TestCase):
                     run.return_value = subprocess.CompletedProcess([], 0, args)
                     self.assertEqual(self.works(), busy)
 
+    def test_ps_builds_one_suffix_for_many_arguments(self):
+        suffixes = []
+
+        class Name(bytes):
+            def __radd__(self, prefix):
+                suffixes.append(prefix)
+                return prefix + bytes(self)
+
+        items = [b"python"] + [b"other-spool-home/worker.py"] * 18 + [b"/home/me/spool-home/worker.py"]
+        args = b" ".join(items) + b"\n"
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, args)), \
+                patch.object(peer.os, "fsencode", return_value=Name(b"spool-home/worker.py")):
+            self.assertTrue(self.works())
+        self.assertEqual(suffixes, [b"/"])
+        self.assertGreaterEqual(len(items), 10 * len(suffixes))
+
     def test_ps_normalizes_only_possible_worker_arguments(self):
         worker = b"/home/me/spool-home//worker.py"
         args = b"python " + b"/tmp/./other.py " * 20 + worker + b"\n"
