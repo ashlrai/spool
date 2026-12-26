@@ -1227,7 +1227,10 @@ fn busy_prompts_explain_the_available_call_budget() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "busy-2"], 0);
     let prompt = String::from_utf8(raw).unwrap();
-    assert!(prompt.contains("b while B is available and a while B is busy."), "{prompt}");
+    assert!(
+        prompt.contains("b while B is available and a while B is busy."),
+        "{prompt}"
+    );
 }
 
 #[test]
