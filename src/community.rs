@@ -260,6 +260,10 @@ impl Packet {
         );
         let submitted: Self = object(body).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
+        ensure!(
+            submitted.case_sha256.is_some() == submitted.evidence.is_some(),
+            "provide both case_sha256 and evidence or omit both"
+        );
         let c = challenge(&submitted.challenge)?;
         let actual = Self::checked(c, submitted.values)?;
         ensure!(

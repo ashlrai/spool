@@ -257,6 +257,22 @@ fn a_case_saved_with_a_byte_order_mark_is_accepted() {
 }
 
 #[test]
+fn incomplete_case_claims_explain_which_fields_belong_together() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "alias-1"]);
+    for key in ["case_sha256", "evidence"] {
+        let mut case = record.clone();
+        case.as_object_mut().unwrap().remove(key).unwrap();
+        fs::write(root.join("input"), case.to_string()).unwrap();
+        assert_eq!(
+            refusal(root, &["community", "check", "input"]),
+            "provide both case_sha256 and evidence or omit both"
+        );
+    }
+}
+
+#[test]
 fn a_null_claim_in_the_evidence_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
