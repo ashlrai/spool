@@ -1252,6 +1252,7 @@ CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 var onPress: (() -> Void)? = nil
+var moveConfirm = false
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0, urlReads = 0
@@ -1274,7 +1275,12 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     }
     if key == "AXSubrole" { subroleReads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
-    if key == "AXValue" { valueReads[node,default:0] += 1 }
+    if key == "AXValue" {
+        valueReads[node,default:0] += 1
+        if moveConfirm && fields[node]?["AXTitle"] as? String == "Reset for free" {
+            fields[node]!["AXParent"] = page
+        }
+    }
     if key == "AXDescription" || key == "AXTitle" { nameReads += 1 }
     if key == "AXParent" { parentReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
@@ -1562,12 +1568,15 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     nameReads = 0
     let done = (try? redeem(view,deadline:deadline,remaining:0)) != nil
     precondition(pressed == (done ? [reset,confirm] : [reset]))
-    precondition(parentReads.values.reduce(0,+) == 0)
+    precondition(!done || parentReads.values.reduce(0,+) > 0)
     precondition(valueReads.values.allSatisfy { $0 <= 1 })
     precondition(!done || subroleReads[branch] == slowPolls + 1)
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+moveConfirm = true
+precondition(!confirms([]))
+moveConfirm = false
 precondition(!confirms([node("AXButton",["AXTitle":"Cancel","AXDescription":"Close"])]))
 // Confirmation button checks reuse cached names from the modal scan.
 let extraCancels = (0..<9).map { _ in node("AXButton",["AXTitle":"Cancel"]) } + [node("AXButton",["AXDescription":"Close"])]
@@ -1651,7 +1660,7 @@ onPress = {
 pressed = []
 parentReads = [:]
 precondition((try? redeem(reusedView,deadline:deadline,remaining:0)) != nil)
-precondition(pressed == [reusedReset, reusedConfirm] && parentReads.values.reduce(0,+) == 0)
+precondition(pressed == [reusedReset, reusedConfirm] && parentReads.values.reduce(0,+) > 0)
 let morphedChild = node("AXGroup")
 let morphedConfirm = node("AXButton",["AXTitle":"Reset for free"])
 let morphedSlot = node("AXGroup",[:],[morphedChild])

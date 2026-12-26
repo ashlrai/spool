@@ -1112,7 +1112,9 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             if buttonNames[0] == "Reset for free" { confirmButtons.append(control) }
         }
         let confirm=try only(confirmButtons)
-        try check(Int(Date().timeIntervalSince1970)<deadline && CFEqual(try parentArea(confirm),view.area))
+        clearSnapshot()
+        let path = try ancestors(of:confirm,in:view.area)
+        try check(Int(Date().timeIntervalSince1970)<deadline && path.contains(where: { CFEqual($0,modal) }))
         try press(confirm,view.area)
         return
     }
