@@ -47,6 +47,10 @@ class InvalidReply(Exception):
     """The request succeeded, but its response cannot establish what happened."""
 
 
+class CodexStartTimeout(TimeoutError):
+    """Codex has not confirmed a session before its start deadline."""
+
+
 def repository(remote):
     found = re.fullmatch(
         r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
@@ -252,7 +256,7 @@ def codex_start(args, job):
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
                       f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
                       "published, with this project in it: https://chatgpt.com/codex/settings/environments")
-    raise TimeoutError
+    raise CodexStartTimeout
 
 
 def codex_look(args, job):
@@ -543,7 +547,7 @@ def answer(args):
             return act(args, job)
         except Refused as no:
             return dict(state="refused", why=str(no))
-        except TimeoutError:
+        except CodexStartTimeout:
             return dict(state="unclear", why=f"{args.maker} did not say within {args.seconds} seconds that it "
                                              f"started a session. The session may still start. Look for one at "
                                              f"{PAGES[args.maker]} before trying again.")

@@ -1226,6 +1226,28 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("Check the network connection and try again", said["why"])
         self.assertEqual(self.asked, [])
 
+    def test_other_timeouts_do_not_claim_a_codex_start_deadline(self):
+        self.job["folder"] = "unused"
+        for maker in hosted.ACTIONS:
+            for stage in ("settings", "start"):
+                with self.subTest(maker=maker, stage=stage):
+                    attempted = []
+
+                    def start(args, job):
+                        attempted.append(args.maker)
+                        raise TimeoutError
+
+                    args = hosted.argparse.Namespace(maker=maker, action="start", probe=False, seconds=10)
+                    with patch.object(hosted, "lacks", return_value=None,
+                                      side_effect=TimeoutError if stage == "settings" else None), \
+                            patch.dict(hosted.ACTIONS[maker], start=start), \
+                            patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+                        said = hosted.answer(args)
+                    self.assertEqual(said, dict(
+                        state="unclear", why=f"{maker} did not say whether it started a session. "
+                                             f"Look for one at {hosted.PAGES[maker]}."))
+                    self.assertEqual(attempted, [] if stage == "settings" else [maker])
+
     def test_a_start_says_when_the_maker_does_not_answer(self):
         self.replies = [(None, {})]
         said = self.say("grok", "start")
