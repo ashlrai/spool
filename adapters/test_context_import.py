@@ -1008,6 +1008,16 @@ class Import(unittest.TestCase):
         chosen = self.write([*args, "--lines", "2-2"])
         self.assertEqual(chosen["text"], "**Assistant** said: " + ANS)
 
+    def test_bold_you_said_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("**You** said: PRIVATE_QUESTION\n**ChatGPT** said: " + ANS,
+                             encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^select_one_note$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        chosen = self.write([*args, "--lines", "2-2"])
+        self.assertEqual(chosen["text"], "**ChatGPT** said: " + ANS)
+
     def test_copied_gemini_transcript_requires_a_single_selected_answer(self):
         for mark in ("", "##### "):
             self.note.write_text(mark + "You said\nPRIVATE_QUESTION\n" + mark + "Gemini said\n" + ANS)
