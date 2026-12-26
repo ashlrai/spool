@@ -1015,6 +1015,31 @@ fn stop_does_not_list_a_stopping_command_as_kept_going() {
 }
 
 #[test]
+fn repeated_stops_leave_the_record_in_place_while_work_finishes() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    let stop = || place.json(&["service", "stop", "queue"]);
+    assert_eq!(stop()["stopped"], json!(["queue"]));
+
+    let record = place.at(".spool/service.json");
+    let mut inode = fs::metadata(&record).unwrap().ino();
+    let mut replacements = 0;
+    for _ in 0..20 {
+        let answer = stop();
+        assert_eq!(answer["already"], json!(["queue"]));
+        assert_eq!(answer["finishing"], json!(["queue"]));
+        let now = fs::metadata(&record).unwrap().ino();
+        replacements += usize::from(now != inode);
+        inode = now;
+    }
+    assert_eq!(replacements, 0);
+    fs::remove_file(place.at("hold")).unwrap();
+    place.end();
+}
+
+#[test]
 fn a_repeated_stop_says_what_was_already_stopped() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();

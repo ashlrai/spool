@@ -644,7 +644,9 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
     let left = book.wanted().next().is_some();
     if left || alive {
         // The supervisor drops what has finished, and the record at the end.
-        store(state, &mut book)?;
+        if !alive || !stopped.is_empty() || already.is_empty() {
+            store(state, &mut book)?;
+        }
     } else {
         let _ = fs::remove_file(state.join(RECORD));
     }
