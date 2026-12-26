@@ -213,8 +213,12 @@ func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skippin
 }
 
 func resetLabels(_ labels: [String], matching: (String, String) -> Bool = matches) -> [String] {
-    labels.filter {
-        $0.hasPrefix("Resets ") && matching($0,#"^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M$"#)
+    var cache = [String:Bool]()
+    return labels.filter {
+        if let known = cache[$0] { return known }
+        let found = $0.hasPrefix("Resets ") && matching($0,#"^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M$"#)
+        cache[$0] = found
+        return found
     }
 }
 

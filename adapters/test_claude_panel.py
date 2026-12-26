@@ -1335,6 +1335,13 @@ let foundResets = resetLabels(resetCandidates) { value, pattern in
     return matches(value,pattern)
 }
 precondition(foundResets == ["Resets Friday 6:00 PM"] && resetChecks == 1)
+resetChecks = 0
+let repeatedResets = Array(repeating:"Resets Friday 6:00 PM",count:100)
+let repeatedFound = resetLabels(repeatedResets) { value, pattern in
+    resetChecks += 1
+    return matches(value,pattern)
+}
+precondition(repeatedFound == repeatedResets && resetChecks == 1)
 precondition(resetLabels(["Resets tomorrow", "Resets at 19:08 AM", "Resets at 9:99 AM", "Resets at 9:08 AM"]) == ["Resets at 9:08 AM"])
 precondition(resetLabels(["Resets Funday 6:00 PM", "Resets Monday 6:00 PM", "Resets Thu 6:00 PM"]) == ["Resets Monday 6:00 PM", "Resets Thu 6:00 PM"])
 let week = ["This week","70% used","Resets Friday 6:00 PM"]
