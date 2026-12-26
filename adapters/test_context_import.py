@@ -872,13 +872,29 @@ class Import(unittest.TestCase):
                 info = real(fd)
                 calls.append(info)
                 if len(calls) == 2:
-                    return mock.Mock(st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                    return mock.Mock(st_size=info.st_size, st_nlink=info.st_nlink, st_mtime_ns=info.st_mtime_ns,
                                      st_ctime_ns=info.st_ctime_ns + 1)
                 return info
 
             with self.subTest(source=source), mock.patch.object(converter.os, "fstat", side_effect=changed):
                 with self.assertRaisesRegex(converter.Refused, "source_changed"):
                     self.convert(*self.args(source, path, *extra))
+
+    def test_source_gaining_hard_link_during_read_is_refused(self):
+        real = converter.os.fstat
+        calls = []
+
+        def changed(fd):
+            info = real(fd)
+            calls.append(info)
+            if len(calls) == 2:
+                return mock.Mock(st_size=info.st_size, st_nlink=2, st_mtime_ns=info.st_mtime_ns,
+                                 st_ctime_ns=info.st_ctime_ns)
+            return info
+
+        with mock.patch.object(converter.os, "fstat", side_effect=changed):
+            with self.assertRaisesRegex(converter.Refused, "source_changed"):
+                self.convert(*self.args("markdown", self.note))
 
     def test_existing_output_is_refused_without_reading_source_again(self):
         args = self.args("chatgpt", self.chat, *SCOPE)

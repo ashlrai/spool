@@ -155,7 +155,8 @@ def source_file(path, limit, member=None):
         raw = archive_member(stream, member, limit) if member else stream.read(limit + 1)
         after = os.fstat(stream.fileno())
     require((member or len(raw) == info.st_size) and info.st_size == after.st_size
-            and info.st_mtime_ns == after.st_mtime_ns and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
+            and after.st_nlink == 1 and info.st_mtime_ns == after.st_mtime_ns
+            and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
     return raw
 
 
