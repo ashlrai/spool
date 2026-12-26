@@ -448,9 +448,10 @@ impl News {
         while !by.is_empty() {
             by.retain(|_, rows| {
                 if let Some((id, e)) = rows.pop() {
-                    let size = if matches!(e.text.as_deref(), Some("")) {
+                    let text = e.text.as_deref().unwrap_or("");
+                    let size = if text.is_empty() || (room == BATCH && text.len() <= 100) {
                         json!({"change":out.len(),"source":e.source,"title":e.title,
-                            "published":date(e.at),"text":""})
+                            "published":date(e.at),"text":text})
                         .to_string()
                         .len()
                             + 1
