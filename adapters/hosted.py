@@ -278,7 +278,8 @@ def codex_look(args, job):
     try:
         codex_check_folder(path.parent)
     except FileNotFoundError:
-        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed. "
+                           f"Open {PAGES['codex']} to check the session.") from None
     mark = codex_mark(path)
     try:
         old = json.loads(codex_read_text(mark))
@@ -294,7 +295,8 @@ def codex_look(args, job):
         checked = codex_stat(path)
         size = checked.st_size
     except FileNotFoundError:
-        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed. "
+                           f"Open {PAGES['codex']} to check the session.") from None
     if seen is not None and (seen > size or old.get("dev") != checked.st_dev or old.get("ino") != checked.st_ino):
         at, ended, seen = None, False, None
     if ended:

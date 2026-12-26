@@ -835,10 +835,15 @@ class CodexTests(unittest.TestCase):
             self.assertNotIn(name, environment)
 
     def test_codex_look_explains_a_missing_log(self):
-        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "look")
-        self.assertEqual(said["state"], "unknown")
-        self.assertIn("The Codex job log is missing", said["why"])
-        self.assertIn("Session completion cannot be confirmed", said["why"])
+        for folder_exists in (False, True):
+            with self.subTest(folder_exists=folder_exists):
+                if folder_exists:
+                    hosted.codex_log(self.job).parent.mkdir()
+                said = self.say("starts", "codex", "--environment", ENVIRONMENT, "look")
+                self.assertEqual(said["state"], "unknown")
+                self.assertIn("The Codex job log is missing", said["why"])
+                self.assertIn("Session completion cannot be confirmed", said["why"])
+                self.assertIn(f"Open {hosted.PAGES['codex']} to check the session", said["why"])
         self.assertEqual(self.called(), [])
 
     def test_codex_look_rejects_an_ended_mark_without_its_log(self):
