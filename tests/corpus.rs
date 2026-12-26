@@ -248,6 +248,14 @@ fn query_separators_separate_words_in_odd_text() {
 }
 
 #[test]
+fn url_fragments_are_separate_words_in_odd_text() {
+    let text = b"page?id=123#top";
+    assert_eq!(odd::word(text, 9), 8..11);
+    assert_eq!(odd::word(text, 13), 12..15);
+    assert_eq!(odd::word(br#""123#top""#, 2), 0..9);
+}
+
+#[test]
 fn unquoted_words_stop_at_adjacent_quotes() {
     assert_eq!(odd::word(br#"a"b c""#, 0), 0..1);
     assert_eq!(odd::word(br#""a b"c"#, 5), 5..6);
