@@ -732,6 +732,10 @@ fn prune(dir: &Path, at: u64) {
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return;
     }
+    let Some(cutoff) = at.checked_sub(86_400) else {
+        return;
+    };
+    let cutoff = cutoff.to_string();
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -746,6 +750,8 @@ fn prune(dir: &Path, at: u64) {
                     || digits.len() > 20
                     || (digits.len() > 1 && digits.starts_with('0'))
                     || !digits.bytes().all(|b| b.is_ascii_digit())
+                    || digits.len() > cutoff.len()
+                    || (digits.len() == cutoff.len() && digits > cutoff.as_str())
                 {
                     return None;
                 }

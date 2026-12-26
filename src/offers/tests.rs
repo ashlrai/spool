@@ -2013,6 +2013,22 @@ fn free_weekly_reset_requires_a_claude_week_collector() {
 }
 
 #[test]
+fn recent_receipts_skip_number_parsing() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        fs::write(d.path().join(format!("claude-week-{}.json", 14_000 + i)), "{}").unwrap();
+    }
+    let expired = d.path().join("claude-week-13600.json");
+    fs::write(&expired, "{}").unwrap();
+
+    RECEIPT_PARSES.with(|count| count.set(0));
+    prune(d.path(), 100_000);
+    assert_eq!(RECEIPT_PARSES.with(|count| count.get()), 1);
+    assert!(!expired.exists());
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 20);
+}
+
+#[test]
 fn padded_receipt_names_skip_number_parsing() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..20 {
