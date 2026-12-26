@@ -1106,6 +1106,35 @@ class WatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 watch.Mission(second, pins, {})
 
+    def test_verify_file_retargeted_after_containment_is_not_read(self):
+        outside = self.root.parent / (self.root.name + "-outside")
+        outside.write_text("PRIVATE")
+        self.addCleanup(outside.unlink)
+        link = self.root / "check.py"
+        link.symlink_to(self.guard)
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=["check.py"])))
+        real_contained = watch.contained
+        real_fingerprint = watch.fingerprint
+        reads = []
+
+        def swap(parent, name, kind, cache):
+            result = real_contained(parent, name, kind, cache)
+            if kind == "verify_file":
+                link.unlink()
+                link.symlink_to(outside)
+            return result
+
+        def record(path, *args):
+            reads.append(path)
+            return real_fingerprint(path, *args)
+
+        with patch.object(watch, "contained", swap), patch.object(watch, "fingerprint", record):
+            with self.assertRaises(ValueError):
+                watch.Mission(self.mission, watch.Pins(), {})
+        self.assertNotIn(outside, reads)
+        self.assertFalse(self.calls.exists())
+
     @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
     def test_idle_ticks_do_not_recheck_spool_executable(self):
         real_os = watch.os

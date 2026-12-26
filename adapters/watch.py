@@ -144,12 +144,14 @@ class Pins:
         self.contained = {}
         self.contents = {}
 
-    def pin(self, path, kind="input"):
+    def pin(self, path, kind="input", expected=None):
         if kind in ("spool", "pool"):
             self.roles[kind] = path
         if path in self.files:
+            require(expected is None or self.files[path][0] == expected)
             return self.files[path][0]
         target = locate(path, kind)
+        require(expected is None or target == expected)
         if not target.is_file():
             raise Refused("missing", kind)
         contents = bytearray() if kind == "mission" else None
@@ -226,8 +228,8 @@ class Mission:
         pins.roots[root] = self.root, inode
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
-            check_path = contained(self.path.parent, check, "verify_file", pins.contained)[0]
-            pins.pin(check_path, "verify_file")
+            check_path, target = contained(self.path.parent, check, "verify_file", pins.contained)
+            pins.pin(check_path, "verify_file", target)
             self.pin_keys.add(check_path)
         self.sources = []
         self.dirs = []
