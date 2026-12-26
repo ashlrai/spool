@@ -1527,6 +1527,22 @@ class Dashboard(unittest.TestCase):
                 D["normalize"]("grok", [["weekly", "bad% used", "soon"]], ZONE, NOW, ["weekly=plan"])
         self.assertEqual(meter_calls, [])
 
+    def test_buffered_reader_stderr_never_reaches_the_log(self):
+        saved = os.dup(2)
+        try:
+            with tempfile.TemporaryFile() as log:
+                os.dup2(log.fileno(), 2)
+                with open(2, "w", closefd=False) as retained:
+                    with mock.patch.object(D["sys"], "__stderr__", retained):
+                        with D["discard_output"]():
+                            retained.write("page secret")
+                    retained.flush()
+                log.seek(0)
+                self.assertEqual(log.read(), b"")
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+
     def test_discard_output_does_not_buffer_reader_noise(self):
         buffers = []
         real_string_io = io.StringIO
