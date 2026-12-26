@@ -1045,7 +1045,7 @@ def fetch_package(source, output, deadline):
         with output.open("xb") as package:
             while written < length:
                 require(time.monotonic() < deadline, "preflight_timeout")
-                block = online(response.read, min(LIMIT, length - written))
+                block = online(response.read, min(10 * LIMIT, length - written))
                 require(block, "release_unavailable")
                 digest.update(block)
                 package.write(block)

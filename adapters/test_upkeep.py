@@ -1528,6 +1528,32 @@ class UpkeepTests(unittest.TestCase):
                 response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
 
+    def test_fetch_package_batches_large_download_reads_tenfold(self):
+        with patch.object(u, "LIMIT", 1024):
+            length = 10 * u.LIMIT
+            payload = b"x" * length
+            digest = u.hashlib.sha256(payload).hexdigest()
+            source = ("downloads.claude.ai", "/fake.zip", digest)
+            target = self.root / "large.zip"
+            position = 0
+            calls = []
+
+            def read(size):
+                nonlocal position
+                calls.append(size)
+                data = payload[position:position + size]
+                position += len(data)
+                return data
+
+            with patch.object(u.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.getheader.return_value = str(length)
+                response.read.side_effect = read
+                u.fetch_package(source, target, u.time.monotonic() + 10)
+            self.assertEqual(calls, [length])
+            self.assertEqual(target.read_bytes(), payload)
+
     def test_fetch_package_tracks_written_bytes_without_polling_file_position(self):
         chunks = [b"chunk"] * 50
         payload = b"".join(chunks)
