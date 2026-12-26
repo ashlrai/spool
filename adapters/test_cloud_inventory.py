@@ -672,6 +672,14 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
+    def test_closed_stdout_stream_reports_the_interrupted_write(self):
+        stdout = Mock(closed=True)
+        stdout.write.side_effect = ValueError("I/O operation on closed file")
+        stdout.fileno.side_effect = ValueError("I/O operation on closed file")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+
     def test_closed_stdout_descriptor_reports_the_interrupted_write(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
