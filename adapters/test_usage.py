@@ -1153,6 +1153,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data["command"]["data"]["groups"][-1]["buckets"][-1]["error"] = PRIVATE
         self.reject(data, *AGY)
 
+    def test_agy_disabled_snapshot_never_authorizes_work(self):
+        data = agy()
+        for disabled in (True, "false", 0, None):
+            with self.subTest(disabled=disabled):
+                self.reject(dict(data, disabled=disabled), *AGY)
+                self.reject(dict(data, disabled=disabled), *INVENTORY)
+        self.check(dict(data, disabled=False), *AGY, short=9876)
+        self.assertEqual(self.inventory(dict(data, disabled=False)), self.inventory(data))
+
     def test_agy_group_error_never_authorizes_work(self):
         data = agy()
         data["command"]["data"]["groups"][-1]["error"] = PRIVATE
