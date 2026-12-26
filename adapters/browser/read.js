@@ -252,6 +252,8 @@ function readDashboard(source, account, labels, offers) {
     });
     if (tables.length !== 1) return null;
     const table = tables[0];
+    const index = table.tHead.rows[0].getAttribute("aria-rowindex");
+    if (index !== null && index !== "1") return null;
     const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
     if (!matchesAccount(table) || table.closest('[aria-busy="true"]') ||
         table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||

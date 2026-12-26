@@ -144,6 +144,10 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
     t => { t.tHead.rows[0].cells[0].colSpan = 2; },
     t => { t.tHead.rows[0].cells[0].rowSpan = 2; },
     t => { t.attrs["aria-rowcount"] = "16"; },
+    (t, r) => {
+      t.tHead.rows[0].attrs["aria-rowindex"] = "3";
+      r.attrs["aria-rowindex"] = "2";
+    },
     t => { t.attrs["aria-busy"] = "true"; },
     t => { t.css = { opacity: "0" }; },
     (_, r) => { r.attrs["aria-hidden"] = "true"; },
