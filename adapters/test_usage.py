@@ -1147,6 +1147,36 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check({"rateLimits": selected, "rateLimitsByLimitId": {"codex": healthy}},
                    *CODEX, "--limit-id", "codex", short=10000)
 
+    def test_google_and_agy_read_each_fraction_once(self):
+        reads = []
+
+        class Window(dict):
+            def __getitem__(self, key):
+                if key == "remaining_fraction":
+                    reads.append(key)
+                return super().__getitem__(key)
+
+        for provider in ("antigravity", "agy"):
+            reads.clear()
+            for _ in range(64):
+                window = Window(remaining_fraction=1, reset_time=STAMP)
+                if provider == "agy":
+                    data = agy()
+                    data["command"]["data"]["groups"][-1]["buckets"] = [
+                        dict(window="5h", **window)
+                    ]
+                    data["command"]["data"]["groups"][-1]["buckets"][0] = window
+                    window["window"] = "5h"
+                    mappings = {"5h": "short"}
+                else:
+                    data = {"quota": {"bucket": window}}
+                    mappings = {"bucket": "short"}
+                result = usage.normalize(data, provider, mappings, None,
+                                         "Gemini Models", RESET - 60)
+                self.assertEqual(result["windows"]["short"],
+                                 {"remaining_bps": 10000, "reset_at": RESET})
+            self.assertEqual(len(reads), 64)
+
     def test_google_status_line_and_utc_offsets(self):
         bucket = {"remaining_fraction": 0.023499, "reset_time": STAMP, "disabled": False}
         data = {"quota": {"bucket": bucket}, "transcript_path": PRIVATE}

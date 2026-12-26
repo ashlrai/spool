@@ -403,8 +403,9 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         else:
             # remaining_amount alone gives no denominator for a percentage.
             require(window.get("disabled", False) is False)
-            remaining = remaining_bps(window["remaining_fraction"], fraction=True)
-            exhausted = exhausted or window["remaining_fraction"] == 0
+            fraction = window["remaining_fraction"]
+            remaining = remaining_bps(fraction, fraction=True)
+            exhausted = exhausted or fraction == 0
             reset = reset_seconds(window["reset_time"])
         require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
