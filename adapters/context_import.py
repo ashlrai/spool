@@ -109,7 +109,7 @@ def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
     ascii_only = text.isascii()
-    if not text.translate({9: None, 10: None, 13: None}).isprintable():
+    if not text.isprintable() and not text.translate({9: None, 10: None, 13: None}).isprintable():
         categories = {}
         for c in text:
             if c not in "\t\n\r" and not " " <= c <= "~":
