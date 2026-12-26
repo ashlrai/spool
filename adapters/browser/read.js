@@ -275,6 +275,7 @@ function readDashboard(source, account, labels, offers) {
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
           rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el)))) return null;
     const rows = [];
+    const seen = new Set();
     const deadlines = new Set();
     let positive = false;
     const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
@@ -286,8 +287,10 @@ function readDashboard(source, account, labels, offers) {
         if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
             !cells.every(c => rendered(c) && c.colSpan === 1 && c.rowSpan === 1)) return null;
         const row = cells.map(text);
+        const key = JSON.stringify(row);
         if (!row.every(valid) || row.some(v => /^(?:loading(?:\.\.\.|…)?|\.\.\.|…)$/i.test(v)) ||
-            rows.some(old => row.every((v, i) => old[i] === v))) return null;
+            seen.has(key)) return null;
+        seen.add(key);
         if (openai && !["Active", "Expired", "Inactive"].includes(row[1])) return null;
         // A row that gives no work still reaches the host. Keep other page text out of it.
         if (openai && (!date.test(row[0]) || !(date.test(row[3]) || /^(?:[-–—]|Never|None|N\/A)$/.test(row[3])))) return null;

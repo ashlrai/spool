@@ -66,8 +66,13 @@ function run(source, children, opts = {}) {
     labels: "labels" in opts ? opts.labels : source === "claude" ? [week[0]] : ["credit"],
   };
   // Chrome injects a copy of the function with only its serialized arguments.
+  context.countRows = opts.countRows;
+  const count = opts.countRows ?
+    "const every = Array.prototype.every; Array.prototype.every = function (...args) { " +
+    "if (this.length === 5 && typeof this[0] === 'string') countRows(); " +
+    "return every.apply(this, args); }; " : "";
   return structuredClone(vm.runInNewContext(
-    "(" + readDashboard.toString() + ")(source, account, labels, offers)", context));
+    count + "(" + readDashboard.toString() + ")(source, account, labels, offers)", context));
 }
 
 function button(name = org) { return element("button", {}, [], name); }
@@ -227,6 +232,16 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(bulk(33), true)]), null);
   const large = bulk(20).map(([name, ...rest]) => [name + "例".repeat(200), ...rest]);
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
+});
+
+test("grant duplicate checks do not compare every earlier row", () => {
+  const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
+  let checks = 0;
+  assert.deepEqual(run("anthropic", [button(), table(rows, true)],
+    { labels: [], countRows: () => { checks++; } }), rows);
+  assert.equal(checks, 32);
+  assert.equal(run("anthropic", [button(), table([...rows.slice(0, 31), rows[0]], true)],
+    { labels: [] }), null);
 });
 
 test("reject grant names supplied by a custom text box", () => {
