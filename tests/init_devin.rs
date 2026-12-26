@@ -1390,6 +1390,44 @@ fn starter_check_skips_pathlib_import() {
 }
 
 #[test]
+fn starter_check_does_not_read_a_replaced_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(&path, &fixed).unwrap();
+    fs::write(kit.join("replacement.py"), &fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "original_open, original_read = os.open, os.read\n",
+        "reads = []\n",
+        "def swapped(path, *args, **kwargs):\n",
+        "    os.replace('replacement.py', path)\n",
+        "    return original_open(path, *args, **kwargs)\n",
+        "def counted(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return original_read(fd, size)\n",
+        "os.open, os.read = swapped, counted\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(reads))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args(["-I", "-S", "-c", probe, verify.last().unwrap().as_str().unwrap()])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 0");
+}
+
+#[test]
 fn starter_check_does_not_open_a_truncated_file() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -112,10 +112,11 @@ try:
     info = os.lstat(path)
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
         raise SystemExit(1)
+    identity = (info.st_dev, info.st_ino)
     fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
+        if (info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
             raise SystemExit(1)
         actual = os.read(fd, len(expected) + 1)
         while actual and len(actual) < len(expected) and expected.startswith(actual):
