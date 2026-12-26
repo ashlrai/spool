@@ -742,7 +742,7 @@ class PersonTests(unittest.TestCase):
         for name, says in (("curl", f"cat <<'END'\n{script}\nEND"),
                            ("gh", f"[ $1 = api ] && echo v9.8.7 && exit\n[ -f $3 ] && exit {self.verifies}"),
                            # A container that is this very computer.
-                           ("docker", "case $1 in exec) shift 2; exec env -u GH_TOKEN \"$@\" ;; cp) cp ${2#*:} $3 ;; esac"),
+                           ("docker", "case $1 in exec) shift 2; exec env -u GH_TOKEN \"$@\" ;; cp) if [ $2 = --follow-link ]; then cp ${3#*:} $4; else cp -RP ${2#*:} $3; fi ;; esac"),
                            ("dnf", 'echo "$@" >> ~/packages'), ("sudo", 'echo "$@" >> ~/packages')):
             (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
             (self.tools / name).chmod(0o755)
@@ -926,6 +926,21 @@ class PersonTests(unittest.TestCase):
         self.assertIn("no space left on device", failed["origin"])
         self.assertIn("`gh attestation verify` never ran", failed["origin"])
         self.assertIn("then run try again", failed["origin"])
+
+    def test_a_link_in_a_container_is_not_followed_on_the_host(self):
+        self.installer = ('mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || '
+                          '{ cp "$PROGRAM" ~/real; ln -s ~/real ~/.local/bin/spool; }')
+        links = []
+        real_start = newcomer.start
+
+        def seen(*argv, **options):
+            if argv[:3] == ("gh", "attestation", "verify"):
+                links.append(os.path.islink(argv[3]))
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", seen):
+            self.assertEqual(self.tried(FEDORA), {})
+        self.assertEqual(links, [False])
 
     def test_the_same_bytes_put_there_again_are_a_change(self):
         self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/new; mv ~/new ~/.local/bin/spool'
