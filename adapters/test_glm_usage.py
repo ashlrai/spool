@@ -356,6 +356,17 @@ class GlmTests(unittest.TestCase):
                 self.invoke(bad, "--summary", reason="not valid JSON")
                 self.invoke(bad, "--fetch", reason="not valid JSON")
 
+    def test_duplicate_json_fields_explain_why_the_response_is_rejected(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        for bad in (
+            raw.replace(b'"code": 200', b'"code": 200, "code": 200'),
+            raw.replace(b'"percentage": 12.345', b'"percentage": 0, "percentage": 12.345'),
+        ):
+            for args in ((), ("--summary",), ("--fetch",) + MAPS):
+                with self.subTest(bad=bad, args=args):
+                    self.invoke(bad, *args, reason="duplicate JSON fields")
+                    self.invoke(bad, *args, reason="--fetch")
+
     def test_non_json_error_says_what_to_do_next(self):
         for bad in (b"{", b"\xff"):
             with self.subTest(bad=bad):
