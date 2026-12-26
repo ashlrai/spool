@@ -135,8 +135,7 @@ def api(token, method, params):
                 code = "service_unavailable"
             if code in ("invalid_auth", "token_revoked", "missing_scope"):
                 raise Hold(code, variable="SPOOL_SLACK_TOKEN", next="set_token")
-            raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
-                                        "invalid_auth", "token_revoked",
+            raise Hold(code if code in ("not_in_channel", "channel_not_found",
                                         "service_unavailable") else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
