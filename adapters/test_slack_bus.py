@@ -617,6 +617,34 @@ class SlackTests(unittest.TestCase):
                 patch.object(bus, "api", return_value=response):
             self.assertEqual(bus.publish(local, TOKEN, "issue", preview["expect"], USER)["text"], body)
 
+    def test_oversized_text_holds_without_scanning_its_contents(self):
+        scans = []
+
+        class Text(str):
+            def strip(self, *args, **kwargs):
+                scans.append("strip")
+                return super().strip(*args, **kwargs)
+
+            def isprintable(self):
+                scans.append("isprintable")
+                return super().isprintable()
+
+        text = Text("x" * 4097)
+        root = "1700000000.000001"
+        packet = dict(ROUTE, external_id=root, thread=None, text=BODY)
+        row = dict(ts="1700000000.000002", thread_ts=root, text=text)
+        preview = dict(ROUTE, text=text, expect="2" * 64)
+        local = SimpleNamespace(call=lambda *args, **kwargs: preview)
+        with patch.object(bus, "connected") as connected, patch.object(bus, "api") as api:
+            for _ in range(10):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.proof(packet, row, True)
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.publish(local, TOKEN, "issue", preview["expect"], USER)
+            connected.assert_not_called()
+            api.assert_not_called()
+        self.assertEqual(scans, [])
+
     def test_plain_text_lengths_do_not_copy_utf8_bytes(self):
         copied = []
 
