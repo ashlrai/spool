@@ -2930,6 +2930,7 @@ fn a_peer_scan_opens_no_configured_port_forwards() {
     p.stub("ssh", &sign_ins(p.now));
     p.ok(&["access", "--host", PEER, "--refresh"]);
     let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert!(calls.contains("-oForwardX11=no"), "{calls}");
     assert!(calls.contains("-oClearAllForwardings=yes"), "{calls}");
     assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
 }

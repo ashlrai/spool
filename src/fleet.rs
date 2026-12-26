@@ -192,6 +192,7 @@ pub fn deliver<T: DeserializeOwned>(
                 "-T".into(),
                 "-oBatchMode=yes".into(),
                 "-oForwardAgent=no".into(),
+                "-oForwardX11=no".into(),
                 "-oClearAllForwardings=yes".into(),
                 "-oPermitLocalCommand=no".into(),
                 "-oStrictHostKeyChecking=yes".into(),
