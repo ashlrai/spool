@@ -384,14 +384,12 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
     let path = filename(c);
-    let meta = fs::symlink_metadata(&path);
-    if meta
-        .as_ref()
-        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-    {
-        return Ok(json!({"status":"failed"}));
-    }
-    let meta = meta?;
+    let meta = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"status":"failed"}));
+        }
+        result => result?,
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
