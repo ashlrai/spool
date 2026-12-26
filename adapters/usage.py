@@ -162,7 +162,6 @@ def require_codex_reason(data, views, sources):
 def codex_limits(data, limit_id):
     require_codex_access(data)
     result = data.get("result", data)
-    require(isinstance(result, dict) and "error" not in result)
     require_codex_access(result)
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
