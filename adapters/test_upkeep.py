@@ -673,6 +673,23 @@ class UpkeepTests(unittest.TestCase):
             u.ensure_stopped(self.claude, self.root)
         self.assertEqual(path.call_count, 0)
 
+    def test_ensure_stopped_normalizes_each_search_root_once(self):
+        root = str(self.home / ".local/share/claude/versions")
+        calls = []
+        convert = u.path_key
+
+        def counted(value, platform_name=None):
+            if value == root:
+                calls.append(value)
+            return convert(value, platform_name)
+
+        with (
+            patch.object(u, "process_images", return_value=[f"/usr/bin/worker-{i}" for i in range(50)]),
+            patch.object(u, "path_key", counted),
+        ):
+            u.ensure_stopped(self.claude, self.root)
+        self.assertEqual(calls, [root])
+
     def test_ensure_stopped_matches_paths_with_repeated_separators(self):
         for image in (
             str(self.claude.path.parent) + os.sep * 2 + self.claude.path.name,

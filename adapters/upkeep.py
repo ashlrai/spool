@@ -781,8 +781,9 @@ def ensure_stopped(install, cwd, scan=None):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
     sep = os.sep
-    exact = {path_key(str(path)) for path in (*paths, *roots)}
-    prefixes = tuple(path_key(str(root)).rstrip(sep) + sep for root in roots)
+    roots = [path_key(str(root)) for root in roots]
+    exact = {path_key(str(path)) for path in paths} | set(roots)
+    prefixes = tuple(root.rstrip(sep) + sep for root in roots)
     shipit = path_key(APPS[install.tool][1] + ".ShipIt") if install.app else None
     aliases = {path_key(alias) for alias in aliases}
     images = (scan or process_keys)(cwd)
