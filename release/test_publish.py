@@ -1210,6 +1210,13 @@ class PublishTests(unittest.TestCase):
             with patch.object(publish, "written", return_value="Clear release notes."):
                 self.assertEqual(publish.entry("v0.1.1", "v0.1.0"), "Clear release notes.")
 
+    def test_a_co_author_as_github_writes_it_does_not_reach_the_release_notes(self):
+        fields = "\0".join((NEW, OLD, "Spool", "Repair it", "It works.\n\nCo-authored-by: A <a@localhost>",
+                            "2026-12-01T00:00:00+00:00", ""))
+        with patch.object(publish, "run", return_value=fields):
+            _, own = publish.merged("v0.1.0")
+        self.assertEqual(own, [dict(commit=NEW[:8], title="Repair it", text="It works.")])
+
     def test_review_trailers_are_discarded_in_one_split(self):
         body = "It works.\n\n" + "Reviewed by a: good\n" * 1000
         fields = "\0".join((NEW, OLD, "Spool", "Repair it", body,
