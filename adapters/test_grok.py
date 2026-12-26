@@ -1008,6 +1008,13 @@ print(commands[tuple(sys.argv[2:])])
                             grok.local_scan("grok", (), str(self.root), {}, deadline, scan)
                         )
 
+    def test_an_expired_deadline_does_not_start_background_work(self):
+        with patch("grok.background") as background:
+            for seconds in (0, -1):
+                with self.assertRaises(concurrent.futures.TimeoutError):
+                    grok.bounded(Mock(), seconds)
+        background.assert_not_called()
+
     def test_a_stalled_local_cli_is_reported_as_timeout(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)

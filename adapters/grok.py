@@ -59,7 +59,9 @@ def decode(raw):
 
 def bounded(fn, seconds):
     # Bound resolution and stalled pipes as well as socket operations.
-    return background(fn).result(timeout=max(0, seconds))
+    if seconds <= 0:
+        raise concurrent.futures.TimeoutError
+    return background(fn).result(timeout=seconds)
 
 
 def plan_step(byte, at):
