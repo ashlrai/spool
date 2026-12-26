@@ -798,9 +798,7 @@ def ensure_stopped(install, cwd, scan=None):
             busy = norm in exact or norm.startswith(prefixes)
         else:
             busy = norm.rsplit(sep, 1)[-1] in aliases
-        if shipit and shipit in norm and shipit in norm.split(sep):
-            busy = True
-        require(not busy, "process_running")
+        require(not busy and not (shipit and shipit in norm.split(sep)), "process_running")
 
 
 def npm_command(install, target, cwd):
