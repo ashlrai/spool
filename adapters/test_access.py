@@ -721,6 +721,13 @@ class Readiness(unittest.TestCase):
                 self.assertTrue(all(Path(entry).is_absolute()
                                     for entry in env["PATH"].split(os.pathsep)))
 
+    def test_empty_search_rejects_a_separator_in_the_fallback_folder(self):
+        folder = self.root / ("temporary" + os.pathsep + ".")
+        with patch.object(access, "SEARCH", ()), patch.object(access.os, "devnull", "nul"):
+            for status in (False, True):
+                with self.assertRaises(access.Unavailable):
+                    access.environment(folder, status)
+
     def test_relative_null_device_keeps_search_path_absolute(self):
         with patch.object(access, "SEARCH", ()), patch.object(access.os, "devnull", "nul"):
             env = access.environment(self.root, False)
