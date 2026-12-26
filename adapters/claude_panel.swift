@@ -342,7 +342,10 @@ func grokRows<Element>(
             }
             continue
         case "AXLevelIndicator", "AXProgressIndicator":
-            if scope == .weekly { bars.append(node) }
+            if scope == .weekly {
+                try check(field(node,kAXElementBusyAttribute) == nil)
+                bars.append(node)
+            }
             continue
         case "AXStaticText":
             if scope == .weekly {
@@ -418,6 +421,7 @@ func grantRows<Element: Equatable>(
         case "AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet":
             throw PanelError.unavailable
         case "AXTable":
+            try check(field(node,kAXElementBusyAttribute) == nil)
             tables.append(node)
             try check(tables.count <= 8)
             continue
