@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
 import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
@@ -130,12 +130,14 @@ function Reply({app,turn}:{app:App;turn:Turn}){
 }
 
 type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void}
-/** A draft belongs to the current factory, not whether its panel is open. */
+/** Where somebody was in the message field, under which version of the pool file. */
+type Wrote={token:string;from:number;to:number}|null
+/** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
 export function Leader(props:LeaderProps){
-  const [input,setInput]=useLasting('leader.text','')
-  return props.app.panel||props.state.layout.orb?<LeaderPanel {...props} input={input} setInput={setInput}/>:null
+  const [input,setInput]=useLasting('leader.text',''),wrote=useRef<Wrote>(null),{token}=props.app.session!
+  return props.app.panel||props.state.layout.orb?<LeaderPanel key={token} {...props} input={input} setInput={setInput} wrote={wrote}/>:null
 }
-function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:string;setInput:(text:string)=>void}){
+function LeaderPanel({app,state,close,dock,input,setInput,wrote}:LeaderProps&{input:string;setInput:(text:string)=>void;wrote:RefObject<Wrote>}){
   const [includeContext,setContext]=useLasting('leader.context',false)
   const [all,setAll]=useLasting('leader.all',false)
   const {profile}=useContext(LeaderIdentity)
@@ -144,8 +146,20 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
+  // A new version of the pool file draws the panel again. Who was in the message field gets back to the same place there.
+  const {token}=app.session!
+  useLayoutEffect(()=>{
+    if(wrote.current?.token===token)wrote.current=null
+    if(wrote.current)aside.current?.focus()
+    return()=>{const field=box.current;wrote.current=field&&document.activeElement===field?{token,from:field.selectionStart,to:field.selectionEnd}:null}
+  },[token,wrote])
   // Only hand off focus from the panel itself after a deliberate open before its reading.
-  useLayoutEffect(()=>{if(app.panel&&ready&&document.activeElement===aside.current)box.current?.focus()},[app.panel,ready])
+  useLayoutEffect(()=>{
+    if(!app.panel||!ready||document.activeElement!==aside.current)return
+    box.current?.focus()
+    if(wrote.current)box.current?.setSelectionRange(wrote.current.from,wrote.current.to)
+    wrote.current=null
+  },[app.panel,ready,wrote])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
@@ -157,20 +171,23 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
     const e=ref.current!,last=e.lastElementChild,start=last?last.getBoundingClientRect().top-e.getBoundingClientRect().top+e.scrollTop-16:0
     return Math.max(0,Math.min(start,e.scrollHeight-e.clientHeight))
   }
-  const follow=()=>{if(follows.current)ref.current!.scrollTop=place()}
+  // What grows is drawn before the list around it is there, if the leader opens while it answers.
+  const follow=()=>{if(follows.current&&ref.current)ref.current.scrollTop=place()}
   useLayoutEffect(()=>{if(app.sending)follows.current=true;if(app.panel)follow()},[latest,app.sending,app.panel])
   async function send(){
     if(app.sending||!input.trim())return
     const message=input.trim()
+    // It keeps the focus while it is read-only. So a late answer has none to give back, or to take.
+    box.current?.focus()
     setInput('')
     if(asked.gone)asked.choose(who)
     const ok=await app.ask(message,includeContext,{of:who?.way})
-    if(!ok)setInput(message)
+    if(!ok)setInput(input)
     else setContext(true)
-    box.current?.focus()
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
-  const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
+  // The list gave the focus back as it closed. Chrome does that without a caret, and then loses what is typed.
+  const picked=()=>{flushSync(()=>setPicking(null));box.current?.blur();box.current?.focus()}
   const {side,leader:width,orb}=state.layout,recipient=profile.name.trim()||'the leader'
   return <aside ref={aside} className="leader" tabIndex={-1} hidden={!app.panel} aria-label={leaderName(profile)}>{orb?null:side==='bottom'||side==='float'?<Corner state={state}/>:
       <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
@@ -197,7 +214,7 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
-          disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
+          readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
         <div className="between">
