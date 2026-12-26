@@ -1471,6 +1471,11 @@ fn pool_flag(pool: &Path, folder: Option<&Path>) -> String {
 }
 
 fn quote(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { '�' } else { c })
+        .collect();
+    let text = text.as_str();
     if !text.is_empty()
         && text
             .chars()

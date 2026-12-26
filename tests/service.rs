@@ -2470,6 +2470,22 @@ fn a_saved_command_name_cannot_control_service_status() {
 }
 
 #[test]
+fn a_saved_command_argument_cannot_control_the_terminal() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60\u{1b}[2J"]}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    let summary = status["summary"].as_str().unwrap();
+    assert!(summary.contains("60�[2J"), "{summary}");
+    assert!(!summary.contains('\u{1b}'), "{summary}");
+    assert_eq!(place.record(), record);
+}
+
+#[test]
 fn last_run_status_cannot_control_the_terminal() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
