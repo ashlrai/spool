@@ -100,8 +100,8 @@ def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
+    program = name + (".exe" if WINDOWS else "")
     for parent in SEARCH:
-        program = name + (".exe" if WINDOWS else "")
         candidate = parent / program
         listed = entries(parent) if entries else None
         present = listed is None or program.casefold() in listed

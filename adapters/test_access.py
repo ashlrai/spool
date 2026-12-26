@@ -643,6 +643,21 @@ class Readiness(unittest.TestCase):
             self.addCleanup(item.stop)
         self.assertEqual(access.executable("codex"), self.root / program)
 
+    def test_executable_builds_the_program_name_once(self):
+        additions = []
+
+        class Name(str):
+            def __add__(self, other):
+                additions.append(other)
+                return super().__add__(other)
+
+        folders = tuple(self.root / f"folder{i}" for i in range(10))
+        with patch.object(access, "WINDOWS", False), \
+                patch.object(access, "SEARCH", folders), \
+                patch.object(os.path, "isfile", return_value=False):
+            self.assertIsNone(access.executable(Name("codex")))
+        self.assertEqual(len(additions), 1)
+
     def test_repeated_path_entries_are_searched_once(self):
         folders = [self.root / "first", self.root / "second"]
         spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)
