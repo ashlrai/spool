@@ -1265,7 +1265,10 @@ pub(crate) fn wiki(repository: &str, question: &str) -> Result<String> {
         anyhow::bail!("{}", if error.is_empty() { silent } else { error });
     }
     let answer = said["answer"].as_str().context("DeepWiki did not answer")?;
-    ensure!(!answer.trim().is_empty(), "DeepWiki returned an empty answer; try a narrower question");
+    ensure!(
+        !answer.trim().is_empty(),
+        "DeepWiki returned an empty answer; try a narrower question"
+    );
     Ok(answer.into())
 }
 

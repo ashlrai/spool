@@ -2293,7 +2293,11 @@ fn an_empty_deepwiki_answer_says_what_to_try_next() {
     let f = Factory::new();
     let shim = f.root().join("python3");
     let page = json!({"answer":" \n "});
-    fs::write(&shim, format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{page}'\n")).unwrap();
+    fs::write(
+        &shim,
+        format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{page}'\n"),
+    )
+    .unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(f.root())
