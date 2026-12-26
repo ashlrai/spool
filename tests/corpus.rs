@@ -253,6 +253,27 @@ fn many_alternating_examples_are_fingerprinted_once_each() {
 }
 
 #[test]
+fn equal_text_in_two_buffers_is_fingerprinted_once_per_buffer() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let (one, two) = (b"first".to_vec(), b"first".to_vec());
+    let examples = [&one[..], &b"second"[..], &two[..], &b"second"[..]].repeat(500);
+    let (bytes, ranges, runs) = odd::pack_with(examples, |text| {
+        calls.set(calls.get() + 1);
+        [text[0] as u64, 0]
+    });
+    assert_eq!(calls.get(), 3);
+    assert_eq!(runs, 2);
+    assert_eq!(ranges.len(), 2_000);
+    for (i, range) in ranges.iter().enumerate() {
+        assert_eq!(
+            &bytes[range.clone()],
+            [&b"first"[..], &b"second"[..]][i % 2]
+        );
+    }
+}
+
+#[test]
 fn odd_text_has_up_to_three_changes() {
     use std::sync::{
         Arc,

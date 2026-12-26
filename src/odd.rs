@@ -694,6 +694,7 @@ fn pack_until<S: AsRef<[u8]>>(
                         .position(|(range, _)| &bytes[range.clone()] == text)
                 })
             {
+                addresses.insert(address, id);
                 runs.push((id, position));
                 continue;
             }
