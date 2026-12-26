@@ -523,7 +523,6 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.join()
         stop(child)
     models = {}
-    place = 0
     start = 0
     while start < len(said):
         end = said.find(b"\n", start)
@@ -537,8 +536,7 @@ def agy_models(binary, cwd, env, timeout=10):
         name = match.group(1)
         if "orchestrator" in name or name in models:
             continue
-        models[name] = {"model": name, "place": place}
-        place += 1
+        models[name] = {"model": name, "place": len(models)}
         if len(models) == _MODEL_ROWS:
             break
     return models
