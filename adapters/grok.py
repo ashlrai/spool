@@ -234,7 +234,7 @@ def local_command(binary, args, cwd, env, deadline):
     def consume(child):
         raw = child.stdout.read(128 * 1024 + 1)
         require(len(raw) <= 128 * 1024, "oversized")
-        require(child.wait(timeout=1) == 0)
+        require(child.wait(timeout=1) == 0, "failed")
         return raw
 
     return local_process(binary, args, cwd, env, deadline, consume)
@@ -354,9 +354,9 @@ def inventory(usage):
                 info["usage"] = "timeout"
             else:
                 return unavailable("timeout")
-        if str(exc) == "oversized" and info["cli"] != "ok":
+        if str(exc) in ("failed", "oversized") and info["cli"] != "ok":
             return unavailable("unsupported")
-        if str(exc) in ("invalid_response", "oversized") and info["cli"] == "ok":
+        if str(exc) in ("invalid_response", "oversized", "failed") and info["cli"] == "ok":
             info["usage"] = "invalid_response"
     except Exception:
         pass
