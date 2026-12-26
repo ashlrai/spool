@@ -933,6 +933,28 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(chat.Email.fresh(text), "")
         self.assertLess(Counted.copies, len(text) // 10)
 
+    def test_an_indented_long_quoted_line_is_not_searched_or_copied(self):
+        class Counted(str):
+            searched = 0
+            copies = 0
+
+            def find(self, sub, start=0, end=None):
+                stop = len(self) if end is None else end
+                Counted.searched += stop - start
+                return super().find(sub, start, stop)
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                if isinstance(key, slice):
+                    Counted.copies += len(part)
+                    return Counted(part)
+                return part
+
+        text = Counted("  >" + "x" * 100000)
+        self.assertEqual(chat.Email.fresh(text), "")
+        self.assertEqual(Counted.searched, 0)
+        self.assertEqual(Counted.copies, 0)
+
     def test_only_the_words_the_engine_can_send_are_copied(self):
         class Counted(str):
             copies = 0

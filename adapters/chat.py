@@ -748,20 +748,20 @@ class Email:
         kept, start, end = [], 0, len(text)
         left = TEXT + 1
         while start < end and left > 0:
-            if text.startswith((">", "Sent from my "), start):
+            lead = start
+            while lead < end and text[lead] not in "\r\n" and text[lead].isspace():
+                lead += 1
+            if text.startswith((">", "Sent from my "), lead):
                 break
             cut = text.find("\n", start)
             if cut < 0:
                 cut = end
-            if cut - start > left:
-                head = text[start:min(cut, start + 16)]
-                if ("\r" not in head
-                        and not head.startswith((">", "Sent from my ", "On ", "-"))
-                        and not head[:1].isspace()):
-                    piece = text[start:start + left]
-                    if "\r" not in piece:
-                        kept.append(piece)
-                        break
+            base = lead if not kept else start
+            if cut - base > left and not text.startswith(("On ", "-"), lead):
+                piece = text[base:base + left]
+                if "\r" not in piece:
+                    kept.append(piece)
+                    break
             stop = cut
             if stop > start and text[stop - 1] == "\r":
                 stop -= 1
