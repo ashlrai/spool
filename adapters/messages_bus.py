@@ -114,7 +114,7 @@ def bridge(args):
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
     euid = None
     for path in (args.spool, args.pool):
-        check(path.is_absolute() and ".." not in path.parts, "invalid_paths")
+        check(path.root == "/" and ".." not in path.parts, "invalid_paths")
         try:
             info = os.lstat(path)
             if stat.S_ISREG(info.st_mode) and info.st_uid != 0 and euid is None:
