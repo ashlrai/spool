@@ -1415,6 +1415,24 @@ fn missing_weekly_observations_skip_usage_reports() {
 }
 
 #[test]
+fn stale_weekly_observations_skip_usage_reports() {
+    let (p, mut l, mut view) = fixture();
+    WEEK_REPORTS.with(|count| count.set(0));
+    view.observed_at = 191;
+    for _ in 0..20 {
+        let e = decide(&p, &mut l, &view, 191, false).unwrap();
+        assert!(!e.matched);
+    }
+    view.observed_at = 99;
+    assert!(!decide(&p, &mut l, &view, 99, false).unwrap().matched);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 0);
+
+    view.observed_at = 190;
+    assert!(decide(&p, &mut l, &view, 190, false).unwrap().matched);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
+}
+
+#[test]
 fn unmatched_captures_report_the_claude_week_only_once() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();

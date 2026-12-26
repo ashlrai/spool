@@ -320,7 +320,10 @@ fn same_pool(pool: &Pool, sha256: &str) -> bool {
     pool_hash(pool).ok().as_deref() == Some(sha256)
 }
 fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64, u64)> {
-    if !account(pool) || l.unavailable.contains(WEEK) || l.usage.observed_at(WEEK).is_none() {
+    if !account(pool) || l.unavailable.contains(WEEK) {
+        return None;
+    }
+    if at.checked_sub(l.usage.observed_at(WEEK)?)? > 90 {
         return None;
     }
     #[cfg(test)]
