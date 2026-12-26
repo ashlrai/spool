@@ -168,7 +168,8 @@ class Pins:
         if kind == "verify_file":
             self.verify_files.add(path)
         if path in self.files:
-            require(expected is None or self.files[path][0] == expected)
+            if expected is not None and self.files[path][0] != expected:
+                raise Refused("trusted_input_changed", kind)
             if kind == "verify_file" and self.files[path][3] != kind:
                 if stamp(self.files[path][0])[5] != 1:
                     raise Refused(
@@ -178,7 +179,8 @@ class Pins:
                     )
             return self.files[path][0]
         target = locate(path, kind)
-        require(expected is None or target == expected)
+        if expected is not None and target != expected:
+            raise Refused("trusted_input_changed", kind)
         if not target.is_file():
             raise Refused("missing", kind)
         contents = bytearray() if kind == "mission" else None
@@ -193,10 +195,14 @@ class Pins:
                     action="use a verify file with a single link, then restart watch",
                 )
             self.files[path] = (target, *fingerprint(target, contents, before), kind)
+        except Refused:
+            raise
         except PermissionError:
             raise Refused("unreadable", kind) from None
         except (FileNotFoundError, NotADirectoryError):
             raise Refused("missing", kind) from None
+        except (OSError, ValueError):
+            raise Refused("trusted_input_changed", kind) from None
         if contents is not None:
             self.contents[path] = bytes(contents)
         return target

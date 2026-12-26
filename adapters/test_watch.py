@@ -499,6 +499,26 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_startup_input_changed_while_pinning_is_named(self):
+        real_open = os.open
+
+        def edit_before_open(path, flags, *args, **kwargs):
+            if path == self.pool:
+                self.pool.write_text("changed")
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(watch.os, "open", edit_before_open):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Pins().pin(self.pool, "pool")
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="trusted_input_changed",
+                component="pool",
+                action="review or revert the change, then restart watch",
+            ),
+        )
+
     def test_missing_check_key_leaves_earlier_pins_unchanged(self):
         pins = watch.Pins()
         pins.pin(self.pool, "pool")
