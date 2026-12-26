@@ -133,7 +133,7 @@ def decode(raw):
 
 
 def label(name):
-    if not isinstance(name, str) or not name.isascii() or len(name) > 128:
+    if not isinstance(name, str) or len(name) > 128 or not name.isascii():
         return None
     return ALIASES.get(name) or ALIASES.get(name.lower().translate(NORMALIZE))
 

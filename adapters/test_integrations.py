@@ -533,6 +533,21 @@ class Integrations(unittest.TestCase):
         self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 160})
         self.assertEqual(requests[5]["params"], dict(requests[4]["params"], cursor=PRIVATE))
 
+    def test_oversized_labels_skip_ascii_inspection(self):
+        inspected = []
+
+        class Name(str):
+            def isascii(self):
+                inspected.append(len(self))
+                return super().isascii()
+
+        for _ in range(32):
+            self.assertIsNone(scan.label(Name("x" * 4096)))
+        self.assertEqual(sum(inspected), 0)
+        self.assertEqual(scan.label(Name("GitHub")), "github")
+        self.assertIsNone(scan.label(Name("gıthub")))
+        self.assertEqual(inspected, [6, 6])
+
     def test_unknown_and_ambiguous_labels_stay_anonymous(self):
         for name in (
             "Slack Personal",
