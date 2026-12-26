@@ -3,6 +3,45 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.25 (2026-12-26)
+
+What changed since v0.1.24, in the words of those who did it.
+
+### Changed
+
+- `Avoid rendering an unused project task`
+- `Make the SF Easter egg a compact, genuine ASCII Spool mark`
+- `Share compute freshness and distinguish stale map readings`
+- `Question requirements and simplify before automating`
+- `Reject non-ASCII API keys before opening a connection and 52 more`
+- `Make keyboard dictation discoverable in the leader`
+- `Rehearse fenced cross-host standby with durable receipts offline`
+- `Explain oversized waiting jobs on desktop Home and Work`
+- `Let a standby coordinator take over and hand back by itself`
+- `Draw the software factory inside Spool’s footer`
+- `Measure standby takeover and handback offline`
+- `Distinguish saved usage, account pauses and switched-off workers in Resources`
+- `Refresh the Linux engine build cache from the first shard`
+- `Keep different MCP tool counts separate in Connections`
+- `Keep generated history from blocking an improvement job`
+- `Keep provider marks visible while the story sheet rebuilds`
+- `fix(update): hold on unreadable factory registrations`
+- `Compare imported file metadata through the same descriptor`
+- `Inspect saved benchmark attempts without running agents`
+- `Keep failures from distinct CI jobs during local diagnosis`
+- `fix(kit): revalidate adapter renewal under the software lease`
+- `Report a Grok CLI that cannot execute as missing`
+- `Count an unfinished usage answer as late, not as a bad version`
+- `Skip layout checks for controls in unrelated tables`
+- `Check grant duplicates in one pass`
+- `Stop docs titles at Unicode line separators`
+- `Read grant pages with one scan for pagination and accounts`
+- `Refuse source roots that live beneath Git metadata`
+- `Flush stderr when reporting a closed output pipe`
+- `Check long note tokens without Python character loops`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.24...v0.1.25)
+
 ## v0.1.24 (2026-12-25)
 
 What changed since v0.1.23, in the words of those who did it.
