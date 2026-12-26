@@ -737,7 +737,10 @@ fn cleanup_timeout_after_panic_reports_both_problems() {
         "{message}"
     );
     assert!(message.contains("the reader panicked"), "{message}");
-    assert!(message.contains("fix the reader and run again"), "{message}");
+    assert!(
+        message.contains("fix the reader and run again"),
+        "{message}"
+    );
 
     struct Example;
     impl AsRef<[u8]> for Example {
