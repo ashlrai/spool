@@ -1358,6 +1358,73 @@ def because(error):
             else "disk_full" if error.errno == errno.ENOSPC else "invalid_or_unavailable")
 
 
+def registry_identity(info):
+    # Windows lstat and fstat may report different ctime meanings. Compare
+    # handle ctime only to another handle reading, and path ctime to path ctime.
+    require(info.st_ino != 0, "unsafe_file")
+    return info.st_dev, info.st_ino
+
+
+def registry_stamp(info):
+    return (*registry_identity(info), info.st_mode, reparse(info), info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def factory_states(registry):
+    """Discover leases without confusing an unknown registration with idle work."""
+    try:
+        # An absent registry is normal. Both directory aliases and unreadable
+        # directories are unknown; glob can silently omit the latter.
+        parent = registry.parent.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and not reparse(parent), "unsafe_directory")
+        before = registry.lstat()
+    except FileNotFoundError:
+        return set()
+    require(stat.S_ISDIR(before.st_mode) and not reparse(before), "unsafe_directory")
+    states = set()
+    with contextlib.ExitStack() as stack:
+        folder = None
+        if os.name == "posix":
+            folder = os.open(registry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, folder)
+            require(registry_identity(os.fstat(folder)) == registry_identity(before), "unsafe_directory")
+        def names():
+            return sorted(os.listdir(folder if folder is not None else registry))
+        initial = names()
+        for name in initial:
+            if not name.endswith(".json"):
+                continue
+            path = registry / name
+            info = regular(path)
+            require(info.st_nlink == 1 and info.st_size <= MIB, "unsafe_file")
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            if folder is not None:
+                flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(name if folder is not None else path, flags, dir_fd=folder)
+            with os.fdopen(fd, "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                require(stat.S_ISREG(opened.st_mode) and not reparse(opened)
+                        and opened.st_nlink == 1
+                        and registry_identity(opened) == registry_identity(info)
+                        and opened.st_size == info.st_size
+                        and opened.st_mtime_ns == info.st_mtime_ns, "unsafe_file")
+                raw = stream.read(MIB + 1)
+                require(len(raw) == opened.st_size
+                        and registry_stamp(os.fstat(stream.fileno())) == registry_stamp(opened)
+                        and registry_stamp(regular(path)) == registry_stamp(info), "unsafe_file")
+            pool = parse(raw)["pool"]
+            require(isinstance(pool, str) and "\0" not in pool, "invalid_metadata")
+            pool = Path(pool)
+            require(pool.is_absolute() and ".." not in pool.parts, "invalid_metadata")
+            states.add(pool.with_name(".spool"))
+        require(names() == initial and registry_stamp(registry.lstat()) == registry_stamp(before),
+                "unsafe_directory")
+        final_parent = registry.parent.lstat()
+        require(stat.S_ISDIR(final_parent.st_mode) and not reparse(final_parent)
+                and registry_identity(final_parent) == registry_identity(parent), "unsafe_directory")
+    return states
+
+
 class Keeper:
     """Keeps what a person installed at the newest release, without being asked.
 
@@ -1495,9 +1562,10 @@ class Keeper:
         states = {self.state} if self.state else set()
         settings = Path(os.environ.get("XDG_CONFIG_HOME") or (
             os.environ["APPDATA"] if os.name == "nt" else self.home / ".config"))
-        for file in settings.glob("spool/factories/*.json"):
-            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-                states.add(Path(json.loads(file.read_bytes())["pool"]).with_name(".spool"))
+        try:
+            states.update(factory_states(settings / "spool/factories"))
+        except (Stop, OSError, ValueError, KeyError, TypeError) as error:
+            raise Stop("factory_registry_unreadable") from error
         with contextlib.ExitStack() as held:
             try:
                 for state in states:
@@ -1574,7 +1642,7 @@ class Keeper:
                 # Such as no network. What was known still holds.
                 reason, self.seen = str(error), places
             told = {reason} | {row.get("reason") for row in self.seen.values()}
-            wait = (300 if told & {"in_use", "at_work", "with_app"}
+            wait = (300 if told & {"in_use", "at_work", "with_app", "factory_registry_unreadable"}
                     else 900 if told & {"network_error", "rate_limited", "update_busy"} else self.EVERY)
             self.save(places=self.seen, reason=reason, next_at=now + wait)
             self.tidy()
@@ -1726,7 +1794,7 @@ class Keeper:
             runs = kind == "cli" and self.target in WIN_CPU and isinstance(error, PermissionError)
             if runs or reason == "desktop_running":
                 return ready
-            if reason == "at_work":
+            if reason in ("at_work", "factory_registry_unreadable"):
                 return {**ready, "reason": reason}
             return {**tried, "state": "failed" if tried["tries"] >= 2 else "waiting", "reason": reason}
         self.save(updated={"from": row["version"], "to": number, "at": now})
