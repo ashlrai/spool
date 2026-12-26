@@ -1992,6 +1992,17 @@ class WatchTests(unittest.TestCase):
         sample.assert_not_called()
         self.assertFalse(self.calls.exists())
 
+    @unittest.skipUnless(os.name == "posix", "colon-named file fixture")
+    def test_existing_verify_file_with_stream_separator_is_rejected(self):
+        check = self.root / "guard.py:secret"
+        check.write_bytes(self.guard.read_bytes())
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=[check.name])))
+        (refusal,) = self.once(code=2)
+        self.assertEqual(refusal["reason"], "invalid")
+        self.assertEqual(refusal["component"], "mission")
+        self.assertFalse(self.calls.exists())
+
     def test_nul_in_mission_paths_is_invalid(self):
         spec = json.loads(self.mission.read_text())
         for patch_spec in (

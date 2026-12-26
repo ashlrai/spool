@@ -51,6 +51,8 @@ def locate(path, kind):
 
 
 def contained(parent, name, kind, cache):
+    if ":" in name:
+        raise Refused("invalid", "mission")
     candidate = parent / name
     key = (parent, candidate)
     try:
