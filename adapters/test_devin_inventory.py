@@ -187,6 +187,21 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_ascii_plan_checks_controls_without_python_character_reads(self):
+        class Counted(str):
+            def __iter__(self):
+                for char in super().__iter__():
+                    self.reads += 1
+                    yield char
+
+        text = Counted("Logged in\nPlan: Max\n" + "Workspace: active\n" * 100)
+        text.reads = 0
+        self.assertEqual(devin.parse_plan(text), "max")
+        self.assertEqual(text.reads, 0)
+        for code in (*range(9), 11, 12, *range(14, 32), 127):
+            with self.subTest(code=code):
+                self.assertEqual(devin.parse_plan(text + chr(code)), "unknown")
+
     def test_plain_plan_skips_terminal_cleanup(self):
         real = devin.re.sub
         with patch.object(devin.re, "sub", wraps=real) as cleanup:
