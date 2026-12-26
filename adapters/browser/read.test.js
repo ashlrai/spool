@@ -981,6 +981,9 @@ test("account matching rejects unsafe controls and buttons inside them", () => {
     assert.equal(run("openai", [button("Other Org"), control, table()]), null);
     assert.equal(run("openai", [wrapped, table()]), null);
     assert.equal(run("grok", [control, region], { labels: ["weekly"] }), null);
+    const busy = element("div", { "aria-busy": "true" }, [control]);
+    assert.equal(run("openai", [button(), busy, table()]), null);
+    assert.equal(run("grok", [button(), busy, region], { labels: ["weekly"] }), null);
   }
   assert.deepEqual(run("openai", [button(), element("textarea", { role: "button" }, [], org), table()]), [credit]);
 });

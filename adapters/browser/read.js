@@ -200,7 +200,7 @@ function readDashboard(source, account, labels, offers) {
         if (table && turnsPage(b, label)) return false;
         if (label === wanted && (!table || b.matches(button))) {
           const hit = b.querySelector(unsafe + "," + busy) || b.closest(unsafe + "," + busy);
-          if (hit?.matches(busy)) return false;
+          if (hit?.closest(busy)) return false;
           if (!hit && ++count > 1) return false;
         }
       } else if (table) {
