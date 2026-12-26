@@ -1,5 +1,6 @@
 """Offline GLM checks with synthetic quota envelopes and a mocked TLS client."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -8,6 +9,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -673,6 +675,34 @@ class GlmTests(unittest.TestCase):
         self.connection.request.assert_called_once_with(
             "GET", "/api/monitor/usage/quota/limit", headers={"Authorization": KEY}
         )
+
+    def test_timed_out_fetch_does_not_send_the_key_after_connecting(self):
+        connecting, given_up = threading.Event(), threading.Event()
+        jobs = []
+
+        def connect():
+            connecting.set()
+            given_up.wait(5)
+
+        class Pending:
+            def result(self, timeout):
+                raise glm_usage.FutureTimeout(PRIVATE)
+
+        self.connection.connect.side_effect = connect
+        self.response.read.return_value = json.dumps(envelope(SHORT)).encode()
+        with ThreadPoolExecutor(1) as pool:
+
+            def start(work):
+                jobs.append(pool.submit(work))
+                self.assertTrue(connecting.wait(5))
+                return Pending()
+
+            with patch.object(glm_usage, "background", start):
+                with self.assertRaises(glm_usage.FutureTimeout):
+                    glm_usage.windows_fetch(10)
+            given_up.set()
+            self.assertIsInstance(jobs[0].exception(5), TimeoutError)
+        self.connection.request.assert_not_called()
 
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
