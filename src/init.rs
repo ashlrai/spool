@@ -212,6 +212,12 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
             !model.is_empty(),
             "missing model for peer {host}; use --peer {alias}=MODEL"
         );
+        if port.is_none() && model.starts_with('/') && !model.starts_with("//") && model.len() > 1 {
+            errors.push(format!(
+                "--peer {host}: an absolute model path needs a peer port; use --peer {host}@PORT=MODEL"
+            ));
+            continue;
+        }
         if let Err(error) = validate_model(model, port) {
             errors.push(format!("--peer {host}: {error}"));
             continue;
