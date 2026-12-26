@@ -1647,6 +1647,30 @@ fn unmatched_captures_report_the_claude_week_only_once() {
 }
 
 #[test]
+fn reserve_recovers_when_the_receipt_directory_appears_after_check() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("offers");
+
+    let reserved = reserve_with(&l, d.path(), &view, &mut e, 131, |target| {
+        if target == dir.as_path() {
+            fs::create_dir(&dir).unwrap();
+            Ok(None)
+        } else {
+            meta(target)
+        }
+    })
+    .unwrap();
+    assert_eq!(reserved, Some(1200));
+    assert!(receipt(d.path(), 1200).exists());
+    assert_eq!(e.state(131), "unconfirmed");
+}
+
+#[test]
 fn reserve_explains_when_the_receipt_directory_cannot_be_checked() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());

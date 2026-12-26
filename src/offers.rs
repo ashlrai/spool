@@ -740,12 +740,22 @@ fn reserve_with(
             dir.display()
         );
     } else {
-        fs::create_dir(dir).with_context(|| {
-            format!(
-                "could not create offer receipt directory {}; check the state directory and retry",
-                dir.display()
-            )
-        })?;
+        fs::create_dir(dir)
+            .or_else(|err| {
+                if err.kind() == std::io::ErrorKind::AlreadyExists
+                    && dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                {
+                    Ok(())
+                } else {
+                    Err(err)
+                }
+            })
+            .with_context(|| {
+                format!(
+                    "could not create offer receipt directory {}; check the state directory and retry",
+                    dir.display()
+                )
+            })?;
     }
     let old = stat(&path).with_context(|| {
         format!(
