@@ -761,6 +761,21 @@ test("Claude usage checks only capped meters when verifying card wrappers", () =
   assert.equal(run("claude", [dialog]), null);
 });
 
+test("account matching stops after the second safe match", () => {
+  let scans = 0;
+  const buttons = Array.from({ length: 64 }, () => {
+    const b = button();
+    const query = b.querySelector;
+    b.querySelector = function (selector) {
+      scans++;
+      return query.call(this, selector);
+    };
+    return b;
+  });
+  assert.equal(run("openai", [...buttons, table()]), null);
+  assert.equal(scans, 2);
+});
+
 test("account matching scans only buttons with the expected label for unsafe children", () => {
   let scans = 0, roleChecks = 0;
   const watch = node => {
