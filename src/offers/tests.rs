@@ -2862,11 +2862,8 @@ fn offer_checks_do_not_write_through_a_symlinked_state_directory() {
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
-#[cfg(unix)]
 #[test]
 fn reserve_explains_when_the_receipt_path_cannot_be_checked() {
-    use std::os::unix::fs::PermissionsExt;
-
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
     view.observed_at = 131;
@@ -2875,17 +2872,21 @@ fn reserve_explains_when_the_receipt_path_cannot_be_checked() {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("offers");
     fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let path = receipt(d.path(), 1200);
 
-    let result = reserve(&l, d.path(), &view, &mut e, 131);
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let error = result.unwrap_err();
+    let error = reserve_with(&l, d.path(), &view, &mut e, 131, |target| {
+        if target == path.as_path() {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+        } else {
+            meta(target)
+        }
+    })
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         format!(
             "could not check offer receipt path {}; check the state directory and retry",
-            receipt(d.path(), 1200).display()
+            path.display()
         )
     );
     assert!(e.claim.is_none());

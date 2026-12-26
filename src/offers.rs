@@ -680,6 +680,17 @@ fn reserve(
     e: &mut Evidence,
     at: u64,
 ) -> Result<Option<u64>> {
+    reserve_with(ledger, state, p, e, at, meta)
+}
+
+fn reserve_with(
+    ledger: &Ledger,
+    state: &Path,
+    p: &Panel,
+    e: &mut Evidence,
+    at: u64,
+    stat: impl Fn(&Path) -> Result<Option<fs::Metadata>>,
+) -> Result<Option<u64>> {
     let Some(end) = p.weekly_expires_at else {
         return Ok(None);
     };
@@ -700,7 +711,7 @@ fn reserve(
         status: "unconfirmed".into(),
     };
     let dir = path.parent().unwrap();
-    if let Some(m) = meta(dir).with_context(|| {
+    if let Some(m) = stat(dir).with_context(|| {
         format!(
             "could not check offer receipt directory {}; check the state directory and retry",
             dir.display()
@@ -719,7 +730,7 @@ fn reserve(
             )
         })?;
     }
-    let old = meta(&path).with_context(|| {
+    let old = stat(&path).with_context(|| {
         format!(
             "could not check offer receipt path {}; check the state directory and retry",
             path.display()
