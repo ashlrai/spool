@@ -306,8 +306,7 @@ def agy_reading(bucket, disabled, now):
     try:
         require(disabled is False)
         fraction = bucket.get("remaining_fraction")
-        bps = remaining_bps(fraction, fraction=True)
-        result = {"remaining_bps": bps}
+        result = {"remaining_bps": remaining_bps(fraction, fraction=True)}
         stamp = bucket.get("reset_time")
         if stamp is not None:
             reset = reset_seconds(stamp)
