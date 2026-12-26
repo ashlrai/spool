@@ -242,11 +242,10 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
     if boundary is None or len(texts) < 2:
         values = [scan(lambda hit, n=n: use(hit, n), text) for n, text in enumerate(texts)]
     else:
-        ends, widths, at = [], [], 0
-        for text in texts:
-            widths.append(len(text))
-            ends.append(at + len(text))
-            at += len(text) + 1
+        ends, widths, at = [], list(map(len, texts)), 0
+        for width in widths:
+            ends.append(at + width)
+            at += width + 1
         index = 0
 
         def swap(hit):
