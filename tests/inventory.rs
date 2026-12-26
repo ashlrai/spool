@@ -1292,7 +1292,10 @@ fn only_enabled_peers_are_selectable_and_fleet_stays_bounded() {
         &["integrations"],
         &["upkeep", "status"],
     ] {
-        p.reject(&[command, &["--fleet"]].concat(), "64 peers");
+        p.reject(
+            &[command, &["--fleet"]].concat(),
+            "--fleet supports at most 64 peers, found 65; use --host to select one peer",
+        );
     }
     assert_eq!(
         p.ok(&["compute", "--host", PEER])["machines"]

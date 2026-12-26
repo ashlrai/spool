@@ -54,7 +54,11 @@ impl Scope {
     pub fn select(&self, pool: &Pool) -> Result<Vec<String>> {
         if self.fleet {
             let hosts = machines(pool);
-            ensure!(hosts.len() <= 65, "select one of at most 64 peers");
+            ensure!(
+                hosts.len() <= 65,
+                "--fleet supports at most 64 peers, found {}; use --host to select one peer",
+                hosts.len() - 1
+            );
             Ok(hosts)
         } else {
             let host = self.host.as_deref().unwrap_or(LOCAL);
