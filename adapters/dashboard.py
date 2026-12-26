@@ -312,7 +312,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         require_text(grant)
     seen = set()
     matched = False
-    active = {}
+    first = None
     issued = {}
     when = cache(lambda value: date_time(value, zone))
 
@@ -372,17 +372,18 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         # Never turn a small positive sum rounded to 0 bps into zero proof.
         require(end not in issued)
         issued[end] = (left, start, total, scopes)
-        if left:
-            active[end] = left * 10000 // total
+        if left and (first is None or end < first):
+            first = end
     if not matched:
         raise GrantMissing(grant)
-    if not active:
+    if first is None:
         raise NoEligibleGrant()
-    first = min(active)
+    left, _, total, _ = issued[first]
+    bps = left * 10000 // total
     # A single unscoped meter can report zero *usable* basis points.
     # A sub-unit balance never proves depletion for rollover, and cannot
     # be skipped to select a different grant.
-    require(active[first] > 0 or evidence is None and len(issued) == 1)
+    require(bps > 0 or evidence is None and len(issued) == 1)
     if evidence is not None:
         def identity(end):
             _, start, total, scopes = issued[end]
@@ -390,7 +391,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
 
         evidence["row_sha256"] = identity(first)
         evidence["depleted"] = sorted(identity(end) for end in issued if end < first and not issued[end][0])
-    return active[first], first
+    return bps, first
 
 
 def destinations(source, mappings):

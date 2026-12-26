@@ -614,6 +614,26 @@ class Dashboard(unittest.TestCase):
                 D["grants"](source, table, ZONE, NOW, "Promo")
             self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_only_the_selected_grant_balance_is_scaled(self):
+        balances = []
+
+        class Amount(int):
+            def __mul__(self, other):
+                balances.append(int(self))
+                return super().__mul__(other)
+
+        def counted(value):
+            return Amount(D["dollars"](value))
+
+        rows = [
+            ["Dec 1, 2029", "Active", f"${day} / $40", f"Jan {day}, 2030"]
+            for day in range(21, 1, -1)
+        ]
+        with mock.patch.dict(D["grants"].__globals__, {"dollars": counted}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(result, (500, NOW + 43200))
+        self.assertEqual(balances, [200])
+
     def test_grant_table_rows_are_scanned_once_each(self):
         scans = 0
 
