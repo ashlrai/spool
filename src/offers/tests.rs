@@ -1670,6 +1670,21 @@ fn reserve_waits_for_an_active_reset_hold_to_end() {
 }
 
 #[test]
+fn touch_reports_a_missing_state_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("missing");
+    let error = touch(&state).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not create reset marker in {}; check the state directory and retry",
+            state.display()
+        )
+    );
+    assert!(!by_itself(&state));
+}
+
+#[test]
 fn touch_reports_the_path_and_remedy_for_a_directory_marker() {
     let d = tempfile::tempdir().unwrap();
     let marker = d.path().join(OWN);
