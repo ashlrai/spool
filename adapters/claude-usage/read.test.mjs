@@ -1705,6 +1705,24 @@ test("reject missing, duplicate, malformed, stale and unmapped readings", () => 
   }
 });
 
+test("an inherited Fable property is not a plan limit", () => {
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "fable");
+  Object.defineProperty(Object.prototype, "fable", {
+    configurable: true,
+    writable: true,
+    value: { remaining_bps: 10000 },
+  });
+  try {
+    assert.throws(
+      () => observation(report([week]), { fable: true }, 1),
+      (err) => err.constructor.name === "Told" && /without fable/.test(err.message),
+    );
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "fable", original);
+    else delete Object.prototype.fable;
+  }
+});
+
 test("validate ignored Fable limits even without --fable", () => {
   const unused = { ...scoped, percent: 0, resets_at: null };
   assert.deepEqual(Object.keys(observation(report([week, unused]), {}, 1).windows), ["claude-week"]);

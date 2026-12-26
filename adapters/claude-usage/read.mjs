@@ -123,7 +123,7 @@ export function observation(report, options, now) {
     why.push("has no limit for a few hours");
     change.push("with claude-cli in place of claude-cli-dual");
   }
-  if (options.fable && !windows.fable) {
+  if (options.fable && !Object.hasOwn(windows, "fable")) {
     why.push("has no limit of its own for Fable");
     change.push("without fable");
   }
