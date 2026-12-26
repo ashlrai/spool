@@ -370,6 +370,13 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 1), {"caches"})
         self.assertEqual(list((self.work / "app").iterdir()), [source.parent])
 
+    def test_many_removals_ask_once_what_is_open(self):
+        folders = [self.target(f"{n}/target") for n in range(20)]
+        with patch.object(storage, "opened", wraps=set) as asked:
+            self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(any(folder.exists() for folder in folders))
+        self.assertEqual(asked.call_count, 2)  # At the start, and once for all that goes.
+
     def test_only_a_correct_tag_marks_a_cache(self):
         kept = [self.target("none", tag=None), self.target("wrong", tag=b"Signature: 8a477f597d28d172\n")]
         environment, checkout, strange = self.target("venv"), self.target("checkout"), self.target("odd", tag=None)
@@ -571,8 +578,8 @@ class StorageTests(unittest.TestCase):
             info = lstat(path)
             info = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
             return storage.argparse.Namespace(**{**info, "st_dev": info["st_dev"] + (Path(path) == folder)})
-        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "remove") as remove:
-            remove.return_value = 1
+        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "together") as remove:
+            remove.side_effect = lambda rows: [1] * len(rows)
             self.assertEqual(self.freed("--free", 1), set(), "it would not help where space is short")
             self.assertEqual(self.freed("--free", "all"), {"caches"})
         if POSIX:  # A disk can be mounted inside a cache.
@@ -590,8 +597,8 @@ class StorageTests(unittest.TestCase):
                 row.key = row.key[0] + 1, row.key[1]
             return row
 
-        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "remove") as remove:
-            remove.return_value = 1
+        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "together") as remove:
+            remove.side_effect = lambda rows: [1] * len(rows)
             self.assertEqual(self.freed("--free", 1), {"work", "caches"})
 
     @unittest.skipUnless(POSIX, "hard links")
@@ -1694,14 +1701,14 @@ class StorageTests(unittest.TestCase):
 
     def test_a_sweep_that_runs_out_of_time_while_removing_says_so(self):
         first, second = self.target("first"), self.target("second")
-        remove = storage.Storage.remove
+        together = storage.Storage.together
 
-        def slow(told, row):
-            done = remove(told, row)
+        def slow(told, rows):
+            done = together(told, rows)
             told.end = 0
             return done
 
-        with patch.object(storage.Storage, "remove", slow):
+        with patch.object(storage.Storage, "together", slow), patch.object(storage, "BATCH", 1):
             report = self.sweep("--free", "all")
         self.assertFalse(report["complete"])
         self.assertEqual(first.exists() + second.exists(), 1)

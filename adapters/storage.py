@@ -45,6 +45,7 @@ SERVICE = "/usr/share/ollama"
 USER = getattr(os, "getuid", int)()
 MB, HOUR = 1 << 20, 3600
 PEER_BUILD_AGE = 14 * 24 * HOUR
+BATCH = 32  # Folders that are moved aside before one look at what is open.
 TAG, SIGNATURE = "CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55"
 # In the file `lock` of every folder made for one program. src/storage.rs and
 # worker.py write it, and hold that lock for as long as they need the folder.
@@ -700,6 +701,23 @@ class Storage:
 
     def remove(self, row):
         """Take one folder away, or leave it as it was."""
+        return self.together([row])[0]
+
+    def together(self, rows):
+        """Move them all aside, then ask once what is open. The bytes freed of each."""
+        for row in rows:
+            row.freed = 0
+        going = [self.going(row) for row in rows]
+        moved = [next(one, False) for one in going]
+        busy = opened() if any(moved) else None
+        for one, there in zip(going, moved):
+            if there:
+                with contextlib.suppress(StopIteration):
+                    one.send(busy)
+        return [row.freed for row in rows]
+
+    def going(self, row):
+        """Move one folder aside and wait to be told what is open."""
         parent, name = os.path.split(row.path)
         held, aside, was = [], ".spool-removing-" + secrets.token_hex(16), (row.key, row.used)
         listed = None
@@ -721,10 +739,12 @@ class Storage:
                     listed = os.lstat(name + ".json")
                 if (listed is not None) != row.listed or (listed.st_mtime if listed else laid(name)) > was[1]:
                     return 0
+            here = key(os.stat("."))
             patiently(os.rename, name, aside)
             try:
-                busy = opened()
-                if busy is None or not row.fits(aside):
+                busy = yield True
+                os.chdir(parent)
+                if key(os.stat(".")) != here or busy is None or not row.fits(aside):
                     raise PermissionError(name)
                 self.measure(row, aside, busy, moved=True, since=was[1])
                 if row.build:
@@ -747,7 +767,7 @@ class Storage:
             if row.build and os.path.lexists(name + ".json"):
                 os.unlink(name + ".json")
             clear(aside)
-            return row.bytes
+            row.freed = row.bytes
         except OSError:
             return 0
         finally:
@@ -803,14 +823,24 @@ def main():
         if want is None or not allowed:
             return
         storage.begin()
-        for row in sorted(idle, key=lambda row: (not row.dead, row.used)):
-            # Another disk gains nothing when this one is short of room.
-            enough = freed >= want or want < float("inf") and row.key[0] != disk
-            if row.dead or not enough:
-                if time.monotonic() >= storage.end:
-                    storage.complete = False
-                    break
-                done = storage.remove(row)
+        idle = sorted(idle, key=lambda row: (not row.dead, row.used))
+        while idle:
+            batch, ahead = [], freed
+            while idle and len(batch) < BATCH and sum(len(row.locks) for row in batch) < 100:
+                row = idle[0]
+                # Another disk gains nothing when this one is short of room.
+                enough = ahead >= want or want < float("inf") and row.key[0] != disk
+                if row.dead or not enough:
+                    if time.monotonic() >= storage.end:
+                        storage.complete = False
+                        idle.clear()
+                        break
+                    batch.append(row)
+                    ahead += row.bytes if row.key[0] == disk else 0
+                elif ahead > freed:
+                    break  # See first whether the batch frees enough.
+                idle.pop(0)
+            for row, done in zip(batch, storage.together(batch) if batch else []):
                 kinds[row.kind]["freed"] += done
                 freed += done if row.key[0] == disk else 0
 
