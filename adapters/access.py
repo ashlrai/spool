@@ -177,6 +177,7 @@ def run(exe, tool, args, folder, deadline):
         argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
+    require(until > time.monotonic())
     child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT if status or tool == "agy" else subprocess.DEVNULL,
