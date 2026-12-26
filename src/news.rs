@@ -1016,8 +1016,6 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         let cutoff = since(news.sources.get(&source).map_or(0, |f| f.read_at), at);
         prune(&mut news.entries, &source, cutoff, None);
     }
-    let extra = news.findings.len().saturating_sub(200);
-    news.findings.drain(..extra);
     save(&state.join("news.json"), &news)?;
     let mut view = news.view(pool);
     view["status"] = json!("read");

@@ -2489,6 +2489,27 @@ fn an_unknown_source_names_what_was_rejected_and_what_to_choose() {
 }
 
 #[test]
+fn a_new_reading_keeps_earlier_findings() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A change.")]);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    news["findings"] = json!((0..200).map(|n| json!({
+        "id":format!("old-{n}"), "source":"ollama", "title":"Earlier", "at":null,
+        "url":"", "kind":"fix", "summary":"A fix.", "advice":"Use it.",
+        "spool":false, "by":"solo", "found_at":1
+    })).collect::<Vec<_>>());
+    fs::write(&path, news.to_string()).unwrap();
+    f.answer(json!([{"change":0,"kind":"fix","summary":"A new fix.","advice":"Use it.","spool":false}]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["read"]["found"], 1);
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let findings = saved["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 201);
+    assert!(findings.iter().any(|f| f["id"] == "old-0"));
+}
+
+#[test]
 fn duplicate_findings_in_a_reading_are_counted_once() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v0.40", "Structured output can now stream.")]);
