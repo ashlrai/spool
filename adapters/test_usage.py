@@ -1925,6 +1925,32 @@ print(json.dumps(%r))
         self.assertEqual(models, {"gemini-neon": {"model": "gemini-neon", "place": 0}})
         self.assertEqual(slices, 1)
 
+    def test_agy_models_decodes_only_the_start_of_long_labels(self):
+        decoded = []
+
+        class Rows(bytes):
+            def decode(self, errors="strict"):
+                decoded.append(len(self))
+                return super().decode(errors=errors)
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return type(self)(part) if isinstance(key, slice) else part
+
+        rows = Rows(b"".join(
+            f"gemini-neon-{i}\t{'x' * 4096}\n".encode() for i in range(64)
+        ) + b"gemini-space\t\xc2\xa0label\n")
+        child = Mock(stdout=Mock(read=Mock(return_value=rows)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(models, {
+            f"gemini-neon-{i}": {"model": f"gemini-neon-{i}", "place": i}
+            for i in range(64)
+        })
+        self.assertLess(sum(decoded), 4096)
+
     def test_agy_models_joins_timer_before_reaping_child(self):
         events = []
         child = Mock(

@@ -512,6 +512,7 @@ def spawn(command, cwd, env, *, pipe=False):
 
 
 _AGY_MODEL = re.compile(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+_AGY_PREFIX = re.compile(rb"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
 _MODEL_ROWS = 2000
 
 
@@ -548,8 +549,12 @@ def agy_models(binary, cwd, env, timeout=10):
         end = said.find(b"\n", hit)
         if end < 0:
             end = len(said)
-        line = said[line_start:end]
         start = end + 1
+        prefix = _AGY_PREFIX.match(said, line_start, end)
+        if prefix is None:
+            continue
+        # Include a whole UTF-8 character so text whitespace rules still apply.
+        line = said[line_start:min(end, prefix.end() + 3)]
         match = _AGY_MODEL.match(line.decode(errors="replace"))
         if match is None:
             continue
