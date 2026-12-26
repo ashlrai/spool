@@ -218,20 +218,36 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["one", "three"])
         self.assertEqual(calls, len(rows))
 
-    def test_telegram_keeps_its_cursor_when_message_text_is_malformed(self):
+    def test_telegram_skips_malformed_text_and_waits_for_stored_cursors(self):
         def update(n, text):
             return dict(update_id=n, message={
                 "from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
                 "date": 1000, "text": text})
 
-        bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
-        first, second, bad = update(5, "first"), update(6, "second"), update(6, ["second"])
-        with patch.object(bot, "api", side_effect=[[first, bad], [first, second]]):
-            with self.assertRaises(TypeError):
-                list(bot.read())
-            self.assertEqual(bot.pending, 5)
-            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
-        self.assertEqual(bot.pending, 7)
+        for text in (["bad"], {"bad": "text"}, 1, True):
+            with self.subTest(text=text):
+                bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
+                pages = [[update(5, "first"), update(6, text), update(7, "second")],
+                         [update(8, text)], [update(9, "later")]]
+                with patch.object(bot, "api", side_effect=pages) as api:
+                    got = list(bot.read())
+                    self.assertEqual([m["text"] for m in got], ["first", "second"])
+                    self.assertEqual(got[-1]["cursor"], "8")
+                    self.assertEqual(bot.after, 5)
+                    self.assertEqual(bot.pending, 8)
+                    self.assertEqual(list(bot.read()), [])
+                    self.assertEqual(api.call_count, 1)
+                    bot.confirm("8")
+                    self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="9")])
+                    self.assertEqual(bot.after, 8)
+                    self.assertEqual(bot.pending, 9)
+                    self.assertEqual(list(bot.read()), [])
+                    self.assertEqual(api.call_count, 2)
+                    bot.confirm("9")
+                    self.assertEqual([m["text"] for m in bot.read()], ["later"])
+                    self.assertEqual(bot.pending, 10)
+                self.assertEqual([call.kwargs["offset"] for call in api.call_args_list],
+                                 [5, 8, 9])
 
     def test_discord_and_slack_read_only_their_owner(self):
         now = int(time.time())

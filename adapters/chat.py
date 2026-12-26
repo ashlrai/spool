@@ -262,7 +262,7 @@ class Telegram:
                     and "forward_origin" not in m and "forward_date" not in m
                     and "via_bot" not in m):
                 if not isinstance(m["text"], str):
-                    raise TypeError("bad text")
+                    continue
                 found.append(dict(
                     id=str(row["update_id"]), sender=str(who["id"]), chat=str(chat["id"]),
                     at=m["date"], text=m["text"], cursor=str(update)))
