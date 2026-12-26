@@ -1190,6 +1190,18 @@ class CommandTests(unittest.TestCase):
         opened.assert_called_once_with(7)
         waiting.assert_called_once_with([pidfd], [], [])
 
+    def test_a_pidfd_too_high_for_select_falls_back_to_proc(self):
+        status = io.StringIO('{"child-pid": 7}\n')
+        with patch("builtins.open", return_value=status), patch("os.close") as close, \
+                patch.object(os, "pidfd_open", return_value=1024, create=True), \
+                patch("select.select", side_effect=ValueError("filedescriptor out of range in select()")), \
+                patch.object(Path, "read_text", side_effect=["7 (sh) R 0", "7 (sh) Z 0"]) as read, \
+                patch("time.sleep") as sleep:
+            fence.wait_for_the_rest(10, 11)
+        self.assertEqual(read.call_count, 2)
+        sleep.assert_called_once_with(0.001)
+        self.assertEqual([call.args for call in close.call_args_list], [(11,), (1024,)])
+
     def test_waiting_for_the_last_process_drains_status_in_bounded_reads(self):
         status = io.StringIO("{}\n" + "x" * (100 << 16))
         with patch("builtins.open", return_value=status), patch("os.close"), \

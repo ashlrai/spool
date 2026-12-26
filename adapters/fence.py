@@ -211,9 +211,12 @@ def wait_for_the_rest(status, ours):
     if pidfd is not None:
         try:
             select.select([pidfd], [], [])
+        except ValueError:
+            pass  # A high descriptor cannot be watched by select; use /proc below.
+        else:
+            return
         finally:
             os.close(pidfd)
-        return
     with suppress(OSError):
         while Path(f"/proc/{first}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
             time.sleep(0.001)
