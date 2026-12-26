@@ -313,6 +313,10 @@ class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
 
 
+class AmbiguousGrant(ValueError):
+    """Two current grants share an expiry, so their credit cannot be told apart."""
+
+
 class GrantTooSmall(ValueError):
     """A positive grant balance is too small to measure in basis points."""
 
@@ -385,7 +389,8 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             continue
         # A zero and a positive row sharing an expiry are ambiguous too.
         # Never turn a small positive sum rounded to 0 bps into zero proof.
-        require(end not in issued)
+        if end in issued:
+            raise AmbiguousGrant()
         issued[end] = (left, start, total, scopes)
         if left and (first is None or end < first):
             first = end
@@ -667,6 +672,11 @@ if __name__ == "__main__":
                 NoEligibleGrant: (
                     "The grant table was read, but every matching grant is spent, inactive or expired. "
                     "Select an account or grant with available credit, then run again."
+                ),
+                AmbiguousGrant: (
+                    "The grant table was read, but two or more current grants share an expiration time, "
+                    "so their credit cannot be told apart. Select an account or grant with an unshared "
+                    "expiration time, then run again."
                 ),
                 GrantTooSmall: (
                     "The grant table was read, but a positive balance is too small "

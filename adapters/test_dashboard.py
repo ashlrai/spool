@@ -870,6 +870,27 @@ class Dashboard(unittest.TestCase):
                 self.assertIn("Select an account or grant with available credit, then run again", raised.exception.code)
             self.assertEqual(output.getvalue(), "")
 
+    def test_command_explains_current_grants_sharing_an_expiration(self):
+        rows = [
+            ["Dec 1, 2029", "Active", "$20.00 / $100.00", "Jan 5, 2030"],
+            ["Dec 2, 2029", "Active", "$30.00 / $100.00", "Jan 5, 2030"],
+        ]
+        argv = [
+            "dashboard.py", "openai", "--browser", "safari", "--account", "Example",
+            "--timezone", "America/New_York", "--map", "credit=grant",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("share an expiration time", raised.exception.code)
+        self.assertIn("unshared expiration time", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
     def test_command_says_when_its_own_options_are_wrong(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
