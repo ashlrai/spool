@@ -938,6 +938,15 @@ class Import(unittest.TestCase):
                 text = mark + "Assistant" + mark + ": " + ANS
                 self.assertEqual(chosen["memories"][0]["sha256"], converter.digest(text.encode()))
 
+    def test_quoted_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("> User: PRIVATE_QUESTION\n> Assistant: " + ANS, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^select_one_note$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        chosen = self.write([*args, "--lines", "2-2"])
+        self.assertEqual(chosen["text"], "> Assistant: " + ANS)
+
     def test_underscored_transcript_requires_a_single_selected_answer(self):
         self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)
         args = self.args("markdown", self.note)
