@@ -1085,10 +1085,26 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   assert.equal(end.exitCode, 75);
   assert.equal(
     end.message,
-    "Claude Code did not answer in 30 seconds. The computer or the network may be busy. Run " +
+    "Claude Code did not list its commands in 30 seconds, so Spool never sent /usage. Run " +
       "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
   );
   assert.deepEqual(state, { closed: true });
+
+  async function* data() {
+    await new Promise(() => {});
+  }
+  const asked = {};
+  const quiet = collect(mock([builtin], data(), asked), {}, {});
+  while (!asked.sent) await new Promise((done) => setImmediate(done));
+  t.mock.timers.tick(30000);
+  const quietEnd = await quiet.catch((e) => e);
+  assert.equal(quietEnd.exitCode, 75);
+  assert.equal(
+    quietEnd.message,
+    "Claude Code did not answer in 30 seconds. The computer or the network may be busy. Run " +
+      "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
+  );
+  assert.deepEqual(asked, { sent: "/usage", closed: true });
 });
 
 test("ignore commands that arrive after the reader times out", async (t) => {

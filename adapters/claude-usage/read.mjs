@@ -246,6 +246,7 @@ export async function collect(query, options, config) {
   });
   async function* input() {
     if (await gate) {
+      sent = true;
       yield {
         type: "user",
         session_id: "",
@@ -268,6 +269,7 @@ export async function collect(query, options, config) {
   });
   let timer;
   let answered;
+  let sent;
   let closed = false;
   const run = async () => {
     const commands = await stream.supportedCommands();
@@ -374,8 +376,12 @@ export async function collect(query, options, config) {
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
         const what = answered ? "finish /usage" : "answer";
-        const why =
+        let why =
           `Claude Code did not ${what} in 30 seconds. The computer or the network may be busy. ` + RETRY;
+        if (!sent) {
+          why =
+            "Claude Code did not list its commands in 30 seconds, so Spool never sent /usage. " + RETRY;
+        }
         reject(late(why));
       }, 30000);
     });
