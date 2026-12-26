@@ -367,7 +367,10 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
     ensure!(path.is_file(), "expected a pool file");
     let state = path.parent().unwrap().join(".spool");
     let edits: Map<String> = if let Some(file) = mission {
-        let file = file.canonicalize().ok().context("cannot find the mission")?;
+        let file = file
+            .canonicalize()
+            .ok()
+            .context("cannot find the mission")?;
         ensure!(file.is_file(), "expected a mission file");
         let (before, after) = patch::verified(&state, &file, &job)?;
         ensure!(
