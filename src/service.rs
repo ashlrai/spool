@@ -233,7 +233,8 @@ impl Kept {
     }
 
     fn command(&self) -> String {
-        format!("spool {}", self.order.args.join(" "))
+        let words: Vec<_> = self.order.args.iter().map(|word| quote(word)).collect();
+        format!("spool {}", words.join(" "))
     }
 
     fn pool_flag(&self) -> String {
@@ -1337,7 +1338,7 @@ fn quote(text: &str) -> String {
     if !text.is_empty()
         && text
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "_./-=".contains(c))
     {
         text.to_owned()
     } else {

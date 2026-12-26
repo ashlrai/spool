@@ -2025,6 +2025,16 @@ fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
         let words = String::from_utf8(out.stdout).unwrap();
         assert!(words.lines().any(|word| word == arg), "{words}");
     }
+    let line = status["commands"]["improve"]["command"].as_str().unwrap();
+    let script = format!("set -- {line}; printf '%s\\n' \"$@\"");
+    let out = Command::new("sh")
+        .current_dir(place.pool())
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{line}");
+    let words = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(words.lines().collect::<Vec<_>>(), ["spool", "improve", "run", arg]);
     assert!(!place.at("touched").exists());
     place.end();
 }
