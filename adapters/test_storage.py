@@ -1322,6 +1322,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(scanned), 0)
         self.assertTrue((folder / "report.txt").exists())
 
+    def test_a_linux_scan_does_not_open_its_own_file_descriptor_folder(self):
+        info = storage.argparse.Namespace(st_dev=1, st_ino=2)
+        with patch.object(storage.os, "getpid", return_value=42), \
+                patch.object(storage.os, "listdir", return_value=["42"]), \
+                patch.object(storage.os, "scandir") as scanned, \
+                patch.object(storage.os, "stat", return_value=info):
+            self.assertEqual(list(storage.open_on_linux()), [("42", (1, 2))])
+        self.assertEqual(scanned.call_count, 0)
+
     def test_a_linux_scan_only_stats_its_own_working_directory(self):
         def entries(path):
             count = 20 if path == "/proc/42/fd" else 1
