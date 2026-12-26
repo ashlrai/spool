@@ -3527,6 +3527,29 @@ fn compute_cores_rejects_remote_and_fleet_scopes_before_changing_local_limit() {
 
 #[cfg(unix)]
 #[test]
+fn an_empty_inventory_response_names_the_machine() {
+    let p = Pool::new();
+    for (command, host, output) in [("python3", "local", ""), ("ssh", PEER, "  \\n")] {
+        let bin = p.root().join("bin").join(command);
+        write(
+            &bin,
+            format!("#!/bin/sh\nwhile IFS= read -r line; do :; done\nprintf '{output}'\n"),
+        );
+        private(&bin, 0o700);
+        let report = p.ok(&["access", "--host", host, "--refresh"]);
+        let row = &report["machines"][host];
+        assert_eq!(row["scan_failed"], true);
+        assert_eq!(row["fresh"], false);
+        let error = row["scan_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("{host} returned no inventory data")),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn unavailable_inventory_says_whether_local_python_or_peer_ssh_failed() {
     let p = Pool::new();
     for command in ["python3", "ssh"] {

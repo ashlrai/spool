@@ -234,6 +234,10 @@ pub fn deliver<T: DeserializeOwned>(
             )
         }
     );
+    ensure!(
+        !out.stdout.iter().all(u8::is_ascii_whitespace),
+        "invalid inventory response: {host} returned no inventory data"
+    );
     object(&out.stdout).context("invalid inventory response")
 }
 
