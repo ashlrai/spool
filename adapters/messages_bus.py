@@ -49,7 +49,7 @@ def unique(items):
 
 
 def run(cmd, env=None, timeout=10, **opts):
-    return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", env={"PATH": "/usr/bin:/bin"} if env is None else env, timeout=timeout, **opts)
+    return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", umask=0o077, env={"PATH": "/usr/bin:/bin"} if env is None else env, timeout=timeout, **opts)
 
 
 def packet(args, action, reviewed=None):
