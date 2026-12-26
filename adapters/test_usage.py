@@ -1218,6 +1218,22 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.reject(data, *AGY)
         self.reject(data, *INVENTORY)
 
+    def test_agy_rejects_oversized_reports_before_authorizing_work(self):
+        data = agy()
+        selected = data["command"]["data"]["groups"].pop()
+        data["command"]["data"]["groups"] = [
+            {"name": f"Group {i}", "buckets": []} for i in range(32)
+        ] + [selected]
+        self.reject(data, *AGY)
+
+        data = agy()
+        buckets = data["command"]["data"]["groups"][-1]["buckets"]
+        buckets.extend(
+            {"window": f"extra-{i}", "remaining_fraction": 1, "reset_time": STAMP}
+            for i in range(31)
+        )
+        self.reject(data, *AGY)
+
     def test_agy_group_names_are_folded_once_each(self):
         folds = []
 

@@ -250,9 +250,9 @@ def agy_groups(data, wanted=None, *, inventory=False):
     require(command["name"] == "usage" and "error" not in command)
     require("error" not in command["data"])
     groups = command["data"]["groups"]
-    require(isinstance(groups, list))
+    require(isinstance(groups, list) and len(groups) <= 32)
     if inventory:
-        require(1 <= len(groups) <= 32)
+        require(groups)
     # Select by exact name only after ruling out ambiguous labels.
     names = set()
     selected = None
@@ -275,7 +275,7 @@ def agy_limits(data, group):
                      "group names with --inventory.")
     require("error" not in selected and selected.get("disabled", False) is False)
     buckets = selected["buckets"]
-    require(isinstance(buckets, list))
+    require(isinstance(buckets, list) and len(buckets) <= 32)
     return unique([(item["window"], item) for item in buckets])
 
 
