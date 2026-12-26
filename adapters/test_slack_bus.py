@@ -423,6 +423,17 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue(),
                          '{"state": "reconcile_required", "id": "pending", "check_local_receipt": true}\n')
 
+    def test_long_token_validation_does_not_iterate_over_characters(self):
+        class Token(str):
+            def __iter__(self):
+                raise AssertionError("token validation iterated over characters")
+
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            self.assertTrue(bus.api(Token("x" * 2000), "auth.test", {})["ok"])
+
     def test_blank_or_whitespace_tokens_hold_as_missing_oauth_before_connecting(self):
         for token in (None, "", "   ", "xoxb-token ", " xoxb-token", "xoxb token", "xoxb\ntoken"):
             with self.subTest(token=token), patch.object(bus.http.client, "HTTPSConnection") as http:

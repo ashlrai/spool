@@ -86,7 +86,7 @@ def api(token, method, params):
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
                      "conversations.history", "conversations.replies"))
     if not (isinstance(token, str) and token and token.isascii() and token.isprintable()
-            and not any(c.isspace() for c in token) and len(token) < 2048):
+            and " " not in token and len(token) < 2048):
         raise Hold("missing_oauth", variable="SPOOL_SLACK_TOKEN", next="set_token")
     global _CONNECTION
     if _CONNECTION is None:
