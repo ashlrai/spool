@@ -1097,7 +1097,7 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
     // The native branch records this while holding the same offers lock as
     // browser capture. A later accepted reading clears the fixed reason.
     {
-        let _guard = lock(&dir.path().join("offers.lock")).unwrap();
+        let _guard = store::lock(&dir.path().join("offers.lock")).unwrap();
         record_missed(dir.path(), at, why).unwrap();
     }
     assert_eq!(
@@ -1944,4 +1944,55 @@ fn repeated_unchanged_captures_do_not_rewrite_the_ledger() {
     assert_eq!(report["offer"]["remaining_bps"], 1500);
     assert_eq!(report["state"], "unmatched");
     assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 3);
+}
+
+#[test]
+fn offer_lock_enforces_no_follow_at_open_and_contends_with_store_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock_path = dir.path().join("offers.lock");
+    let expected = format!(
+        "offer lock path {} is not a regular file; remove it and retry",
+        lock_path.display()
+    );
+
+    {
+        let _guard = store::lock(&lock_path).unwrap();
+        let error = offer_lock(dir.path()).unwrap_err();
+        assert_eq!(error.to_string(), "offer check in progress");
+    }
+    {
+        let _guard = offer_lock(dir.path()).unwrap();
+        assert!(store::lock(&lock_path).is_err());
+    }
+    fs::remove_file(&lock_path).unwrap();
+
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let existing = outside.path().join("existing");
+        fs::write(&existing, "keep").unwrap();
+        std::os::unix::fs::symlink(&existing, &lock_path).unwrap();
+        let error = offer_lock(dir.path()).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "keep");
+        fs::remove_file(&lock_path).unwrap();
+
+        let victim = outside.path().join("victim");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = fs::remove_file(&lock_path);
+                    let _ = std::os::unix::fs::symlink(&victim, &lock_path);
+                }
+            });
+            for _ in 0..500 {
+                if let Err(error) = offer_lock(dir.path()) {
+                    assert_eq!(error.to_string(), expected);
+                }
+                assert!(!victim.exists());
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
 }

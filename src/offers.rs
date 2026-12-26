@@ -4,7 +4,7 @@
 use crate::{
     meter, show,
     spec::{Map, Pool, hash, unique_map},
-    store::{self, Ledger, lock, now, save},
+    store::{self, Ledger, now, save},
     transport::{self, PYTHON},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -676,8 +676,88 @@ fn prune(dir: &Path, at: u64) {
     }
 }
 
-fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))
+))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android"
+    ))
+))]
+const O_NOFOLLOW: i32 = 0;
+
+#[cfg(unix)]
+fn is_symlink_error(err: &std::io::Error) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "openbsd"))]
+    const SYMLINK_ERR: i32 = 62;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const SYMLINK_ERR: i32 = 40;
+    #[cfg(target_os = "freebsd")]
+    const SYMLINK_ERR: i32 = 31;
+    #[cfg(target_os = "netbsd")]
+    const SYMLINK_ERR: i32 = 79;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "openbsd",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "netbsd"
+    )))]
+    const SYMLINK_ERR: i32 = -1;
+    err.raw_os_error() == Some(SYMLINK_ERR)
+}
+
+#[cfg(not(unix))]
+fn is_symlink_error(_err: &std::io::Error) -> bool {
+    false
+}
+
+fn offer_lock(state: &Path) -> Result<fs::File> {
     let path = state.join("offers.lock");
+    let mut open = fs::OpenOptions::new();
+    open.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
     match path.symlink_metadata() {
         Ok(meta) => ensure!(
             meta.file_type().is_file(),
@@ -687,7 +767,29 @@ fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    Ok(path)
+    let file = match open.open(&path) {
+        Ok(file) => file,
+        Err(err) => {
+            let not_regular = is_symlink_error(&err)
+                || err.kind() == std::io::ErrorKind::IsADirectory
+                || path
+                    .symlink_metadata()
+                    .is_ok_and(|meta| !meta.file_type().is_file());
+            ensure!(
+                !not_regular,
+                "offer lock path {} is not a regular file; remove it and retry",
+                path.display()
+            );
+            return Err(err.into());
+        }
+    };
+    ensure!(
+        file.metadata()?.file_type().is_file(),
+        "offer lock path {} is not a regular file; remove it and retry",
+        path.display()
+    );
+    file.try_lock().context("offer check in progress")?;
+    Ok(file)
 }
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
@@ -739,13 +841,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             let p = capture(input)?;
             check_panel(&p, now())?;
             fs::create_dir_all(state)?;
-            let lock_path = offer_lock_path(state)?;
-            let guard = lock(&lock_path).context("offer check in progress")?;
+            let guard = offer_lock(state)?;
             (p, guard)
         } else {
             fs::create_dir_all(state)?;
-            let lock_path = offer_lock_path(state)?;
-            let guard = lock(&lock_path).context("offer check in progress")?;
+            let guard = offer_lock(state)?;
             if redeem {
                 touch(state)?;
             }
