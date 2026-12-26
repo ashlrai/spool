@@ -579,6 +579,20 @@ fn a_delay_cannot_make_an_out_of_range_reset_valid() {
 }
 
 #[test]
+fn a_boost_beyond_100_days_explains_the_limit_even_after_a_delay() {
+    let (_, _, mut view) = fixture();
+    let limit = view.observed_at + 100 * 86400;
+    view.boost_until = Some(limit);
+    assert!(check_panel(&view, 100).is_ok());
+    view.boost_until = Some(limit + 1);
+    let error = check_panel(&view, 130).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude boost ends more than 100 days after the reading; take a new reading"
+    );
+}
+
+#[test]
 fn an_excessive_claude_balance_says_how_much_and_gives_the_limit() {
     let (_, _, mut view) = fixture();
     view.remaining_bps = 10_000;

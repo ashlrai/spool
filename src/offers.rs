@@ -358,6 +358,11 @@ fn check_panel(p: &Panel, at: u64) -> Result<()> {
         "Claude weekly reset is more than 7 days after the reading; take a new reading"
     );
     ensure!(
+        p.boost_until
+            .is_none_or(|end| end.saturating_sub(p.observed_at) <= 100 * 86400),
+        "Claude boost ends more than 100 days after the reading; take a new reading"
+    );
+    ensure!(
         p.valid(at) && p.valid(p.observed_at),
         "Claude usage reading has an expired or invalid value; take a new reading"
     );
