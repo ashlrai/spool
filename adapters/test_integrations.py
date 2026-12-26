@@ -763,6 +763,40 @@ class Integrations(unittest.TestCase):
             requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
             self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
 
+    def test_mcp_cursor_validation_does_not_iterate_every_character_in_python(self):
+        steps = []
+
+        class Cursor(str):
+            def __iter__(self):
+                for character in super().__iter__():
+                    steps.append(1)
+                    yield character
+
+        real_decode = scan.decode
+
+        def wrap_decode(raw):
+            frame = real_decode(raw)
+            result = frame.get("result")
+            if isinstance(result, dict) and isinstance(result.get("nextCursor"), str):
+                result["nextCursor"] = Cursor(result["nextCursor"])
+            return frame
+
+        cursor = "a" * 4096
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, SERVER, cursor=cursor),
+            page(5, SERVER),
+        )
+        found = {}
+        with patch("integrations.decode", side_effect=wrap_decode):
+            scan.server(child, found)
+        self.assertEqual(steps, [])
+        self.assertEqual(
+            found["codex_mcp"],
+            {"state": "ok", "items": [scan.item("slack", reachable=True, tools=1)], "other": 0},
+        )
+
     def test_mcp_listing_stops_at_the_first_unusable_page(self):
         child = wire(
             response(2, apps=[APP]),

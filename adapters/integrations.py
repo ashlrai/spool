@@ -462,7 +462,9 @@ def server(child, found):
         require(
             isinstance(cursor, str)
             and 0 < len(cursor) <= 4096
-            and all("!" <= character <= "~" for character in cursor)
+            and cursor.isascii()
+            and cursor.isprintable()
+            and " " not in cursor
             and cursor not in seen
         )
         seen.add(cursor)
