@@ -102,7 +102,10 @@ fn a_failed_reset_submission_keeps_the_accessibility_repair_instructions() {
 fn missing_accessibility_says_where_to_restore_access() {
     let error = swift_error(&["--reload"], Some(41), None);
     let why = missed_reason(&error, || panic!("do not probe again"));
-    assert!(why.contains("Privacy & Security > Accessibility and retry"), "{why}");
+    assert!(
+        why.contains("Privacy & Security > Accessibility and retry"),
+        "{why}"
+    );
 }
 
 #[test]
