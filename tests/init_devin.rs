@@ -706,6 +706,62 @@ fn one_attempt_reports_every_invalid_peer_model() {
 }
 
 #[test]
+fn one_attempt_reports_every_invalid_peer_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let specs = [
+        ("alpha", "missing '=' in alpha;"),
+        ("beta", "missing '=' in beta;"),
+        ("port1@0=reader", "invalid peer port in port1@0=reader;"),
+        (
+            "port2@65536=reader",
+            "invalid peer port in port2@65536=reader;",
+        ),
+        ("port3@abc=reader", "invalid peer port in port3@abc=reader;"),
+        ("port4@=reader", "invalid peer port in port4@=reader;"),
+        ("bad alias=reader", "--peer bad alias=reader:"),
+        ("-leading=reader", "-leading"),
+        (
+            "empty1=",
+            "missing model for peer empty1; use --peer empty1=MODEL",
+        ),
+        (
+            "empty2@8000=",
+            "missing model for peer empty2; use --peer empty2@8000=MODEL",
+        ),
+        (
+            "empty3=",
+            "missing model for peer empty3; use --peer empty3=MODEL",
+        ),
+        (
+            "empty4@9000=",
+            "missing model for peer empty4; use --peer empty4@9000=MODEL",
+        ),
+        ("dup=reader:cloud", "--peer dup: choose a local Ollama model"),
+        ("dup=reader", "duplicate SSH alias dup;"),
+        ("DUP@8000=reader", "duplicate SSH alias DUP;"),
+        ("abs=/models/reader", "--peer abs: an absolute model path"),
+    ];
+    let peers = specs
+        .iter()
+        .map(|(spec, _)| *spec)
+        .collect::<Vec<_>>()
+        .join(",");
+    let err = invoke(
+        root,
+        &["init", "kit", "--model", "writer", "--peer", &peers],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    let reported = specs
+        .iter()
+        .filter(|(_, expected)| text.contains(expected))
+        .count();
+    assert_eq!(reported, 16, "{text}");
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
