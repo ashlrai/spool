@@ -1046,6 +1046,17 @@ test("when Claude cannot fetch limits, say when to read them again", async () =>
   );
 });
 
+test("a malformed usage report is no evidence of a missing plan", async () => {
+  for (const value of [false, 0, ""]) {
+    const data = events();
+    data[1].usage_report = value;
+    await assert.rejects(
+      collect(mock([builtin], data, {}), {}, {}),
+      (err) => err.constructor === Error,
+    );
+  }
+});
+
 test("a report without rate limits is no evidence of a missing plan", async () => {
   const data = events();
   delete data[1].usage_report.rate_limits;

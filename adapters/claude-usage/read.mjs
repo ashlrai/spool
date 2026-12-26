@@ -339,7 +339,8 @@ export async function collect(query, options, config) {
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
-      if (!report) throw told(NO_PLAN);
+      if (report == null) throw told(NO_PLAN);
+      check(typeof report === "object" && !Array.isArray(report));
       const sample = observation(report, options, observed);
       const models = names && (await Promise.race([names, undefined]));
       return models ? { ...sample, models: { claude: models } } : sample;
