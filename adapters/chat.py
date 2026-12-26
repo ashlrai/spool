@@ -699,6 +699,8 @@ class Email:
         kept, start, end = [], 0, len(text)
         left = TEXT + 1
         while start < end and left > 0:
+            if text.startswith((">", "Sent from my "), start):
+                break
             cut = text.find("\n", start)
             if cut < 0:
                 cut = end
@@ -711,8 +713,6 @@ class Email:
                     if "\r" not in piece:
                         kept.append(piece)
                         break
-            if text.startswith((">", "Sent from my "), start):
-                break
             line = text[start:cut]
             if "\r" in line:
                 line = line.replace("\r", "")

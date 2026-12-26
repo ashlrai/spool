@@ -659,6 +659,19 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(chat.Email.fresh(text), "status")
         self.assertLess(Counted.copies, len(text) // 10)
 
+    def test_a_long_quoted_line_is_not_searched(self):
+        class Counted(str):
+            searched = 0
+
+            def find(self, sub, start=0, end=None):
+                stop = len(self) if end is None else end
+                Counted.searched += stop - start
+                return super().find(sub, start, stop)
+
+        text = Counted(">" + "x" * 100000)
+        self.assertEqual(chat.Email.fresh(text), "")
+        self.assertEqual(Counted.searched, 0)
+
     def test_a_long_quoted_line_is_not_copied(self):
         class Counted(str):
             copies = 0
