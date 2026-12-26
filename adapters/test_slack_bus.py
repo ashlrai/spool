@@ -336,6 +336,33 @@ class SlackTests(unittest.TestCase):
                 self.assertEqual([item[0] for item in calls], ["auth.test", "conversations.info"])
                 self.assertNotIn(BODY, json.dumps([item[1] for item in calls]))
 
+    def test_other_workspace_channel_fields_block_posting_job_text(self):
+        packet = dict(ROUTE, text=BODY, expect="2" * 64)
+        base = {"id": ROUTE["target"], "is_member": True, "is_archived": False,
+                "is_ext_shared": False, "is_pending_ext_shared": False}
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kwargs: packet)
+        for extra in ({"context_team_id": ROUTE["workspace"]}, {"internal_team_ids": []}):
+            with self.subTest(allowed=tuple(sorted(extra))), \
+                    patch.object(bus, "identity", return_value=USER), \
+                    patch.object(bus, "api", return_value={"channel": dict(base, **extra)}):
+                self.assertEqual(bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"]), USER)
+        for extra in ({"context_team_id": "T9999999999"}, {"context_team_id": 123},
+                      {"internal_team_ids": ["T9999999999"]}, {"internal_team_ids": {}}):
+            calls = []
+
+            def service(token, method, params, extra=extra, calls=calls):
+                calls.append((method, params))
+                if method == "auth.test":
+                    return {"team_id": ROUTE["workspace"], "user_id": USER}
+                self.assertEqual(method, "conversations.info")
+                return {"channel": dict(base, **extra)}
+
+            with self.subTest(extra=extra), patch.object(bus, "api", side_effect=service):
+                with self.assertRaisesRegex(bus.Hold, "channel_not_approved"):
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual([item[0] for item in calls], ["auth.test", "conversations.info"])
+                self.assertNotIn(BODY, json.dumps([item[1] for item in calls]))
+
     def test_broken_connections_hold_as_service_unavailable(self):
         for method, failure in [
             ("request", TimeoutError()),
