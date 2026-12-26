@@ -270,7 +270,7 @@ export async function collect(query, options, config) {
         for (const alias of list) check(!namesUsage(alias));
         continue;
       }
-      check(!usage && name === "usage" && item.builtin === true);
+      check(!usage && name === "usage" && Object.hasOwn(item, "builtin") && item.builtin === true);
       usage = true;
     }
     if (!usage) throw told(NO_PLAN);
