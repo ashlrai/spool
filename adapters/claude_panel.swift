@@ -1021,11 +1021,12 @@ extension Optional {
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     // Re-read parents because a button can move after the usage snapshot.
     clearSnapshot()
-    try check(permitted(area) && role(b)=="AXButton" && attr(b,"AXEnabled") as? Bool==true)
+    try check(permitted(area) && role(b)=="AXButton" && attr(b,"AXEnabled") as? Bool==true && !isBusy(b))
     let path = try ancestors(of:b,in:area)
     try check(path.last.map { CFEqual($0,area) } == true && path.dropLast().allSatisfy {
         role($0) != "AXWebArea" || UsageSite.claude.urls.contains(address($0) ?? "")
     })
+    try check(path.dropFirst().allSatisfy { !isBusy($0) })
     try check(AXUIElementPerformAction(b,kAXPressAction as CFString) == .success)
 }
 

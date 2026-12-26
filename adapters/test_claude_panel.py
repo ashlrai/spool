@@ -1840,6 +1840,15 @@ knownParents[button] = area
 } catch {
     precondition(parentReads > 0)
 }
+parentReads = 0
+let busyButton = AXUIElementCreateApplication(900103)
+fields[busyButton] = ["AXRole":"AXButton","AXEnabled":true,"AXParent":area,kAXElementBusyAttribute:true]
+do {
+    try press(busyButton,area)
+    preconditionFailure("Expected busy button to be refused")
+} catch {
+    precondition(parentReads == 0)
+}
 """
         self.run_fixture(code, source=re.sub(native, "\n", SOURCE))
 
