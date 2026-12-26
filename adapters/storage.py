@@ -173,11 +173,12 @@ def gone(path, name):
 
 
 def laid(build):
-    """When a check last took this build. Without a list, it was interrupted."""
+    """When a check last took this build, and whether its list is there.
+    Without a list, it was interrupted."""
     for beside in (".json", ".lock"):
         with contextlib.suppress(OSError):
-            return os.lstat(build + beside).st_mtime
-    return 0
+            return os.lstat(build + beside).st_mtime, beside == ".json"
+    return 0, False
 
 
 def opened():
@@ -486,8 +487,8 @@ class Storage:
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
         if row.build and not moved:
-            row.listed = os.path.lexists(path + ".json")
-            row.used = max(row.used, laid(path))
+            taken, row.listed = laid(path)
+            row.used = max(row.used, taken)
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):
             return
@@ -592,7 +593,7 @@ class Storage:
                     yield Row("checks", build.path, dead=True)
                 elif build.name.isdigit() and (not ascii_only or build.name.isascii()):
                     # Several were in use at once. The first is enough again.
-                    dead = bool(quiet) or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
+                    dead = bool(quiet) or build.name != "0" and laid(build.path)[0] < time.time() - 2 * HOUR
                     yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)
 
     def peer_builds(self):
@@ -753,7 +754,7 @@ class Storage:
             if row.build:
                 with contextlib.suppress(OSError):
                     listed = os.lstat(name + ".json")
-                if (listed is not None) != row.listed or (listed.st_mtime if listed else laid(name)) > was[1]:
+                if (listed is not None) != row.listed or (listed.st_mtime if listed else laid(name)[0]) > was[1]:
                     return 0
             here = key(os.stat("."))
             patiently(os.rename, name, aside)

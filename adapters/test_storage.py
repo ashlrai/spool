@@ -260,6 +260,24 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 1, hours=0), {"checks"})
         self.assertEqual({p.name for p in built.iterdir()}, {"0", "0.lock", "0.json", "1.lock"})
 
+    def test_measuring_a_check_build_reads_its_list_once(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        unit = self.cache(self.root / "clones/app") / "built/unit"
+        calls = []
+        lstat = os.lstat
+
+        def counting(path):
+            if str(path).endswith(".json"):
+                calls.append(str(path))
+            return lstat(path)
+
+        told = storage.Storage(60)
+        with patch.object(storage.os, "lstat", counting):
+            for n in range(2):
+                row = storage.Row("checks", str(unit / str(n)), build=True)
+                self.assertIsNotNone(told.look(row))
+        self.assertEqual(calls, [str(unit / f"{n}.json") for n in range(2)])
+
     def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"
