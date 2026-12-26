@@ -1368,6 +1368,16 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_touched_verify_file_is_not_statted_twice_before_rehashing(self):
+        pins = watch.Pins()
+        pins.pin(self.guard, "verify_file")
+        info = self.guard.stat()
+        os.utime(self.guard, ns=(info.st_atime_ns, info.st_mtime_ns + 2000000000))
+        with patch.object(watch, "stamp", wraps=watch.stamp) as stat:
+            pins.check()
+        # 1 in unchanged() + 1 pre-read hardlink check + 1 post-read check in fingerprint().
+        self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.guard), 3)
+
     def test_source_parent_chain_stops_at_the_source_root(self):
         real_lstat = Path.lstat
         outside = []

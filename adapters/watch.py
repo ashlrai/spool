@@ -189,8 +189,12 @@ class Pins:
                     changed = (info.st_dev, info.st_ino) != before[:2]
                 if changed:
                     require(path.resolve(strict=True) == target)
-                    require(kind != "verify_file" or stamp(target)[5] == 1)
-                    now, current = fingerprint(target)
+                    if kind == "verify_file":
+                        now = stamp(target)
+                        require(now[5] == 1)
+                        now, current = fingerprint(target, None, now)
+                    else:
+                        now, current = fingerprint(target)
                     require(kind != "verify_file" or now[5] == 1)
                     require(digest == current)
             except PermissionError:
