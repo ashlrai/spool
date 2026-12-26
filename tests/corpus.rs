@@ -410,6 +410,16 @@ fn unit_separators_keep_fields_apart_in_odd_text() {
 }
 
 #[test]
+fn closed_quotes_can_contain_control_separators() {
+    let text = b"\"a\tb\" \"c\"";
+    assert_eq!(odd::word(text, 1), 0..5);
+    assert_eq!(odd::word(text, 3), 0..5);
+    assert_eq!(odd::word(text, 7), 6..9);
+    assert_eq!(odd::word(b"\"a\nb\"", 1), 0..5);
+    assert_eq!(odd::word(b"\"a\0b\"", 3), 0..5);
+}
+
+#[test]
 fn unfinished_quotes_do_not_cross_control_separators() {
     let text = b"\"file\0other";
     assert_eq!(odd::word(text, 2), 0..5);
