@@ -1,18 +1,24 @@
 //! Odd text for the tests of everything that reads what others wrote. A seed
 //! always gives the same text, so what went wrong once goes wrong again.
 use std::{
-    collections::HashSet,
+    collections::{
+        HashMap,
+        hash_map::{DefaultHasher, Entry},
+    },
+    hash::Hasher,
     ops::Range,
-    sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
 };
 
 /// How much of it each reader gets.
 pub(crate) const MANY: usize = 20_000;
 /// Far longer than the work takes. A busy computer is not a reader that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// How many bytes of a text go to the log. The seed gives the rest again.
-const SHOWN: usize = 4096;
 
 /// Ends of lines and strings, broken and unusual characters, and names that
 /// mean something.
@@ -61,22 +67,28 @@ impl Odd {
     /// to three changes, because that gets further into a reader.
     pub(crate) fn text<S: AsRef<[u8]>>(&mut self, valid: &[S]) -> Vec<u8> {
         let mut text = Vec::new();
+        self.fill(valid, &mut text);
+        text.shrink_to_fit();
+        text
+    }
+
+    fn fill<S: AsRef<[u8]>>(&mut self, valid: &[S], text: &mut Vec<u8>) {
+        text.clear();
         if valid.is_empty() || self.below(16) == 0 {
             for _ in 0..self.below(12) {
                 text.extend(self.pick(&PIECES).bytes());
                 text.push(self.below(256) as u8);
             }
-            return text;
+        } else {
+            text.extend_from_slice(self.pick(valid).as_ref());
+            for _ in 0..=self.below(3) {
+                let other = self.pick(valid);
+                self.change(text, other);
+            }
         }
-        text.extend_from_slice(self.pick(valid).as_ref());
-        for _ in 0..=self.below(3) {
-            let other = self.pick(valid);
-            self.change(&mut text, other.as_ref());
-        }
-        text
     }
 
-    fn change(&mut self, text: &mut Vec<u8>, other: &[u8]) {
+    fn change<S: AsRef<[u8]>>(&mut self, text: &mut Vec<u8>, other: &S) {
         let at = self.below(text.len() + 1);
         let end = (at + self.below(24)).min(text.len());
         let word = word(text, at);
@@ -85,8 +97,17 @@ impl Odd {
             1 => text.truncate(at),
             2 => drop(text.drain(at..end)),
             3 => {
-                let part = text[at..end].repeat(1 + self.below(2) * self.below(200));
-                text.splice(at..at, part);
+                let count = 1 + self.below(2) * self.below(200);
+                let len = end - at;
+                if len > 0 {
+                    let add = len * count;
+                    let old_len = text.len();
+                    text.resize(old_len + add, 0);
+                    text.copy_within(at..old_len, at + add);
+                    for k in 0..count {
+                        text.copy_within(at + add..at + add + len, at + k * len);
+                    }
+                }
             }
             4 => drop(text.splice(at..at, self.pick(&PIECES).bytes())),
             5 => drop(text.splice(word, self.pick(&PIECES).bytes())),
@@ -94,6 +115,7 @@ impl Odd {
                 text.splice(word, self.pick(&NUMBERS).bytes());
             }
             _ => {
+                let other = (*other).as_ref();
                 let from = self::word(other, self.below(other.len() + 1));
                 text.splice(word, other[from].iter().copied());
             }
@@ -103,7 +125,8 @@ impl Odd {
 
 /// The name, number or quoted text at a place.
 pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
-    let apart = |b: &u8| b" ,:;/{}[]\t\r\n".contains(b);
+    let at = at.min(text.len());
+    let apart = |b: &u8| b" ,:;=/{}[]()\t\r\n".contains(b);
     let mut open = None;
     let mut escaped = false;
     for (i, &b) in text.iter().enumerate() {
@@ -122,9 +145,36 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
             }
         }
     }
-    let from = text[..at].iter().rposition(apart).map_or(0, |i| i + 1);
-    let to = text[at..].iter().position(apart);
+    let stop = |b: &u8| apart(b) || *b == b'"';
+    let from = text[..at].iter().rposition(stop).map_or(0, |i| i + 1);
+    let to = text[at..].iter().position(stop);
     from..to.map_or(text.len(), |i| at + i)
+}
+
+pub(crate) fn unseen<T: Eq + std::hash::Hash>(
+    known: &mut HashMap<T, ()>,
+    text: T,
+    read: impl FnOnce(&T) -> bool,
+) -> Option<bool> {
+    match known.entry(text) {
+        Entry::Occupied(_) => None,
+        Entry::Vacant(entry) => {
+            let took = read(entry.key());
+            entry.insert(());
+            Some(took)
+        }
+    }
+}
+
+fn fingerprint(text: &[u8]) -> [u64; 2] {
+    let mut first = DefaultHasher::new();
+    first.write_usize(text.len());
+    first.write(text);
+    let mut second = DefaultHasher::new();
+    second.write_u64(0x9e37_79b9_7f4a_7c15);
+    second.write_usize(text.len());
+    second.write(text);
+    [first.finish(), second.finish()]
 }
 
 /// Give a reader a lot of odd text. It says whether it took each one. The one
@@ -136,53 +186,117 @@ pub(crate) fn each(valid: Vec<String>, read: impl FnMut(&[u8]) -> bool + Send + 
 
 pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     valid: Vec<S>,
-    mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
+    read: impl FnMut(&[u8]) -> bool + Send + 'static,
 ) {
-    assert!(!valid.is_empty(), "need at least one valid example");
-    let valid: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
-    let given = Arc::new(Mutex::new(Vec::new()));
+    each_within(valid, read, PATIENCE);
+}
+
+pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
+    valid: Vec<S>,
+    mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
+    patience: Duration,
+) {
+    assert!(
+        !valid.is_empty(),
+        "no valid examples were given; pass at least one valid example"
+    );
+    let mut bytes = Vec::new();
+    let mut ends = Vec::with_capacity(valid.len());
+    for text in valid {
+        bytes.extend_from_slice(text.as_ref());
+        ends.push(bytes.len());
+    }
+    let given = Arc::new(Mutex::new((0usize, 0usize, false)));
+    let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();
     let now = given.clone();
+    let stopped = stop.clone();
     std::thread::spawn(move || {
-        let mut known = HashSet::new();
-        let mut give = |text: Vec<u8>| {
-            if known.contains(&text) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut start = 0;
+            let valid: Vec<&[u8]> = ends
+                .iter()
+                .map(|&end| {
+                    let slice = &bytes[start..end];
+                    start = end;
+                    slice
+                })
+                .collect();
+            let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
+            let mut give = |text: &[u8]| {
+                let input = known.len() + 1;
+                unseen(&mut known, fingerprint(text), |_| {
+                    *now.lock().unwrap() = (input, text.len(), false);
+                    read(text)
+                })
+            };
+            if !valid
+                .iter()
+                .all(|&text| !stopped.load(Ordering::Acquire) && give(text).unwrap_or(true))
+            {
                 return None;
             }
-            text.clone_into(&mut now.lock().unwrap());
-            let took = read(&text);
-            known.insert(text);
-            Some(took)
-        };
-        if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
-            return done.send(None);
-        }
-        let mut odd = Odd::new(5);
-        let took = std::iter::repeat_with(|| give(odd.text(&valid)))
-            .flatten()
-            .take(MANY)
-            .filter(|&took| took)
-            .count();
-        done.send(Some(took))
+            let mut odd = Odd::new(5);
+            let mut text = Vec::new();
+            Some(
+                std::iter::from_fn(|| {
+                    (!stopped.load(Ordering::Acquire)).then(|| {
+                        odd.fill(&valid, &mut text);
+                        give(&text)
+                    })
+                })
+                .flatten()
+                .take(MANY)
+                .filter(|&took| took)
+                .count(),
+            )
+        }));
+        now.lock().unwrap().2 = true;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
+        let _ = done.send(result.ok());
     });
     let last = || {
-        let given = given.lock().unwrap().clone();
-        let shown = given.len().min(SHOWN);
-        let start = given[..shown].escape_ascii();
-        format!("{start} ({shown} of {} bytes)", given.len())
+        let (input, bytes, _) = *given.lock().unwrap();
+        format!("input {input} ({bytes} bytes)")
     };
-    let took = match end.recv_timeout(PATIENCE) {
-        Ok(Some(took)) => took,
-        Ok(None) => panic!("an example is no longer valid: {}", last()),
-        Err(mpsc::RecvTimeoutError::Disconnected) => panic!(
-            "the reader panicked before answering {}; fix the reader and run again",
-            last()
-        ),
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "no answer within {} seconds to {}; make the reader return for every input",
-            PATIENCE.as_secs(),
-            last()
-        ),
+    let mut progress = (0, 0, false);
+    let mut idle = Instant::now();
+    let took = loop {
+        match end.recv_timeout(Duration::from_millis(10)) {
+            Ok(Some(Some(took))) => break took,
+            Ok(Some(None)) => panic!(
+                "an example is no longer valid: {}; broaden the reader or correct the example",
+                last()
+            ),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = *given.lock().unwrap();
+                if now != progress {
+                    progress = now;
+                    idle = Instant::now();
+                } else if idle.elapsed() >= patience {
+                    stop.store(true, Ordering::Release);
+                    let limit = if patience.subsec_nanos() == 0 {
+                        format!("{} seconds", patience.as_secs())
+                    } else {
+                        format!("{patience:?}")
+                    };
+                    if now.2 {
+                        panic!(
+                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return",
+                            last()
+                        );
+                    }
+                    panic!(
+                        "no answer within {limit} to {}; make the reader return for every input",
+                        last()
+                    );
+                }
+            }
+            Ok(None) | Err(_) => panic!(
+                "the reader panicked before answering {}; fix the reader and run again",
+                last()
+            ),
+        }
     };
     // What is always turned away at the door tests only the door.
     assert!(

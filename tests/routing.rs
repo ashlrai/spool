@@ -1038,7 +1038,7 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
         let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
         // Its first answer takes a while, so its next one is worth waiting for.
         f.wait("calls");
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_millis(2500));
         fs::remove_file(f.root().join("hold")).unwrap();
         f.wait("saw-wrong");
         // Somebody else takes the free place before the check ends.
@@ -1055,8 +1055,9 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
             });
         }
         fs::remove_file(f.root().join("hold-wrong")).unwrap();
-        // This answer takes a while too, but less long than "one" waits for it.
-        thread::sleep(Duration::from_secs(1));
+        // This answer takes a while too, but much less long than "one" waits for it,
+        // also on a busy computer.
+        thread::sleep(Duration::from_millis(500));
         assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
         // While it is checked, a new job may have its agent. So keep that agent
         // until the check is over.

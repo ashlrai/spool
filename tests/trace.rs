@@ -325,6 +325,15 @@ fn the_model_that_an_agent_names_stays_with_its_call_and_with_the_agent() {
     );
     let used = json!([{"model":"claude-opus-5-6[1m]","input":7,"fast":true}]);
     assert_eq!(reply["detail"]["used"], used);
+    // The next one works with another model. The first job keeps what it had.
+    f.steps(&[json!({"from":"tool","model":"gemini-4-neon-low"})]);
+    f.work("app", "two");
+    let status: Value = serde_json::from_str(&f.spool(&["status", "--jobs"])).unwrap();
+    let jobs = status["queue"]["jobs"].as_array().unwrap();
+    let of = |id: &str| jobs.iter().find(|j| j["id"] == id).unwrap()["uses"]["words"].clone();
+    assert_eq!(of("one"), "Opus 5.6 extra high, fast");
+    assert_eq!(of("two"), "Gemini 4 Neon low");
+    assert_eq!(uses()["words"], "Gemini 4 Neon low");
 }
 
 #[test]

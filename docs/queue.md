@@ -58,8 +58,8 @@ new pool. One that is under way keeps what its agents wrote and goes on. If its 
 no longer there, somebody else goes on who may do the job. A running `queue work` takes
 the edit up by itself, and a call that runs ends as it began. While the file cannot be
 read, nothing new starts. If you started the queue in the app, it waits until you allow
-the new version there. One that also [looks for work](discovery.md) ends, because the
-budget of a campaign is for one pool.
+the new version there. One that also [looks for work](discovery.md#many-checks-again-and-again) ends if
+the edit takes a worker from its campaign or allows it more than before.
 
 ## Keep going for hours
 
@@ -97,7 +97,8 @@ spend](all-in.md) first.
 | Read what a job is | `spool queue describe ID` |
 | See who got a job and why, or what it waits for | `spool queue status ID` |
 | See what happened in a job so far | `spool trace q-ID` |
-| Put one first | `--priority 10` with `spool queue add`, up to 255 |
+| Put a new one before others | `--priority 10` with `spool queue add`, up to 255 |
+| Put one that waits before all others | `spool queue first ID`, and `--back` puts it where it was |
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
 | Finish what runs, then end | `spool queue stop` |
 | End sooner and go on later | `spool queue stop --checkpoint` |
@@ -260,9 +261,10 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
 | `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID` |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
+| `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
-| `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |
+| `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was. A find still goes on if the edit [allows it no more](discovery.md#many-checks-again-and-again) | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |
 
 ## When an agent hangs or only fails
 
@@ -325,7 +327,8 @@ A loop that usually lands less often gets three times as long as usual. Nothing 
 while this computer sleeps, or from before the shift began. When all goes on, you see
 nothing.
 
-If Spool's own repair has failed, a loop that improves Spool itself gets the cause as its
+If Spool's own repair has failed, the leader [takes over](lead.md#it-speaks-first) in an
+all-in shift. A loop that improves Spool itself gets the cause as its
 next idea, at most once a day for each kind. With `--json`, each entry of `still` has an
 `id` that stays while this one lasts, how many agents wait (`places`), the cause (`why`),
 what a check or GitHub said (`said`), what Spool does about it (`does`), what else can

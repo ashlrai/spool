@@ -150,10 +150,19 @@ fn says(event: &Value) -> Option<String> {
             let how = if passed { "passed" } else { "failed" };
             match same && !passed {
                 true => "Nothing new to check: it is a version that failed before".into(),
-                false => format!("The check {how}{changed}"),
+                false => {
+                    let place = word("computer").map(|c| format!(" on {c}"));
+                    format!("The check {how}{}{changed}", place.unwrap_or_default())
+                }
             }
         }
         "handoff" => format!("Gave the job to {}", word("writer")?),
+        "held" if word("reason") == Some("lost_calls") => {
+            "Nobody is left to ask. It can go on when an agent answers again, or after a while"
+                .into()
+        }
+        crate::store::RETRY => "Somebody wants it tried again".into(),
+        "worker_recovered" => "It goes on".into(),
         "unavailable" => {
             let names = detail["workers"].as_array().into_iter().flatten();
             let names: Vec<_> = names.filter_map(Value::as_str).collect();

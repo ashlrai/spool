@@ -152,7 +152,7 @@ enum Action {
     Promote(promote::Options),
     /// Answer a bounded set of new operator requests with their assigned workers.
     Work(work::Options),
-    /// Acknowledge a specific handoff as its recipient.
+    /// Acknowledge one handoff or a comma-separated list as the recipient.
     Ack {
         #[arg(long)]
         agent: String,
@@ -179,14 +179,29 @@ fn message() -> Result<String> {
 }
 fn plain_instructions(root: &Path) -> Result<()> {
     for name in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
-        let linked = fs::symlink_metadata(root.join(name))
-            .is_ok_and(|metadata| metadata.file_type().is_symlink());
-        ensure!(!linked, "expected plain project instruction files");
+        if let Ok(metadata) = fs::symlink_metadata(root.join(name)) {
+            ensure!(
+                metadata.is_file(),
+                "expected plain project instruction files"
+            );
+        }
     }
     Ok(())
 }
+fn no_grok_bot_imports(path: &Path) -> Result<()> {
+    let data: Value = serde_json::from_slice(&fs::read(path)?)?;
+    ensure!(
+        data["agents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|agent| { agent["id"].as_str().is_none_or(|id| !id.starts_with("gb-")) }),
+        "team exports cannot create Grok Bot members"
+    );
+    Ok(())
+}
 fn get(pool: &Pool, state: &Path) -> Result<Team> {
-    load(pool, state)?.context("initialize the team first")
+    load(pool, state)?.context("initialize the team first with `spool team init`")
 }
 /// Inside an edit the revision is already advanced, so compare the one before it.
 fn reviewed(team: &Team, revision: u64) -> Result<()> {
@@ -261,6 +276,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         }
         Action::Sync { grok_bot: false } => anyhow::bail!("choose a reader"),
         Action::Import { path, expect } => {
+            no_grok_bot_imports(&path)?;
             sources::apply(pool, state, sources::read_export(&path)?, expect)
         }
         Action::Project { root, expect } => {
@@ -305,7 +321,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         }
         Action::Forget { id, expect } => edit(pool, state, None, |team| {
             let n = team.memories.get(&id).context("unknown memory")?;
-            ensure!(digest(n.text.as_bytes()) == expect, "memory changed");
+            let current = digest(n.text.as_bytes());
+            ensure!(
+                current == expect,
+                "memory changed (now {current}); run `spool team read --kind memory --id {id}` to review it"
+            );
             team.memories.remove(&id);
             Ok(true)
         }),
@@ -360,7 +380,14 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             promote::run(pool, state, options)
         }
         Action::Work(options) => work::run(pool, state, options),
-        Action::Ack { agent, id } => edit(pool, state, None, |team| team.ack(&agent, &id, now())),
+        Action::Ack { agent, id } => edit(pool, state, None, |team| {
+            let at = now();
+            let mut updated = false;
+            for one in id.split(',') {
+                updated |= team.ack(&agent, one, at)?;
+            }
+            Ok(updated)
+        }),
     }
 }
 
@@ -449,7 +476,7 @@ pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> R
         .collect();
     for a in team.agents.values() {
         let id = format!("agent:{}", a.id);
-        let bot = a.id.starts_with("gb-");
+        let bot = roster::opaque(&a.id);
         let visible = team.roster.as_ref().filter(|r| r.contains(&a.id));
         let status = if !bot {
             "configured"

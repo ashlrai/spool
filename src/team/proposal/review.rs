@@ -34,6 +34,10 @@ pub(super) fn capture(pool: &Pool, path: &Path, offer: &Offer) -> Result<Snapsho
     let snap = Snapshot::capture(path, pool)?;
     check_mission(path, offer)?;
     ensure!(
+        !writable_program(&snap.mission),
+        "a writable file cannot be the verifier program"
+    );
+    ensure!(
         snap.identity.input_sha256 == offer.input_sha256
             && snap.identity.definition_sha256 == offer.definition_sha256
             && snap.mission.goal == offer.goal
@@ -167,6 +171,7 @@ impl Review {
             mission,
             files: self.source.clone(),
             verifier: self.verifier.clone(),
+            plans: Default::default(),
         };
         let result = engine.assess_while(files, &|| {
             self.recheck()?;

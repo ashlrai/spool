@@ -75,6 +75,31 @@ class Wire(unittest.TestCase):
         self.assertEqual(inbox["result"]["resultType"], "complete")
         self.assertEqual(self.native.call.call_count, 1)
 
+    def test_static_tool_list_is_copied_once_not_once_per_request(self):
+        class Counted(dict):
+            def __init__(self, items):
+                super().__init__(items)
+                self.scans = 0
+
+            def values(self):
+                self.scans += 1
+                return super().values()
+
+        made = []
+        real_tools = m.tools
+
+        def counted(*args):
+            catalog = Counted(real_tools(*args))
+            made.append(catalog)
+            return catalog
+
+        stream = io.BytesIO()
+        with patch.object(m, "tools", counted):
+            server = m.Server(self.native, stream)
+        server.serve(io.BytesIO(frames(*(request(i, "ping") for i in range(12)))))
+        self.assertEqual(len(stream.getvalue().splitlines()), 12)
+        self.assertEqual(made[0].scans, 1)
+
     def test_proposal_tools_are_scoped_and_mutually_exclusive(self):
         self.native.contribute = True
         team = self.exchange(proposal(1, "request"), proposal(2, "submit"))
@@ -145,12 +170,53 @@ class Wire(unittest.TestCase):
         self.native.call.assert_not_called()
         m.source_map({"src/git.txt": "", "git~10": ""})
 
+    def test_each_edit_path_is_lowercased_once(self):
+        class Counted(str):
+            def __new__(cls, value):
+                self = str.__new__(cls, value)
+                self.scans = 0
+                return self
+
+            def lower(self):
+                self.scans += 1
+                return super().lower()
+
+        path = Counted("src/MixedCase.txt")
+        m.source_map({path: "edited"})
+        self.assertEqual(path.scans, 1)
+
+    def test_deep_paths_use_a_constant_number_of_regex_scans(self):
+        path = "src/" + "/".join(f"part{i}" for i in range(32))
+        search, fullmatch = m.re.search, m.re.fullmatch
+        scans = []
+
+        def counted_search(*args):
+            scans.append("search")
+            return search(*args)
+
+        def counted_fullmatch(*args):
+            scans.append("fullmatch")
+            return fullmatch(*args)
+
+        with patch.object(m.re, "search", counted_search), patch.object(m.re, "fullmatch", counted_fullmatch):
+            m.source_map({path: "edited"})
+        self.assertEqual(scans, ["search"] * 3)
+
+    def test_unconfirmed_proposal_submission_says_to_retry_unchanged(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        self.native.call.side_effect = ValueError()
+        [submit] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits={"a": "b"}))
+        self.assertTrue(submit["result"]["isError"])
+        text = submit["result"]["content"][0]["text"]
+        self.assertEqual(text, "Proposal unconfirmed. Submit exactly the same edits again.")
+
     def test_proposal_projection_rejects_malformed_or_unrelated_native_evidence(self):
         base = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE)
         source = dict(base, role="writer", goal="Fix the bug.", files={"src/a":"initial", "b":""},
                       writable=["src/a"])
-        receipt = dict(base, submission_sha256="b"*64, status="submitted", replayed=False)
         fields = dict(request_sha256=SCOPE, edits={"src/a":"new"})
+        # Of the whole record in Spool, who and from where included, so not of these bytes.
+        receipt = dict(base, submission_sha256="b"*64, status="submitted", replayed=False)
         for row, args, invalid in [
             (source, {}, [dict(role="reader"), dict(goal=""), dict(writable=[]), dict(writable=["a"]),
                           dict(files={"src/a":2}), dict(writable=["b","b"]), dict(files={"src/a":"x"*m.PROPOSAL_LIMIT}),
@@ -231,7 +297,8 @@ print(json.dumps(packet))
         fields = dict(request_sha256=SCOPE, edits={"src/a": "new"})
         receipt = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE,
                        submission_sha256="b" * 64, status="submitted", replayed=False)
-        with patch.object(subprocess, "Popen") as run, patch.object(m, "source_map", wraps=m.source_map) as scan:
+        with patch.object(subprocess, "Popen") as run, patch.object(m, "source_map", wraps=m.source_map) as scan, \
+                patch.object(m, "encode", wraps=m.encode) as encoded:
             child = run.return_value
             child.stdout.read.return_value = m.encode(receipt)
             child.wait.return_value = child.poll.return_value = 0
@@ -239,6 +306,7 @@ print(json.dumps(packet))
         self.assertEqual([p["result"]["isError"] for p in replies], [False] * 3)
         self.assertEqual(run.call_count, 3)
         self.assertEqual(scan.call_count, 3)
+        self.assertEqual(sum("edits" in c.args[0] for c in encoded.call_args_list), 3)
         child.stdin.write.assert_called_with(m.encode(dict(version=1, **fields)))
 
     def test_embedded_python_fits_a_windows_command_line(self):
@@ -246,6 +314,9 @@ print(json.dumps(packet))
         # of Python, Spool and the pool, and for the options.
         script = Path(m.__file__).read_text(encoding="utf-8")
         self.assertLess(len(subprocess.list2cmdline([script]).encode("utf-16-le")) // 2, 29500)
+        argv = ["python.exe", "-B", "-I", "-S", "-c", script, "--spool", "spool.exe", "--pool", "pool.json",
+                "--expect-pool", SCOPE, "--actor", "alice", "--proposal", "repair", "--contribute", "--structured"]
+        self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2, 32767)
 
     def test_legacy_requires_completed_initialization(self):
         for version in m.LEGACY:
@@ -276,6 +347,14 @@ print(json.dumps(packet))
         self.assertNotIn("PRIVATE", str(replies))
         self.native.call.assert_not_called()
 
+    def test_protocol_version_rejects_non_ascii_digits(self):
+        bad = request(1, "server/discover")
+        bad["params"]["_meta"] = {**META, m.NAMESPACE + "protocolVersion": "٢٠٢٦-٠٧-٢٨"}
+        [reply] = self.exchange(bad)
+        self.assertEqual(reply["error"]["code"], -32602)
+        self.assertNotIn("data", reply["error"])
+        self.native.call.assert_not_called()
+
     def test_untrusted_frames_and_notification_cannot_dispatch(self):
         notify = call(1, "inbox")
         del notify["id"]
@@ -298,6 +377,23 @@ print(json.dumps(packet))
                                dict(jsonrpc="2.0", method="notifications/cancelled", params={"requestId": "cancel"}),
                                request("alive", "ping"))
         self.assertEqual([r["id"] for r in result], ["alive"])
+
+    def test_full_queue_says_no_call_started_and_when_to_retry(self):
+        server = m.Server(self.native, io.BytesIO())
+        for _ in range(server.jobs.maxsize):
+            server.jobs.put_nowait(None)
+        packet = server.handle(call(1, "inbox"))
+        self.assertTrue(packet["result"]["isError"])
+        self.assertEqual(packet["result"]["content"][0]["text"],
+                         "Local team queue is full. No call started. Try again when a pending call finishes.")
+        self.native.call.assert_not_called()
+
+    def test_closed_output_stream_is_a_clean_disconnect(self):
+        stream = io.BytesIO()
+        stream.close()
+        server = m.Server(self.native, stream)
+        server.serve(io.BytesIO(frames(request(1, "ping"))))
+        self.assertTrue(server.disconnected)
 
     def test_eof_drains_queued_calls_before_closing(self):
         def slow_call(name, fields, cancelled, checked=None):
@@ -323,12 +419,31 @@ print(json.dumps(packet))
         self.assertTrue(all(packet["result"]["isError"] for packet in replies))
         self.native.call.assert_not_called()
 
+    def test_a_program_that_cannot_start_does_not_mean_a_missing_page(self):
+        self.native.call.side_effect = FileNotFoundError()
+        replies = self.exchange(
+            request(1, "tools/call", name="spool_docs", arguments={"page": "queue"}),
+            request(2, "tools/call", name="spool_changelog", arguments={"version": "0.1.10"}),
+        )
+        self.assertEqual([packet["result"]["content"][0]["text"] for packet in replies],
+                         ["Nothing read or changed. Check access and pool."] * 2)
+
     def test_docs_reject_oversized_find_and_page_before_calling_native(self):
         replies = self.exchange(
             request(1, "tools/call", name="spool_docs", arguments={"find": "a" * 257}),
             request(2, "tools/call", name="spool_docs", arguments={"page": "a" * 129}),
         )
         self.assertEqual([packet["result"]["isError"] for packet in replies], [True, True])
+        self.native.call.assert_not_called()
+
+    def test_refused_docs_find_and_page_points_to_the_published_rule(self):
+        listing, refused = self.exchange(
+            request(1, "tools/list"),
+            request(2, "tools/call", name="spool_docs", arguments={"find": "queue", "page": "queue"}))
+        self.assertTrue(refused["result"]["isError"])
+        self.assertIn("descriptions", refused["result"]["content"][0]["text"])
+        [docs] = [t for t in listing["result"]["tools"] if t["name"] == "spool_docs"]
+        self.assertIn("not both", docs["description"])
         self.native.call.assert_not_called()
 
     def test_untrusted_tool_input_stays_outside_native_args(self):
@@ -487,6 +602,9 @@ print(json.dumps(packet))
                 m.project(report, op, "alice", SCOPE, 0)
         receipt = m.project(dict(brief, enabled=True, share_all=True), "send", "alice", SCOPE, 0)
         self.assertEqual(receipt, {"ok": True, "revision": 7})
+        with self.assertRaises(ValueError):
+            m.project(dict(brief, agent="other", enabled=True, share_all=True),
+                      "send", "alice", SCOPE, 0)
 
     def test_inbox_projection_rejects_repeated_handoff_ids(self):
         handoff = {"id": "h", "from": "bob", "to": "alice", "at": 1, "text": "work"}
@@ -505,6 +623,26 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(row, "brief", "alice", SCOPE, 0)
 
+    def test_note_projection_omits_null_expires_at_and_checks_values(self):
+        text = "shared note"
+        entry = dict(id="n", author="alice", source="agent", revision=1, updated_at=1, text=text,
+                     sha256=hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(m.note(dict(entry, expires_at=None), 1), entry)
+        self.assertEqual(m.note(dict(entry, expires_at=2), 1), dict(entry, expires_at=2))
+        for bad in (1, 0, True, "2"):
+            with self.assertRaises(ValueError):
+                m.note(dict(entry, expires_at=bad), 1)
+
+    def test_profile_projection_omits_null_reporting_and_pending_and_checks_values(self):
+        agent = dict(id="alice", role="agent", channel="local", provider="custom")
+        self.assertEqual(m.profile(dict(agent, reporting=None, pending=None)), agent)
+        self.assertEqual(m.profile(dict(agent, reporting="root", pending=0)),
+                         dict(agent, reporting="root", pending=0))
+        for bad in (dict(reporting="other"), dict(reporting=1), dict(pending=-1),
+                    dict(pending=2049), dict(pending=True), dict(pending="0")):
+            with self.assertRaises(ValueError):
+                m.profile(dict(agent, **bad))
+
     def test_later_brief_pages_do_not_profile_the_roster_again(self):
         agents = [dict(id=name, role="agent", channel="local", provider="custom") for name in ("alice", "bob")]
         text = "shared note"
@@ -521,6 +659,22 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(dict(row, memories=[dict(notes[12], author="eve")], next_offset=None),
                       "brief", "alice", SCOPE, 12)
+        for bad in ([{"id": "alice"}, {"id": "../bad"}], [{"id": "alice"}, "bob"]):
+            with self.assertRaises(ValueError):
+                m.project(dict(row, agents=bad, memories=notes[12:], next_offset=None),
+                          "brief", "alice", SCOPE, 12)
+
+    def test_first_brief_page_validates_each_member_id_once(self):
+        agents = [dict(id=f"member{i}", role="agent", channel="local", provider="custom") for i in range(16)]
+        agents[0]["id"] = "alice"
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=0,
+                   agents=agents, memories=[], next_offset=None)
+        with patch.object(m, "matches", wraps=m.matches) as check:
+            view = m.project(row, "brief", "alice", SCOPE, 0)
+        self.assertEqual(view["agents"], agents)
+        member_ids = {a["id"] for a in agents}
+        id_checks = sum(1 for c in check.call_args_list if c.args == (c.args[0], m.KEY) and c.args[0] in member_ids)
+        self.assertEqual(id_checks, len(agents))
 
     def test_relay_keeps_local_provenance_and_requires_the_untrusted_label(self):
         relay = dict(transport="slack", source="inbound-" + "a" * 48, root="question", untrusted=True)
@@ -535,6 +689,7 @@ print(json.dumps(packet))
             with self.assertRaises(ValueError):
                 m.message(bad, "alice")
         self.assertEqual(m.message(dict(row, id="ordinary"), "alice"), dict(row, id="ordinary"))
+        self.assertEqual(m.message(dict(row, id="ordinary", relay=None), "alice"), dict(row, id="ordinary"))
 
     def test_cannot_bind_operator_or_relative_paths(self):
         fields = dict(contribute=False, expect_pool=SCOPE, pool=str(Path(__file__).resolve()),
@@ -565,6 +720,30 @@ print(json.dumps(packet))
                 with patch.object(subprocess, "Popen", side_effect=ValueError) as run, self.assertRaises(ValueError):
                     native.call("spool_team_inbox", {}, threading.Event())
                 self.assertEqual(run.call_count, calls)
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
+    def test_native_rejects_symlinked_spool_parent_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            real_dir = root / "bin"
+            other_dir = root / "other"
+            real_dir.mkdir()
+            other_dir.mkdir()
+            exe = real_dir / "spool"
+            fake = other_dir / "spool"
+            for path in (exe, fake):
+                path.write_text("exe")
+                path.chmod(0o700)
+            pool = root / "pool.json"
+            pool.write_bytes(b"{}")
+            args = SimpleNamespace(actor="alice", contribute=False, pool=pool, spool=exe, expect_pool=SCOPE)
+            native = m.Native(args)
+            exe.unlink()
+            real_dir.rmdir()
+            real_dir.symlink_to(other_dir)
+            with patch.object(subprocess, "Popen") as run, self.assertRaises(ValueError):
+                native.call("spool_team_inbox", {}, threading.Event())
+            run.assert_not_called()
 
 @unittest.skipUnless(ENGINE, "set SPOOL_BIN to run with a native Spool CLI")
 class Native(unittest.TestCase):

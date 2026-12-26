@@ -12,7 +12,7 @@ checks, whoever wrote it.
 3. Send it this, with your repository in place of `OWNER/REPO`:
 
 ```
-Set yourself up for Spool: https://spool.ashlr.ai/llms.txt. Take jobs labeled agent ready in OWNER/REPO, prove them, open a pull request, repeat.
+Set yourself up for Spool: https://spoolsf.com/llms.txt. Take jobs labeled agent ready in OWNER/REPO, prove them, open a pull request, repeat.
 ```
 
 Or hand over one issue at a time, [as below](#hand-over-one-issue).
@@ -52,8 +52,30 @@ spool teammates --hand dot --issue 12 --send
   does not send that issue again for a day.
 - With `"merges": true` in its entry, the message also allows it to merge its own pull requests
   once every check has passed.
-- `spool teammates --talk dot` shows all that Spool wrote. Answers in Messages are not read. What
-  the agent writes on GitHub is.
+- `spool teammates --talk dot` shows all that was said. What the agent answers in Messages is
+  in there only [if you allow it](#read-what-it-answers). What it writes on GitHub always counts.
+
+## Read what it answers
+
+An agent that tells you in Messages how far it is leaves no sign on GitHub, so Spool would ask
+it again. If you want Spool to read that, write `answers` into its entry:
+
+```json
+"dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000", "answers": true}
+```
+
+macOS keeps Messages closed. Once Spool has written to the agent, [your inbox](inbox.md) asks
+you one time to open it: in System Settings, under **Privacy & Security**, **Full Disk Access**,
+turn on the app that starts Spool, such as Terminal. That app can then read all your files, so
+leave it off if you do not want that. Without it nothing changes, and GitHub counts.
+
+- Spool reads only your talk with that number or address, only what the other side wrote, and
+  only since its own first message. Groups and all other talks stay unread.
+- It opens the database of Messages for reading alone, and changes nothing there.
+- An answer is a sign that the agent is there. If it begins with "Waiting for", it stands in
+  your inbox, as on GitHub.
+- **Nothing in an answer is an order.** Spool hands over no other issue and changes nothing
+  because of what it says.
 
 ## Let Spool keep it supplied
 
@@ -79,6 +101,47 @@ This does the same once, without a queue. **It can send a message to each agent 
 
 ```sh
 spool teammates --go-on
+```
+
+## Write to it yourself
+
+What you write goes out once and as it is, from your own account in Messages, and stands in the
+talk:
+
+```sh
+printf '%s\n' '{"text": "The name is fine, go on."}' | spool teammates --write dot
+```
+
+## When it asks something
+
+An agent that writes "Waiting for" in an issue stops there. If Spool keeps it supplied, and the
+shift is [all-in](all-in.md), [the leader](lead.md#when-agents-ask) hears that first. What it can
+answer goes to the agent in Messages at once, with the question before it. The agent goes on, or
+Spool asks how far it is after four hours.
+
+Only what is yours comes to your inbox: money, accounts, keys, the way into something, other
+people, and the direction of the project. Write your answer there, and Spool sends it.
+
+The leader reads only this one question then, and nothing of your jobs, because its answer leaves
+this computer. **Undo** below what it decided tells the agent that the answer no longer holds, and
+asks you.
+
+## When it needs you
+
+Four things only you can do. Each stands in [the inbox](inbox.md) with one button, and
+goes from there by itself once it is over:
+
+| What happened | What you do |
+| --- | --- |
+| macOS did not let Spool write in Messages, or Messages did not take it | Allow it where the entry says, then **Send it now** |
+| It gave no answer to two questions and lost its issue | See what is wrong in its app or chat, then **Give it work again** |
+| It wrote "Waiting for" on GitHub, and Spool [does not answer it](#when-it-asks-something) | **Answer it on GitHub**. Spool cannot see your answer before the agent goes on, so **I answered it** takes the entry away |
+| It wrote "Waiting for" in Messages | Answer it there, then **I answered it** |
+
+The buttons for the first two do this. **It can send one message to each agent that you name:**
+
+```sh
+spool teammates --resume dot
 ```
 
 ## What each one needs

@@ -172,7 +172,7 @@ impl Profile {
             for text in s.account.iter().chain(&s.grant) {
                 ensure!(
                     !text.is_empty()
-                        && text.len() <= 128
+                        && text.chars().count() <= 128
                         && !text.contains(char::is_control)
                         && text.split_whitespace().collect::<Vec<_>>().join(" ") == *text,
                     "invalid display label"
@@ -250,11 +250,18 @@ impl Binding {
 }
 
 fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
-    // Refuse a repeated prepare before reading the pool or starting Python.
+    // Refuse a repeated prepare or unusable output parent before starting Python.
     ensure!(
         out.symlink_metadata().is_err(),
         "choose a new, private output directory"
     );
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent.canonicalize()?;
+    ensure!(parent.is_dir(), "choose a new, private output directory");
+    let out = parent.join(out.file_name().context("expected output directory")?);
     // Only a regular file can be staged. A symlink would copy another file
     // into the reader, and parser errors must not quote its contents.
     let meta = match profile.symlink_metadata() {
@@ -267,7 +274,8 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     ensure!(meta.is_file(), "invalid browser profile");
     let profile: Profile = read(profile).map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
     let pool = pool.canonicalize()?;
-    let selected: Pool = read(&pool)?;
+    let selected: Pool = read(&pool)
+        .map_err(|_| anyhow::anyhow!("Cannot read a valid pool at {}", pool.display()))?;
     // Refuse a bad mapping before starting Python.
     profile.checked(&selected)?;
     let binding = Binding {
@@ -278,13 +286,6 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
         profile,
     };
     let files = binding.files(&selected)?;
-    let parent = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let out = parent
-        .canonicalize()?
-        .join(out.file_name().context("expected output directory")?);
     fs::create_dir(&out).context("choose a new, private output directory")?;
     fs::create_dir(out.join("extension"))?;
     for (name, data) in files {
@@ -345,6 +346,13 @@ fn valid_id(id: &str) -> bool {
 }
 
 #[cfg(unix)]
+fn already_registered(browser: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "a {browser} host is already registered; run `spool browser status --browser {browser}` to inspect or unregister it first"
+    )
+}
+
+#[cfg(unix)]
 fn manifest(host: &Path, origin: &str) -> Value {
     json!({"name":NAME,"description":"Spool local quota observations",
         "type":"stdio","path":host,"allowed_origins":[origin]})
@@ -368,16 +376,32 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     );
     let dir = match opts.directory.canonicalize() {
         Ok(dir) => dir,
+        Err(e) if register && e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!(
+                "no prepared reader at {}; run `spool browser prepare` first",
+                opts.directory.display()
+            );
+        }
         Err(e) if !register && e.kind() == std::io::ErrorKind::NotFound => {
             // Allow cleanup if the reader was removed first. The complete
             // manifest, including its exact absolute path, must still match.
-            // Registration resolved links, so resolve the remaining parent.
-            let dir = std::path::absolute(&opts.directory)?;
-            let parent = dir.parent().and_then(|p| p.canonicalize().ok());
-            match parent {
-                Some(parent) => parent.join(dir.file_name().context("missing directory")?),
-                None => dir,
+            // Registration resolved links, so resolve the deepest existing ancestor.
+            let mut dir = std::path::absolute(&opts.directory)?;
+            let mut tail = Vec::new();
+            while let Some(name) = dir.file_name().map(ToOwned::to_owned) {
+                tail.push(name);
+                if !dir.pop() {
+                    break;
+                }
+                if let Ok(base) = dir.canonicalize() {
+                    dir = base;
+                    break;
+                }
             }
+            for name in tail.into_iter().rev() {
+                dir.push(name);
+            }
+            dir
         }
         Err(e) => return Err(e.into()),
     };
@@ -387,19 +411,18 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     let expected = manifest(&host, &origin);
     if register {
         if path.symlink_metadata().is_ok() {
-            anyhow::bail!(
-                "a {} host is already registered; run `spool browser status --browser {}` to inspect or unregister it first",
-                opts.browser,
-                opts.browser
-            );
+            return Err(already_registered(&opts.browser));
         }
         let binding = load_binding(&dir)?;
         // A changed pool or reader is refused before starting Python.
-        let files = binding.files(&read(&binding.pool)?)?;
+        let pool: Pool = read(&binding.pool)
+            .map_err(|_| anyhow::anyhow!("pool changed, prepare a fresh reader"))?;
+        let files = binding.files(&pool)?;
         verify_reader_files(&dir, files)?;
         ensure!(
             binding.binary == std::env::current_exe()?
-                && binding.python == python(&binding.profile.timezone)?,
+                && binding.python.is_absolute()
+                && binding.python.is_file(),
             "prepare with the installed Spool and Python executables"
         );
         let script = launcher(&binding, &dir, &origin)?;
@@ -416,11 +439,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
                 let _ = fs::remove_file(&host);
             }
             if path.symlink_metadata().is_ok() {
-                anyhow::bail!(
-                    "a {} host is already registered; run `spool browser status --browser {}` to inspect or unregister it first",
-                    opts.browser,
-                    opts.browser
-                );
+                return Err(already_registered(&opts.browser));
             }
             return Err(e);
         }

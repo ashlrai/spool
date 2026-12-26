@@ -31,7 +31,7 @@ if (root / "barrier").exists():
         if time.monotonic() >= deadline:
             sys.exit(3)
         time.sleep(0.01)
-if req["goal"] == "independent" and (root / "hold").exists():
+if req["goal"] in ("independent", "lost") and (root / "hold").exists():
     (root / "holding").touch()
     deadline = time.monotonic() + 6
     while (root / "hold").exists():
@@ -283,6 +283,40 @@ fn plan_projects_parallel_waves_without_writing_state_or_starting_workers() {
 }
 
 #[test]
+fn preflight_says_how_to_fix_a_batch_file_with_the_wrong_shape() {
+    let batch = Batch::new(&[("one", "a")]);
+    let jobs: Vec<Value> = (0..129)
+        .map(|i| json!({"id":format!("job-{}", i),"mission":"one/m.json"}))
+        .collect();
+    for (document, expected) in [
+        (
+            json!({"version":2,"jobs":[{"id":"one","mission":"one/m.json"}]}),
+            "batch file queue/jobs.json is version 2, use version 1",
+        ),
+        (
+            json!({"version":1,"jobs":[]}),
+            "batch file queue/jobs.json has no jobs, add at least one job",
+        ),
+        (
+            json!({"version":1,"jobs":jobs}),
+            "batch file queue/jobs.json has 129 jobs, split it into batches of at most 128",
+        ),
+    ] {
+        fs::write(batch.root().join("queue/jobs.json"), document.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(batch.root())
+            .args(["batch", "queue/jobs.json", "--id", "tasks"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!batch.root().join(".spool").exists());
+        assert!(!batch.root().join("calls").exists());
+    }
+}
+
+#[test]
 fn planning_a_batch_does_not_probe_a_worker_whose_rest_expired() {
     let batch = Batch::new(&[("first", "a")]);
     let path = batch.root().join("pool.json");
@@ -504,6 +538,64 @@ fn reading_received_during_another_job_is_rechecked_before_it_expires() {
 }
 
 #[test]
+fn resumed_reading_received_during_a_sibling_is_rechecked_before_it_expires() {
+    let mut batch = Batch::handoff(&["pause", "lost", "recovery"]);
+    batch.jobs.pop();
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["other"]["limit"] = json!(3);
+    fs::write(path, pool.to_string()).unwrap();
+    let lost = batch.root().join("queue/lost/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&lost).unwrap()).unwrap();
+    m["allow_resources"] = json!(["b"]);
+    fs::write(lost, m.to_string()).unwrap();
+
+    let first = batch.run(&["--all-in", "--jobs", "1"], 1);
+    assert_eq!(first["jobs"][0]["status"], "paused");
+    assert_eq!(first["jobs"][1]["status"], "held");
+    // Poll once so the next resume relies on rechecking after the sibling
+    // rather than an immediate collector refresh.
+    batch.run(&["--all-in", "--resume"], 1);
+
+    fs::write(batch.root().join("found"), "").unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+
+    let hold = batch.root().join("hold");
+    fs::write(&hold, "").unwrap();
+    thread::scope(|scope| {
+        let running =
+            scope.spawn(|| batch.run(&["--all-in", "--resume", "--wait-seconds", "8"], 0));
+        let start = Instant::now();
+        while !batch.root().join("holding").exists() {
+            assert!(start.elapsed() < Duration::from_secs(6));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Fresh for five seconds, already available by the first idle wave.
+        batch.observe("dashboard", now() + 3600);
+        fs::remove_file(&hold).unwrap();
+        let done = running.join().unwrap();
+        assert_eq!(done["status"], "verified");
+        assert_eq!(done["units"], 5);
+    });
+    assert_eq!(
+        batch.calls(),
+        "alias reader\na writer\nb writer\nb writer\nb writer\ncredit writer\n"
+    );
+}
+
+#[test]
 fn unfinished_reader_wakes_at_its_own_rollover_while_writer_is_still_fresh() {
     let batch = Batch::with_passive_window(&[("reader-pause", "")]);
     let path = batch.root().join("pool.json");
@@ -689,6 +781,24 @@ fn resume_never_rewrites_an_unchanged_report() {
 }
 
 #[test]
+fn resume_never_rewrites_an_unchanged_blocked_report() {
+    let batch = Batch::new(&[("denied", "credit")]);
+    let first = batch.run(&[], 1);
+    assert_eq!(first["status"], "blocked");
+    let path = batch.root().join(".spool/batches/tasks/report.json");
+    let marked = fs::read_to_string(&path).unwrap() + "\n\n";
+    let mut rewrites = 0;
+    for _ in 0..10 {
+        fs::write(&path, &marked).unwrap();
+        let again = batch.run(&["--resume"], 1);
+        assert_eq!(again["status"], "blocked");
+        rewrites += usize::from(fs::read_to_string(&path).unwrap() != marked);
+    }
+    assert_eq!(rewrites, 0);
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn failure_before_the_first_checkpoint_names_the_run_and_cause() {
     let batch = Batch::new(&[("one", "a")]);
@@ -750,6 +860,30 @@ fn preflight_rejects_duplicate_ids_bad_limits_and_existing_run_names() {
     fs::create_dir_all(batch.root().join(".spool/runs/tasks-two")).unwrap();
     batch.run(&[], 2);
     assert!(!batch.root().join(".spool/runs/tasks-one").exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn an_existing_run_id_says_what_to_do_next() {
+    let batch = Batch::new(&[("one", "a")]);
+    fs::create_dir_all(batch.root().join(".spool/runs/tasks-one")).unwrap();
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("run id tasks-one already exists, inspect it or use another --id"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool/batches").exists());
     assert!(!batch.root().join("calls").exists());
 }
 
@@ -848,6 +982,22 @@ fn routable_work_does_not_pay_for_unneeded_collector_polls() {
         let result = batch.run(&["--refresh"], 0);
         assert_eq!(result["status"], "verified");
         assert_eq!(batch.calls(), "a writer\n");
+        let log = batch.root().join("polls");
+        if log.exists() {
+            polls += fs::read_to_string(log).unwrap().lines().count();
+        }
+    }
+    assert_eq!(polls, 0);
+}
+
+#[test]
+fn serialized_routable_jobs_do_not_pay_for_unneeded_collector_polls() {
+    let mut polls = 0;
+    for _ in 0..3 {
+        let batch = Batch::with_passive_window(&[("first", "a"), ("second", "alias")]);
+        let result = batch.run(&["--jobs", "2", "--refresh"], 0);
+        assert_eq!(result["status"], "verified");
+        assert_eq!(batch.calls(), "a writer\nalias writer\n");
         let log = batch.root().join("polls");
         if log.exists() {
             polls += fs::read_to_string(log).unwrap().lines().count();
@@ -963,6 +1113,34 @@ fn paused_job_without_a_grant_never_polls_or_waits() {
 }
 
 #[test]
+fn paused_job_with_an_unblocked_reader_and_ungranted_writer_never_polls_or_waits() {
+    let batch = Batch::with_passive_window(&[("pause", "team")]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["shared"]["billing"] = json!("subscription");
+    pool["groups"]["shared"]["spare"] = Value::Null;
+    pool["groups"]["other"]["limit"] = json!(2);
+    pool["actions"]["team"]["readers"] = json!(["b"]);
+    fs::write(path, pool.to_string()).unwrap();
+    let mission = batch.root().join("queue/pause/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    m["budget"] = json!(3);
+    fs::write(mission, m.to_string()).unwrap();
+    let first = batch.run(&["--allow", "subscription"], 1);
+    assert_eq!(first["status"], "paused");
+    let polls = batch.root().join("polls");
+    let start = Instant::now();
+    let result = batch.run(&["--resume", "--refresh", "--wait-seconds", "20"], 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "waited for a grant that cannot arrive"
+    );
+    assert_eq!(result["status"], "paused");
+    assert!(!polls.exists());
+    assert_eq!(batch.calls(), "b reader\na writer\n");
+}
+
+#[test]
 fn resources_outside_a_mission_never_cause_polls_or_waits() {
     let batch = Batch::with_passive_window(&[("limited", "")]);
     let path = batch.root().join("queue/limited/m.json");
@@ -1002,6 +1180,43 @@ fn actions_over_a_mission_budget_never_cause_polls_or_waits() {
     );
     assert_eq!(result["status"], "blocked");
     assert!(!polls.exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn an_oversized_mission_never_polls_for_writer_capacity_it_cannot_use() {
+    let batch = Batch::with_passive_window(&[("oversized", "credit")]);
+    fs::write(batch.root().join("queue/oversized/code"), "x".repeat(9000)).unwrap();
+    let result = batch.run(&["--refresh", "--allow", "credit"], 1);
+    assert_eq!(result["status"], "blocked");
+    let log = batch.root().join("polls");
+    let polls = if log.exists() {
+        fs::read_to_string(log).unwrap().lines().count()
+    } else {
+        0
+    };
+    assert_eq!(polls, 0);
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn an_oversized_mission_never_polls_for_reader_capacity_it_cannot_use() {
+    let batch = Batch::with_passive_window(&[("oversized", "team")]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["resources"]["credit"]["context_bytes"] = json!(1024);
+    pool["actions"]["team"]["readers"] = json!(["credit"]);
+    fs::write(path, pool.to_string()).unwrap();
+    fs::write(batch.root().join("queue/oversized/code"), "x".repeat(2048)).unwrap();
+    let result = batch.run(&["--refresh", "--allow", "credit"], 1);
+    assert_eq!(result["status"], "blocked");
+    let log = batch.root().join("polls");
+    let polls = if log.exists() {
+        fs::read_to_string(log).unwrap().lines().count()
+    } else {
+        0
+    };
+    assert_eq!(polls, 0);
     assert!(!batch.root().join("calls").exists());
 }
 
@@ -1251,4 +1466,401 @@ fn preflight_names_the_batch_id_when_missing_or_existing() {
         "{stderr}"
     );
     assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
+fn preflight_names_the_job_when_a_mission_file_is_malformed() {
+    let batch = Batch::new(&[("one", "a"), ("two", "b")]);
+    fs::write(batch.root().join("queue/two/m.json"), "{not json").unwrap();
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("cannot read the mission of job two"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn preflight_names_the_job_when_a_mission_input_cannot_be_read() {
+    let batch = Batch::new(&[("one", "a"), ("two", "b")]);
+    fs::write(batch.root().join("queue/two/code"), b"\xff").unwrap();
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("cannot read the mission files of job two"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn preflight_names_the_batch_file_when_it_cannot_be_read() {
+    let batch = Batch::new(&[("one", "a")]);
+    fs::write(batch.root().join("queue/jobs.json"), "{not json").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("cannot read the batch file queue/jobs.json"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn preflight_names_the_batch_policy_when_it_cannot_be_read() {
+    let batch = Batch::new(&[("one", "")]);
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    fs::write(batch.root().join("policy.json"), "{not json").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args([
+            "batch",
+            "queue/jobs.json",
+            "--id",
+            "tasks",
+            "--policy",
+            "policy.json",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("cannot read the batch policy policy.json"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn batch_invocations_share_one_collector_refresh_cooldown() {
+    let batch = Batch::with_passive_window(&[("denied", "credit")]);
+    batch.run(&["--refresh", "--allow", "credit"], 1);
+    batch.observe("other", now() + 3600);
+    for _ in 0..9 {
+        let mut ledger = batch.ledger();
+        let reading = &mut ledger["usage"]["other"]["observation"]["observed_at"];
+        *reading = json!(reading.as_u64().unwrap() - 10);
+        fs::write(
+            batch.root().join(".spool/capacity.json"),
+            ledger.to_string(),
+        )
+        .unwrap();
+        batch.run(&["--resume", "--refresh", "--allow", "credit"], 1);
+    }
+    assert_eq!(
+        fs::read_to_string(batch.root().join("polls")).unwrap(),
+        "polled\n"
+    );
+}
+
+#[test]
+fn an_interrupted_manifest_write_names_the_file_on_resume() {
+    let batch = Batch::new(&[("one", "a")]);
+    batch.run(&[], 0);
+    let path = batch.root().join(".spool/batches/tasks/manifest.json");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.truncate(bytes.len() / 2);
+    fs::write(&path, bytes).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks", "--resume"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("cannot read the batch manifest"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("manifest.json"), "{stderr}");
+    assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
+fn resume_runs_ready_jobs_in_parallel_across_groups() {
+    let mut ids: Vec<String> = (0..10).map(|i| format!("job-{i}")).collect();
+    let mut actions: Vec<String> = (0..10).map(|i| format!("w{i}")).collect();
+    ids.push("recovery".into());
+    actions.push("rec".into());
+    let spec: Vec<(&str, &str)> = ids
+        .iter()
+        .zip(&actions)
+        .map(|(id, a)| (id.as_str(), a.as_str()))
+        .collect();
+    let mut batch = Batch::new(&spec);
+    batch.jobs.pop();
+    let root = batch.root();
+    let worker = r#"
+from pathlib import Path
+import json, sys, time
+root = Path(__file__).parent
+name, group = sys.argv[1:3]
+req = json.load(sys.stdin)
+with (root / "calls").open("a") as out:
+    print(name, req["role"], file=out)
+if not (root / "found").exists():
+    print('{"version":1,"status":"worker_stopped","stage":"deadline"}')
+    sys.exit(68)
+if (root / "barrier").exists():
+    (root / f"{group}.ready").touch()
+    deadline = time.monotonic() + 5
+    while len(list(root.glob("g*.ready"))) < 10:
+        if (root / "timed_out").exists() or time.monotonic() >= deadline:
+            (root / "timed_out").touch()
+            break
+        time.sleep(0.01)
+    (root / f"{group}.overlap").write_text(str(len(list(root.glob("g*.ready")))))
+print(json.dumps(dict(brief="reviewed", edits=dict(code="fixed"))))
+"#;
+    fs::write(root.join("worker.py"), worker).unwrap();
+    let mut groups = serde_json::Map::new();
+    let mut resources = serde_json::Map::new();
+    let mut pool_actions = serde_json::Map::new();
+    for i in 0..10 {
+        let g = format!("g{i}");
+        let w = format!("w{i}");
+        groups.insert(
+            g.clone(),
+            json!({"billing":"local","spare":false,"slots":1,"limit":2}),
+        );
+        resources.insert(
+            w.clone(),
+            json!({"command":["python3","-I","-S",root.join("worker.py"),&w,&g],
+                   "group":g,"units":1,"context_bytes":8192}),
+        );
+        pool_actions.insert(w.clone(), json!({"writer":w}));
+    }
+    groups.insert(
+        "rec".into(),
+        json!({"billing":"local","spare":false,"slots":1,"limit":1}),
+    );
+    resources.insert(
+        "rec".into(),
+        json!({"command":["python3","-I","-S",root.join("worker.py"),"rec","rec"],
+               "group":"rec","units":1,"context_bytes":8192}),
+    );
+    pool_actions.insert("rec".into(), json!({"writer":"rec"}));
+    let pool = json!({
+        "version": 1,
+        "default": "w0",
+        "groups": groups,
+        "resources": resources,
+        "actions": pool_actions
+    });
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+
+    let first = batch.run(&["--jobs", "10"], 1);
+    assert_eq!(first["status"], "held");
+    assert_eq!(first["units"], 10);
+
+    fs::write(root.join("found"), "").unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "rec",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+
+    fs::write(root.join("barrier"), "").unwrap();
+    let done = batch.run(&["--resume", "--jobs", "10"], 0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 20);
+    assert_eq!(batch.calls().lines().count(), 21);
+    let overlap: Vec<usize> = (0..10)
+        .map(|i| {
+            fs::read_to_string(root.join(format!("g{i}.overlap")))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(overlap, vec![10; 10]);
+}
+
+#[test]
+fn retry_now_wave_subtracts_its_elapsed_time_from_the_wait_budget() {
+    let mut batch = Batch::new(&[("pause", "a"), ("lost", "b"), ("recovery", "b")]);
+    batch.jobs.pop();
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"short":{"kind":"rolling","seconds":1,"limit":1}});
+    pool["groups"]["shared"]["windows"] = json!(["short"]);
+    pool["groups"]["shared"]["limit"] = json!(5);
+    pool["groups"]["other"]["limit"] = json!(3);
+    fs::write(path, pool.to_string()).unwrap();
+    let pause = batch.root().join("queue/pause/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&pause).unwrap()).unwrap();
+    m["budget"] = json!(5);
+    fs::write(pause, m.to_string()).unwrap();
+
+    let first = batch.run(&["--jobs", "2"], 1);
+    assert_eq!(first["jobs"][0]["status"], "paused");
+    assert_eq!(first["jobs"][1]["status"], "held");
+
+    fs::write(batch.root().join("found"), "").unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+    // Let the one-second rolling window clear so both jobs resume together.
+    thread::sleep(Duration::from_millis(2100));
+
+    let hold = batch.root().join("hold");
+    fs::write(&hold, "").unwrap();
+    thread::scope(|scope| {
+        let running =
+            scope.spawn(|| batch.run(&["--resume", "--jobs", "2", "--wait-seconds", "1"], 1));
+        let start = Instant::now();
+        while !batch.root().join("holding").exists() {
+            assert!(start.elapsed() < Duration::from_secs(6));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Hold the sibling past the one-second wait budget while the paused
+        // job also pauses again in the same wave.
+        thread::sleep(Duration::from_millis(1500));
+        fs::remove_file(&hold).unwrap();
+        let done = running.join().unwrap();
+        assert_eq!(done["status"], "paused");
+        assert_eq!(done["jobs"][0]["status"], "paused");
+        assert_eq!(done["jobs"][1]["status"], "verified");
+    });
+    let a_calls = batch
+        .calls()
+        .lines()
+        .filter(|&line| line == "a writer")
+        .count();
+    assert_eq!(a_calls, 2);
+}
+
+#[test]
+fn resumed_wave_saves_successful_siblings_before_returning_a_join_error() {
+    let mut batch = Batch::new(&[("first", "a"), ("second", "b"), ("recovery", "b")]);
+    batch.jobs.pop();
+    let root = batch.root();
+    let worker = r#"
+from pathlib import Path
+import json, sys, time
+root = Path(__file__).parent
+name, group = sys.argv[1:3]
+req = json.load(sys.stdin)
+with (root / "calls").open("a") as out:
+    print(name, req["role"], file=out)
+if not (root / "found").exists():
+    print('{"version":1,"status":"worker_stopped","stage":"deadline"}')
+    sys.exit(68)
+if (root / "barrier").exists():
+    (root / f"{group}.ready").touch()
+    deadline = time.monotonic() + 6
+    while not all((root / f"{g}.ready").exists() for g in ("shared", "other")):
+        if time.monotonic() >= deadline:
+            sys.exit(3)
+        time.sleep(0.01)
+    if name == "a":
+        record = root / ".spool/runs/tasks-first/record.json"
+        record.unlink()
+        record.mkdir()
+print(json.dumps(dict(brief="reviewed", edits=dict(code="fixed"))))
+"#;
+    fs::write(root.join("worker.py"), worker).unwrap();
+    let path = root.join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["other"]["limit"] = json!(3);
+    fs::write(path, pool.to_string()).unwrap();
+
+    let first = batch.run(&["--jobs", "2"], 1);
+    assert_eq!(first["status"], "held");
+    assert_eq!(first["units"], 2);
+
+    fs::write(root.join("found"), "").unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+
+    fs::write(root.join("barrier"), "").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "batch",
+            "queue/jobs.json",
+            "--id",
+            "tasks",
+            "--resume",
+            "--jobs",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("tasks-first"), "{stderr}");
+
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join(".spool/batches/tasks/report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["jobs"][0]["status"], "held");
+    assert_eq!(report["jobs"][1]["status"], "verified");
+    assert_eq!(report["jobs"][1]["units"], 2);
+    assert_eq!(report["units"], 3);
 }

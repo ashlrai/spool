@@ -20,8 +20,9 @@ pub(super) fn project(
     // the first window change and reading validity all matter for this view.
     let balances = ledger.balances(pool, at);
     let horizon = |writer: &str| -> Result<Option<u64>> {
-        let scopes = ledger.usage.windows(pool, writer)?;
-        Ok(scopes
+        Ok(ledger
+            .usage
+            .windows(pool, writer)?
             .into_iter()
             .filter_map(|key| balances[key]["valid_until"].as_u64())
             .chain(ledger.usage.priority(pool, writer, at))
@@ -84,8 +85,19 @@ pub(super) fn project(
             "shares":shares, "reasons":reasons, "recheck_by":end,
         }));
     }
-    Ok(json!({
+    let uncovered = eligible_groups.is_empty();
+    let mut projection = json!({
         "writer":original,"group":account,"reviews":primary.readers.len(),"first_units":first_units,
         "budget":budget,"eligible_groups":eligible_groups,"alternatives":alternatives,"recheck_by":recheck,
-    }))
+    });
+    if uncovered {
+        let detail = if alternatives.is_empty() {
+            "No other actions are available in this plan. Inspect excluded, change the pool or mission, and run spool plan again."
+        } else {
+            "Inspect the reasons in alternatives, change the pool or mission, and run spool plan again."
+        };
+        let next = format!("No independent group can take over if {original} is lost. {detail}");
+        projection["next"] = json!(next);
+    }
+    Ok(projection)
 }

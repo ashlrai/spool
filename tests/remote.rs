@@ -609,6 +609,15 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
 }
 
 #[test]
+fn the_usual_https_port_is_the_same_as_no_port() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["remote", "pair", "--url", "https://phone.example.test:443"]);
+    let host = "Host: phone.example.test\r\n";
+    assert_eq!(factory.send("/api/state", &token, None, host).0, 200);
+}
+
+#[test]
 fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
     let factory = Factory::new(&[]);
     let host = format!("Host: 127.0.0.1:{}\r\n", factory.port);
@@ -680,7 +689,7 @@ fn a_phone_sees_every_plan_and_computer_and_why_a_reading_is_missing() {
             json!({"billing":"subscription","slots":1,"limit":400,"windows":[]});
     }
     plans["resources"]["grok"]["host"] = json!("studio");
-    let meter = json!({"kind":"observed","limit":100,"max_age_seconds":1});
+    let meter = json!({"kind":"observed","limit":100,"max_age_seconds":5});
     plans["windows"] = json!({"codex-primary":meter,"claude-week":meter});
     plans["groups"]["openai"]["windows"] = json!(["codex-primary"]);
     plans["groups"]["anthropic"]["windows"] = json!(["claude-week"]);
@@ -1676,6 +1685,7 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     // Removing the service forgets the token and unlinks its chats at once.
     let left = factory.json(&["remote", "chat", "remove", "telegram"]);
     assert_eq!(left["services"], json!([]));
+    assert_eq!(left["more"], "spool remote chat add telegram");
     assert!(!file.exists());
     assert_eq!(factory.json(&["remote", "devices"])["devices"], json!([]));
     let before = chat.replies().len();
@@ -1793,4 +1803,29 @@ fn a_json_post_with_uppercase_or_spaced_content_type_is_accepted() {
         let (status, said) = factory.raw(&request);
         assert_eq!(status, 200, "{kind}: {said}");
     }
+}
+
+/// A Mac can have Tailscale outside the search path, so only Linux is sure to have none.
+#[cfg(target_os = "linux")]
+#[test]
+fn whoever_has_no_tailscale_hears_where_it_is_and_what_else_works() {
+    let factory = Factory::new(&[]);
+    for args in [&["remote", "connect"][..], &["remote", "pair"]] {
+        let out = factory.command(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success());
+        assert!(said.contains("https://tailscale.com/download"), "{said}");
+        assert_eq!(said.contains("--url"), args[1] == "pair", "{said}");
+    }
+    // One that is there and does not answer has to be started.
+    let tool = factory.root().join("tailscale");
+    fs::write(&tool, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let out = factory.command(&["remote", "connect"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("Start Tailscale and sign in first"), "{said}");
+    assert_eq!(
+        factory.json(&["remote", "devices"])["more"],
+        "spool remote pair"
+    );
 }

@@ -13,6 +13,8 @@ const DAY: u64 = 24 * HOUR;
 const FORGET: u64 = 30 * DAY;
 /// With fewer changes in a day an average says little.
 const FEW: u64 = 10;
+/// The part that also depends on what agents a project has.
+const PLACE: &str = "place";
 /// So many changes may try to shorten a part.
 const TRIES: usize = 3;
 
@@ -24,7 +26,23 @@ pub struct Longest {
     chosen: u64,
     /// The longest part, with its sentence and its average, if no area owns it.
     nobody: Option<(String, String, u64)>,
+    /// A part that no code can shorten, though it would be next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beyond: Option<Beyond>,
     tries: Vec<Try>,
+}
+
+/// A part that is long because of what the project has, and not because of its code.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Beyond {
+    part: String,
+    /// The part in a sentence.
+    what: String,
+    ms: u64,
+    because: String,
+    /// What a person can do about it.
+    help: String,
 }
 
 /// One change that is to make a part shorter.
@@ -133,7 +151,13 @@ impl Longest {
     }
 
     /// The part to work on now, and the area for it.
-    fn choose(&mut self, program: &Program, way: &Value, at: u64) -> Option<(String, String)> {
+    fn choose(
+        &mut self,
+        program: &Program,
+        way: &Value,
+        places: &Value,
+        at: u64,
+    ) -> Option<(String, String)> {
         if !enough(way) {
             return None;
         }
@@ -146,7 +170,20 @@ impl Longest {
             let owners = owners.filter(|a| a.owns.iter().any(|own| own == part));
             owners.min_by_key(|a| tried(&a.id)).map(|a| a.id.clone())
         };
+        // Only the longest one is worth a word to a person.
+        let beyond = flow::places::beyond(places)
+            .and_then(|why| Some((why, *all.first()?)))
+            .filter(|(_, row)| row["part"] == PLACE)
+            .map(|((because, help), row)| Beyond {
+                part: id(row),
+                what: row["what"].as_str().unwrap_or_default().to_owned(),
+                ms: row["mean_ms"].as_u64().unwrap_or(0),
+                because: because.into(),
+                help: help.into(),
+            });
+        let code = |part: &str| part != PLACE || flow::places::beyond(places).is_none();
         let nobody = all.first().filter(|row| owner(&id(row)).is_none());
+        let nobody = nobody.filter(|_| beyond.is_none());
         let nobody = nobody.map(|row| {
             let what = row["what"].as_str().unwrap_or_default().to_owned();
             (id(row), what, row["mean_ms"].as_u64().unwrap_or(0))
@@ -160,10 +197,11 @@ impl Longest {
         let found = all.into_iter().find_map(|row| {
             let part = id(row);
             let free = !self.of(&part).any(Try::pending) && !self.stuck(&part);
+            let free = free && code(&part);
             let now = free && (daily || doubled(&part, row));
             Some((owner(&part).filter(|_| now)?, part))
         });
-        self.nobody = nobody;
+        (self.nobody, self.beyond) = (nobody, beyond);
         found.map(|(area, part)| (part, area))
     }
 
@@ -197,6 +235,9 @@ impl Longest {
 
     /// What is done about a part, in a sentence.
     pub fn does(&self, part: &str) -> Option<String> {
+        if let Some(b) = self.beyond.as_ref().filter(|b| b.part == part) {
+            return Some(format!("No code can shorten it, because {}.", b.because));
+        }
         if self.nobody.as_ref().is_some_and(|n| n.0 == part) {
             return Some("No area of the loop owns it.".into());
         }
@@ -219,6 +260,13 @@ impl Longest {
             Some(json!({"part":part, "what":last.what, "ms":ms, "at":last.at}))
         };
         let mut needs: Vec<Value> = parts.into_iter().filter_map(row).collect();
+        if let Some(b) = &self.beyond {
+            needs.retain(|row| row["part"] != b.part);
+            needs.push(
+                json!({"part":b.part, "what":b.what, "ms":b.ms, "at":self.looked,
+                "because":b.because, "help":b.help}),
+            );
+        }
         if let Some((part, what, ms)) = &self.nobody {
             needs.push(json!({"part":part, "what":what, "ms":ms, "at":self.looked, "nobody":true}));
         }
@@ -259,7 +307,8 @@ pub fn step(p: &mut Round) -> Result<bool> {
     } = &mut p.progress;
     longest.looked = at;
     longest.learn(log, &way, at);
-    if let Some((part, area)) = longest.choose(&p.program, &way, at) {
+    let places = flow::places::report(p.q.state).unwrap_or_default();
+    if let Some((part, area)) = longest.choose(&p.program, &way, &places, at) {
         let idea = Idea {
             text: longest.text(&way, &part),
             at: Some(at),
@@ -308,8 +357,12 @@ mod tests {
 
     /// One look of the loop, and what it chose.
     fn look(l: &mut Longest, way: &Value, at: u64) -> Option<String> {
+        look_at(l, way, &Value::Null, at)
+    }
+
+    fn look_at(l: &mut Longest, way: &Value, places: &Value, at: u64) -> Option<String> {
         l.learn(&[], way, at);
-        let (part, area) = l.choose(&program(), way, at)?;
+        let (part, area) = l.choose(&program(), way, places, at)?;
         l.chosen = at;
         l.tries.push(Try {
             before: mean(way, &part),
@@ -366,6 +419,60 @@ mod tests {
         assert_eq!(next.as_deref(), Some("place in queue"));
         // After a month it gets another chance.
         l.learn(&[], &same, 60 * DAY);
+        assert!(l.needs().is_empty());
+    }
+
+    #[test]
+    fn nobody_writes_code_for_a_part_that_waits_for_a_plan() {
+        let slow = way(&[("place", 40), ("sending", 10)], 50);
+        let places = |rows: &[(&str, u64)]| {
+            let row = |(does, ms): &(&str, u64)| json!({"does":does, "ms":ms});
+            json!({"places":rows.iter().map(row).collect::<Vec<_>>()})
+        };
+        for (did, because) in [
+            (
+                &[("limit", 60), ("works", 80), ("no_job", 300)][..],
+                "the plans with a free place were used up",
+            ),
+            (
+                &[("works", 95), ("limit", 5)],
+                "every agent had its hands full",
+            ),
+            (
+                &[("unreachable", 9), ("other", 1)],
+                "the agents with a free place are signed out or out of reach",
+            ),
+        ] {
+            let mut l = Longest::default();
+            // The next part is worth a job all the same.
+            let next = look_at(&mut l, &slow, &places(did), 10 * DAY);
+            assert_eq!(next.as_deref(), Some("sending in ship"));
+            let says = format!("No code can shorten it, because {because}.");
+            assert_eq!(l.does("place"), Some(says));
+            let needs = l.needs();
+            assert_eq!((needs.len(), &needs[0]["because"]), (1, &json!(because)));
+            // Once there is room again, it is about code, and nobody is asked.
+            let room = places(&[("works", 80), ("waits_for_quicker", 50)]);
+            let next = look_at(&mut l, &slow, &room, 11 * DAY);
+            assert_eq!(next.as_deref(), Some("place in queue"));
+            assert!(l.needs().is_empty());
+        }
+        // No reason is clear here, or it is one that code can change.
+        for did in [
+            &[("limit", 40), ("works", 30), ("other", 40)][..],
+            &[("works", 70), ("no_job", 25), ("limit", 5)],
+            &[("no_fitting_job", 9)],
+            &[],
+        ] {
+            let mut l = Longest::default();
+            let next = look_at(&mut l, &slow, &places(did), 10 * DAY);
+            assert_eq!(next.as_deref(), Some("place in queue"));
+        }
+        // Another part is longer, so the plans are not what matters most.
+        let mut l = Longest::default();
+        let other = way(&[("sending", 40), ("place", 10)], 50);
+        let next = look_at(&mut l, &other, &places(&[("limit", 1)]), 10 * DAY);
+        assert_eq!(next.as_deref(), Some("sending in ship"));
         assert!(l.needs().is_empty());
     }
 

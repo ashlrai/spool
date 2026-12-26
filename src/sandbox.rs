@@ -2,7 +2,7 @@
 //! starts it. What it keeps out is up to that command.
 use crate::{
     spec::{MAX, Pool},
-    transport::{Output, invoke},
+    transport::{Output, invoke, runs},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -15,11 +15,16 @@ use std::{
 const START_MS: u64 = 30_000;
 
 /// Jobs that follow each other share one trial. A worker that goes on for longer
-/// tries again, because the sandbox can break in the meantime.
+/// tries again, because the sandbox can break or be repaired in the meantime.
 const PROVED_FOR: Duration = Duration::from_secs(60);
 
-/// The last sandbox that worked, and when.
-static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
+enum Proof {
+    Works(Instant),
+    Failed(String, Instant),
+}
+
+/// The last sandbox trial, what it found, and when.
+static PROVED: Mutex<Option<(Vec<String>, Proof)>> = Mutex::new(None);
 
 const WITH_CACHES: &[&str] = &[
     "sh",
@@ -34,55 +39,50 @@ exec "$@"
 ];
 
 pub(crate) fn default_fence() -> Option<Vec<String>> {
-    let (tool, args): (&str, &[&str]) = match std::env::consts::OS {
-        "linux" => (
+    let fence: &[&str] = match std::env::consts::OS {
+        "linux" => &[
             "bwrap",
-            &[
-                "--ro-bind",
-                "/",
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--tmpfs",
-                "/run",
-                "--tmpfs",
-                "/tmp",
-                "--bind",
-                "{dir}",
-                "{dir}",
-                "--chdir",
-                "{dir}",
-                "--unshare-all",
-                "--die-with-parent",
-                "--new-session",
-                "--",
-                "env",
-                "TMPDIR=/tmp",
-            ],
-        ),
-        "macos" => (
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/run",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+            "{dir}",
+            "{dir}",
+            "--chdir",
+            "{dir}",
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--",
+            "env",
+            "TMPDIR=/tmp",
+        ],
+        "macos" => &[
             "sandbox-exec",
-            &[
-                "-D",
-                "DIR={dir}",
-                "-p",
-                r#"(version 1) (allow default) (deny network*) (deny mach-lookup) (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")) (deny file-write*) (allow file-write* (subpath (param "DIR")) (literal "/dev/null"))"#,
-                "env",
-                "TMPDIR={dir}",
-            ],
-        ),
+            "-D",
+            "DIR={dir}",
+            "-p",
+            r#"(version 1) (allow default) (deny network*) (deny mach-lookup) (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")) (deny file-write*) (allow file-write* (subpath (param "DIR")) (literal "/dev/null"))"#,
+            "env",
+            "TMPDIR={dir}",
+        ],
         _ => return None,
     };
-    let path = std::env::var_os("PATH")?;
-    let bin = std::env::split_paths(&path)
+    let bin = std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(tool))
-        .find(|bin| crate::transport::runs(bin))?;
+        .map(|dir| dir.join(fence[0]))
+        .find(|bin| runs(bin))?;
     Some(
         std::iter::once(bin.to_str()?.to_owned())
-            .chain(args.iter().chain(WITH_CACHES).map(|&s| s.to_owned()))
+            .chain(fence[1..].iter().chain(WITH_CACHES).map(|&s| s.to_owned()))
             .collect(),
     )
 }
@@ -144,11 +144,16 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     };
     // Held during the trial, so that jobs which start together share it.
     let mut proved = PROVED.lock().unwrap_or_else(PoisonError::into_inner);
-    if proved
-        .as_ref()
-        .is_some_and(|(last, at)| last == inside && at.elapsed() < PROVED_FOR)
+    if let Some((last, proof)) = proved.as_ref()
+        && last == inside
     {
-        return Ok(());
+        match proof {
+            Proof::Works(at) if at.elapsed() < PROVED_FOR => return Ok(()),
+            Proof::Failed(message, at) if at.elapsed() < PROVED_FOR => {
+                bail!("{message}");
+            }
+            _ => {}
+        }
     }
     let mut ended = String::new();
     for program in HARMLESS {
@@ -157,7 +162,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         std::fs::write(dir.path().join("probe"), "")?;
         ended = match run(pool, &program, dir.path(), START_MS) {
             Ok(out) if out.code == Some(7) => {
-                *proved = Some((inside.clone(), Instant::now()));
+                *proved = Some((inside.clone(), Proof::Works(Instant::now())));
                 return Ok(());
             }
             Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
@@ -165,11 +170,16 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         };
         ended += &format!(" from {program:?}");
     }
-    bail!(
+    let message = format!(
         "the sandbox in check_inside does not work, so nothing was checked: \
          a test program should read a file in the check's folder, \
          write in that folder, \
          have a temp folder it can write in and \
          end with code 7, but got: {ended}"
-    )
+    );
+    *proved = Some((
+        inside.clone(),
+        Proof::Failed(message.clone(), Instant::now()),
+    ));
+    bail!("{message}")
 }

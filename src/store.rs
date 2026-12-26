@@ -1,20 +1,24 @@
 //! One authority per pool directory. Hold the ledger lock only while reserving
 //! or releasing slots. Leave ambiguous reservations charged across crashes.
+use crate::models::name;
 use crate::spec::*;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     path::{Path, PathBuf},
     sync::{
-        RwLock,
+        OnceLock, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// Somebody wants a run that is held tried again.
+pub(crate) const RETRY: &str = "retry";
 
 pub fn now() -> u64 {
     SystemTime::now()
@@ -269,9 +273,15 @@ impl Drop for RunLock {
     }
 }
 
-/// The folder of a run that has started.
+/// The folder of a run that has started, by its own name or by that of its job in the queue.
 pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
-    let dir = run_dir(state, id)?;
+    let mut dir = run_dir(state, id)?;
+    if !dir.is_dir()
+        && let Ok(job) = run_dir(state, &format!("q-{id}"))
+        && job.is_dir()
+    {
+        dir = job;
+    }
     ensure!(dir.is_dir(), "there is no run called {id}");
     Ok(dir)
 }
@@ -885,7 +895,7 @@ impl Ledger {
             r.group
         );
         ensure!(
-            !pool.waits(key, &others.all),
+            !others.waits(pool, key),
             "another model works on the computer of {key}"
         );
         let places = crate::extra::places(self, pool, &r.group, at)
@@ -913,9 +923,22 @@ impl Ledger {
 pub(crate) struct Occupancy {
     all: Map<u32>,
     beside: Map<u32>,
+    /// The same for every worker that is looked at.
+    at_work: OnceLock<BTreeSet<String>>,
 }
 
 impl Occupancy {
+    /// Whether this worker waits for another spare model on its computer.
+    fn waits(&self, pool: &Pool, key: &str) -> bool {
+        let own = &pool.resources[key];
+        let hosts = || pool.at_work(&self.all).into_iter().map(str::to_owned);
+        let there = |host| {
+            let at_work = self.at_work.get_or_init(|| hosts().collect());
+            pool.stands_in(&own.group) && at_work.contains(host)
+        };
+        own.computer().is_some_and(there)
+    }
+
     pub(crate) fn busy(&self, id: &str, group: &Group) -> u32 {
         let total = self.all.get(id).copied().unwrap_or(0);
         match group.billing.as_str() {
@@ -1180,10 +1203,18 @@ impl Record {
     pub(crate) fn open_call(&self) -> Option<Value> {
         let call = self.events.last().filter(|e| e["event"] == "dispatch")?;
         let detail = &call["detail"];
-        Some(json!({
+        let mut open = json!({
             "workers":detail["workers"], "role":detail["role"],
             "step":detail["step"], "at":call["at"]
-        }))
+        });
+        let ids = detail["workers"].as_array().into_iter().flatten();
+        let uses: Map<_> = ids
+            .filter_map(|id| Some((id.as_str()?.to_owned(), name::sent(detail, id.as_str()?)?)))
+            .collect();
+        if !uses.is_empty() {
+            open["uses"] = json!(uses);
+        }
+        Some(open)
     }
 
     /// Which event sent the last call, if nobody knows how it ended.
@@ -1270,17 +1301,33 @@ impl Record {
         )
     }
 
+    /// Whether a run that is held, because its calls broke off, can go on.
     pub(crate) fn worker_recovered(&self, ledger: &Ledger) -> bool {
-        self.events
-            .iter()
-            .rev()
-            .find(|e| e["event"] != "pool_changed")
-            .is_some_and(|e| {
-                e["event"] == "held"
+        self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
+    }
+
+    /// Whether an agent has answered since, or a person wants it tried again.
+    pub(crate) fn worker_answers(&self, ledger: &Ledger) -> bool {
+        let last = self.events.iter().rfind(|e| e["event"] != "pool_changed");
+        last.is_some_and(|e| {
+            e["event"] == RETRY
+                || e["event"] == "held"
                     && e["detail"]["answers"]
                         .as_u64()
                         .is_some_and(|n| ledger.calls.answers > n)
-            })
+        })
+    }
+
+    /// When such a run is tried again if no agent answers before. Without that, one that
+    /// nobody else could answer for would wait for good. Each wait is longer.
+    pub(crate) fn again_at(&self) -> Option<u64> {
+        let mut held = self
+            .events
+            .iter()
+            .rev()
+            .filter(|e| e["event"] == "held" && e["detail"]["reason"] == "lost_calls");
+        let last = held.next().filter(|_| self.status == "held")?;
+        Some(last["at"].as_u64()? + crate::rests::pause(held.count()))
     }
 
     /// What became of it, given whether a Spool works on it.
@@ -1332,6 +1379,16 @@ impl Record {
         (writer, handoffs as u64)
     }
 
+    /// What this writer worked with when it answered last. Its worker can have moved on
+    /// to another model since, and one call can get another one than the next.
+    pub(crate) fn worked_with(&self, writer: &str) -> Option<name::Use> {
+        let own = |e: &&Value| {
+            e["detail"]["role"] == "writer" && e["detail"]["worker"].as_str() == Some(writer)
+        };
+        let mut said = self.events.iter().rev().filter(own);
+        said.find_map(|e| name::used(&e["detail"]))
+    }
+
     fn metadata(&self, dir: &Path) -> Value {
         let (writer, handoffs) = self.route();
         let mut out = json!({"run":self.id, "status":self.status,"all_in":self.all_in(),"writer":writer,"handoffs":handoffs, "units":self.units, "action":self.action, "live":self.live,
@@ -1340,6 +1397,9 @@ impl Record {
             "candidate":self.candidate_sha256.as_ref().map(|_|dir.join("candidate"))});
         if let Some(stage) = self.uncertain_stage() {
             out["stage"] = json!(stage);
+        }
+        if let Some(at) = self.again_at().filter(|at| *at > now()) {
+            out["until"] = json!(at);
         }
         if self.status == "failed" {
             // Only its log says what went wrong.
@@ -1428,6 +1488,22 @@ mod tests {
     use super::*;
     use crate::quota::Window;
     use std::cell::Cell;
+
+    #[test]
+    fn a_run_is_found_by_the_name_of_its_job() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path();
+        for run in ["q-mean", "q-both", "both"] {
+            fs::create_dir_all(run_dir(state, run).unwrap()).unwrap();
+        }
+        let found = |id| past_run(state, id).map(|dir| dir.file_name().unwrap().to_owned());
+        assert_eq!(found("mean").unwrap(), "q-mean");
+        assert_eq!(found("q-mean").unwrap(), "q-mean");
+        // Its own name comes first.
+        assert_eq!(found("both").unwrap(), "both");
+        let why = found("mode").unwrap_err().to_string();
+        assert_eq!(why, "there is no run called mode");
+    }
 
     #[test]
     fn a_lock_given_back_a_moment_later_is_not_busy() {

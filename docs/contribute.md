@@ -57,6 +57,9 @@ After your first change landed, `--results` and the app say so, with your place 
 whose changes are in the project. For Spool, come and say hello on
 [Discord](https://discord.gg/rtBcPuDJxG).
 
+If you have a project of your own, `spool receive` is the other end of this: it
+[lets good changes from strangers land](strangers.md) and leaves the rest to you.
+
 ## Stop
 
 ```sh

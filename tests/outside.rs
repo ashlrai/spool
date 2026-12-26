@@ -28,7 +28,9 @@ import json, sys
 from pathlib import Path
 root, name, action = Path(__file__).parent, sys.argv[1], sys.argv[-1]
 if action == "--probe":
-    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+    paid = root / "paid"
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready",
+                          billing_class=paid.read_text() if paid.exists() else "subscription",
                           target=dict(kind="hosted_session", provider="claude"))))
     sys.exit()
 with (root / "sessions").open("a") as log:
@@ -245,7 +247,12 @@ impl Outside {
     }
     fn run(&self, args: &[&str]) -> std::process::Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        Command::new(env!("CARGO_BIN_EXE_spool"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        if self.root().join("busy").exists() {
+            // A check gives cores to its tests, and then nobody asks how full it is.
+            command.env_remove("SPOOL_CORES");
+        }
+        command
             .current_dir(self.root())
             .env(
                 "PATH",
@@ -1219,5 +1226,137 @@ fn a_program_says_what_offering_needs() {
         let out = f.run(&["improve", "run", "improve.json"]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(needs), "{err}");
+    }
+}
+
+/// Three parts of the project, and one job for others when nothing else is said.
+fn three(more: Value) -> Outside {
+    let mut program = json!({"cloud":["sky"],"areas":[
+        area("mean", "code_.py", "check.py"), area("low", "low.py", "check_low.py"),
+        area("top", "top.py", "check_top.py")]});
+    for (key, value) in more.as_object().unwrap() {
+        program[key] = value.clone();
+    }
+    let f = Outside::new(program);
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    f.write("sky.look", &json!({"version":1,"state":"working"}));
+    f.group("sky", json!({"slots":2}));
+    f
+}
+
+impl Outside {
+    fn group(&self, id: &str, more: Value) {
+        let mut pool = self.read("pool.json");
+        for (key, value) in more.as_object().unwrap() {
+            pool["groups"][id][key] = value.clone();
+        }
+        self.write("pool.json", &pool);
+    }
+    /// As if other work waited for all the cores of this computer.
+    fn full(&self) -> fs::File {
+        fs::write(self.root().join("busy"), "").unwrap();
+        let door = self.root().join("cache/spool/cores/door");
+        fs::create_dir_all(door.parent().unwrap()).unwrap();
+        let door = fs::File::create(door).unwrap();
+        door.lock().unwrap();
+        door
+    }
+    /// How many jobs went out, how many sessions began, and how many jobs are done here.
+    fn shares(&self) -> [usize; 3] {
+        let done = self.json(&["improve", "status", "--all"]);
+        let issues = self.read("issues").as_array().unwrap().len();
+        let own = done["open"].as_array().map_or(0, Vec::len);
+        [issues, self.started().len(), own]
+    }
+}
+
+#[test]
+fn a_computer_without_room_gives_a_job_to_each_place_elsewhere() {
+    let f = three(json!({}));
+    let door = f.full();
+    // The first session has to run before fewer jobs begin here.
+    for _ in 0..4 {
+        f.pass();
+        f.later(61);
+    }
+    let [out, sessions, _] = f.shares();
+    assert_eq!(
+        (out, sessions),
+        (2, 2),
+        "one more than `offer`, and no third"
+    );
+
+    // Once there is room, nothing else goes out. The two that did are left alone.
+    drop(door);
+    for _ in 0..3 {
+        f.pass();
+        f.later(61);
+    }
+    assert_eq!(f.shares()[..2], [2, 2]);
+}
+
+#[test]
+fn with_a_session_elsewhere_a_computer_without_room_begins_less() {
+    let f = three(json!({"backlog":1}));
+    f.group("sky", json!({"slots":1}));
+    f.pass();
+    f.pass();
+    // One is out and one is written here. By itself the loop would begin the third one.
+    assert_eq!(f.shares(), [1, 1, 1]);
+    let mut program = f.read("improve.json");
+    program.as_object_mut().unwrap().remove("backlog");
+    f.write("improve.json", &program);
+    let door = f.full();
+    f.pass();
+    assert_eq!(f.shares(), [1, 1, 1]);
+    drop(door);
+    // Whoever says how many hears no other number.
+    program["backlog"] = json!(2);
+    f.write("improve.json", &program);
+    let _door = f.full();
+    f.pass();
+    assert_eq!(f.shares(), [1, 1, 2]);
+}
+
+#[test]
+fn a_plan_without_anything_left_gets_no_job_more() {
+    for more in [json!({"slots":1}), json!({"limit":3})] {
+        let f = three(json!({}));
+        f.group("sky", more.clone());
+        let _door = f.full();
+        for _ in 0..4 {
+            f.pass();
+            f.later(61);
+        }
+        assert_eq!(f.shares()[..2], [1, 1], "{more}");
+    }
+}
+
+#[test]
+fn whoever_is_paid_for_each_use_starts_only_within_a_limit() {
+    for (billing, limit, sessions) in [
+        ("api", None, 0),
+        ("credit", None, 0),
+        ("api", Some(90), 1),
+        ("credit", Some(90), 1),
+    ] {
+        let f = three(json!({}));
+        let mut pool = f.read("pool.json");
+        let group = pool["groups"]["sky"].as_object_mut().unwrap();
+        group.insert("billing".into(), json!(billing));
+        group.insert("slots".into(), json!(1));
+        match limit {
+            Some(limit) => group.insert("limit".into(), json!(limit)),
+            None => group.remove("limit"),
+        };
+        f.write("pool.json", &pool);
+        fs::write(f.root().join("paid"), billing).unwrap();
+        f.pass();
+        f.pass();
+        assert_eq!(f.shares()[1], sessions, "{billing} {limit:?}");
+        if limit.is_none() {
+            let why = f.json(&["improve", "status"])["issues"].to_string();
+            assert!(why.contains("needs a `limit`"), "{why}");
+        }
     }
 }

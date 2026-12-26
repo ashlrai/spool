@@ -27,7 +27,6 @@ from pathlib import Path
 import re
 import signal
 import stat
-import subprocess
 import sys
 import time
 
@@ -45,47 +44,26 @@ USED_RE = re.compile(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used")
 RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)")
 
 
-class Stale(ValueError):
-    pass
-
-
-class Reset(ValueError):
-    pass
-
-
-class HelperOutput(ValueError):
-    pass
-
-
-class PlanMismatch(ValueError):
+class Failure(ValueError):
     pass
 
 
 TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
+TOOLS_READY = False
 
-ERRORS = {
-    # The demo clock is historical, so comparing with --demo cannot fix this.
-    Stale: (
-        "No reading. observed_at is not within the last 30 seconds. "
-        "Read the balance again and send that time in Unix seconds."
-    ),
-    # The input was well formed, but its balance belongs to a period that has ended.
-    Reset: "No reading. A limit reset after it was read. Read the balance again.",
-    # Missing or unconfigured Apple developer tools fail before the panel is read.
-    subprocess.CalledProcessError: TOOLS_ERROR,
-    FileNotFoundError: TOOLS_ERROR,
-    # The tools check or Swift helper never finished, so the panel may be fine.
-    subprocess.TimeoutExpired: "No display reading. The macOS reader timed out. Try again.",
-    # Oversized helper output is a desktop.swift problem, not a panel problem.
-    HelperOutput: "No display reading. desktop.swift printed more than 512 bytes.",
-    # Valid panel rows that do not match --plan point to the wrong plan, not a broken panel.
-    PlanMismatch: (
-        "No display reading. The visible quota rows do not match the selected --plan. "
-        "Check --plan or run without it."
-    ),
-}
+def error_map():
+    process = sys.modules.get("subprocess")
+    # Missing or unconfigured Apple developer tools are named after a shim failure.
+    mapping = {FileNotFoundError: TOOLS_ERROR}
+    if process is not None:
+        mapping[process.CalledProcessError] = TOOLS_ERROR
+        # The tools check or Swift helper never finished, so the panel may be fine.
+        mapping[process.TimeoutExpired] = (
+            "No display reading. The macOS reader timed out. Try again."
+        )
+    return mapping
 
 
 def require(ok):
@@ -94,29 +72,41 @@ def require(ok):
 
 
 def regular_file(path):
-    # lstat so a symlink or world-writable file cannot run beside this adapter.
+    # lstat so a symlink, writable helper, or writable folder cannot run beside this adapter.
     try:
-        mode = path.lstat().st_mode
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
     except OSError:
         return False
-    return stat.S_ISREG(mode) and not (mode & stat.S_IWOTH)
+    try:
+        folder = path.parent.lstat()
+    except OSError:
+        return False
+    writable = stat.S_IWGRP | stat.S_IWOTH
+    owners = (0, os.geteuid())
+    return (
+        stat.S_ISREG(info.st_mode)
+        and stat.S_ISDIR(folder.st_mode)
+        and os.access(path, os.R_OK)
+        and info.st_uid in owners
+        and folder.st_uid in owners
+        and not (info.st_mode & writable)
+        and not (folder.st_mode & writable)
+    )
 
 
 def read_rows():
+    global TOOLS_READY
+    import subprocess
+
     options = {
         "stdin": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "env": {"PATH": "/usr/bin:/bin"},
         "cwd": "/",
     }
-    # Check that developer tools already exist before invoking the Swift shim.
-    subprocess.run(
-        ["/usr/bin/xcode-select", "--print-path"],
-        stdout=subprocess.DEVNULL,
-        timeout=2,
-        check=True,
-        **options,
-    )
+    # A working Swift shim is itself proof that developer tools are ready.
     with subprocess.Popen(
         ["/usr/bin/swift", str(HELPER)],
         stdout=subprocess.PIPE,
@@ -129,13 +119,30 @@ def read_rows():
         except BaseException:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             raise
+        if code == 0:
+            TOOLS_READY = True
+        elif not TOOLS_READY:
+            subprocess.run(
+                ["/usr/bin/xcode-select", "--print-path"],
+                stdout=subprocess.DEVNULL,
+                timeout=2,
+                check=True,
+                **options,
+            )
+            TOOLS_READY = True
         require(code == 0)
-        raw = os.read(child.stdout.fileno(), 513)
+        raw = b""
+        while len(raw) <= 512:
+            chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
     if len(raw) > 512:
-        raise HelperOutput()
+        # Oversized helper output is a desktop.swift problem, not a panel problem.
+        raise Failure("No display reading. desktop.swift printed more than 512 bytes.")
     return json.loads(raw.decode("utf-8"))
 
 
@@ -155,15 +162,24 @@ def report(rows, now, plan=None):
         require(timing and bool(timing[3]) == (timing[1] != "1"))
         require(int(timing[1]) * UNITS[timing[2]] <= MAX_PERIOD[key])
         windows[key] = {"remaining_bps": (100_000_000 - used) // 10_000, "reset_hint": hint}
+    require("weekly" in windows)
     if plan is not None and windows.keys() != PLANS[plan].keys():
-        raise PlanMismatch()
+        # Valid panel rows that do not match --plan point to the wrong plan, not a broken panel.
+        raise Failure(
+            "No display reading. The visible quota rows do not match the selected --plan. "
+            "Check --plan or run without it."
+        )
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 
 
 def unique(pairs):
     obj = {}
     for key, value in pairs:
-        require(key not in obj)
+        if key in obj:
+            raise Failure(
+                "No reading. The input contains a duplicate key. "
+                "Remove it and send the included balance shown in --demo."
+            )
         obj[key] = value
     return obj
 
@@ -172,13 +188,22 @@ def normalize(data, plan, now):
     require(
         isinstance(data, dict) and data.keys() == {"version", "plan", "observed_at", "included"}
     )
-    require(type(data["version"]) is int and data["version"] == 1 and data["plan"] == plan)
+    require(type(data["version"]) is int and data["version"] == 1)
+    if data["plan"] != plan:
+        raise Failure(
+            f"No reading. The input plan does not match --plan {plan}. "
+            "Pass the matching --plan or send a balance for that plan."
+        )
     observed = data["observed_at"]
     require(type(observed) is int)
-    if not (0 < observed <= now and now - observed <= 30):
-        raise Stale()
     included = data["included"]
     require(isinstance(included, dict) and included.keys() == PLANS[plan].keys())
+    if not (0 < observed <= now and now - observed <= 30):
+        # The demo clock is historical, so comparing with --demo cannot fix this.
+        raise Failure(
+            "No reading. observed_at is not within the last 30 seconds. "
+            "Read the balance again and send that time in Unix seconds."
+        )
     windows = {}
     ended = False
     for period, name in PLANS[plan].items():
@@ -186,16 +211,23 @@ def normalize(data, plan, now):
         require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
         remaining, reset = row["remaining_bps"], row["reset_at"]
         require(type(remaining) is int and 0 <= remaining <= 10_000)
-        require(type(reset) is int)
-        require(observed <= reset <= observed + MAX_PERIOD[period])
+        require(type(reset) is int and observed <= reset <= observed + MAX_PERIOD[period])
         ended = ended or reset <= now
         windows[name] = {"remaining_bps": remaining, "reset_at": reset}
     if ended:
-        raise Reset()
+        # The input was well formed, but its balance belongs to a period that has ended.
+        raise Failure("No reading. A limit reset after it was read. Read the balance again.")
     return {"version": 1, "observed_at": observed, "windows": windows}
 
 
+DEMOS = {}
+DEMO_JSON = {}
+
+
 def demo(plan):
+    cached = DEMOS.get(plan)
+    if cached is not None:
+        return cached
     # Use a fixed historical clock and an envelope rejected by spool observe.
     now = 1_700_000_000
     example = {
@@ -206,36 +238,49 @@ def demo(plan):
     }
     if plan == "pro":
         example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
-    return {"demo": True, "input": example, "output": normalize(example, plan, now)}
+    result = {"demo": True, "input": example, "output": normalize(example, plan, now)}
+    DEMOS[plan] = result
+    return result
 
 
 def main(argv):
-    if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
-        print(__doc__)
-        return 0
     message = "No display reading. The command is not one listed in --help."
     try:
         plan = None
-        if argv != ["devin"]:
+        output = None
+        if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
+            output = __doc__
+        elif argv != ["devin"]:
             require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
             plan = argv[2]
-        if len(argv) == 4:
+        if output is not None:
+            pass
+        elif len(argv) == 4:
             message = "No reading. Check the plan and fresh included limits against --demo."
             if argv[3] == "--demo":
-                result = demo(plan)
+                output = DEMO_JSON.get(plan)
+                if output is None:
+                    output = json.dumps(demo(plan), separators=(",", ":"))
+                    DEMO_JSON[plan] = output
             elif argv[3] == "--stdin":
-                raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+                try:
+                    raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+                except (OSError, ValueError):
+                    raise Failure(
+                        "No reading. Standard input could not be read. "
+                        "Run again with it open and readable."
+                    )
                 if len(raw) > MAX_BYTES:
-                    message = (
+                    raise Failure(
                         f"No reading. The input is larger than {MAX_BYTES} bytes. "
                         "Send only the included balance shown in --demo."
                     )
-                    raise ValueError()
                 try:
                     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
                 except (UnicodeDecodeError, json.JSONDecodeError):
-                    message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
-                    raise
+                    raise Failure(
+                        "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
+                    )
                 result = normalize(data, plan, time.time())
             elif argv[3] == "--unavailable":
                 result = {
@@ -244,22 +289,44 @@ def main(argv):
                     "windows": list(PLANS[plan].values()),
                 }
             else:
-                message = "No reading. The mode is not one listed in --help."
-                raise ValueError()
+                raise Failure("No reading. The mode is not one listed in --help.")
         else:
-            message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
-            require(sys.platform == "darwin" and regular_file(HELPER))
+            message = (
+                "No display reading. This computer is not macOS. "
+                "Use an offline mode listed in --help."
+            )
+            require(sys.platform == "darwin")
+            status = regular_file(HELPER)
+            if not status:
+                # Tell a missing helper from one refused for what it is.
+                raise Failure(
+                    "No display reading. desktop.swift is missing beside this adapter. "
+                    "Restore the original file there or use an offline mode listed in --help."
+                    if status is None
+                    else "No display reading. desktop.swift beside this adapter is a link, is not "
+                    "readable, or others can write or replace it. Restore the original file "
+                    "and run chmod u+r,go-w on it and chmod go-w on its folder."
+                )
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             try:
                 rows = read_rows()
             except (UnicodeDecodeError, json.JSONDecodeError):
-                message = "No display reading. desktop.swift did not print one UTF-8 JSON document."
-                raise
+                raise Failure(
+                    "No display reading. desktop.swift did not print one UTF-8 JSON document."
+                )
             result = report(rows, int(time.time()), plan)
-        print(json.dumps(result, separators=(",", ":")))
+        if output is None:
+            output = json.dumps(result, separators=(",", ":"))
+        try:
+            print(output, flush=True)
+        except (OSError, ValueError):
+            raise Failure(
+                "No output. The report could not be written to standard output. "
+                "Run again with it open and writable."
+            )
         return 0
     except Exception as exc:
-        print(ERRORS.get(type(exc), message), file=sys.stderr)
+        print(exc if isinstance(exc, Failure) else error_map().get(type(exc), message), file=sys.stderr)
         return 1
 
 

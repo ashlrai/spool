@@ -276,7 +276,10 @@ fn clean_campaigns_pin_authority_even_before_the_first_grant() {
         let original = d.read(path);
         match path {
             "profile.json" => d.edit(path, |p| p["budget"] = json!(4)),
-            "pool.json" => d.edit(path, |p| p["groups"]["cpu"]["slots"] = json!(1)),
+            "pool.json" => d.edit(path, |p| {
+                let limit = &mut p["groups"]["cpu"]["limit"];
+                *limit = json!(limit.as_u64().unwrap() + 1);
+            }),
             "mission.json" => d.edit(path, |m| m["goal"] = json!("PRIVATE_OTHER")),
             _ => d.write(path, &format!("{original}# changed\n")),
         }

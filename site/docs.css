@@ -178,3 +178,8 @@
   .pace-controls select {min-width: 0; width: 100%}
   .pace-key {gap: 6px 14px}
 }
+
+/* Separately qualified public run observations, not GitHub landing counts. */
+.numbers .run-curve {margin: 22px 0 28px; min-width: 0}
+.numbers .run-curve > svg {display: block; width: 100%; height: auto; color: var(--dye)}
+.numbers .run-curve figcaption {margin-top: 6px; color: var(--soft); font-size: 14px}

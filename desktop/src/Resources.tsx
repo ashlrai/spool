@@ -30,14 +30,25 @@ export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'|'
   return <Icon className="rsIcon" size={size}/>
 }
 
+/** A pause can outlast a reset. Its deadline need not be the one beside the balance. */
+function stateNote(r:Row,now:number,paused:boolean){
+  if(r.mode!=='limited')return r.why
+  if(r.until&&r.until<=now)return 'Check status'
+  if(paused)return r.until?'Paused until '+moment(r.until):r.why
+  if(r.until&&r.until!==r.left?.at)return 'Until '+moment(r.until)
+  return r.left?.share===0?undefined:r.why
+}
+
 function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyReport|null;grid:boolean;leads:boolean}){
   const s=app.snapshot!,{worker:id,left,mode}=r,w=id&&!r.disabled?s.workers[id]:undefined,first=!!id&&app.leaders[0]===id
   const jobs=mode==='working'&&w?jobsOf(s,id!):[]
   const open=()=>id?app.open({type:'agent',id,report}):r.node&&report?app.open({type:'node',id:r.node.id,report}):app.setQuery('"'+r.name+'"')
-  const low=left?.share!=null&&left.share<=10
-  // Each fact stands once. What is used up and when it starts over is said beside it.
-  const note=mode!=='limited'?r.why:r.until&&r.until!==left?.at?'Until '+moment(r.until):left?.share===0?undefined:r.why
-  const when=left&&(left.old??(left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,s.as_of):left.title))
+  const low=left?.share!=null&&left.share<=10,now=Math.max(app.now,s.as_of)
+  const state=w?.off&&mode==='off'?'Switched off':r.state
+  const note=w?.off?'No new jobs':stateNote(r,now,!!w?.blocked?.startsWith('group '))
+  const when=left&&(left.old??(left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,now):left.title))
+  const balance=(text:string)=>left?.old?'Was '+text:text+' left'
+  const tip=left&&[left.title,left.exact&&balance(left.exact),left.age,left.at&&absolute(left.at)].filter(Boolean).join('\n')
   // Nothing said means this computer.
   const elsewhere=r.host&&r.host!==hostName()
   return <li className={'rsRow rs-'+mode} data-thread={r.mark} onClick={e=>{if(!(e.target as Element).closest('button'))open()}}>
@@ -46,12 +57,12 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
     <span className="rsWhat">{r.account?r.tool!==r.account&&<span title={r.tool}><span title={r.tool}>{r.tool}</span></span>:r.detail&&r.detail!==r.name&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span title={r.detail}>{r.detail}</span></span>}
       {elsewhere&&<span>On {r.host}</span>}</span>
     <span className="rsLeft">{!left?id&&<span className="secondary">No limit set</span>:
-      left.share!=null?<button title={left.title+(left.exact?', '+left.exact+' left':'')+(left.at?'\n'+absolute(left.at):'')} onClick={()=>app.navigate('usage')}>
+      left.share!=null?<button title={tip} onClick={()=>app.navigate('usage')}>
         {grid?<SpoolGauge left={left.share} old={!!left.old}/>:<i className={'rsBar'+(left.old?' old':low?' low':'')}><i style={{width:left.share+'%'}}/></i>}
-        <span className={left.old?'secondary':low?'warn':undefined}>{left.text} left</span><small>{when}</small></button>:
-      left.old?<button className="link" disabled={app.refreshing} onClick={()=>void app.pull(true)}>Check usage</button>:<><span>{left.text}</span><small title={left.title}>{when}</small></>}</span>
-    <span className="rsState"><span className={'status '+tones[mode]}><Dot tone={tones[mode]}/>{r.state}</span>
-      {jobs.length?<small title={jobs.map(j=>j.id).join(', ')}>{jobs.length>1?jobs.length+' jobs':jobName(jobs[0].id)}</small>:note&&<small title={note}>{note}</small>}</span>
+        <span className={left.old?'secondary':low?'warn':undefined}>{balance(left.text)}</span><small>{when}</small></button>:
+      left.old?<><small>{left.text}</small><button className="link" disabled={app.refreshing} onClick={()=>void app.pull(true)}>Check usage</button></>:<><span>{left.text}</span><small title={left.title}>{when}</small></>}</span>
+    <span className="rsState"><span className={'status '+tones[mode]}><Dot tone={tones[mode]}/>{state}</span>
+      {jobs.length?<small title={jobs.map(j=>j.id).join(', ')}>{note&&note+' · '}{jobs.length>1?jobs.length+' jobs':jobName(jobs[0].id)}</small>:note&&<small title={note}>{note}</small>}</span>
     {id&&<span className="rsActs">
       {leads&&<button className="iconButton" aria-pressed={first} aria-label={'Ask '+r.name+' first'} title={first?'Asked first when you message the leader':'Ask this one first when you message the leader'}
         onClick={()=>first?app.open({type:'route'}):app.leadFirst(id)}><Star size={15}/></button>}
@@ -67,7 +78,8 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
   // A starter pool lists every tool Spool knows, most of them turned off.
   // Those stay out of the way until asked for.
   const [parked,setParked]=useLasting('agents.parked',false),[box,width]=useWidth<HTMLDivElement>(900,20)
-  const all=useMemo(()=>inventory(s,report),[s,report]),rows=useMemo(()=>parked?all:all.filter(r=>!r.disabled),[all,parked])
+  // A saved snapshot can outlive a reading even while the engine is unreachable.
+  const all=useMemo(()=>inventory(s,report,Math.max(s.as_of,app.now)),[s,report,app.now]),rows=useMemo(()=>parked?all:all.filter(r=>!r.disabled),[all,parked])
   // A computer takes the state of its agents. Counted beside them it would say it twice.
   const counted=useCallback((r:Row)=>kind?r.kind===kind:r.kind!=='computer',[kind])
   const fits=useCallback((r:Row)=>(!kind||r.kind===kind)&&(!mode||r.mode===mode&&counted(r))&&matches(r,query),[kind,mode,counted,query])

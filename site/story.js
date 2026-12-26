@@ -25,24 +25,18 @@ function story(canvas) {
   const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
   const type = (size, weight = 500) => { ctx.font = `${weight} ${size}px system-ui, sans-serif` }
 
-  /* A bead is a small disc with a mark on it. Each is drawn once, and copied. The marks are
-     vectors and take long, so they come a few at a time, and nothing has to wait for them. */
-  let round = 0
+  /* Paint a few beads at a time. Keep the last picture on screen until all marks are ready. */
+  let round = 0, painted = 0
   async function paint() {
     const style = getComputedStyle(document.documentElement), turn = ++round
     color = Object.fromEntries(['paper', 'ink', 'soft', 'line', 'dye', 'behind', 'bead'].map(n => [n, style.getPropertyValue('--' + n).trim()]))
     beads.width = ROW * CELL
     beads.height = Math.ceil(marks.length / ROW) * CELL
     const c = beads.getContext('2d'), cell = document.createElement('canvas'), m = cell.getContext('2d')
-    const raster = document.createElement('canvas'), s = sprite.naturalWidth / ROW
-    // Decode the whole vector sheet once. Crop the resulting bitmap, not regions of the SVG.
-    // A browser restoring an offscreen canvas can then rebuild every mark from the same image.
-    const loaded = sprite.complete && s > 0 && sprite.naturalHeight >= Math.ceil(marks.length / ROW) * s
-    if (loaded) {
-      raster.width = sprite.naturalWidth
-      raster.height = sprite.naturalHeight
-      raster.getContext('2d').drawImage(sprite, 0, 0)
-    }
+    // The story has a dedicated, palette-optimized raster sheet. The ordinary logos below use
+    // SVG fragment views; never decode or crop that shared vector resource here.
+    const s = 64, loaded = sprite.complete && sprite.naturalWidth === ROW * s &&
+      sprite.naturalHeight === Math.ceil(marks.length / ROW) * s
     cell.width = cell.height = CELL
     const place = i => [i % ROW, floor(i / ROW)]
     marks.forEach((_, i) => {
@@ -59,7 +53,7 @@ function story(canvas) {
       const [x, y] = place(i)
       m.globalCompositeOperation = 'source-over'
       m.clearRect(0, 0, CELL, CELL)
-      m.drawImage(raster, x * s, y * s, s, s, 30, 30, CELL - 60, CELL - 60)
+      m.drawImage(sprite, x * s, y * s, s, s, 30, 30, CELL - 60, CELL - 60)
       if (!marks[i].dataset.thread) { // A mark without a color of its own takes the ink.
         m.globalCompositeOperation = 'source-in'
         m.fillStyle = color.ink
@@ -67,10 +61,10 @@ function story(canvas) {
       }
       c.drawImage(cell, x * CELL, y * CELL)
       if (i % 4 < 3) continue
-      ask()
       await new Promise(requestAnimationFrame)
       if (turn !== round) return
     }
+    painted = turn
     measure()
   }
 
@@ -97,6 +91,7 @@ function story(canvas) {
   /* A picture gets its size and is finished before anybody sees it. So none is ever empty, whatever happens next. */
   function fit(film) {
     const {el, hole, W, H} = film, dpr = min(2, devicePixelRatio || 1)
+    el.addEventListener('contextrestored', restorePicture)
     el.width = W * dpr
     el.height = H * dpr
     el.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -321,6 +316,7 @@ function story(canvas) {
 
   function draw(now) {
     asked = 0
+    if (painted !== round) return
     if (fresh.length) fit(fresh.shift()) // One for each frame, because a phone is slow.
     let alive = fresh.length > 0
     if (wide) {
@@ -532,9 +528,21 @@ function story(canvas) {
   const wind = () => turns.style.setProperty('--wound', calm ? 1 : clamp((scrollY + innerHeight * .7 - length[0]) / length[1]))
   new ResizeObserver(lay).observe(turns)
 
+  // A backing canvas may lose its pixels while hidden or when the browser
+  // restores its drawing context. Rebuild the shared atlas and visible films
+  // together, once per frame, rather than copying the old pixels again.
+  let restoreFrame = 0
+  function restorePicture() {
+    if (document.hidden || restoreFrame) return
+    restoreFrame = requestAnimationFrame(() => {
+      restoreFrame = 0
+      if (!document.hidden) paint()
+    })
+  }
+
   const load = (image, src) => new Promise(done => { image.onload = image.onerror = done; image.src = src })
   async function begin() {
-    const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/logos.svg')])
+    const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/story-logos.67746f1c.webp')])
     // The letters decide where there is room for the picture. It does not wait for them forever.
     await Promise.race([document.fonts.ready, new Promise(done => setTimeout(done, 1500))])
     root.classList.toggle('calm', calm)
@@ -547,7 +555,9 @@ function story(canvas) {
     root.addEventListener('pointermove', point)
     // After a history-cache restore, detached bitmaps may no longer contain what was painted.
     // Start a new round; any painting that was suspended in the previous round stops.
-    addEventListener('pageshow', event => { if (event.persisted) paint() })
+    addEventListener('pageshow', event => { if (event.persisted) restorePicture() })
+    document.addEventListener('visibilitychange', restorePicture)
+    beads.addEventListener('contextrestored', restorePicture)
     dark.addEventListener('change', paint)
     still.addEventListener('change', () => { calm = still.matches; root.classList.toggle('calm', calm); wind(); paint() })
     await files // The marks come onto the beads when they are here.

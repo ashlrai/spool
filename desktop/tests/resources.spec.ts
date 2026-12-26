@@ -78,11 +78,11 @@ test('an agent is turned off, asked first and opened in place',async({page,nativ
   await expect(toggle).toBeChecked()
   await toggle.click()
   await expect(toggle).not.toBeChecked()
-  await expect(claude.locator('.rsState')).toHaveText('Off')
+  await expect(claude.locator('.rsState')).toHaveText('Switched offNo new jobs')
   await expect.poll(()=>native.cli('status').workers.claude.off).toBe(true)
   await page.reload()
   await visit(page,'Everything')
-  await expect(claude.locator('.rsState')).toHaveText('Off')
+  await expect(claude.locator('.rsState')).toHaveText('Switched offNo new jobs')
   await claude.locator('.rsName').click()
   await expect(sheet).toContainText('It finishes what it is doing and gets no new jobs.')
   await sheet.getByRole('switch',{name:'Claude'}).click()
@@ -217,6 +217,45 @@ test('an account that is called like its tool says so once',async({page})=>{
   await expect(row(page,'Grok subscription').locator('.rsWhat')).toHaveText('Grok')
 })
 
+test('the worker switch, account pause and age of a reading are independent',async({page})=>{
+  const at=offered.as_of,now=at+120
+  const plan={...offered.groups.xai,windows:[]},reading={...offered.windows['grok-week'],observed_at:at,observed_remaining_bps:9500,remaining:9500,used:500}
+  const worker=(blocked:string,window:string,off=false):Worker=>({...offered.workers.codex,group:'plan',windows:[window],state:'blocked',observation:null,blocked,off})
+  const workers={
+    held:worker('held is turned off','fresh',true),
+    peer:worker('group plan paused until 14:00 UTC','fresh'),
+    old:worker('old is turned off','past',true),
+    pending:worker('pending is turned off','checking',true),
+    unread:{...worker('missing observation for missing','missing'),group:'other'},
+    empty:{...worker('quota exhausted in window spent','spent'),group:'other'},
+    finishing:worker('finishing is turned off','fresh',true),
+  }
+  const job={...offered.queue.jobs[0],writer:'finishing',calling:undefined}
+  const snapshot:Snapshot={...offered,workers,disabled_workers:{parked:{...plan,group:'plan',remote:false}},accounts:[],actions:{},eligible_actions:{},
+    groups:{plan:{...plan,paused_until:at+900},other:plan},queue:{...offered.queue,jobs:[job],away:[]},
+    windows:{fresh:reading,past:{...reading,valid_until:now},checking:{...reading,doubt:true},
+      spent:{...reading,observed_remaining_bps:0,remaining:0,used:10000},
+      missing:{...reading,observed_at:null,observed_remaining_bps:null,remaining:0,used:null,valid_until:null,reset_at:null,error:'missing observation for missing'}}}
+  await demo(page,{snapshot},now)
+  await visit(page,'Everything')
+  const held=row(page,'held'),peer=row(page,'peer')
+  await expect(held.locator('.rsState')).toHaveText('Switched offNo new jobs')
+  await expect(held.getByRole('switch')).not.toBeChecked()
+  await expect(held.locator('.rsLeft button')).toHaveAttribute('title',/Read 2m ago/)
+  await expect(held.locator('.rsLeft')).toContainText('95% left')
+  await expect(peer.locator('.rsState')).toHaveText(/^LimitedPaused until /)
+  await expect(peer.getByRole('switch')).toBeChecked()
+  await expect(row(page,'old').locator('.rsLeft')).toHaveText('Was 95%Read 2m ago')
+  await expect(row(page,'pending').locator('.rsLeft')).toHaveText('Was 95%Unconfirmed')
+  await expect(row(page,'unread').locator('.rsLeft')).toHaveText('Usage unknownCheck usage')
+  await expect(row(page,'empty').locator('.rsState')).toHaveText('Limited')
+  await expect(row(page,'empty').locator('.rsLeft')).toContainText('0% left')
+  await expect(row(page,'finishing').locator('.rsState')).toContainText('WorkingNo new jobs')
+  await page.getByRole('button',{name:'Show it',exact:true}).click()
+  await expect(row(page,'parked').locator('.rsState')).toHaveText('OffIn the pool file')
+  await expect(row(page,'parked').getByRole('switch')).toBeDisabled()
+})
+
 test('whatever keeps an agent from work is said beside it in plain words, and only once',async({page})=>{
   const now=Math.floor(Date.now()/1000),hash='b'.repeat(64),errors:string[]=[]
   const reading=(over:object)=>({kind:'observed',limit:100,remaining:0,used:0,observed_at:now-9,observed_remaining_bps:0,reset_at:now+5000,expires_at:null,valid_until:now+900,expired:false,error:null,...over}) as unknown as Reading
@@ -227,7 +266,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   const late={observed_at:now-3200,valid_until:now-2900},date=new Date((now+300000)*1000).toLocaleDateString('en-US',{month:'short',day:'numeric'})
   const said:[string,Worker,string][]=[
     ['a',make('no free slots in own'),'BusyAll 2 slots are in use'],
-    ['b',make('group own paused until '+(now+900)),'LimitedIts allowance is used up'],
+    ['b',make('group own paused until '+(now+900)),'LimitedAccount paused'],
     ['c',make('quota exhausted in window tight',{windows:['tight']}),'Limited'],
     ['d',make('expired window over',{windows:['over']}),'Limited'],
     ['e',make('stale observation for tight'),'No readingLast reading is too old'],
@@ -270,8 +309,8 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   // What the allowance beside it already says is not said again.
   await expect(row(page,'agent-c').locator('.rsLeft')).toHaveText(/^0% leftResets in 1h \d+m$/)
   await expect(row(page,'agent-d').locator('.rsLeft')).toHaveText('0% leftIts credit has ended')
-  await expect(row(page,'agent-p').locator('.rsLeft')).toHaveText('64% leftRead 53m ago')
-  await expect(row(page,'agent-q').locator('.rsLeft')).toHaveText('0% leftRead 53m ago')
+  await expect(row(page,'agent-p').locator('.rsLeft')).toHaveText('Was 64%Read 53m ago')
+  await expect(row(page,'agent-q').locator('.rsLeft')).toHaveText('Was 0%Read 53m ago')
   await expect(row(page,'agent-r').locator('.rsLeft')).toHaveText(/^0% leftResets in 1h \d+m$/)
   await expect(row(page,'Codex').locator('.rsState')).toHaveText('Not in useSigned in')
   await expect(row(page,'agent-m').locator('.rsWhat')).toHaveText('On studio')

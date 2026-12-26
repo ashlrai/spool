@@ -13,8 +13,8 @@ spool check --write
 
 It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
-these runs the tests of a Cargo project, a Go module or pytest, it adds the usual
-command. Then it tries each one:
+these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
+it adds the usual command. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
@@ -125,9 +125,9 @@ that decide which ones these are, and Spool installs them once:
 
 `first` runs again when one of these files changes, or the version of Node or of the
 command itself, if `tools` names it. It also runs again after a check failed, because
-the packages can be the reason. On a Mac, groups that install the same way get a copy
-of the same packages, which takes about a second. Elsewhere each group installs them
-once for itself.
+the packages can be the reason. On macOS and Linux, groups that install the same way get
+a copy of the same packages, which takes about a second. On most Linux disks each copy
+takes its full room. On Windows each group installs them once for itself.
 
 Name every file that `first` reads, also a `package.json` in a workspace and a script
 that runs after the install. Spool does not notice one that is missing here. The list
@@ -211,6 +211,10 @@ after five failures in a row and when the time was up, it is proven here again.
 - **When it helps.** Nobody used the keyboard or the mouse there for five minutes, it is not on
   its battery, less than half of its processors is busy, and memory and disk have room.
   As soon as somebody comes back, it stops. Only a Mac says when it was last used.
+- **How much at once.** Several checks and changes can be there at the same time. They come
+  one after the other, and each asks first how busy it is by then. They also take turns for
+  cores there, with every other Spool on that computer, and [leave as many
+  free](queue.md#keep-room-for-yourself) as you say there. One that finds no room stays here.
 - **When it is slow or gone.** After 12 seconds of silence, the check runs here. So does one
   that takes much longer than it did before. While nobody knows yet how long a check takes
   there, it keeps its place in the line here.

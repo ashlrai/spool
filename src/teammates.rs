@@ -2,11 +2,14 @@
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
 mod talk;
-pub(crate) use talk::claims;
+pub(crate) use talk::{claims, stops};
 
 use crate::{
     agents,
-    queue::improve::{Hub, line},
+    queue::{
+        improve::{Hub, line},
+        notes,
+    },
     show,
     spec::{Map, Pool, identifier, read},
     store::{now, save, saved},
@@ -72,6 +75,9 @@ pub struct Teammate {
     /// Its number or mail address in Messages. With it Spool may write to it from this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     messages: Option<String>,
+    /// Whether Spool reads what it answers there. macOS asks for Full Disk Access for that.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    answers: bool,
     /// The label of the issues that Spool hands it there by itself, one after the other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) work: Option<String>,
@@ -114,6 +120,10 @@ impl Teammate {
             "`messages` of teammate {name} has to be a number such as +15550100000 or a mail address"
         );
         ensure!(
+            !self.answers || self.messages.is_some(),
+            "`answers` of teammate {name} needs its address in `messages` too"
+        );
+        ensure!(
             self.work.is_none()
                 || self
                     .work()
@@ -139,6 +149,13 @@ impl Teammate {
             self.work.as_deref()?,
             self.messages.as_deref()?,
         ))
+    }
+
+    /// What people call it.
+    pub(crate) fn title(&self, name: &str) -> String {
+        let known = || agents::get(&self.kind).map(|known| known.name.clone());
+        let own = self.name.clone().or_else(known);
+        own.unwrap_or_else(|| name.into())
     }
 
     fn branches<'a>(&'a self, name: &'a String) -> &'a [String] {
@@ -174,6 +191,9 @@ struct Seen {
     checked_at: Option<u64>,
     #[serde(default)]
     failed: Option<String>,
+    /// Whether macOS did not let Spool read its answers.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    closed: bool,
 }
 
 impl Seen {
@@ -228,6 +248,16 @@ fn signed(text: &str, name: &str) -> bool {
     end.eq_ignore_ascii_case(name)
         && apart
         && (line.is_empty() || line.ends_with(['.', '!', '?', ':', '\n']))
+}
+
+fn begins(said: &str, with: &str) -> bool {
+    let start = said.trim_start().get(..with.len());
+    start.is_some_and(|start| start.eq_ignore_ascii_case(with))
+}
+
+/// What somebody needs from a person, in its own words.
+fn waits(said: &str) -> Option<String> {
+    begins(said, WAITS).then(|| line(said.trim_start().lines().next().unwrap_or(""), 300))
 }
 
 fn nodes(of: &Value) -> impl Iterator<Item = &Value> {
@@ -322,22 +352,17 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
                 continue;
             }
             let (at, number) = (&comment["createdAt"], &row["number"]);
-            let begins = |with: &str| {
-                let start = said.trim_start().get(..with.len());
-                start.is_some_and(|start| start.eq_ignore_ascii_case(with))
-            };
-            let what = match begins(TAKES) {
+            let what = match begins(said, TAKES) {
                 _ if std::ptr::eq(comment, row) => "Opened",
                 true => "Took",
                 false => "Wrote in",
             };
-            let asks =
-                begins(WAITS).then(|| line(said.trim_start().lines().next().unwrap_or(""), 300));
+            let asks = waits(said);
             sign(at, format!("{what} #{number}"), &text(comment, "url"), asks);
             let lately = seconds(at).is_some_and(|at| at + DAY > now());
             let work = work(row);
             if kind == "issues"
-                && begins(TAKES)
+                && begins(said, TAKES)
                 && lately
                 && row["state"] == "OPEN"
                 && !open.contains(&work)
@@ -353,6 +378,40 @@ fn path(state: &Path) -> PathBuf {
     state.join("teammates.json")
 }
 
+/// One that waits for an answer, and gets it from Spool.
+pub(crate) struct Asking {
+    pub name: String,
+    pub title: String,
+    pub at: u64,
+    pub text: String,
+    pub url: Option<String>,
+}
+
+/// Who waits for an answer now, of those that Spool keeps supplied. Nobody else gets a
+/// message by itself.
+pub(crate) fn asking(pool: &Pool, state: &Path) -> Vec<Asking> {
+    if pool.teammates.values().all(|of| of.work().is_none()) {
+        return vec![];
+    }
+    let all: Map<Seen> = read(&path(state)).unwrap_or_default();
+    let waits = |(name, seen): (String, Seen)| {
+        let of = pool.teammates.get(&name)?;
+        let own = of.work().is_some() && of.leaves() == seen.of.leaves();
+        if !own || seen.state(now()) != "waits" {
+            return None;
+        }
+        let sign = seen.last?;
+        Some(Asking {
+            title: of.title(&name),
+            name,
+            at: sign.at,
+            text: sign.asks?,
+            url: sign.url,
+        })
+    };
+    all.into_iter().filter_map(waits).collect()
+}
+
 /// Look for what each of them did, and keep it.
 pub fn look(pool: &Pool, state: &Path) -> Result<()> {
     if pool.teammates.is_empty() {
@@ -365,12 +424,23 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         let of = pool.teammates.get(name);
         of.is_some_and(|of| of.leaves() == seen.of.leaves())
     });
+    let heard = talk::hear(pool, state).unwrap_or_default();
     let mut projects = Map::<Vec<&String>>::new();
     for (name, of) in &pool.teammates {
         let seen = all.entry(name.clone()).or_insert_with(|| Seen {
             of: of.clone(),
             ..Seen::default()
         });
+        // Without an answer to this one, GitHub still counts.
+        seen.closed = heard.closed && of.answers;
+        if let Some((at, asks)) = heard.last.get(name) {
+            seen.heard([Sign {
+                at: *at,
+                what: "Answered in Messages".into(),
+                asks: asks.clone(),
+                ..Sign::default()
+            }]);
+        }
         if let Some(project) = &of.project {
             projects.entry(project.clone()).or_default().push(name);
         }
@@ -424,6 +494,7 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
             "mark":of.mark.as_ref().or(known.map(|k| &k.mark)),"state":seen.state(at),"seen_at":last.map(|l| l.at),"seen":last.map(|l| &l.what),
             "url":last.and_then(|l| l.url.as_ref()),"asks":last.and_then(|l| l.asks.as_ref()),
             "open":seen.open,"checked_at":seen.checked_at,"failed":seen.failed,
+            "closed":(of.answers && seen.closed).then_some(true),
         });
         (name.clone(), row)
     });
@@ -453,6 +524,17 @@ pub struct Options {
     /// Read all that was said with this one.
     #[arg(long, value_name = "NAME", conflicts_with = "refresh")]
     talk: Option<String>,
+    /// Go on with these after you took away what stopped it. What Messages refused goes
+    /// out now, and one that gave no answer gets work again.
+    #[arg(long, value_name = "NAME", value_delimiter = ',', conflicts_with_all = ["hand", "talk", "refresh", "go_on"])]
+    resume: Vec<String>,
+    /// Write to this one yourself, in Messages. Read {"text":"…"} from stdin and send it
+    /// once, as it is.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["hand", "talk", "refresh", "go_on", "resume"])]
+    write: Option<String>,
+    /// These are Spool's own words.
+    #[arg(long, requires = "write", hide = true)]
+    answer: bool,
 }
 pub use talk::text;
 
@@ -464,13 +546,28 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     if let Some(name) = &options.talk {
         return talk::said(pool, state, name);
     }
+    if let Some(name) = &options.write {
+        ensure!(
+            std::env::var_os(crate::inbox::WORKER).is_none(),
+            "an agent cannot write for a person"
+        );
+        let by = if options.answer { "spool" } else { "you" };
+        return talk::write(pool, state, name, notes::stdin()?, by);
+    }
+    if !options.resume.is_empty() {
+        return talk::resume(pool, state, &options.resume);
+    }
     if options.refresh || options.go_on {
         look(pool, state)?;
     }
     if options.go_on {
         talk::go_on(pool, state)?;
     }
-    Ok(json!({"teammates":view(pool, state, now())}))
+    let mut out = json!({"teammates":view(pool, state, now())});
+    if pool.teammates.is_empty() {
+        out["more"] = json!("spool docs persistent-agents");
+    }
+    Ok(out)
 }
 
 /// Look now and then, until the answer of this is dropped.

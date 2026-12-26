@@ -41,10 +41,10 @@ class Refused(Exception):
 
 def repository(remote):
     found = re.fullmatch(
-        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com/|[^/@:]+@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
         remote,
     )
-    if not found:
+    if not found or any(part in (".", "..") for part in found[1].split("/")):
         raise Refused("The project is not on github.com, where the session would look for it.")
     return found[1]
 
@@ -53,34 +53,64 @@ def codex_log(job):
     return Path(job["folder"], identity(job["job"]) + ".jsonl")
 
 
-def codex_events(lines):
+def codex_mark(path):
+    return path.with_name(path.name + ".seen")
+
+
+def codex_thread(path):
+    return path.with_name(path.name + ".thread")
+
+
+def codex_note_thread(path, event):
+    thread = identity(event["thread_id"])
+    try:
+        codex_thread(path).write_text(json.dumps(thread))
+    except OSError:
+        pass
+    return thread
+
+
+def codex_events(lines, *kinds):
+    need = tuple(kind.encode() for kind in kinds)
     for line in lines:
-        try:
-            event = json.loads(line.decode("utf-8", "replace"))
-        except ValueError:
+        if need and not any(part in line for part in need):
             continue
-        if isinstance(event, dict):
-            yield event
+        for part in line.decode("utf-8", "replace").splitlines():
+            try:
+                event = json.loads(part)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and (not kinds or event.get("type") in kinds):
+                yield event
 
 
 def codex_start(args, job):
     """Codex stays connected until the session has answered. So it goes on by
     itself, and what it says is read from a file."""
-    path = codex_log(job)
+    try:
+        path = codex_log(job)
+    except ValueError:
+        raise Refused("The job identity is not a safe file name.") from None
     path.parent.mkdir(parents=True, exist_ok=True)
-    argv = [shutil.which("codex"), "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
+    argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
         log = path.open("xb")  # A second session for a job ends here.
     except FileExistsError:
+        try:
+            return started("codex", json.loads(codex_thread(path).read_text()))
+        except (OSError, ValueError, TypeError):
+            pass
         with path.open("rb") as old:
-            for event in codex_events(old):
-                if event.get("type") == "thread.started":
-                    return started("codex", event["thread_id"])
+            for event in codex_events(old, "thread.started"):
+                return started("codex", codex_note_thread(path, event))
         raise
     with log:
         try:
-            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
+            codex_mark(path).unlink(missing_ok=True)
+            env = {key: value for key, value in os.environ.items()
+                   if key not in (CLAUDE_KEY, DEVIN_KEY, GROK_KEY)}
+            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True, env=env,
                                    stdin=subprocess.PIPE, stdout=log, stderr=log)
         except OSError as failed:
             run = failed
@@ -93,14 +123,17 @@ def codex_start(args, job):
     except BrokenPipeError:
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
-    over, pending, signed_out, last = False, b"", False, "nothing"
+    over, pending, signed_out, last, delay = False, b"", False, "nothing", 0.2
     with path.open("rb") as log:
-        while time.monotonic() < end:
-            over = run.poll() is not None
+        while True:
+            over, got = run.poll() is not None, False
             while True:
                 chunk = log.read(1 << 16)
-                if not chunk and not (over and pending):
-                    break
+                if not chunk:
+                    over = run.poll() is not None
+                    if not (over and pending):
+                        break
+                got = True
                 pending += chunk
                 lines = pending.splitlines(True)
                 pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
@@ -109,15 +142,21 @@ def codex_start(args, job):
                 for line in reversed(lines):
                     if line.strip():
                         last = line.decode("utf-8", "replace").strip()
+                        last = "".join(ch for ch in last if ch.isprintable())
                         break
-                for event in codex_events(lines):
-                    if event.get("type") == "thread.started":
-                        return started("codex", event["thread_id"])
+                for event in codex_events(lines, "thread.started"):
+                    return started("codex", codex_note_thread(path, event))
                 if not chunk:
                     break
-            if over:
+                if not over and time.monotonic() >= end:
+                    over = run.poll() is not None
+                    if not over:
+                        break
+            if over or time.monotonic() >= end:
                 break
-            time.sleep(0.2)
+            delay = 0.2 if got else delay
+            time.sleep(min(delay, max(0, end - time.monotonic())))
+            delay = min(5.0, delay * 2)
     if over:
         path.unlink()
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
@@ -127,11 +166,48 @@ def codex_start(args, job):
 
 
 def codex_look(args, job):
-    # How a turn ended is said last, so a long log need not be read again at every look.
-    with codex_log(job).open("rb") as log:
-        log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
-        said = {event.get("type") for event in codex_events(log.read().splitlines())}
-    return dict(state="ended" if said & {"turn.completed", "turn.failed"} else "working")
+    # The log is only added to. An unfinished line is read again only when
+    # its end arrives.
+    path = codex_log(job)
+    mark = codex_mark(path)
+    try:
+        old = json.loads(mark.read_text())
+        at, ended = old["at"], old["end"]
+        if type(at) is not int or at < 0 or type(ended) is not bool:
+            raise ValueError
+        if ended:
+            return dict(state="ended")
+        seen = old.get("seen")
+        if type(seen) is not int or seen < at:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        at, ended, seen = None, False, None
+    size = path.stat().st_size
+    if size == seen:
+        return dict(state="working")
+    if seen is None or seen > size or size - at > (1 << 16):
+        at = seen = max(0, size - (1 << 16))
+    fresh = b""
+    if seen < size:
+        with path.open("rb") as log:
+            log.seek(seen)
+            fresh = log.read()
+    if fresh and fresh.splitlines() != [fresh]:
+        data = fresh
+        if at < seen:
+            with path.open("rb") as log:
+                log.seek(at)
+                data = log.read(seen - at) + fresh
+        lines = data.splitlines(True)
+        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
+        if lines and not lines[-1].endswith((b"\n", b"\r")):
+            data = data[:-len(lines[-1])]
+        at += len(data)
+    try:
+        mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
+    except OSError:
+        pass
+    return dict(state="ended" if ended else "working")
 
 
 def identity(text):
@@ -169,18 +245,32 @@ def api(host, name, method, path, body=None, headers=None):
                       "plan has left.")
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
-    return json.loads(raw or b"{}")
+    return json.loads(raw.strip() or b"{}")
 
 
-def pull_request(links):
-    links = (link for link in links if isinstance(link, str))
-    return next((link for link in links if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", link)), None)
+def pull_request(items, field, remote):
+    if not isinstance(items, list) or not items:
+        return
+    own = repository(remote)
+    for item in items:
+        link = item.get(field) if isinstance(item, dict) else None
+        found = isinstance(link, str) and re.fullmatch(
+            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
+        if found and found[1].casefold() == own.casefold():
+            return link
 
 
 def started(maker, session_id, link=None):
     hosts = {"claude": r"claude\.ai", "devin": r"app\.devin\.ai", "grok": r"(?:cursor|grok)\.com"}
     url = link if isinstance(link, str) and re.fullmatch(rf"https://{hosts[maker]}/[\x21-\x7e]*", link) else PAGES[maker]
     return dict(state="started", id=identity(session_id), url=url)
+
+
+def status_is_working(now, working, ended):
+    found = now["status"]
+    if not isinstance(found, str) or found not in working + ended:
+        raise ValueError("odd status")
+    return found in working
 
 
 def claude_start(args, job):
@@ -205,10 +295,11 @@ def devin_start(args, job):
 
 def devin_look(args, job):
     now = devin(args, "GET", "/" + identity(job["id"]))
-    detail = now.get("status_detail") or ""
-    over = now["status"] in ("exit", "error", "suspended") or detail == "finished"
+    detail = now.get("status_detail")
+    detail = detail if isinstance(detail, str) else ""
+    over = not status_is_working(now, ("new", "claimed", "running", "resuming"), ("exit", "error", "suspended")) or detail == "finished"
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
-                pull_request=pull_request(p.get("pr_url") for p in now.get("pull_requests") or []))
+                pull_request=pull_request(now.get("pull_requests"), "pr_url", job["remote"]))
 
 
 def devin_stop(args, job):
@@ -220,14 +311,26 @@ def grok(method, path, body=None):
 
 
 def grok_start(args, job):
+    commit = job["commit"]
+    if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
+        raise Refused("The commit is not a full hash.")
     remote = "https://github.com/" + repository(job["remote"])
     # The same job always has the same identity, so it cannot begin twice.
-    own = "bc-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"{remote}/{job['commit']}/{job['job']}"))
+    own = "bc-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"{remote}/{commit}/{job['job']}"))
     body = dict(agentId=own, name=job["title"], prompt=dict(text=job["task"]), autoCreatePR=True,
-                repos=[dict(url=remote, startingRef=job["commit"])])
+                repos=[dict(url=remote, startingRef=commit)])
     if args.model:
         body["model"] = dict(id=args.model)
-    made = grok("POST", "", body)["agent"]
+    try:
+        made = grok("POST", "", body)["agent"]
+    except OSError as failed:
+        if failed.args != (409,):
+            raise
+        try:
+            found = grok("GET", "/" + own)
+        except Refused:
+            raise failed from None
+        return started("grok", own, found.get("url"))
     return started("grok", made["id"], made.get("url"))
 
 
@@ -238,9 +341,10 @@ def grok_run(job):
 
 def grok_look(args, job):
     now = grok("GET", grok_run(job))
-    works = now["status"] in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
-    branches = (now.get("git") or {}).get("branches") or []
-    return dict(state="working" if works else "ended", pull_request=pull_request(b.get("prUrl") for b in branches))
+    works = status_is_working(now, ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"), ("FINISHED", "FAILED"))
+    git = now.get("git")
+    return dict(state="working" if works else "ended",
+                pull_request=pull_request(git.get("branches") if isinstance(git, dict) else None, "prUrl", job["remote"]))
 
 
 def grok_stop(args, job):
@@ -273,8 +377,11 @@ def missing_settings(args):
 def lacks(args):
     """What is missing for a start. A missing sign-in shows only there, because
     to ask for it can take longer than a probe may."""
-    if args.maker == "codex" and not shutil.which(args.maker):
-        return "cli_missing"
+    if args.maker == "codex":
+        found = shutil.which(args.maker)
+        if not found:
+            return "cli_missing"
+        args.cli = os.path.abspath(found)
     return "settings_missing" if missing_settings(args) else None
 
 
@@ -285,7 +392,15 @@ def answer(args):
             return dict(state="unavailable", evidence=missing)
         return dict(state="available", evidence="worker_ready", billing_class=BILLING[args.maker],
                     target=dict(kind="hosted_session", provider=args.maker))
-    job = json.load(sys.stdin)
+    try:
+        job = json.load(sys.stdin)
+        if not isinstance(job, dict):
+            raise ValueError("expected a JSON object")
+    except ValueError as failed:
+        why = f"The job is not valid JSON: {failed}."
+        if args.action == "start":
+            return dict(state="refused", why=why)
+        return dict(state="unknown" if args.action == "look" else "by_hand", why=why)
     act = ACTIONS[args.maker].get(args.action)
     if args.action == "start":
         try:
@@ -296,9 +411,15 @@ def answer(args):
                     f"Missing or invalid {args.maker} setting: {', '.join(missing_settings(args))}. "
                     "See docs/hosted.md."
                 )
+            for key in {"claude": ("remote", "task"), "codex": ("folder", "job", "remote", "task"),
+                        "devin": ("remote", "task", "title"),
+                        "grok": ("commit", "job", "remote", "task", "title")}[args.maker]:
+                if not isinstance(job.get(key), str):
+                    raise Refused(f"The job needs a text field {key}.")
             # A routine or an environment has a repository of its own, and that can be another one.
             job["task"] = (f"This is about {repository(job['remote'])} on GitHub. If that is not the repository "
-                           f"you have, change nothing.\n\n{job['task']}")
+                           f"you have, change nothing. Do not wait for a person: if a choice is unclear, make "
+                           f"the smallest safe choice and go on; if no choice is safe, stop and say why.\n\n{job['task']}")
             return act(args, job)
         except Refused as no:
             return dict(state="refused", why=str(no))

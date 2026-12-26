@@ -62,7 +62,6 @@
 .account.full>.may{grid-row:auto}
 /* A persistent agent: whether it is there, and what is left where it has a limit. */
 .account.mate{grid-template-columns:28px auto minmax(0,1fr) auto}
-.mate.working>:is(small,em){color:var(--good)}
 .mate.waits>:is(small,em){color:var(--warn)}
 /* What is left of the limit to watch, and thinner below it that of the other one. */
 .threads{grid-area:2/2/3/-1;align-self:start;display:grid;gap:1px;margin-left:4px;--thread-width:3px}

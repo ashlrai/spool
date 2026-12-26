@@ -4,13 +4,14 @@
   "installCommand": "",
   "buildCommand": "node build.mjs",
   "outputDirectory": "out",
+  "functions": { "api/latest-numbers.mjs": { "maxDuration": 3 } },
   "git": { "deploymentEnabled": { "main": true, "**": false } },
   "ignoreCommand": "git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . ../docs ../README.md ../CHANGELOG.md ../skills ../desktop/src/markdown.mjs ../adapters/*.json ../desktop/src/brands ../desktop/public/brands || exit 1",
   "cleanUrls": true,
   "trailingSlash": false,
   "routes": [
     { "src": "/(?:about|contact|privacy)", "status": 307, "headers": { "Location": "/docs/about" } },
-    { "src": "/", "has": [{ "type": "query", "key": "look" }], "dest": "/look" },
+    { "src": "/", "has": [{ "type": "query", "key": "look" }], "dest": "/look", "headers": { "Content-Security-Policy": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests" } },
     {
       "src": "/",
       "has": [{ "type": "header", "key": "accept", "value": "(.*)text/markdown(.*)" }],
@@ -26,13 +27,16 @@
   ],
   "rewrites": [{ "source": "/(.*)\\.md", "destination": "/404.md", "statusCode": 404 }],
   "headers": [
+    {"source": "/((?!numbers$).+)", "headers": [{"key": "Content-Security-Policy", "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"}]},
+    {"source": "/(|numbers)", "missing": [{"type": "host", "value": "spoolsf\\.com"}], "headers": [{"key": "Content-Security-Policy", "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"}]},
+    {"source": "/", "has": [{"type": "host", "value": "spoolsf\\.com"}, {"type": "query", "key": "look"}], "headers": [{"key": "Content-Security-Policy", "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"}]},
+    {"source": "/", "has": [{"type": "host", "value": "spoolsf\\.com"}, {"type": "header", "key": "accept", "value": "(.*)text/markdown(.*)"}], "missing": [{"type": "query", "key": "look"}], "headers": [{"key": "Content-Security-Policy", "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"}]},
+    {"source": "/numbers", "has": [{"type": "host", "value": "spoolsf\\.com"}, {"type": "header", "key": "accept", "value": "(.*)text/markdown(.*)"}], "headers": [{"key": "Content-Security-Policy", "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"}]},
+    {"source": "/", "has": [{"type": "host", "value": "spoolsf\\.com"}], "missing": [{"type": "query", "key": "look"}, {"type": "header", "key": "accept", "value": "(.*)text/markdown(.*)"}], "headers": [{"key": "Content-Security-Policy", "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://spoolsf.com/api/latest-numbers; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"}]},
+    {"source": "/numbers", "has": [{"type": "host", "value": "spoolsf\\.com"}], "missing": [{"type": "header", "key": "accept", "value": "(.*)text/markdown(.*)"}], "headers": [{"key": "Content-Security-Policy", "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://spoolsf.com/api/latest-numbers; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"}]},
     {
       "source": "/(.*)",
       "headers": [
-        {
-          "key": "Content-Security-Policy",
-          "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"
-        },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
         { "key": "X-Frame-Options", "value": "DENY" },

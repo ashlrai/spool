@@ -36,7 +36,9 @@ if os.environ.get("LC_SPOOL_TRACE") == "1":
         step["ends"] = True
     print(json.dumps(step), file=sys.stderr, flush=True)
 (root / "started").touch()
-while not (root / "release").exists():
+# The test ends while this one works, and it is in no group that ends with the test.
+until = time.monotonic() + 300
+while root.exists() and not (root / "release").exists() and time.monotonic() < until:
     time.sleep(0.02)
 print(json.dumps(dict(brief="done", edits={"code": "fixed\n"})))
 "#;

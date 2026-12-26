@@ -15,7 +15,7 @@ It needs Git, Python 3.9 or newer and GitHub's [`gh`](https://cli.github.com), s
 It reads the clone and what GitHub shows to everybody. It writes nothing, and nothing goes
 to us. In a pipe you get JSON.
 
-[Spool's own numbers](https://spool.ashlr.ai/numbers) are made this way.
+[Spool's own numbers](https://spoolsf.com/numbers) are made this way.
 
 ## What counts as verified
 
@@ -55,9 +55,13 @@ does not say that every change is good.
 | `history` | How many changes, verified changes and stars there were at the end of each hour, day or week | |
 | `pace` | Sparse UTC quarter-hours of changes landing on main and their recorded verification | |
 
-The landing pace on [Spool's numbers page](https://spool.ashlr.ai/numbers) can show 15-minute, half-hour, hourly, daily or weekly intervals over a day, seven days, thirty days or the life of the project. Wide periods need wider intervals to keep the chart readable. Empty intervals have zero landings, and the edges may be partial. The totals come from the same public commits and saved checks, not a count of private agent jobs or failed attempts.
+The landing pace on [Spool's numbers page](https://spoolsf.com/numbers) can show 15-minute, half-hour, hourly, daily or weekly intervals over a day, seven days, thirty days or the life of the project. Wide periods need wider intervals to keep the chart readable. Empty intervals have zero landings, and the edges may be partial. The totals come from the same public commits and saved checks, not a count of private agent jobs or failed attempts.
 
-Spool schedules a fresh public count every 30 minutes. GitHub may delay a run; the README uses the newest published picture while the website shows the count at its last deployment. Each view says when its count was made. A missing check record is not proof that a change failed.
+Spool schedules a fresh public count every 30 minutes. GitHub may delay a run; the
+README uses the newest published picture. The numbers page's headline, history and
+`/numbers.json` are the dated build snapshot; its landing pace panel and the homepage
+count can update from a newer validated public receipt. Each view names its own count.
+A missing check record is not proof that a change failed.
 
 No e-mail address is in the result. Of a person it has the name of the account, as GitHub
 shows it.
@@ -97,9 +101,42 @@ While GitHub still has the checks of a merge, this shows them:
 gh api repos/OWNER/REPO/commits/CHECKED_COMMIT/check-runs --jq '.check_runs[] | [.name, .conclusion, .completed_at] | @tsv'
 ```
 
+## Refresh Spool's public count manually
+
+If [the public receipt](https://github.com/ashlrai/spool/blob/numbers/numbers.json) is
+at least 45 minutes old, and no Numbers run is in progress or waiting, a maintainer
+can ask for one count. Spool's own workflow requires the exact canonical `main`
+commit and a successful `Verify` run for a push of that commit. Do not dispatch if
+the count is fresh or the successful run is missing.
+
+```sh
+(
+  set -e
+  sha=$(gh api repos/ashlrai/spool/git/ref/heads/main --jq .object.sha)
+  test -n "$sha"
+  run=$(gh run list --repo ashlrai/spool --workflow ci.yml --branch main \
+    --event push --commit "$sha" --status success --limit 1 \
+    --json databaseId --jq '.[0].databaseId // empty')
+  test -n "$run" || { echo "Wait for Verify on $sha" >&2; exit 1; }
+  gh workflow run numbers.yml --repo ashlrai/spool --ref main \
+    -f expected_sha="$sha" -f verify_run="$run"
+)
+```
+
+The workflow checks the run again, refuses if its checkout or fetched main has
+moved, and refuses a prior receipt less than 45 minutes old. If the checkout or fetched main has moved,
+wait for the new commit's successful Verify and check freshness
+again before repeating the command. Once counted, the result names the immutable
+source commit and time; main may advance before publication. A newer count does
+not automatically redeploy the dated headline or JSON snapshot. Check the public
+receipt and the live landing pace panel separately. Scheduled counts continue as
+before.
+
 ## Show them in your README
 
-Let GitHub count every two hours. It needs no key of yours. Save this as
+For your own project, use this generic no-input example rather than Spool's
+maintainer-only recovery command above. Let GitHub count every two hours. It needs
+no key of yours. Save this as
 `.github/workflows/numbers.yml`:
 
 ```yaml

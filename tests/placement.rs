@@ -352,6 +352,62 @@ fn forecast_rejects_a_run_that_starts_before_its_job_was_submitted() {
 }
 
 #[test]
+fn forecast_does_not_read_a_run_through_a_symlink() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    for job in ["one", "two", "three"] {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let before = f.cli(&args);
+    assert_eq!(before["forecast"]["actions"]["a"]["verified"], 3);
+    assert_eq!(before["forecast"]["unreadable"], 0);
+    let root = f.dir.path();
+    let run = root.join(".spool/runs/q-two");
+    let outside = root.join("outside-two");
+    fs::rename(&run, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &run).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+}
+
+#[test]
+fn forecast_does_not_read_a_hard_linked_file() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    for job in ["one", "two", "three"] {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let before = f.cli(&args);
+    assert_eq!(before["forecast"]["actions"]["a"]["verified"], 3);
+    assert_eq!(before["forecast"]["unreadable"], 0);
+    let root = f.dir.path();
+    let record = root.join(".spool/runs/q-two/record.json");
+    let outside = root.join("outside-record.json");
+    fs::hard_link(&record, &outside).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+    fs::remove_file(&outside).unwrap();
+    let mission = root.join(".spool/queue/jobs/two/mission.json");
+    let outside_mission = root.join("outside-mission.json");
+    fs::hard_link(&mission, &outside_mission).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+}
+
+#[test]
 fn a_later_failure_does_not_hide_a_verified_duration() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
@@ -507,6 +563,65 @@ fn forecast_reports_a_failed_check_with_contradictory_times() {
 }
 
 #[test]
+fn forecast_counts_a_failed_input_that_ended_before_its_check() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    f.add("one", &["a"]);
+    assert_eq!(f.drain()["counts"], json!({"verified":1}));
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.add("two", &["a"]);
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 2);
+    let record = f.dir.path().join(".spool/runs/q-two/record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let check = data["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|event| event["event"] == "check")
+        .unwrap();
+    data["events"].as_array_mut().unwrap().truncate(check);
+    fs::write(&record, data.to_string()).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 2);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 1);
+    assert_eq!(plan["forecast"]["unreadable"], 0);
+}
+
+#[test]
+fn forecast_reports_a_damaged_failed_run_that_ended_before_its_check() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.add("two", &["a"]);
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
+    let record = f.dir.path().join(".spool/runs/q-two/record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let check = data["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|event| event["event"] == "check")
+        .unwrap();
+    let events = data["events"].as_array_mut().unwrap();
+    events.truncate(check);
+    events[0]["at"] = json!(0);
+    fs::write(&record, data.to_string()).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 0);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+    // Other permissions still make the run incomparable, not damaged.
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+}
+
+#[test]
 fn forecast_reports_a_failed_job_whose_saved_check_passed() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
@@ -559,6 +674,65 @@ fn forecast_reports_a_failed_check_with_a_trailing_event() {
 }
 
 #[test]
+fn forecast_reports_an_unanswered_job_with_a_failed_check() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.add("two", &["a"]);
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 1);
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
+    // The queue says the run went unanswered, while its record has a failed check.
+    let job_dir = f.dir.path().join(".spool/queue/jobs/two");
+    let mut updated = false;
+    for entry in fs::read_dir(&job_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().is_some_and(|name| name != "mission.json")
+            && path.is_file()
+            && let Ok(mut data) = serde_json::from_slice::<Value>(&fs::read(&path).unwrap())
+            && data.get("status") == Some(&json!("failed"))
+        {
+            data["status"] = json!("unanswered");
+            fs::write(&path, data.to_string()).unwrap();
+            updated = true;
+        }
+    }
+    assert!(updated);
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "unanswered");
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 0);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+    // Other permissions still make the run incomparable, not damaged.
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+}
+
+#[test]
+fn forecast_names_only_a_few_of_many_damaged_jobs() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(40);
+    let jobs: Vec<_> = (0..30).map(|i| format!("job{i}")).collect();
+    for job in &jobs {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":30}));
+    for job in &jobs {
+        let path = format!(".spool/queue/jobs/{job}/mission.json");
+        fs::remove_file(f.dir.path().join(path)).unwrap();
+    }
+    let plan = f.cli(&["plan", "m.json", "--forecast", "--all-in", "--live"]);
+    assert_eq!(plan["forecast"]["unreadable"], 30);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    let (_, rest) = next.split_once("saved jobs: ").unwrap();
+    let (named, _) = rest.split_once(". Inspect").unwrap();
+    assert_eq!(named.split(", ").count(), 3, "{next}");
+    assert!(named.ends_with(" and 27 more"), "{next}");
+}
+
+#[test]
 fn forecast_explains_unreadable_queue_entries() {
     let f = Fleet::new();
     f.add("broken", &["a"]);
@@ -574,6 +748,59 @@ fn forecast_explains_unreadable_queue_entries() {
     assert_eq!(plan["forecast"]["unreadable"], 1);
     let next = plan["forecast"]["next"].as_str().unwrap();
     assert!(next.contains("spool queue status --all"), "{next}");
+}
+
+#[test]
+fn forecast_explains_when_no_standby_group_can_take_over() {
+    let mut f = Fleet::new();
+    f.pool["resources"]["b"]["group"] = json!("a");
+    f.add("one", &[]);
+    let plan = f.cli(&["plan", "m.json", "--forecast", "--all-in", "--live"]);
+    let handoff = &plan["forecast"]["handoff"];
+    assert_eq!(handoff["eligible_groups"], json!([]));
+    let next = handoff["next"].as_str().unwrap();
+    assert!(next.contains("No independent group"), "{next}");
+    assert!(next.contains("spool plan"), "{next}");
+}
+
+#[test]
+fn forecast_explains_when_no_standby_actions_are_available() {
+    let f = Fleet::new();
+    f.add("one", &["a"]);
+    let plan = f.cli(&["plan", "m.json", "--forecast", "--all-in", "--live"]);
+    let handoff = &plan["forecast"]["handoff"];
+    assert_eq!(handoff["eligible_groups"], json!([]));
+    assert_eq!(handoff["alternatives"], json!({}));
+    let next = handoff["next"].as_str().unwrap();
+    assert!(next.contains("No independent group"), "{next}");
+    assert!(!next.contains("alternatives"), "{next}");
+    assert!(next.contains("excluded"), "{next}");
+    assert!(next.contains("spool plan"), "{next}");
+}
+
+#[test]
+fn a_peer_with_a_pricier_alias_and_a_spent_route_still_covers_a_deadline() {
+    let mut f = wave();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    f.pool["groups"]["a"]["limit"] = json!(2);
+    f.pool["resources"]["dear"] = f.pool["resources"]["a"].clone();
+    f.pool["resources"]["dear"]["units"] = json!(2);
+    f.pool["resources"]["dear"]["command"][4] = json!("dear");
+    f.pool["actions"]["dear"] = json!({"writer":"dear"});
+    let args = ["--jobs", "2", "--all-in", "--live"];
+    f.add("use", &["c"]);
+    f.work(&args);
+    assert_eq!(f.cli(&["queue", "status", "use"])["status"], "verified");
+    f.submit("flex", json!({"budget":2}));
+    f.submit("narrow", json!({"allow_resources":["dear","c"],"budget":2}));
+    f.work(&args);
+    for (id, writer) in [("flex", "b"), ("narrow", "dear")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":2,"b":1,"c":1}));
 }
 
 fn wave() -> Fleet {

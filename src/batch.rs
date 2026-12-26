@@ -78,6 +78,7 @@ struct Task<'a> {
     run: String,
     engine: Engine<'a>,
     input: String,
+    input_bytes: usize,
 }
 
 impl Task<'_> {
@@ -168,11 +169,6 @@ impl Task<'_> {
 }
 
 fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &str) -> Value {
-    let mut status = if options.plan {
-        "planned"
-    } else {
-        "already_passing"
-    };
     let mut units = 0;
     let mut projected = 0;
     for (job, v) in batch.jobs.iter().zip(results.iter_mut()) {
@@ -180,19 +176,23 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         units += v["units"].as_u64().unwrap_or(0);
         projected += v["projected_units"].as_u64().unwrap_or(0);
     }
-    for verdict in [
-        "verified",
-        "blocked",
-        "paused",
-        "held",
-        "failed",
-        "abandoned",
+    // The most severe verdict of any job names the batch.
+    let status = [
         "uncertain",
-    ] {
-        if results.iter().any(|v| v["status"] == verdict) {
-            status = verdict;
-        }
-    }
+        "abandoned",
+        "failed",
+        "held",
+        "paused",
+        "blocked",
+        "verified",
+    ]
+    .into_iter()
+    .find(|&word| results.iter().any(|v| v["status"] == word))
+    .unwrap_or(if options.plan {
+        "planned"
+    } else {
+        "already_passing"
+    });
     let mut out = json!({"version":1,"batch":options.id,"batch_sha256":binding,"all_in":options.permissions.all_in,
         "status":status,"jobs":results,"units":units});
     if options.plan {
@@ -200,6 +200,13 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         out["dispatched"] = json!(false);
     }
     out
+}
+
+fn save_report(path: &Path, report: &Value) -> Result<()> {
+    if read::<Value>(path).ok().as_ref() != Some(report) {
+        save(path, report)?;
+    }
+    Ok(())
 }
 
 fn fits(pool: &Pool, ledger: &Ledger, (readers, writer): (&[String], &String), at: u64) -> bool {
@@ -214,18 +221,13 @@ fn fits(pool: &Pool, ledger: &Ledger, (readers, writer): (&[String], &String), a
 // shared ledger here, each time it is saved and on every whole second, when
 // windows reset. An unrelated write must not repeat probes or collectors.
 // Normal placement and the locked reservation still decide whether to launch.
-fn wait_for_capacity<'a>(
+fn wait_for_capacity(
     pool: &Pool,
     state: &Path,
-    projection: &Ledger,
-    at: u64,
-    candidates: impl Iterator<Item = (&'a [String], &'a String)>,
+    blocked: &[(&[String], &String)],
     limit: Duration,
 ) -> Result<Duration> {
     let start = Instant::now();
-    let blocked: Vec<_> = candidates
-        .filter(|&a| !fits(pool, projection, a, at))
-        .collect();
     let path = state.join("capacity.json");
     let mut last = None;
     loop {
@@ -236,7 +238,7 @@ fn wait_for_capacity<'a>(
         thread::sleep(left.min(LOOK));
         let at = now();
         let seen = Some((at, saved(&path)));
-        if blocked.is_empty() || seen == last {
+        if seen == last {
             continue;
         }
         last = seen;
@@ -250,17 +252,38 @@ fn wait_for_capacity<'a>(
 
 pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     identifier(&options.id)?;
-    let batch: Batch = read(&options.file)?;
+    let batch: Batch = read(&options.file)
+        .with_context(|| format!("cannot read the batch file {}", options.file.display()))?;
     ensure!(
-        batch.version == 1 && (1..=128).contains(&batch.jobs.len()),
-        "expected batch v1 with 1 to 128 jobs"
+        batch.version == 1,
+        "batch file {} is version {}, use version 1",
+        options.file.display(),
+        batch.version
+    );
+    ensure!(
+        !batch.jobs.is_empty(),
+        "batch file {} has no jobs, add at least one job",
+        options.file.display()
+    );
+    ensure!(
+        batch.jobs.len() <= 128,
+        "batch file {} has {} jobs, split it into batches of at most 128",
+        options.file.display(),
+        batch.jobs.len()
     );
     let all_in = options.permissions.all_in;
     ensure!(
         !all_in || (options.policy.is_none() && batch.jobs.iter().all(|job| job.action.is_none())),
         "--all-in requires automatic routing without --policy or job action pins"
     );
-    let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
+    let pool_sha256 = hash(pool)?;
+    let policy: Option<Policy> = options
+        .policy
+        .as_deref()
+        .map(|path| {
+            read(path).with_context(|| format!("cannot read the batch policy {}", path.display()))
+        })
+        .transpose()?;
     if let Some(p) = &policy {
         ensure!(
             p.version == 1,
@@ -268,7 +291,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             p.version
         );
         ensure!(
-            p.pool_sha256 == hash(pool)?,
+            p.pool_sha256 == pool_sha256,
             "batch policy does not match the current pool"
         );
         for (family, action) in &p.routes {
@@ -318,7 +341,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        let mission: Mission = read(&real)?;
+        let mission: Mission =
+            read(&real).with_context(|| format!("cannot read the mission of job {}", job.id))?;
         let dir = real.parent().context("invalid mission path")?;
         let root = dir
             .join(&mission.root)
@@ -336,8 +360,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut bytes = 0;
     for (job, (mission, path)) in batch.jobs.iter().zip(&missions) {
         let dir = path.parent().context("invalid mission path")?;
-        let files = mission.snapshot(dir)?;
-        bytes += files.values().map(String::len).sum::<usize>();
+        let files = mission
+            .snapshot(dir)
+            .with_context(|| format!("cannot read the mission files of job {}", job.id))?;
+        let input_bytes = files.values().map(String::len).sum::<usize>();
+        bytes += input_bytes;
         ensure!(bytes <= 64 * 1024 * 1024, "batch inputs exceed 64 MiB");
         let engine = Engine {
             pool,
@@ -346,10 +373,12 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             mission,
             files,
             verifier: mission.verifier(dir)?,
+            plans: Default::default(),
         };
         tasks.push(Task {
             run: format!("{}-{}", options.id, job.id),
             input: engine.input_hash()?,
+            input_bytes,
             engine,
         });
     }
@@ -357,7 +386,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut binding = hash(&(
         &options.id,
         &batch,
-        hash(pool)?,
+        &pool_sha256,
         &policy,
         options.permissions.live,
         inputs,
@@ -378,7 +407,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     // A crash before the first save leaves a directory without a manifest.
     // Nothing was dispatched yet, and any existing run is refused below.
     let mut manifest = if options.resume && path.try_exists()? {
-        let prior: Manifest = read(&path)?;
+        let prior: Manifest = read(&path)
+            .with_context(|| format!("cannot read the batch manifest {}", path.display()))?;
         ensure!(
             prior.binding == binding,
             "batch inputs changed, resume with the original jobs, missions, files, pool, \
@@ -415,7 +445,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         } else {
             ensure!(
                 !run_dir(state, &t.run)?.try_exists()? && !initial.pending.contains_key(&t.run),
-                "run id {} already exists",
+                "run id {} already exists, inspect it or use another --id",
                 t.run
             );
             remaining.insert(i);
@@ -430,11 +460,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         fs::create_dir(&dir)?;
     }
     let _new = new.then(|| lock(&dir.join("lock"))).transpose()?;
-    if new || (options.resume && !path.try_exists()?) {
+    if !options.plan && !path.try_exists()? {
         save(&path, &manifest)?;
     }
     let refresh = !options.plan && (options.refresh || all_in);
-    let mut refreshed: Option<Instant> = None;
+    let refresh_path = state.join("refresh.json");
+    let mut refreshed = read::<(u64, String)>(&refresh_path)
+        .ok()
+        .and_then(|(at, digest)| (digest == pool_sha256).then_some(at));
     let mut projection = initial;
     let preview_time = now();
     let mut wave = 0;
@@ -452,23 +485,96 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         || !resuming.is_empty()
         || (!paused.is_empty() && !waiting.is_zero())
     {
+        let wave_start = Instant::now();
         wave += 1;
         // A job whose agent may still work is uncertain and never enters this
         // set. Only an explicit resume may recover running work.
         if !resuming.is_empty() {
+            projection = Ledger::load(state)?;
+            let at = now();
+            let mut ready = vec![];
+            for &i in &resuming {
+                let action = &pool.actions[&manifest.started[&tasks[i].run]];
+                if action.readers.iter().chain([&action.writer]).all(granted)
+                    && tasks[i].project(&mut projection, action, at).is_ok()
+                {
+                    ready.push(i);
+                    if ready.len() == usize::from(options.jobs) {
+                        break;
+                    }
+                }
+            }
             attempted_at = now();
-        }
-        for i in std::mem::take(&mut resuming) {
-            results[i] = tasks[i].execute(None, &manifest)?;
-            if results[i]["status"] == "paused" {
-                paused.insert(i);
+            if ready.is_empty() {
+                for i in std::mem::take(&mut resuming) {
+                    let had_paused = !paused.is_empty();
+                    results[i] = tasks[i].execute(None, &manifest)?;
+                    if results[i]["status"] == "paused" {
+                        paused.insert(i);
+                    } else if had_paused {
+                        siblings_finished = true;
+                    }
+                }
+            } else {
+                for &i in &ready {
+                    resuming.remove(&i);
+                }
+                let mut finished = false;
+                let mut updated = false;
+                let wave_err = thread::scope(|scope| {
+                    let bound = &manifest;
+                    let handles: Vec<_> = ready
+                        .into_iter()
+                        .map(|i| {
+                            let task = &tasks[i];
+                            (i, scope.spawn(move || task.execute(None, bound)))
+                        })
+                        .collect();
+                    let mut first_err = None;
+                    for (i, h) in handles {
+                        let outcome = match h.join() {
+                            Ok(r) => r,
+                            Err(_) => Err(anyhow::anyhow!("batch worker panicked")),
+                        };
+                        match outcome {
+                            Ok(result) => {
+                                results[i] = result;
+                                updated = true;
+                                if results[i]["status"] == "paused" {
+                                    paused.insert(i);
+                                } else {
+                                    finished = true;
+                                }
+                            }
+                            Err(err) => {
+                                first_err.get_or_insert(err);
+                            }
+                        }
+                    }
+                    first_err
+                });
+                if let Some(err) = wave_err {
+                    if updated {
+                        let snapshot = summary(&batch, options, &mut results, &manifest.binding);
+                        let _ = save_report(&dir.join("report.json"), &snapshot);
+                    }
+                    return Err(err);
+                }
+                if finished && !paused.is_empty() {
+                    siblings_finished = true;
+                }
+                if !resuming.is_empty() {
+                    continue;
+                }
             }
         }
         if !options.plan {
             projection = Ledger::load(state)?;
         }
         let at = if options.plan { preview_time } else { now() };
-        let due = refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
+        let due = refresh
+            && refreshed
+                .is_none_or(|last| now().saturating_sub(last) >= REFRESH_INTERVAL.as_secs());
         let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];
@@ -499,8 +605,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 break;
             }
         }
-        let (pending, handoffs) = if before.is_some() || chosen.is_empty() {
-            let pending: Vec<_> = pool
+        let (blocked, just_reset) = if before.is_some() || chosen.is_empty() {
+            let basis = before.as_ref().unwrap_or(&projection);
+            let mut blocked: Vec<_> = pool
                 .actions
                 .iter()
                 .filter_map(|(name, action)| {
@@ -516,9 +623,13 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         !chosen.iter().any(|(j, _)| *j == i)
                             && pin.is_none_or(|id| name == id)
                             && action.funded_attempts(pool, &missions[i].0) > 0
-                            && keys.clone().all(|key| allowed(i, key))
+                            && keys.clone().all(|key| {
+                                allowed(i, key)
+                                    && tasks[i].input_bytes as u128
+                                        <= pool.resources[key].context_bytes as u128
+                            })
                     });
-                    (keys.clone().all(granted) && requested && !fits(pool, &projection, pair, at))
+                    (keys.clone().all(granted) && requested && !fits(pool, basis, pair, at))
                         .then_some(pair)
                 })
                 .collect();
@@ -542,60 +653,65 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         .filter(|key| allowed(i, key) && granted(key)),
                 );
             }
-            let handoffs: Vec<_> = watched
-                .into_iter()
-                .map(|key| (&[] as &[String], key))
-                .collect();
-            (pending, handoffs)
-        } else {
-            (vec![], vec![])
-        };
-        if let Some(before) = before
-            && chosen.len() < usize::from(options.jobs)
-            && (!pending.is_empty() || !handoffs.is_empty())
-        {
-            projection = before;
-            crate::meter::refresh(pool, state)?;
-            refreshed = Some(Instant::now());
-            resuming = std::mem::take(&mut paused);
-            continue;
-        }
-        if chosen.is_empty() {
-            // Waiting cannot help when no remaining or paused job has a granted
-            // action or resource within its mission's allowed resources.
-            if waiting.is_zero() || (pending.is_empty() && handoffs.is_empty()) {
-                break;
-            }
-            let snapshot = summary(&batch, options, &mut results, &manifest.binding);
-            save(&dir.join("report.json"), &snapshot)?;
             // wait_for_capacity only detects blocked -> available changes
             // after this snapshot. A short cooldown can expire during the
             // worker's join and checkpoint writes, before waiting even starts.
-            let just_reset = handoffs.iter().any(|&(_, key)| {
-                projection
+            let just_reset = watched.iter().any(|&key| {
+                basis
                     .paused_until(&pool.resources[key].group, attempted_at)
                     .is_some_and(|end| end <= at)
             });
+            blocked.extend(
+                watched
+                    .into_iter()
+                    .map(|key| (&[] as &[String], key))
+                    .filter(|&a| !fits(pool, basis, a, at)),
+            );
+            (blocked, just_reset)
+        } else {
+            (vec![], false)
+        };
+        if let Some(before) = before
+            && chosen.len() < usize::from(options.jobs)
+            && !blocked.is_empty()
+        {
+            projection = before;
+            crate::meter::refresh(pool, state)?;
+            let at = now();
+            save(&refresh_path, &(at, &pool_sha256))?;
+            refreshed = Some(at);
+            resuming = std::mem::take(&mut paused);
+            siblings_finished = false;
+            continue;
+        }
+        if chosen.is_empty() {
             // A sibling may also have released a slot before this snapshot.
             // Recheck once, then wait for a capacity transition.
-            let interval = if just_reset || (siblings_finished && !paused.is_empty()) {
-                Duration::ZERO
-            } else if let Some(last) = refreshed {
-                REFRESH_INTERVAL
-                    .saturating_sub(last.elapsed())
-                    .max(CAPACITY_INTERVAL)
+            let retry_now = just_reset || (siblings_finished && !paused.is_empty());
+            // Waiting cannot help when no remaining or paused job has a blocked
+            // granted action or resource within its mission's allowed resources.
+            if waiting.is_zero() || (!retry_now && blocked.is_empty()) {
+                break;
+            }
+            let snapshot = summary(&batch, options, &mut results, &manifest.binding);
+            save_report(&dir.join("report.json"), &snapshot)?;
+            let elapsed = if retry_now {
+                wave_start.elapsed()
             } else {
-                REFRESH_INTERVAL
+                let interval = refreshed.map_or(REFRESH_INTERVAL, |last| {
+                    Duration::from_secs(
+                        REFRESH_INTERVAL
+                            .as_secs()
+                            .saturating_sub(now().saturating_sub(last)),
+                    )
+                    .max(CAPACITY_INTERVAL)
+                });
+                wait_for_capacity(pool, state, &blocked, waiting.min(interval))?
             };
-            let elapsed = wait_for_capacity(
-                pool,
-                state,
-                &projection,
-                at,
-                pending.into_iter().chain(handoffs),
-                waiting.min(interval),
-            )?;
             waiting = waiting.saturating_sub(elapsed);
+            if retry_now && waiting.is_zero() {
+                break;
+            }
             resuming = std::mem::take(&mut paused);
             siblings_finished = false;
             continue;
@@ -615,7 +731,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             save(&path, &manifest)?;
             attempted_at = now();
             siblings_finished = chosen.len() > 1 || !paused.is_empty();
-            thread::scope(|scope| -> Result<()> {
+            let mut updated = false;
+            let wave_err = thread::scope(|scope| {
                 let bound = &manifest;
                 let handles: Vec<_> = chosen
                     .into_iter()
@@ -624,22 +741,39 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         (i, scope.spawn(move || task.execute(Some(c), bound)))
                     })
                     .collect();
+                let mut first_err = None;
                 for (i, h) in handles {
-                    results[i] = h
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("batch worker panicked"))??;
-                    if results[i]["status"] == "paused" {
-                        paused.insert(i);
+                    let outcome = match h.join() {
+                        Ok(r) => r,
+                        Err(_) => Err(anyhow::anyhow!("batch worker panicked")),
+                    };
+                    match outcome {
+                        Ok(result) => {
+                            results[i] = result;
+                            updated = true;
+                            if results[i]["status"] == "paused" {
+                                paused.insert(i);
+                            }
+                        }
+                        Err(err) => {
+                            first_err.get_or_insert(err);
+                        }
                     }
                 }
-                Ok(())
-            })?;
+                first_err
+            });
+            if let Some(err) = wave_err {
+                if updated {
+                    let snapshot = summary(&batch, options, &mut results, &manifest.binding);
+                    let _ = save_report(&dir.join("report.json"), &snapshot);
+                }
+                return Err(err);
+            }
         }
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);
-    let report_path = dir.join("report.json");
-    if !options.plan && (wave > 0 || !report_path.try_exists()?) {
-        save(&report_path, &report)?;
+    if !options.plan {
+        save_report(&dir.join("report.json"), &report)?;
     }
     Ok(report)
 }

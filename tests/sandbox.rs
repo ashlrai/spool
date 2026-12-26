@@ -255,6 +255,32 @@ fn jobs_that_follow_each_other_try_the_sandbox_once() {
 }
 
 #[test]
+fn a_discovery_shares_one_broken_sandbox_trial() {
+    let lab = Lab::new();
+    fs::write(lab.root().join("broken"), "1").unwrap();
+    let mut files = Vec::new();
+    for n in 0..11 {
+        let mut mission = lab.mission.clone();
+        mission.as_object_mut().unwrap().remove("guards");
+        mission["goal"] = json!(format!("Fix it {n}."));
+        mission["verify"][2] = json!(format!("print('wrong'); {CHECK}"));
+        mission["verify_failure_line"] = json!("wrong");
+        mission["verify_hints"] = json!({"wrong":"Write new."});
+        let file = format!("mission-{n}.json");
+        fs::write(lab.root().join(&file), mission.to_string()).unwrap();
+        files.push(file);
+    }
+    let profile = json!({"version":1,"missions":files,"max_jobs":11,"budget":2,"backlog":2});
+    fs::write(lab.root().join("profile.json"), profile.to_string()).unwrap();
+    let found = lab.spool(&["queue", "discover", "profile.json", "--id", "look"]);
+    assert_eq!(found["counts"], json!({"check_error":11}));
+    let names = lab.names();
+    assert_eq!(names.len(), 1 + usize::from(cfg!(windows)));
+    assert!(names.iter().all(|name| name.as_str() == "probe"));
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
 fn a_mission_cannot_leave_or_replace_the_sandbox() {
     let mut lab = Lab::new();
     for value in [json!(null), json!([]), json!(["env"])] {

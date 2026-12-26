@@ -111,29 +111,34 @@ test('the rings name the accounts, what is left and when it resets',async({page}
   await expect(blocked.locator('.left')).toHaveCount(0)
 })
 
-test('persistent agents work on the loop even without a local agent or job',async({page})=>{
+test('reported persistent work stays in evidence, not the live work loop',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   const {snapshot}=await boot(page,s=>{
     s.workers={};s.windows={};s.queue.jobs=[];s.queue.consumer_active=false
     s.accounts=[
       {id:'duet',name:'Claude Duet',kind:'Persistent agent',mark:'claude-duet',state:'ready',groups:[],workers:[],limits:[],
-        teammate:{kind:'claude-duet',state:'working',seen:'Pushed a fix to #17',open:[]}},
+        teammate:{kind:'claude-duet',state:'working',seen:'Pushed a fix to #17',seen_at:s.as_of-8*3600,open:[{number:17,title:'Reported fix',url:'https://github.com/example/repo/pull/17'}]}},
       {id:'dot',name:'OpenAI Dot',kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],
         teammate:{kind:'chatgpt-dot',state:'idle',open:[]}},
     ]
   })
-  await expect(page.getByRole('heading',{name:'1 at work',level:1})).toBeVisible()
-  await expect(beads(page)).toHaveCount(1)
-  await expect(page.locator('.bead.free')).toHaveCount(0)
-  const duet=beads(page).and(page.getByRole('button',{name:'Claude Duet, Pushed a fix to #17',exact:true}))
-  await expect(duet.locator('img')).toHaveAttribute('data-brand','claude-duet')
-  await expect.poll(()=>moves(page)).toBe(true)
-  await home(page).hover()
-  await duet.hover()
-  await expect(page.getByRole('tooltip')).toContainText('Pushed a fix to #17')
-  snapshot.accounts![0].teammate!.state='idle'
-  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{name:'Reported activity',level:1})).toBeVisible()
+  const evidence=page.getByRole('region',{name:'Persistent agent evidence'})
+  await expect(evidence).toContainText('Claude Duet')
+  await expect(evidence).toContainText('Recent reported work')
+  await expect(evidence).toContainText('Live session, model and entitlement are unconfirmed.')
+  await expect(evidence).not.toContainText('OpenAI Dot')
   await expect(beads(page)).toHaveCount(0)
+  await expect(page.locator('.bead.free')).toHaveCount(1)
+  await expect.poll(()=>moves(page)).toBe(false)
+  // A real queue-backed call, not a configured persistent account, still gets a bead.
+  snapshot.workers={'chatgpt-dot':agent('chatgpt-dot')}
+  snapshot.queue.jobs=[job('actual-dot-call','chatgpt-dot')]
+  snapshot.queue.consumer_active=true
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(beads(page)).toHaveCount(1)
+  await expect(beads(page)).toHaveAttribute('title',/actual-dot-call/)
+  await expect(evidence).toContainText('Claude Duet')
 })
 
 test('every bead stays on the thread, on top of it, all the way round',async({page})=>{
@@ -350,7 +355,7 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
 test('the headline says what goes on, and gives its place to what needs a person',async({page})=>{
   expect([headline(0,2),headline(9,12),headline(9,0)]).toEqual(['No agents yet','12 at work','All at rest'])
   const {snapshot:s}=await boot(page), title=page.getByRole('heading',{level:1})
-  await expect(title).toHaveText('3 at work')
+  await expect(title).toHaveText('3 work entries')
   // One agent has two of the three jobs.
   await expect(page.getByText('4 agents on 1 computer. 2 working on 3 jobs, 2 ready.')).toBeVisible()
   await expect(page.getByText('Nothing needs you.')).toBeVisible()
@@ -608,7 +613,7 @@ test('the app is drawn with the letters it brings, and figures stand in columns'
   })
   expect(drawn).toEqual({own:[true,true],loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
   const face=(name:string)=>page.getByRole('heading',{name,exact:true}).last().evaluate(el=>getComputedStyle(el).fontFamily.split(',')[0].replaceAll('"',''))
-  expect(await face('3 at work')).toBe('Spool')
+  expect(await face('3 work entries')).toBe('Spool')
   expect(await face('Recent work')).toBe('Hanken Grotesk')
   // Where the app speaks it has its letters. The name of a thing stays as its owner wrote it.
   await page.getByRole('button',{name:'New job'}).first().click()
@@ -635,6 +640,7 @@ test('a number shows which way it changed, and a press gives way',async({page})=
   s.queue.jobs=[...s.queue.jobs,{...most,id:'one-more',run:'q-one-more',writer:'grok',calling:{...most.calling!,workers:['grok']}}]
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await expect(page.getByRole('heading',{level:1}).locator('.count')).toHaveClass('count up')
+  await expect(page.getByRole('heading',{level:1})).toHaveText('4 work entries')
   await expect(beads).toHaveCount(n+1)
   await expect(beads.last()).toHaveCSS('animation-name','beadIn')
   const button=page.getByRole('button',{name:'New job'}).first()

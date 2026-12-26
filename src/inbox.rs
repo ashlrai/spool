@@ -56,12 +56,13 @@ mod sources;
 pub(crate) mod tell;
 mod words;
 use crate::{
-    activity, overview,
+    activity, lead, overview,
     queue::{self, improve, notes},
     report, show,
     spec::{Map, Mission, Pool, digest, read},
+    still,
     store::{Record, now, run_dir, save},
-    transport,
+    teammates, transport,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -122,15 +123,23 @@ const PAGE: &str = "page";
 const MESSAGE: &str = "message";
 const FAILING: &str = "failing";
 const STEP: &str = "step";
+const MATE: &str = "mate";
+const STILL: &str = "still";
+/// Before when the leader spoke first.
+const TURNS: &str = "spoke-";
 /// The kinds that a person can leave to Spool, and what it does then. With all-in
 /// that is how it begins, but not for `PAGE`: that uses the browser of a person, so
 /// they say so first. Nothing that signs in, spends, sends, cancels or permits
 /// something is in here.
-const SAFE: [(&str, &str); 7] = [
+const SAFE: [(&str, &str); 8] = [
     (HELD, "Try a job that broke off again, up to three times."),
     (
         QUESTION,
         "Let the leader answer questions of agents, or tell them to decide themselves.",
+    ),
+    (
+        STILL,
+        "Let the leader act when something stands still, at most three times an hour.",
     ),
     (FAILED, "Let failed jobs go."),
     (REVIEW, "Let changes go that came back as you asked."),
@@ -492,6 +501,13 @@ pub(crate) struct Question {
     pub(crate) from: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) job: Option<String>,
+    /// The persistent agent that waits for the answer, by its name in the pool. It gets
+    /// it in Messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mate: Option<String>,
+    /// Where it asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) url: Option<String>,
     /// Its job does nothing before the answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) waits: bool,
@@ -639,7 +655,12 @@ impl Book {
 
     fn kinds(&self, pool: &Pool) -> Vec<Value> {
         let row = |(kind, says)| json!({"kind":kind,"says":says,"on":self.owns(kind)});
-        let has = |(kind, _): &(&str, _)| *kind != PAGE || sources::has_page(pool);
+        // The leader acts only in an all-in shift.
+        let has = |(kind, _): &(&str, _)| match *kind {
+            PAGE => sources::has_page(pool),
+            STILL => self.all_in,
+            _ => true,
+        };
         SAFE.into_iter().filter(has).map(row).collect()
     }
 }
@@ -731,7 +752,7 @@ fn took(state: &Path, run: &str) -> Option<u64> {
 }
 
 fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
-    let data = overview::run(pool, state, overview::Options::offline())?;
+    let data = overview::run(pool, state, overview::Options::waiting())?;
     let book = Book::load(state)?;
     let entries = sources::all(pool, state, &book, &data);
     Ok((book, entries))
@@ -1005,10 +1026,13 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
         );
     }
     if !run.is_empty() {
-        let text = text.map(|text| match question && entry.job.is_some() {
+        let asked = Book::load(state)?.questions.remove(&entry.id);
+        let mate = asked.filter(|q| q.mate.is_some());
+        let text = text.map(|text| match (&mate, question && entry.job.is_some()) {
+            (Some(asked), _) => asked.told(text),
             // Every call starts without memory, so the answer brings the question.
-            true => format!("{ASKED}{}\nThe operator answers: {text}", entry.ask),
-            false => text.into(),
+            (_, true) => format!("{ASKED}{}\nThe operator answers: {text}", entry.ask),
+            _ => text.into(),
         });
         spool(path, run, text)?;
     }
@@ -1096,8 +1120,54 @@ pub(crate) fn answer_asks_now(pool: &Pool, state: &Path, path: &Path) -> Result<
     Ok(())
 }
 
+/// What a persistent agent needs that no leader can give.
+const NEEDS: [&str; 8] = [
+    "access",
+    "permission",
+    "permissions",
+    "rights",
+    "invite",
+    "invitation",
+    "approval",
+    "login",
+];
+
+/// Questions of persistent agents wait for the leader like those of jobs. One whose
+/// agent went on by itself is over.
+fn mates(pool: &Pool, state: &Path) -> Result<()> {
+    let asking = teammates::asking(pool, state);
+    let id = |of: &teammates::Asking| format!("{MATE}-{}-{}", of.name, of.at);
+    let book = Book::load(state)?;
+    let ids: Vec<_> = asking.iter().map(id).collect();
+    let over =
+        |(id, q): (&String, &Question)| q.mate.is_some() && q.answer.is_none() && !ids.contains(id);
+    let new = |id: &String| !book.questions.contains_key(id) && !book.gone.contains_key(id);
+    if !ids.iter().any(new) && !book.questions.iter().any(over) {
+        return Ok(());
+    }
+    Book::edit(state, |book| {
+        book.questions.retain(|id, q| !over((id, q)));
+        for (of, id) in asking.into_iter().zip(&ids).filter(|(_, id)| new(id)) {
+            let text = of.text.to_ascii_lowercase();
+            let mut words = text.split(|c: char| !c.is_ascii_alphanumeric());
+            let person = words.any(|word| NEEDS.contains(&word));
+            let asked = Question {
+                mate: Some(of.name),
+                url: of.url,
+                at: of.at,
+                quoted: true,
+                person: person || person_only(&of.text).is_some(),
+                ..Question::new(&of.title, &of.text, &[""; 0])
+            };
+            book.questions.insert(id.clone(), asked);
+        }
+        Ok(())
+    })
+}
+
 /// One leader turn for all open questions, or the agent decides after three tries.
 fn answer_asks(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
+    mates(pool, state)?;
     let open = open_asks(state)?;
     if open.is_empty() {
         return Ok(());
@@ -1113,7 +1183,7 @@ fn answer_asks(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     Book::edit(state, |book| {
         Ok(book.tries.insert(ASKS.into(), (count + 1, now())))
     })?;
-    match crate::lead::ask_agents(pool, state, path) {
+    match lead::ask_agents(pool, state, path) {
         Ok(_) => {
             let left = open_asks(state)?;
             if left.is_empty() {
@@ -1141,6 +1211,16 @@ fn decide_asks(state: &Path, path: &Path, open: &[(String, Question)]) -> Result
     .unwrap_or_default();
     for (id, question) in open {
         if question.person || question.passed.is_some() {
+            continue;
+        }
+        // Nobody tells one far away to decide what it asked a person about.
+        if question.mate.is_some() {
+            Book::edit(state, |book| {
+                if let Some(question) = book.questions.get_mut(id) {
+                    question.person = true;
+                }
+                Ok(())
+            })?;
             continue;
         }
         if let Some(about) = person_only(question.text()) {
@@ -1277,6 +1357,10 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
     if let Some(job) = &question.job {
         spool(path, &words(&["queue", "note", job]), Some(note))?;
     }
+    if let Some(mate) = &question.mate {
+        let run = ["teammates", "--write", mate, "--answer"];
+        spool(path, &words(&run), Some(question.told(text)))?;
+    }
     Book::edit(state, |book| {
         if let Some(question) = book.questions.get_mut(id) {
             question.answer = Some((now(), text.into()));
@@ -1325,6 +1409,11 @@ pub(crate) fn reopen(state: &Path, path: &Path, id: &str) -> Result<()> {
         let _ = spool(path, &words(&["queue", "note", job]), Some(note));
         let _ = queue::wait_asked(state, job);
     }
+    if let Some(mate) = &question.mate {
+        let note = "This is Spool. The answer I sent you no longer holds. Wait for the next one.";
+        let run = ["teammates", "--write", mate, "--answer"];
+        let _ = spool(path, &words(&run), Some(note.into()));
+    }
     Book::edit(state, |book| {
         if let Some(question) = book.questions.get_mut(id) {
             question.answer = None;
@@ -1355,10 +1444,50 @@ pub(crate) fn follow(pool: &Mutex<&Pool>, state: &Path, path: &Path, over: &Atom
             // No reason to end the shift. What went wrong stays in the list.
             let now = *pool.lock().expect("pool of the shift");
             let _ = by_itself(now, state, path);
+            let _ = speak(now, state, path);
             next = Instant::now() + Duration::from_secs(30);
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The leader takes over what stands still although Spool did something about it. It
+/// hears of each of them once, of all new ones together, and at most three times an hour.
+fn speak(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
+    let book = Book::load(state)?;
+    if !book.all_in || !book.owns(STILL) {
+        return Ok(());
+    }
+    let mut events = still::events(state);
+    let name = |event: &still::Event| format!("{STILL}-{}", event.id);
+    events.retain(|event| event.turn && !book.tries.contains_key(&name(event)));
+    let recent = |at: &u64| now() < at + 3600;
+    // The number counts turns, so those of one turn count once.
+    let own = book.tries.iter().filter(|(id, _)| id.starts_with(TURNS));
+    let turns = own.filter(|(_, (_, at))| recent(at)).count();
+    if events.is_empty() || turns >= 3 || now() < book.tried(STILL).1 + 120 {
+        return Ok(());
+    }
+    let turn = format!("{TURNS}{}", now());
+    let names: Vec<_> = events.iter().map(name).chain([turn]).collect();
+    // Written first, so what breaks off here is not asked again without end.
+    Book::edit(state, |book| {
+        let told = names.iter().map(|id| (id.clone(), (1, now())));
+        book.tries.extend(told);
+        Ok(())
+    })?;
+    if let Err(error) = lead::speak((pool, state, path), &events) {
+        // Nobody could, so nobody heard of it. The next one tries in a moment.
+        if error.is::<crate::engine::NoEligibleAction>() {
+            Book::edit(state, |book| {
+                book.tries.retain(|id, _| !names.contains(id));
+                book.tries.insert(STILL.into(), (0, now()));
+                Ok(())
+            })?;
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Text from an agent, safe to show and short enough for a note.
@@ -1377,6 +1506,8 @@ impl Question {
         Self {
             from: fit(from, MAX_CHOICE),
             job: None,
+            mate: None,
+            url: None,
             waits: false,
             text: fit(text, MAX_QUESTION),
             choices: choices
@@ -1393,6 +1524,15 @@ impl Question {
 
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// What a persistent agent reads. It wrote its question hours ago, perhaps.
+    fn told(&self, answer: &str) -> String {
+        format!(
+            "This is Spool. You wrote: “{}”\n\nThe answer: {answer}\n\nGo on with that. If you \
+             need more, write \"Waiting for\" and what you need in the issue again.",
+            self.text
+        )
     }
 
     pub(crate) fn choices(&self) -> &[String] {
@@ -1671,7 +1811,7 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<V
         Ok(())
     };
     let look = || {
-        let mut data = overview::run(pool, state, overview::Options::offline())?;
+        let mut data = overview::run(pool, state, overview::Options::waiting())?;
         let mut inbox = data["inbox"].take();
         inbox["version"] = json!(1);
         inbox["as_of"] = data["as_of"].take();

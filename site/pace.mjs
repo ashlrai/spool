@@ -99,7 +99,8 @@ export function pacePanel(n) {
   return `<section class="pace" data-pace-panel>
     <div class="pace-head"><div><h2>Landing pace</h2><p>See the rhythm of changes reaching main, not just the total.</p></div>
     <div class="pace-controls" hidden><label>Period<select aria-label="Period">${options(periods,0,(_,i)=>i)}</select></label><label>Interval<select aria-label="Interval">${options(intervals,HALF,row=>row[1])}</select></label></div></div>
-    <p class="small">Public Git history and saved check receipts. This snapshot was counted at ${utc(model.end)}.</p>
+    <p class="small">Public Git history and saved check receipts. Receipt for this pace: <strong data-pace-count>${whole(n.verified)} of ${whole(n.changes)} verified</strong>, counted <time data-pace-at datetime="${new Date(model.end*1000).toISOString()}">${utc(model.end)}</time>. <a data-pace-source${typeof n.commit==='string'&&/^[a-f0-9]{40}$/.test(n.commit)?` href="https://github.com/ashlrai/spool/commit/${n.commit}">Main commit ${n.commit.slice(0,12)}`:' hidden>Source commit not recorded'}</a>.</p>
+    <p class="small" data-latest-status>Showing the dated build receipt. The cumulative history and reproducible proof remain tied to the build snapshot.</p>
     <p class="pace-resolution" role="status" hidden>Choose a shorter period to see finer intervals.</p>
     <div class="pace-chart">${chart(bins, HALF)}</div>
     <div class="pace-data" hidden>${JSON.stringify(model)}</div>
@@ -107,7 +108,7 @@ export function pacePanel(n) {
 }
 
 function mount(panel) {
-  const model = JSON.parse(panel.querySelector('.pace-data').textContent)
+  let model = JSON.parse(panel.querySelector('.pace-data').textContent)
   const [period, interval] = panel.querySelectorAll('select'), chartEl = panel.querySelector('.pace-chart')
   const note = panel.querySelector('.pace-resolution')
   const sync = () => {
@@ -137,6 +138,27 @@ function mount(panel) {
       chartEl.querySelector('.pace-swipe').hidden = scroll.scrollWidth <= scroll.clientWidth
     }
   }
+  // The dated build history above remains unchanged; only this pace panel updates.
+  panel.addEventListener('spool:latest-count', event => {
+    const receipt = event.detail?.receipt
+    if (!receipt || receipt.repository !== 'ashlrai/spool' || receipt.branch !== 'main' || typeof receipt.commit!=='string' || !/^[a-f0-9]{40}$/.test(receipt.commit)) return
+    const next = paceModel(receipt)
+    if (!next || next.end <= model.end) return
+    const date = panel.querySelector('[data-pace-at]'), count = panel.querySelector('[data-pace-count]'), source = panel.querySelector('[data-pace-source]')
+    if (!date || !count || !source) return
+    const before = model
+    try {
+      model = next
+      sync()
+      count.textContent = whole(receipt.verified) + ' of ' + whole(receipt.changes) + ' verified'
+      date.textContent = utc(model.end); date.setAttribute('datetime', new Date(model.end*1000).toISOString())
+      source.textContent = 'Main commit ' + receipt.commit.slice(0,12); source.setAttribute('href', 'https://github.com/ashlrai/spool/commit/' + receipt.commit); source.hidden = false
+      event.detail.accepted = true
+    } catch {
+      model = before
+      sync()
+    }
+  })
   period.addEventListener('change', sync)
   interval.addEventListener('change', sync)
   chartEl.addEventListener('pointerover', event => {

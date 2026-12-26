@@ -1,8 +1,10 @@
 """Offline delivery proofs through the official API boundary and real local CLI."""
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -20,6 +22,10 @@ BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).absolute()
 
 
 class SlackTests(unittest.TestCase):
+    def setUp(self):
+        bus._CONNECTION = None
+        self.addCleanup(setattr, bus, "_CONNECTION", None)
+
     def test_channel_time_comes_from_one_https_date_and_not_the_json_body(self):
         header = "Sun, 06 Nov 1994 08:49:37 GMT"
         self.assertEqual(bus.service_time(header), 784111777)
@@ -44,6 +50,20 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(labels, {})
         bus._label(labels, "channel_name", "développement_42")
         self.assertEqual(labels, {"channel_name": "développement_42"})
+
+
+    def test_clock_mismatch_names_missing_time_or_skew_and_the_next_step(self):
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        cases = [(None, {"cause": "missing_service_time", "next": "retry"}),
+                 (1699999970, {"service_time_skew_seconds": -30, "next": "sync_clock"})]
+        for stamp, details in cases:
+            responses = [{"team_id": ROUTE["workspace"], "user_id": USER},
+                         {"channel": channel, "_service_time": stamp}]
+            with self.subTest(stamp=stamp), patch.object(bus, "api", side_effect=responses), \
+                    patch.object(bus.time, "time", return_value=1700000000):
+                with self.assertRaisesRegex(bus.Hold, "clock_mismatch") as held:
+                    bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"], posting=True)
+            self.assertEqual(held.exception.details, details)
 
 
     def test_threaded_posts_scan_their_parent_thread_from_the_post_boundary(self):
@@ -87,6 +107,45 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(pages[0][1]["rows"],
                          [dict(ROUTE, external_id=answer, thread=parent, text="answer")])
 
+
+    def test_replies_without_the_thread_parent_never_enter_local_mail(self):
+        root, answer = (f"1700000000.00000{n}" for n in "12")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        calls = []
+
+        def call(action, msg, digest=None, data=None):
+            calls.append(action)
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        row = dict(ts=answer, thread_ts=root, text="answer")
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": [row]}):
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(calls, ["thread"])
+
+    def test_a_thread_parent_from_the_wrong_channel_holds_the_page(self):
+        parent, posted, answer = ("1700000000.00000" + n for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted, thread=parent,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        rows = [dict(ts=parent, thread_ts=parent, text="start", channel="C9999999999"),
+                dict(ts=answer, thread_ts=parent, text="answer")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(pages, [])
 
     def test_an_edited_parent_from_another_author_does_not_block_the_thread(self):
         parent, posted, answer = ("1700000000.00000" + n for n in "123")
@@ -136,6 +195,55 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(packet, dict(ts=root, text=BODY, edited={"ts": answer}))
 
+    def test_repeated_reply_senders_are_keyed_once_per_page(self):
+        root = "1700000000.000001"
+        first, second, third = (f"1700000000.00000{n}" for n in "234")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        rows = [dict(ts=root, text=BODY),
+                dict(ts=first, thread_ts=root, text="first", user=USER),
+                dict(ts=second, thread_ts=root, text="second", user=USER),
+                dict(ts=third, thread_ts=root, text="third", user="U9999999999")]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}), \
+                patch.object(bus, "sender_key", wraps=bus.sender_key) as keys:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(result["imported"], 3)
+        self.assertEqual(keys.call_count, 2)
+        first_key, second_key, third_key = (row["sender_sha256"] for row in pages[0]["rows"])
+        self.assertEqual(first_key, second_key)
+        self.assertNotEqual(first_key, third_key)
+
+    def test_a_full_reply_page_without_an_end_marker_continues_from_the_last_receipt(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        rows = [dict(ts=root, text=BODY)]
+        rows.extend(dict(ts=f"1700000000.0000{n:02d}", thread_ts=root, text=f"row-{n}")
+                    for n in range(2, 17))
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["matched"], result["imported"], result["more"]), (15, 15, True))
+        self.assertEqual(result["after"], rows[-1]["ts"])
+        self.assertTrue(pages[0]["more"])
+
     def test_replies_also_sent_to_the_channel_are_received_and_do_not_block_the_thread(self):
         root = "1700000000.000001"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
@@ -167,7 +275,9 @@ class SlackTests(unittest.TestCase):
         original = {"id": ROUTE["target"], "is_member": True, "is_ext_shared": False, "is_archived": False}
         for invalid in [{"id": "C2222222222"}, {"is_member": False}, {"is_archived": True},
                         {"is_ext_shared": True}, {"is_shared": True}, {"is_org_shared": True},
-                        {"is_pending_ext_shared": True}, {"is_im": True}, {"is_mpim": True}]:
+                        {"is_pending_ext_shared": True}, {"is_im": True}, {"is_mpim": True},
+                        {"is_shared": 0}, {"is_im": []}, {"pending_shared": ""},
+                        {"connected_team_ids": {}}]:
             with patch.object(bus, "api", return_value={"channel": dict(original, **invalid)}), \
                     patch.object(bus, "identity", return_value=USER):
                 with self.assertRaisesRegex(bus.Hold, "channel_not_approved"):
@@ -206,7 +316,7 @@ class SlackTests(unittest.TestCase):
         base = {"id": ROUTE["target"], "is_member": True, "is_archived": False,
                 "is_ext_shared": False, "is_pending_ext_shared": False}
         local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kwargs: packet)
-        for key in ("connected_team_ids", "connected_limited_team_ids"):
+        for key in ("connected_team_ids", "connected_limited_team_ids", "shared_team_ids"):
             with self.subTest(empty=key), \
                     patch.object(bus, "identity", return_value=USER), \
                     patch.object(bus, "api", return_value={"channel": dict(base, **{key: []})}):
@@ -242,6 +352,56 @@ class SlackTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "service_unavailable"):
                     bus.api(TOKEN, "auth.test", {})
                 conn.close.assert_called_once()
+
+    def test_api_reuses_one_tls_context_across_calls(self):
+        with patch.object(bus, "_CONTEXT", None, create=True), \
+                patch.object(bus, "trust", wraps=bus.trust) as trust, \
+                patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            for _ in range(20):
+                bus.api(TOKEN, "auth.test", {})
+            self.assertEqual(http.call_count, 1)
+            self.assertEqual(http.return_value.request.call_count, 20)
+            http.return_value.close.assert_not_called()
+            self.assertEqual(trust.call_count, 1)
+
+    def test_rate_limit_output_carries_the_retry_after_second_count(self):
+        stdout = io.StringIO()
+        argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
+                "--expect-pool", "0" * 64, "--id", "issue", "check"]
+        with patch.object(bus, "Local") as factory, \
+                patch.object(bus.os, "getenv", return_value=TOKEN), \
+                patch.object(bus.http.client, "HTTPSConnection") as http, \
+                patch.object(sys, "argv", argv), \
+                patch.object(sys, "stdout", stdout):
+            factory.return_value.call.return_value = dict(ROUTE)
+            response = http.return_value.getresponse.return_value
+            response.status = 429
+            response.getheader.return_value = "17"
+            self.assertEqual(bus.main(), 2)
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            "state": "rate_limited", "check_local_receipt": True, "retry_after_seconds": 17})
+
+    def test_reconcile_required_output_keeps_the_pending_id_before_the_check_flag(self):
+        stdout = io.StringIO()
+        argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
+                "--expect-pool", "0" * 64, "--id", "issue", "replies"]
+        with patch.object(bus, "Local"), \
+                patch.object(bus, "receive", side_effect=bus.Hold("reconcile_required", id="pending")), \
+                patch.object(sys, "argv", argv), \
+                patch.object(sys, "stdout", stdout):
+            self.assertEqual(bus.main(), 2)
+        self.assertEqual(stdout.getvalue(),
+                         '{"state": "reconcile_required", "id": "pending", "check_local_receipt": true}\n')
+
+    def test_blank_or_whitespace_tokens_hold_as_missing_oauth_before_connecting(self):
+        for token in (None, "", "   ", "xoxb-token ", " xoxb-token", "xoxb token", "xoxb\ntoken"):
+            with self.subTest(token=token), patch.object(bus.http.client, "HTTPSConnection") as http:
+                with self.assertRaisesRegex(bus.Hold, "missing_oauth"):
+                    bus.api(token, "auth.test", {})
+                http.assert_not_called()
 
     def test_malformed_json_or_utf8_bodies_hold_as_invalid_receipt(self):
         for body in (b"", b"<html>error</html>", b'{"ok":', b"\xff"):
@@ -305,6 +465,77 @@ class SlackTests(unittest.TestCase):
                 bus.publish(local, TOKEN, "issue", packet["expect"], USER)
             api.assert_not_called()
 
+    def test_unencodable_post_text_is_an_invalid_receipt_that_must_reconcile(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
+                                data if action == "deliver" else packet)
+        sent = dict(user=USER, ts="1700000000.000001", text="answer" + chr(0xD800))
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)):
+            with patch.object(bus, "api", return_value=response):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt") as held:
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+        self.assertEqual(held.exception.details, {"next": "reconcile"})
+
+    def test_a_failure_after_the_claim_says_to_reconcile(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        sent = dict(user=USER, ts="1700000000.000001", text=BODY)
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+
+        def call(action, msg, digest=None, data=None, **kw):
+            if action == "deliver":
+                raise bus.Hold("local_hold")
+            return packet
+
+        for outcome, details in [(bus.Hold("rate_limited", retry_after_seconds=17),
+                                  {"retry_after_seconds": 17, "next": "reconcile"}),
+                                 (response, {"next": "reconcile"})]:
+            with self.subTest(details=details), \
+                    patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus, "api", side_effect=[outcome]):
+                with self.assertRaises(bus.Hold) as held:
+                    bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual(held.exception.details, details)
+
+    def test_claim_mismatch_after_claiming_says_to_reconcile(self):
+        preview = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        claimed = dict(preview, text=BODY + "!")
+
+        def call(action, msg, digest=None, data=None, **kw):
+            return claimed if action == "claim" else preview
+
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api") as api:
+            with self.assertRaisesRegex(bus.Hold, "preview_changed") as held:
+                bus.publish(SimpleNamespace(call=call), TOKEN, "issue", preview["expect"], USER)
+        self.assertEqual(held.exception.details, {"next": "reconcile"})
+        api.assert_not_called()
+
+    def test_unreceiptable_post_text_holds_before_claiming_or_calling_slack(self):
+        cases = [
+            ("empty", ""), ("blank", "   "), ("control", "answer\x1b[2J"),
+            ("oversize", "π" * 2049), ("surrogate", "answer" + chr(0xD800)),
+            ("non_string", None),
+        ]
+        base = dict(ROUTE, pool_sha256="0" * 64, id="issue", expect="2" * 64)
+        for name, text in cases:
+            packet = dict(base, text=text)
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return packet
+
+            local = SimpleNamespace(call=call)
+            with self.subTest(text=name):
+                with patch.object(bus, "connected", return_value=(USER, 1700000000)) as connected:
+                    with patch.object(bus, "api") as api:
+                        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                            bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                        self.assertEqual(calls, ["preview"])
+                        connected.assert_not_called()
+                        api.assert_not_called()
+
     def test_untrusted_service_bodies_never_enter_mail_or_trigger_redirects(self):
         with self.assertRaises(bus.Hold):
             bus.decode(b'{"ok":true,"ok":false}')
@@ -321,7 +552,8 @@ class SlackTests(unittest.TestCase):
         with self.assertRaises(bus.Hold):
             bus.api(TOKEN, "https://example.invalid/", {})
         for extra in [dict(edited=True), dict(files=[1]), dict(subtype="message_changed"),
-                      dict(attachments=[{}]), dict(text="altered"), dict(thread_ts="1700000000.000002")]:
+                      dict(type="reaction_added"), dict(attachments=[{}]), dict(text="altered"),
+                      dict(thread_ts="1700000000.000002")]:
             with self.assertRaises(bus.Hold):
                 bus.proof(dict(ROUTE, text=BODY), dict(dict(ts="1700000000.000001", text=BODY), **extra))
 
@@ -356,6 +588,100 @@ class SlackTests(unittest.TestCase):
                 self.assertEqual(calls, ["preview"])
                 connected.assert_not_called()
                 api.assert_not_called()
+
+    def test_reconcile_holds_invalid_thread_timestamps_before_calling_slack(self):
+        stamp = "1700000001.000000"
+        for bad in ("not-a-timestamp", 1700000000, stamp):
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                          submitted=1700000000, service_time=None, thread=bad)
+            local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, packet=packet: packet)
+            with self.subTest(thread=bad), patch.object(bus, "pending_sender") as sender, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.reconcile(local, TOKEN, "issue", packet["expect"], stamp, USER)
+                sender.assert_not_called()
+                api.assert_not_called()
+
+    def test_reconcile_holds_stale_timestamps_before_calling_slack(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=1700000005, thread=None,
+                      sender_sha256=bus.sender_key(
+                          dict(ROUTE, pool_sha256="0" * 64, id="issue"), USER))
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        responses = {"auth.test": {"team_id": ROUTE["workspace"], "user_id": USER},
+                     "conversations.info": {"channel": channel}}
+        with patch.object(bus, "api", side_effect=lambda token, method, params: responses[method]) as api:
+            for seconds in range(1699999995, 1700000005):
+                with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
+                    bus.reconcile(local, TOKEN, "issue", packet["expect"], f"{seconds}.999999", USER)
+            self.assertEqual(api.call_count, 0)
+
+    def test_malformed_sender_holds_before_calling_slack(self):
+        stamp = "1700000001.000000"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=None, thread=None)
+        for bad in ("", "bot", "U123", "@U0000000000", "u0000000000"):
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return packet
+
+            local = SimpleNamespace(call=call)
+            with self.subTest(action="publish", sender=bad), \
+                    patch.object(bus, "connected") as connected, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "different_sender"):
+                    bus.publish(local, TOKEN, "issue", packet["expect"], bad)
+                self.assertEqual(calls, ["preview"])
+                connected.assert_not_called()
+                api.assert_not_called()
+            calls.clear()
+            with self.subTest(action="reconcile", sender=bad), \
+                    patch.object(bus, "pending_sender") as pending, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "different_sender"):
+                    bus.reconcile(local, TOKEN, "issue", packet["expect"], stamp, bad)
+                self.assertEqual(calls, ["pending"])
+                pending.assert_not_called()
+                api.assert_not_called()
+
+    def test_timed_out_or_failed_local_calls_hold_as_local_hold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pool = root / "pool.json"
+            spool = root / "spool"
+            pool.write_text("{}")
+            spool.write_text("")
+            local = bus.Local(SimpleNamespace(expect_pool="0" * 64, pool=pool, spool=spool))
+            for failure in (subprocess.TimeoutExpired(["spool"], 10), OSError("gone")):
+                with self.subTest(failure=type(failure).__name__), \
+                        patch.object(bus.subprocess, "run", side_effect=failure):
+                    with self.assertRaisesRegex(bus.Hold, "local_hold"):
+                        local.call("preview", "issue")
+
+    def test_malformed_local_route_fields_hold_as_invalid_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pool = root / "pool.json"
+            spool = root / "spool"
+            pool.write_text("{}")
+            spool.write_text("")
+            local = bus.Local(SimpleNamespace(expect_pool="0" * 64, pool=pool, spool=spool))
+            base = dict(ROUTE, version=1, pool_sha256="0" * 64, id="issue", expect="2" * 64)
+            for key in ("workspace", "target", "expect"):
+                for bad in (None, 123, "missing"):
+                    item = dict(base)
+                    if bad == "missing":
+                        del item[key]
+                    else:
+                        item[key] = bad
+                    completed = SimpleNamespace(returncode=0, stdout=json.dumps(item).encode("utf8"))
+                    with self.subTest(key=key, bad=bad), \
+                            patch.object(bus.subprocess, "run", return_value=completed):
+                        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                            local.call("preview", "issue")
 
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
@@ -632,7 +958,8 @@ class BridgeTests(unittest.TestCase):
         before = path.read_bytes()
         self.assertEqual(self.run_spool("bus status")["mailbox"]["remaining"], 1)
         root = self.sent["ts"]
-        page = [dict(ts=root[:-6] + str(100000+i), thread_ts=root, text=f"row-{i}") for i in (1, 2)]
+        page = [self.sent] + [dict(ts=root[:-6] + str(100000+i), thread_ts=root, text=f"row-{i}")
+                              for i in (1, 2)]
         with patch.object(bus, "connected", return_value=USER), \
                 patch.object(bus, "api", return_value={"messages": page}):
             with self.assertRaisesRegex(bus.Hold, "mailbox_full"):
@@ -659,7 +986,8 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(method, "conversations.replies")
             revision = self.run_spool("team status")["revision"]
             self.run_spool(f"team sharing local --revision {revision}")
-            return {"messages": [dict(ts=missing, thread_ts=root, text="PRIVATE_AFTER_REVOCATION")]}
+            return {"messages": [self.sent,
+                                 dict(ts=missing, thread_ts=root, text="PRIVATE_AFTER_REVOCATION")]}
 
         with patch.object(bus, "connected", return_value=USER), patch.object(bus, "api", side_effect=revoke):
             with self.assertRaisesRegex(bus.Hold, "local_hold"):

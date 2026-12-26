@@ -39,10 +39,10 @@ type Report = {
 type Props = {app:App}
 type Data = {report:Report; now:number}
 const names:Record<string,string>={
-  agy:'Antigravity',claude:'Claude Code',codex:'Codex CLI',grok:'Grok CLI',devin:'Devin CLI',
-  gemini:'Gemini CLI',ollama:'Ollama',lms:'LM Studio CLI','cursor-cli':'Cursor CLI',
+  agy:'Antigravity',claude:'Claude Code',codex:'Codex CLI',grok:'Grok Build TUI',devin:'Devin CLI',
+  gemini:'Gemini CLI',ollama:'Ollama',lms:'LM Studio CLI','cursor-cli':'Grok Build CLI (former Cursor CLI)',
   'claude-desktop':'Claude Desktop','claude-duet':'Claude Duet',chatgpt:'ChatGPT','codex-app':'Codex',
-  'devin-desktop':'Devin Desktop','grok-bot':'Grokbot',chrome:'Google Chrome','lm-studio':'LM Studio',cursor:'Cursor',
+  'devin-desktop':'Devin Desktop','grok-bot':'Grokbot',chrome:'Google Chrome','lm-studio':'LM Studio',cursor:'Grok Build Desktop (former Cursor)',
 }
 const managers:Record<string,string>={
   'homebrew-formula':'Homebrew','homebrew-cask':'Homebrew Cask',npm:'npm',app:'Desktop app',
@@ -180,6 +180,24 @@ function Receipt({last}:{last:Last}){
   </details>
 }
 
+// The queue's receipt is independent of this app's local maintenance request.
+function HoldReceipt({app,report,now}:{app:App;report:Report;now:number}){
+  const s=app.snapshot
+  const matches=!!s&&s.pool_sha256===report.pool_sha256&&Number.isFinite(now)&&Number.isFinite(s.as_of)&&s.as_of<=now
+  const h=matches?s!.queue.hold:undefined
+  const fresh=matches&&!app.readError&&now-s!.as_of<=60
+  const valid=!!h&&h.reason==='update'&&Number.isFinite(h.until)
+  const text=!matches||h&&!valid?'Queue update hold status unavailable.':
+    valid&&h!.until<=now?'Last reported update hold deadline has passed. Current hold status is unknown.':
+    valid&&fresh?'Queue reports an update hold. New work waits.':
+    valid?'Last queue reading reported an update hold. Current hold status is unknown.':
+    fresh?'No update hold in the last queue reading.':'Queue update hold status unavailable.'
+  return <div role="group" aria-label="Queue update hold">
+    <p className="caption">{text}{valid&&<> Reported deadline: {absolute(h!.until)}.</>}</p>
+    {matches&&<p className="caption">Queue read {elapsed(s!.as_of,now)}. This does not establish which maintenance step is running.</p>}
+  </div>
+}
+
 type Administration=Data&{
   app:App;
   allIn:boolean; busy:boolean; running:boolean; onSave:(p:Maintenance|null)=>void; onRun:()=>void
@@ -198,11 +216,12 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
     {p?<div className="upFacts">
       <div><small>Scope</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(', ')}</small></div>
       <div><small>Frequency</small><b>{interval(p.interval_hours)}</b></div>
-      <div><small>Last run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'Never'}</b></div>
+      <div><small>Last completed run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'None recorded'}</b></div>
       <div><small>{last?.retry?'Next retry':'Next run'}</small>
         <b title={active&&next?absolute(next):undefined}>{!active?'Off':running?'In progress':next==null?'—':next<=now?'When idle':'In '+until(next,now)}</b>
       </div>
     </div>:<p>Choose the tools and machines Spool can maintain when the factory is idle.</p>}
+    <HoldReceipt app={app} report={report} now={now}/>
     {p&&!active&&<p className="upAttention">Saved, but not yet allowed on this computer. Review the scope to let it run here.</p>}
     {active&&<p className="caption">Runs while Spool is open and the factory is idle.</p>}
     {last?.retry&&<p className="upAttention">Part of the last run was unavailable. Spool schedules another attempt after 15 minutes.</p>}

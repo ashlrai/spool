@@ -1,24 +1,51 @@
 # Who makes Spool, and what it sends
 
-Spool is made in the open by [Ashlr](https://ashlr.ai/), and by Spool. It is free, under the
-[MIT license](../LICENSE), and there is nothing to buy.
+Spool is made in the open by [Ashlr](https://ashlr.ai/), and by Spool. Our mission is
+to make engineering more effective by bringing compute, tools and time together. The
+engine is [free and open source](../LICENSE), for anyone to inspect, run or improve.
+
+## Turn capacity into useful work
+
+A team already has computers, model access, tools and engineering knowledge. Spool
+brings those resources into one software factory, within the permissions and limits
+you set. The goal is not more agents or more code. It is more useful work that
+passes its checks in the time available, with less time spent supervising tools.
+[The verification principle](verification-principle.md) explains how we measure that
+and what the measurements cannot tell us.
+
+## Trust the work, not the pitch
+
+AI makes producing code easier. That makes evidence of engineering quality more
+important, not less. Anyone evaluating Ashlr or Spool can inspect the actual
+[repository](https://github.com/ashlrai/spool), [change history](https://github.com/ashlrai/spool/commits/main),
+[public checks](https://github.com/ashlrai/spool/actions) and
+[published releases](https://github.com/ashlrai/spool/releases). Our [public numbers](https://spoolsf.com/numbers)
+show the available evidence and [explain the count](numbers.md). This is intended to make technical
+diligence easier, not to replace a security review or prove every production outcome.
 
 ## How it is made
 
-Agents write most of it. Spool goes through its own code again and again. One agent proposes
-a small change, with a test that fails without it, or the same in less code. The change has
-to pass all [checks](checks.md). An agent on another account then reads what went in, and
-what is wrong with it is repaired next. Nobody presses a button, neither to merge it nor for
-the [release](releases.md#publish-what-is-on-main) about once a day.
-[The same loop](improve.md) works for a project of yours.
+We build Spool using the same [improvement loop](improve.md) it offers other projects:
+a proposed change has to meet its applicable [checks](checks.md). A separate reader
+can catch mistakes and a repair can follow. The checks show what was tested; the
+history records changes, and releases show what was published. None alone proves
+that every use in production is safe or successful.
 
-You can read every change and who wrote it in the
-[history](https://github.com/ashlrai/spool/commits/main). Those that Spool made carry the name
-of the agent under `Written-By`.
+## Open by design
+
+The self-hosted engine is free under the MIT license. Model providers and
+infrastructure may have their own costs. Our approach to any future managed cloud
+service is to charge for optional convenience and continuity, not to put the
+open-source engine behind a paywall. This is an intention, not a hosted-service
+availability or pricing announcement.
+
+We want excellent engineers to help shape this project in public. Bring a problem,
+a thoughtful design or a change with a reproducible check. The work and its evidence
+should speak for themselves.
 
 ## Talk to us
 
-- Considering Spool for your organization? [Contact Ashlr](https://spool.ashlr.ai/#contact)
+- Considering Spool for your organization? [Contact Ashlr](https://spoolsf.com/#contact)
   or email support@ashlr.ai. The form opens a draft for you to review before sending.
 - Ask, or show what you built, on [Discord](https://discord.gg/rtBcPuDJxG).
 - Report a fault or wish for something in an [issue](https://github.com/ashlrai/spool/issues).
@@ -29,8 +56,8 @@ of the agent under `Written-By`.
 
 ## What leaves your computer
 
-Spool has no account, no server of its own and sends nothing to us. It talks to what you
-connect:
+The self-hosted Spool engine has no account or server of its own and sends nothing to us.
+It talks to what you connect:
 
 - **Your agents** get the files of a job and send them to their maker, as they do without
   Spool. [All-in](all-in.md) says who may get what.

@@ -320,10 +320,50 @@ fn cancellation_and_input_drift_cannot_create_work() {
 }
 
 #[test]
+fn changed_inputs_explain_how_to_recover_from_a_duplicate_plan_id() {
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    let path = d.root().join("fix/solution.py");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{original}# changed\n")).unwrap();
+    let error = d.refused(&["advance", "fix/plan.json", "--id", "fix", "--enqueue"]);
+    assert!(
+        error.contains("plan ID belongs to different inputs"),
+        "{error}"
+    );
+    assert!(
+        error.contains("restore them or choose a different --id"),
+        "{error}"
+    );
+}
+
+#[test]
 fn cancelling_a_plan_retracts_its_published_unclaimed_child() {
     let d = Shift::blocked();
     d.run(&["cancel-plan", "fix"]);
     assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    d.remains_cancelled("cancelled");
+}
+
+#[test]
+fn a_partly_published_child_keeps_its_plan_open_until_it_can_be_read() {
+    let d = Shift::blocked();
+    d.edit(".spool/queue/registered/fix.json", |t| {
+        t["checks"] = json!(32)
+    });
+    let partial = d.root().join(".spool/queue/jobs/seq-fix-2");
+    fs::create_dir(&partial).unwrap();
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    let open_count = || {
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(open_count(), 1);
+    fs::remove_dir(&partial).unwrap();
+    d.run(&["cancel-plan", "fix"]);
+    assert_eq!(open_count(), 0);
     d.remains_cancelled("cancelled");
 }
 
@@ -810,6 +850,23 @@ fn registration_explains_how_to_recover_from_an_unrecorded_job() {
 }
 
 #[test]
+fn registration_refuses_a_dangling_symlink_in_a_job_path() {
+    let d = Shift::new(&["fix"]);
+    let job = d.root().join(".spool/queue/jobs/seq-fix-1");
+    fs::create_dir_all(job.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("missing", &job).unwrap();
+    let error = d.refused(&["advance", "fix/plan.json", "--id", "fix", "--enqueue"]);
+    assert!(
+        error.contains("unrecorded job seq-fix-1 blocks registration"),
+        "{error}"
+    );
+    assert!(
+        error.contains("register again with a different --id"),
+        "{error}"
+    );
+}
+
+#[test]
 fn drifted_plan_leaves_the_open_index_when_claim_invalidates_it() {
     let d = Shift::blocked();
     let path = d.root().join("fix/solution.py");
@@ -891,6 +948,32 @@ fn rebuilding_the_open_index_skips_completed_plans() {
 }
 
 #[test]
+fn work_indexes_a_legacy_queue_so_completed_receipts_are_not_scanned_again() {
+    let plans: Vec<String> = (0..11).map(|i| format!("p{i}")).collect();
+    let refs: Vec<&str> = plans.iter().map(String::as_str).collect();
+    let d = Shift::new(&refs);
+    d.require_grant("p10/boundary.json");
+    for id in &refs {
+        d.enqueue(id, false);
+    }
+    for id in &refs[..10] {
+        d.edit(&format!(".spool/queue/registered/{id}.json"), |t| {
+            t["progress"]["status"] = json!("verified");
+        });
+    }
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open-v2")).unwrap();
+    let report = d.run(&["work"]);
+    assert_eq!(report["counts"], json!({"blocked":1}));
+    let open: Vec<String> = fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open, vec!["p10"]);
+    assert_eq!(d.calls(), 0);
+}
+
+#[test]
 fn rebuilding_the_open_index_clears_a_leftover_staging_directory() {
     let d = Shift::new(&["old", "new"]);
     d.enqueue("old", false);
@@ -947,4 +1030,57 @@ fn work_removes_an_orphan_marker_left_by_an_interrupted_registration() {
     verified(&report, "fix");
     assert!(!marker.exists());
     assert_eq!(d.calls(), 2);
+}
+
+#[test]
+fn a_symlinked_registered_directory_cannot_reach_another_directory() {
+    let d = Shift::new(&["fix"]);
+    let outside = d.root().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept"), "PRIVATE_OUTSIDE").unwrap();
+    let registered = d.root().join(".spool/queue/registered");
+    fs::create_dir_all(registered.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &registered).unwrap();
+    let error = d.refused(&["advance", "fix/plan.json", "--id", "fix", "--enqueue"]);
+    assert!(
+        error.contains("invalid plan registration directory"),
+        "{error}"
+    );
+    assert!(!outside.join("fix.json").exists());
+    assert!(!outside.join("open-v2").exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("kept")).unwrap(),
+        "PRIVATE_OUTSIDE"
+    );
+    let status = d.refused(&["status"]);
+    assert!(
+        status.contains("invalid plan registration directory"),
+        "{status}"
+    );
+    let work = d.refused(&["work"]);
+    assert!(
+        work.contains("invalid plan registration directory"),
+        "{work}"
+    );
+    assert_eq!(d.calls(), 0);
+}
+
+#[test]
+fn a_failed_check_takes_the_stopped_plan_off_the_open_index() {
+    let d = Shift::new(&["fix"]);
+    d.edit("fix/boundary.json", |m| {
+        m["verify"] = json!(["sh", "-c", "exit 1"])
+    });
+    d.enqueue("fix", false);
+    let report = d.run(&["work"]);
+    assert_eq!(report["plans"]["fix"]["status"], "stopped");
+    assert_eq!(report["counts"], json!({"failed":1}));
+    assert_eq!(
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(d.run(&["work"])["finished"], 0);
+    assert_eq!(d.calls(), 1);
 }

@@ -127,30 +127,28 @@ enum Command {
     /// Check saved control names in a running app without using them.
     CheckPath {
         app: String,
-        /// Exact control names in the saved path, not references.
+        /// Exact control names in the saved path, not references. Write `--` before
+        /// the app if a name starts with a dash.
         #[arg(required = true, num_args = 1..)]
         names: Vec<String>,
     },
     /// Give one agent the same verbs as tools, over MCP stdio.
     Serve,
     /// Stop the hands of every agent on one computer.
-    Stop {
-        /// Stop Hands on one enabled SSH peer instead of this computer.
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long, hide = true, conflicts_with = "host")]
-        computer_only: bool,
-    },
+    Stop(Scope),
     /// Let agents use their hands again.
     Resume,
     /// Show what macOS allows and which apps each worker may use.
-    Status {
-        /// Ask one enabled SSH peer instead of this computer.
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long, hide = true, conflicts_with = "host")]
-        computer_only: bool,
-    },
+    Status(Scope),
+}
+
+#[derive(Args)]
+struct Scope {
+    /// Act on one enabled SSH peer instead of this computer.
+    #[arg(long)]
+    host: Option<String>,
+    #[arg(long, hide = true, conflicts_with = "host")]
+    computer_only: bool,
 }
 
 // One definition for the command line, the tools an agent sees and what they
@@ -231,6 +229,10 @@ enum Verb {
 
 fn ten() -> u64 {
     10
+}
+
+fn verb_schema() -> Value {
+    json!(schemars::schema_for!(Verb))
 }
 
 impl Verb {
@@ -375,9 +377,25 @@ type Answer = (String, Option<PathBuf>);
 
 impl Hands {
     fn new(options: &Options, pool: &Path, state: &Path) -> Result<Self> {
+        let worker = options
+            .worker
+            .clone()
+            .context("say whose apps with --worker")?;
+        ensure!(
+            !worker.chars().any(char::is_control),
+            "worker names with control characters are not allowed"
+        );
         fs::create_dir_all(state)?;
         let folder = match &options.run {
-            Some(run) => run_dir(state, run)?,
+            Some(run) => {
+                ensure!(
+                    !matches!(run.as_str(), "" | "." | "..")
+                        && !run.contains('/')
+                        && !run.chars().any(char::is_control),
+                    "run names must be single folder names, without separators or control characters"
+                );
+                run_dir(state, run)?
+            }
             None => state.into(),
         };
         Ok(Hands {
@@ -385,14 +403,22 @@ impl Hands {
             pool: pool.into(),
             shared: options.shared.clone().map_or_else(home, Ok)?,
             record: folder.join("hands.jsonl"),
-            worker: options
-                .worker
-                .clone()
-                .context("say whose apps with --worker")?,
+            worker,
             copy: options
                 .copy
                 .as_ref()
-                .map(|c| c.canonicalize())
+                .map(|c| -> Result<PathBuf> {
+                    let unusable = || {
+                        format!(
+                            "--in {} cannot be used. Pass an existing folder where the agent \
+                             builds its apps.",
+                            c.display()
+                        )
+                    };
+                    let path = c.canonicalize().with_context(unusable)?;
+                    ensure!(path.is_dir(), "{}", unusable());
+                    Ok(path)
+                })
                 .transpose()?,
             held: HashMap::new(),
             client: None,
@@ -411,15 +437,18 @@ impl Hands {
     /// The operator's list as it is now, so that a change counts at once.
     fn apps(&self) -> Result<Vec<String>> {
         let pool: Pool = read(&self.pool)?;
-        let worker = pool.resources.get(&self.worker);
-        let apps = &worker
-            .with_context(|| {
-                format!(
-                    "unknown worker {}. Run spool hands status to see who may use apps.",
-                    self.worker
-                )
-            })?
-            .apps;
+        let worker = pool.resources.get(&self.worker).with_context(|| {
+            format!(
+                "unknown worker {}. Run spool hands status to see who may use apps.",
+                self.worker
+            )
+        })?;
+        ensure!(
+            !worker.disabled,
+            "worker {} is disabled. Run spool hands status to see who may use apps.",
+            self.worker
+        );
+        let apps = &worker.apps;
         ensure!(valid(apps), "invalid apps for {}", self.worker);
         ensure!(
             !apps.is_empty(),
@@ -434,11 +463,15 @@ impl Hands {
         let lower = asked.to_lowercase();
         let at = names.iter().position(|n| n.to_lowercase() == lower);
         let at = at.with_context(|| {
-            format!(
-                "{} is not one of your apps: {}",
-                quote(asked, 80),
-                names.join(", ")
-            )
+            // Only a client of the tools has a request, and the apps tool.
+            let known = if serve::fits(&names) {
+                format!(": {}", names.join(", "))
+            } else if self.request.is_empty() {
+                ". Run spool hands status to see them.".into()
+            } else {
+                ". The apps tool names them.".into()
+            };
+            format!("{} is not one of your apps{known}", quote(asked, 80))
         })?;
         let (listed, name) = (Path::new(&apps[at]), names[at].to_owned());
         let built = !apps[at].starts_with('/');
@@ -525,7 +558,7 @@ impl Hands {
         if file.seek(SeekFrom::End(-1)).is_ok() {
             file.read_exact(&mut last)?;
         }
-        let start = if last == *b"\n" { "" } else { "\n" };
+        let start = if last == *b"\n" { "" } else { "torn\n" };
         Ok(file.write_all(format!("{start}{line}\n").as_bytes())?)
     }
 
@@ -544,8 +577,13 @@ impl Hands {
             let (what, app) = verb.parts();
             let reason = error.to_string();
             let reason = reason.lines().next().unwrap_or_default();
-            let app: String = app.chars().take(80).collect();
-            self.note(what, &app, &[("failed", reason.into())])?;
+            let clean = |text: &str, limit: usize| -> String {
+                text.chars()
+                    .filter(|c| !c.is_control())
+                    .take(limit)
+                    .collect()
+            };
+            self.note(what, &clean(app, 80), &[("failed", clean(reason, 200))])?;
         }
         answer
     }
@@ -974,7 +1012,7 @@ pub fn ready(pool: &Path) {
 pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
     let Some(path) = POOL
         .get()
-        .filter(|_| !pool.resources[worker].apps.is_empty())
+        .filter(|_| !pool.resources[worker].disabled && !pool.resources[worker].apps.is_empty())
     else {
         return Ok(None);
     };
@@ -1010,7 +1048,8 @@ pub fn playback(run: &Path, outcomes: bool) -> Vec<Value> {
     let text = fs::read(run.join("hands.jsonl")).unwrap_or_default();
     // Half a character in a torn line must not hide the other lines.
     let text = String::from_utf8_lossy(&text);
-    text.lines()
+    text.split_inclusive('\n')
+        .filter(|l| l.ends_with('\n'))
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|event| outcomes || event["event"] != "hands_result")
         .collect()
@@ -1036,17 +1075,15 @@ fn readiness(shared: &Path) -> Result<Readiness> {
 }
 
 impl Options {
+    fn scope(&self) -> Option<&Scope> {
+        match &self.command {
+            Command::Stop(scope) | Command::Status(scope) => Some(scope),
+            _ => None,
+        }
+    }
+
     pub fn computer_only(&self) -> Result<bool> {
-        let only = matches!(
-            self.command,
-            Command::Status {
-                computer_only: true,
-                ..
-            } | Command::Stop {
-                computer_only: true,
-                ..
-            }
-        );
+        let only = self.scope().is_some_and(|s| s.computer_only);
         if only {
             self.computer_scope("--computer-only")?;
         }
@@ -1067,7 +1104,7 @@ impl Options {
 
     pub fn run_computer(&self) -> Result<Value> {
         let shared = home()?;
-        if matches!(self.command, Command::Stop { .. }) {
+        if matches!(self.command, Command::Stop(_)) {
             stop_on(&shared)?;
             Ok(json!(StopReceipt {
                 version: 1,
@@ -1102,13 +1139,7 @@ fn stop_on(shared: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum PeerCommand {
-    Status,
-    Stop,
-}
-
-fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
+fn peer_call(pool: &Pool, host: &str, action: &str, failure: &str) -> Result<Vec<u8>> {
     ssh_alias(host)?;
     fleet::allowed(pool, host)?;
     let mut argv = transport::ssh(host);
@@ -1121,17 +1152,9 @@ fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
         ]
         .map(String::from),
     );
-    let (remote, failure) = match command {
-        PeerCommand::Status => (
-            r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#,
-            format!("Could not check Hands on {host}"),
-        ),
-        PeerCommand::Stop => (
-            r#"exec "$HOME/.local/bin/spool" --json hands stop --computer-only"#,
-            format!("Could not confirm that Hands stopped on {host}"),
-        ),
-    };
-    argv.push(remote.into());
+    argv.push(format!(
+        r#"exec "$HOME/.local/bin/spool" --json hands {action} --computer-only"#
+    ));
     let out = transport::invoke(
         &argv,
         &std::env::temp_dir(),
@@ -1140,7 +1163,7 @@ fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
         4096,
         &transport::SSH_ENV.map(String::from),
     )
-    .with_context(|| failure.clone())?;
+    .with_context(|| failure.to_owned())?;
     ensure!(
         out.success,
         "{failure}. Check SSH and install the current Spool CLI there."
@@ -1150,7 +1173,12 @@ fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
 
 fn peer_status(pool: &Path, host: &str) -> Result<Value> {
     let pool: Pool = read(pool)?;
-    let reply = peer_call(&pool, host, PeerCommand::Status)?;
+    let reply = peer_call(
+        &pool,
+        host,
+        "status",
+        &format!("Could not check Hands on {host}"),
+    )?;
     let status: Readiness =
         transport::object(&reply).context("Expected a Hands status from the peer")?;
     ensure!(
@@ -1161,47 +1189,41 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
     );
     let mut report = json!(status);
     report["host"] = json!(host);
-    report["workers"] = pool
-        .resources
-        .into_iter()
-        .filter(|(_, r)| !r.disabled && r.host.as_deref() == Some(host) && !r.apps.is_empty())
-        .map(|(id, r)| (id, json!(r.apps)))
-        .collect::<serde_json::Map<_, _>>()
-        .into();
+    report["workers"] = workers(pool, Some(host));
     Ok(report)
 }
 
 fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
-    let reply = peer_call(&read(pool)?, host, PeerCommand::Stop)?;
-    let unconfirmed = format!(
-        "Could not confirm that Hands stopped on {host}. Check it with spool hands status --host {host}."
-    );
+    let failure = format!("Could not confirm that Hands stopped on {host}");
+    let reply = peer_call(&read(pool)?, host, "stop", &failure)?;
+    let unconfirmed = format!("{failure}. Check it with spool hands status --host {host}.");
     let receipt: StopReceipt = transport::object(&reply).with_context(|| unconfirmed.clone())?;
     ensure!(receipt.version == 1 && receipt.stopped, "{unconfirmed}");
     Ok(json!({"version":receipt.version,"host":host,"stopped":receipt.stopped}))
 }
 
+fn workers(pool: Pool, host: Option<&str>) -> Value {
+    pool.resources
+        .into_iter()
+        .filter(|(_, r)| {
+            !r.disabled && !r.apps.is_empty() && host.is_none_or(|h| r.host.as_deref() == Some(h))
+        })
+        .map(|(id, r)| (id, json!(r.apps)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
-    if let Command::Stop {
-        host: Some(host), ..
-    } = &options.command
-    {
+    if let Some(host) = options.scope().and_then(|s| s.host.as_deref()) {
         options.computer_scope("--host")?;
         if host != fleet::LOCAL {
-            return peer_stop(pool, host);
-        }
-    }
-    if let Command::Status {
-        host: Some(host), ..
-    } = &options.command
-    {
-        options.computer_scope("--host")?;
-        if host != fleet::LOCAL {
-            return peer_status(pool, host);
+            return match &options.command {
+                Command::Stop(_) => peer_stop(pool, host),
+                _ => peer_status(pool, host),
+            };
         }
     }
     let shared = options.shared.clone().map_or_else(home, Ok)?;
-    let stop = shared.join(STOP);
     match (&options.command, &options.through) {
         (Command::Do(verb), through) => {
             let (text, picture) = match through {
@@ -1212,7 +1234,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             if let Some(file) = picture {
                 println!("{}", file.display());
             }
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
         (Command::Serve, through) => {
             let hands = Hands::new(&options, pool, state)?;
@@ -1220,23 +1242,26 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
                 Some(folder) => folder::serve(hands, folder)?,
                 None => serve::serve(hands)?,
             }
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
         (_, Some(_)) => bail!("An agent can only see, press, type, open, wait, picture and close."),
         (Command::CheckPath { app, names }, None) => {
-            return Hands::new(&options, pool, state)?.check_path(app, names);
+            Hands::new(&options, pool, state)?.check_path(app, names)
         }
-        (Command::Stop { .. }, None) => stop_on(&shared)?,
-        (Command::Resume, None) if stopped(&shared)? => fs::remove_file(&stop)?,
-        (Command::Resume | Command::Status { .. }, None) => (),
-    }
-    let mut workers = json!({});
-    for (id, r) in read::<Pool>(pool)?.resources {
-        if !r.apps.is_empty() {
-            workers[id] = json!(r.apps);
+        (Command::Stop(_), None) => {
+            stop_on(&shared)?;
+            Ok(json!(readiness(&shared)?))
+        }
+        (Command::Resume, None) => {
+            if stopped(&shared)? {
+                fs::remove_file(shared.join(STOP))?;
+            }
+            Ok(json!(readiness(&shared)?))
+        }
+        (Command::Status(_), None) => {
+            let mut report = json!(readiness(&shared)?);
+            report["workers"] = workers(read(pool)?, None);
+            Ok(report)
         }
     }
-    let mut report = json!(readiness(&shared)?);
-    report["workers"] = workers;
-    Ok(report)
 }

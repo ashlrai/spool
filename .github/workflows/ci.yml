@@ -96,8 +96,11 @@ jobs:
           path: ${{ runner.temp }}/check-report-${{ matrix.name }}.json
           if-no-files-found: ignore
           retention-days: 1
-      # Keep compiled artifacts fresh on main so every PR starts from main's build.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.part == '1/1' || matrix.part == '1/2')
+      # Keep Windows dependencies, but always compile Spool and its tests from this checkout.
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.name == 'Linux 1'
+        run: cargo clean --frozen --package ashlr-spool --target x86_64-pc-windows-gnu --target-dir "$RUNNER_TEMP/checks/built/windows"
+      # Only the first shard saves each build, however many shards there are.
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(matrix.part, '1/')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -224,11 +227,45 @@ jobs:
         shell: bash
         run: echo yes > .passed
 
+  # A stranger's test that also passes without the rest of the request proves nothing.
+  # It is built twice here, so only requests from forks wait for this.
+  prove:
+    name: Tests prove the change
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge that GitHub made, and `main` before it.
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.npm
+            ${{ runner.temp }}/checks/built
+          key: built-${{ runner.os }}-engine-${{ github.sha }}
+          restore-keys: built-${{ runner.os }}-engine-
+      - run: |
+          cargo build --locked
+          python3 -B tests/ci_prove.py "$PWD/target/debug/spool" "$RUNNER_TEMP/checks"
+        env:
+          SPOOL_TEST_CHROME: /usr/bin/google-chrome
+
   # The one check that `main` asks for. If a request is red, one comment says what
   # failed. If `main` is, one issue does, and it is closed when `main` is green again.
   verified:
     name: Verified
-    needs: [linux, interface, mac, windows]
+    needs: [linux, interface, mac, windows, prove]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

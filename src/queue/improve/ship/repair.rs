@@ -157,13 +157,13 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
         let ids = red.ids.clone();
         request.done = true;
         let repaired = match result {
-            Some(entry) => p.q.verified(&entry).and_then(|(_, after, _)| {
+            Ok(entry) => p.q.verified(&entry).and_then(|(_, after, _)| {
                 let patch = after.get(PATCH).context("missing repair patch")?;
                 adopt(&hub, &mut d, &expected, patch, &ids)
             }),
-            None => Err(anyhow::anyhow!(
+            Err(held) => Err(anyhow::anyhow!(
                 "{}",
-                p.ended(job)
+                p.ended(job, held)
                     .1
                     .unwrap_or_else(|| "No patch was verified".into())
             )),

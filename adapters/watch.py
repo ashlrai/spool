@@ -6,7 +6,7 @@ import errno
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import stat
 import subprocess
@@ -15,6 +15,7 @@ import time
 
 MAX = 2 * 1024 * 1024
 FIELDS = ("input_sha256", "pool_sha256", "definition_sha256")
+EX_TEMPFAIL = getattr(os, "EX_TEMPFAIL", 75)
 
 
 def require(ok):
@@ -25,6 +26,7 @@ def require(ok):
 REFUSALS = {
     "invalid_options": "run watch --help, correct the options, then restart watch",
     "missing": "restore it or correct its path, then restart watch",
+    "unreadable": "make it readable or correct its path, then restart watch",
     "invalid": "correct its JSON or version, then restart watch",
     "trusted_input_changed": "review or revert the change, then restart watch",
     "invalid_reply": "point --spool at a compatible spool executable, then restart watch",
@@ -42,14 +44,23 @@ class Refused(ValueError):
 def locate(path, kind):
     try:
         return path.resolve(strict=True)
-    except FileNotFoundError:
+    except PermissionError:
+        raise Refused("unreadable", kind) from None
+    except (OSError, RuntimeError):
         raise Refused("missing", kind) from None
 
 
-def contained(parent, name, kind):
+def contained(parent, name, kind, cache):
     candidate = parent / name
-    require(candidate.resolve().is_relative_to(parent))
+    key = (parent, candidate)
+    resolved = candidate.resolve()
+    require(resolved.is_relative_to(parent))
+    if cache.get(key) == resolved:
+        return candidate, resolved
     require((found := locate(candidate, kind)).is_relative_to(parent))
+    if any(part.lower() == ".git" for part in found.relative_to(parent).parts):
+        raise Refused("invalid", "mission")
+    cache[key] = found
     return candidate, found
 
 
@@ -71,20 +82,50 @@ def decode(raw):
 def stamp(path):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode))
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
 
 
-def fingerprint(path):
+def unchanged(path, before):
+    """True when path is still the regular file that carried the stamp before."""
+    try:
+        return stamp(path) == before
+    except (OSError, ValueError):
+        return False
+
+
+def directory(path, follow=True):
+    """Device and inode of the folder at path, or None when it is gone or not a folder."""
+    try:
+        info = os.stat(path) if follow else os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
+
+
+def open_flags():
+    return (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+
+
+def fingerprint(path, collect=None):
     digest = hashlib.sha256()
     before = stamp(path)
     # A rename between lstat and open must not redirect us to a link or block on a FIFO.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, open_flags())
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+        total = 0
         for block in iter(lambda: stream.read(131072), b""):
+            total += len(block)
+            require(total <= before[2])
             digest.update(block)
-            require(stream.tell() <= before[2])
+            if collect is not None and len(collect) <= MAX:
+                collect.extend(block[: MAX + 1 - len(collect)])
     require(before == stamp(path))
     return before, digest.digest()
 
@@ -95,83 +136,117 @@ class Pins:
     def __init__(self):
         self.files = {}
         self.roots = {}
+        self.roles = {}
         self.pool_hash = None
         # Missions often list the same sources. Share their fingerprints to read each edit once.
         self.cache = {}
+        self.contained = {}
+        self.contents = {}
 
     def pin(self, path, kind="input"):
+        if kind in ("spool", "pool"):
+            self.roles[kind] = path
         if path in self.files:
             return self.files[path][0]
         target = locate(path, kind)
         if not target.is_file():
             raise Refused("missing", kind)
-        self.files[path] = (target, *fingerprint(target), kind)
+        contents = bytearray() if kind == "mission" else None
+        try:
+            self.files[path] = (target, *fingerprint(target, contents), kind)
+        except PermissionError:
+            raise Refused("unreadable", kind) from None
+        if contents is not None:
+            self.contents[path] = bytes(contents)
         return target
 
-    def check(self):
-        for path, root in self.roots.items():
+    def check(self, keys=None, root_keys=None):
+        roots = self.roots.items() if root_keys is None else [
+            (key, self.roots[key]) for key in root_keys
+        ]
+        for path, (root, inode) in roots:
+            if directory(root, follow=False) != inode or (
+                path != root and directory(path) != inode
+            ):
+                raise Refused("trusted_input_changed", "source_root")
+        files = self.files.items() if keys is None else [
+            (key, self.files[key]) for key in keys
+        ]
+        for path, (target, before, digest, kind) in files:
             try:
-                require(path.resolve(strict=True) == root and root.is_dir())
-            except (OSError, ValueError, RuntimeError):
-                raise Refused("trusted_input_changed", "source_root") from None
-        for path, (target, before, digest, kind) in self.files.items():
-            try:
-                require(path.resolve(strict=True) == target)
-                if stamp(target) != before:
+                changed = not unchanged(target, before)
+                if not changed and path != target:
+                    info = os.stat(path)
+                    changed = (info.st_dev, info.st_ino) != before[:2]
+                if changed:
+                    require(path.resolve(strict=True) == target)
                     now, current = fingerprint(target)
                     require(digest == current)
-                    self.files[path] = (target, now, digest, kind)
+            except PermissionError:
+                raise Refused("unreadable", kind) from None
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", kind) from None
-            if kind == "spool" and not os.access(target, os.X_OK):
+            if (
+                kind == "spool"
+                and (changed or os.name != "posix")
+                and not os.access(target, os.X_OK)
+            ):
                 raise Refused("not_executable", "spool")
+            if changed:
+                self.files[path] = (target, now, digest, kind)
 
 
 class Mission:
     def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
-        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        raw = pins.contents.get(path)
+        fd = os.open(self.path, open_flags())
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
-            raw = stream.read(MAX + 1)
+            if raw is None:
+                raw = stream.read(MAX + 1)
         require(stamp(self.path) == before)
         try:
             require(len(raw) <= MAX)
             spec = decode(raw)
             files, checks = spec["files"], spec.get("verify_files", [])
-            require(isinstance(spec["root"], str) and isinstance(files, list))
+            require(isinstance(spec["root"], str) and "\x00" not in spec["root"] and isinstance(files, list))
             require(isinstance(checks, list) and 1 <= len(files) <= 512)
-            require(all(isinstance(p, str) for p in files + checks))
+            require(all(isinstance(p, str) and "\x00" not in p for p in files + checks))
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
-        root, self.root = contained(self.path.parent, spec["root"], "source_root")
-        parts = self.root.relative_to(self.path.parent).parts
-        if any(part.lower() == ".git" for part in parts):
-            raise Refused("invalid", "mission")
-        pins.roots[root] = self.root
-        if not self.root.is_dir():
+        root, self.root = contained(self.path.parent, spec["root"], "source_root", pins.contained)
+        self.pin_keys = {path, *pins.roles.values()}
+        self.root_keys = {root}
+        if (inode := directory(self.root)) is None:
             raise Refused("missing", "source_root")
+        pins.roots[root] = self.root, inode
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
-            pins.pin(contained(self.path.parent, check, "verify_file")[0], "verify_file")
+            check_path = contained(self.path.parent, check, "verify_file", pins.contained)[0]
+            pins.pin(check_path, "verify_file")
+            self.pin_keys.add(check_path)
         self.sources = []
         self.dirs = []
         seen_dirs = {self.root}
         for name in files:
-            if not all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")):
+            windows = PureWindowsPath(name)
+            if "\\" in name or windows.is_absolute() or windows.drive or not all(
+                p.lower() not in ("", ".", "..", ".git") for p in name.split("/")
+            ):
                 raise Refused("invalid", "mission")
             path = self.root / name
             self.sources.append(path)
-            parent = path.parent
             chain = []
-            while parent not in seen_dirs:
-                seen_dirs.add(parent)
+            for parent in path.parents:
+                if parent in seen_dirs:
+                    break
                 chain.append(parent)
-                parent = parent.parent
+                seen_dirs.add(parent)
             self.dirs.extend(reversed(chain))
-        self.definition = self.last_error = self.settled = None
+        self.definition = self.last_error = self.settled = self.pending = None
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
         self.cache = pins.cache
@@ -186,18 +261,28 @@ class Mission:
                     require(stat.S_ISDIR(folder.lstat().st_mode))
                     seen[key] = True
             marks = []
+            updates = {}
             remaining = MAX
             for path in self.sources:
-                if path not in seen:
+                entry = seen.get(path) or updates.get(path)
+                if entry is None:
                     mark = stamp(path)
-                    require(mark[2] <= remaining)
+                    require(mark[2] <= remaining and mark[5] == 1)
                     if path not in self.cache or self.cache[path][0] != mark:
-                        self.cache[path] = fingerprint(path)
-                    seen[path] = self.cache[path]
-                entry = seen[path]
+                        entry = fingerprint(path)
+                        require(entry[0][5] == 1)
+                        updates[path] = entry
+                    else:
+                        entry = self.cache[path]
+                        seen[path] = entry
                 remaining -= entry[0][2]
                 require(remaining >= 0)
                 marks.append(entry)
+            if updates:
+                for folder in self.dirs:
+                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                self.cache.update(updates)
+                seen.update(updates)
             return marks
         except (OSError, ValueError, RuntimeError):
             return None
@@ -206,48 +291,61 @@ class Mission:
         current = self.sample(seen)
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
-            return "unstable", 1
+            return "unstable", 1, "input_unstable"
         if current != previous or current == self.settled:
-            return None, 0
+            return None, 0, None
         contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
         if contents in self.sent:
             self.settled = current
-            return None, 0
+            return None, 0, None
 
         def queue(action, *args):
             try:
                 result = subprocess.run(
                     [app.spool, "queue", action, self.path, "--pool", app.pool, *args],
-                    env={"PATH": os.defpath},
+                    env={
+                        "PATH": os.pathsep.join(
+                            entry
+                            for entry in os.defpath.split(os.pathsep)
+                            if os.path.isabs(entry)
+                        )
+                    },
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                 )
             except subprocess.TimeoutExpired:
-                return None, 124
+                return None, 124, "spool_timeout"
             except OSError as error:
+                if error.errno in (errno.ENOEXEC, errno.ENOENT):
+                    raise Refused("not_executable", "spool") from None
                 # Process, memory and descriptor limits are transient. The next tick can retry.
                 limits = (errno.ENOMEM, errno.EMFILE, errno.ENFILE)
                 if not isinstance(error, BlockingIOError) and error.errno not in limits:
                     raise
-                return None, os.EX_TEMPFAIL
+                return None, EX_TEMPFAIL, "resource_limit"
             finally:
                 seen.clear()
-                pins.check()
+                pins.check(self.pin_keys, self.root_keys)
             if result.returncode:
-                return None, result.returncode if result.returncode > 0 else 128 - result.returncode
+                return (
+                    None,
+                    result.returncode if result.returncode > 0 else 128 - result.returncode,
+                    "spool_exit",
+                )
             try:
                 require(len(result.stdout) <= 65536)
                 data = decode(result.stdout)
                 require(all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in FIELDS))
             except (ValueError, KeyError, TypeError):
                 raise Refused("invalid_reply", "spool") from None
-            return data, 0
+            return data, 0, None
 
-        data, code = queue("inspect")
+        cached = self.pending and self.pending[0] == contents
+        data, code, reason = (self.pending[1], 0, None) if cached else queue("inspect")
         if code:
-            return "inspect_failed", code
+            return "inspect_failed", code, reason
         source, pool, definition = [data[k] for k in FIELDS]
         if pins.pool_hash not in (None, pool):
             raise Refused("trusted_input_changed", "pool")
@@ -255,14 +353,16 @@ class Mission:
             raise Refused("trusted_input_changed", "mission")
         pins.pool_hash, self.definition = pool, definition
         # Rust hashed content, so a touch during inspection is not a change.
-        after = self.sample({})
+        after = current if cached else self.sample({})
         if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
             self.previous = None
-            return "unstable", 1
+            return "unstable", 1, "input_unstable"
+        self.previous = after
+        self.pending = (contents, data)
         # Rust owns the content hashes and checks all three again at publication.
         identity = json.dumps([str(self.path), source, pool, definition]).encode()
         job = "watch-" + hashlib.sha256(identity).hexdigest()
-        receipt, code = queue(
+        receipt, code, reason = queue(
             "add",
             "--id",
             job,
@@ -274,16 +374,19 @@ class Mission:
             definition,
         )
         if code:
-            return "add_failed", code
+            if reason == "spool_exit":
+                # Spool refused the reply it gave. Hash again instead of resending it.
+                self.pending = None
+            return "add_failed", code, reason
         try:
             require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
             require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid_reply", "spool") from None
         self.sent.add(contents)
-        self.settled = current
+        self.settled = after
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
-        return None, 0
+        return None, 0, None
 
 
 class Parser(argparse.ArgumentParser):
@@ -316,16 +419,23 @@ def main():
     missions = [Mission(path, pins, seen) for path in app.mission]
     if len({m.path for m in missions}) != len(missions):
         cli.error("mission")
+    pins.contents.clear()
     while True:
         time.sleep(app.interval)
         pins.check()
         failure = 0
         seen = {}
         for index, mission in enumerate(missions, 1):
-            name, code = mission.poll(app, pins, index, seen)
-            if code and mission.last_error != (name, code):
-                event(name, mission=index, code=code)
-            mission.last_error = (name, code)
+            name, code, reason = mission.poll(app, pins, index, seen)
+            if code and mission.last_error != (name, code, reason):
+                event(
+                    name,
+                    mission=index,
+                    code=code,
+                    reason=reason,
+                    action="run watch again" if app.once else "watch retries on the next tick",
+                )
+            mission.last_error = (name, code, reason)
             failure = failure or code
         if app.once:
             return failure

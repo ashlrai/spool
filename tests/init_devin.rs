@@ -65,9 +65,10 @@ fn starter(home: &Path, plan: &str, extra: &[&str]) -> Value {
     assert_eq!(r["probe"], true);
     assert_eq!(pool["actions"]["devin"]["writer"], "devin");
     let argv = r["command"].as_array().unwrap();
+    let trusted = workspace.canonicalize().unwrap();
     assert!(
         argv.windows(2)
-            .any(|p| p == ["--devin-workspace", workspace.to_str().unwrap()])
+            .any(|p| p == ["--devin-workspace", trusted.to_str().unwrap()])
     );
     assert!(argv.contains(&json!("--allow-remote")));
     pool
@@ -113,6 +114,97 @@ fn included_worker_keeps_paid_windows_visible_without_spending_them() {
 
 #[cfg(unix)]
 #[test]
+fn console_all_in_spends_the_whole_observed_credit_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = invoke(
+        home,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["claude-console"]));
+    let pool: Value =
+        serde_json::from_slice(&fs::read(home.join("kit/pool.json")).unwrap()).unwrap();
+    assert!(pool["groups"]["anthropic"]["limit"].is_null(), "{pool}");
+    assert_eq!(pool["windows"]["anthropic-grant"]["limit"], json!(10_000));
+    let argv = pool["resources"]["claude-console"]["command"]
+        .as_array()
+        .unwrap();
+    assert!(!argv.contains(&json!("--replace")));
+
+    let opted_in = home.join("opted-in");
+    fs::create_dir(&opted_in).unwrap();
+    invoke(
+        &opted_in,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+            "--replace",
+        ],
+        0,
+    );
+    let pool: Value =
+        serde_json::from_slice(&fs::read(opted_in.join("kit/pool.json")).unwrap()).unwrap();
+    let argv = pool["resources"]["claude-console"]["command"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        argv.iter()
+            .filter(|arg| arg.as_str() == Some("--replace"))
+            .count(),
+        1
+    );
+    assert_eq!(argv.last().unwrap().as_str(), Some("--replace"));
+}
+
+#[cfg(unix)]
+#[test]
+fn console_all_in_setup_includes_the_forecast_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(
+        tmp.path(),
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["claude-console"]));
+    let steps = kit["steps"].as_array().unwrap();
+    let forecast = steps.iter().find(|step| step["id"] == "forecast").unwrap();
+    assert_eq!(
+        forecast["argv"],
+        json!(["spool", "plan", "mission.json", "--all-in", "--forecast"])
+    );
+    assert_eq!(forecast["contacts"], json!([]));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
     let tmp = tempfile::tempdir().unwrap();
     let pool = starter(tmp.path(), "devin-max-cli,grok-cli", &[]);
@@ -129,7 +221,7 @@ fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
         let window = map.split_once('=').unwrap().1;
         json!({"command":command,"env":["HOME"],"windows":[window],"every_seconds":600})
     };
-    let folder = tmp.path().join("trusted empty");
+    let folder = tmp.path().join("trusted empty").canonicalize().unwrap();
     assert_eq!(
         pool["collectors"],
         json!({
@@ -269,6 +361,93 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
 }
 
 #[test]
+fn devin_workspace_errors_name_the_cause_and_next_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let missing = root.join("missing");
+    let check = |kit: &str, workspace: &str, expected: &str| {
+        let err = invoke(
+            root,
+            &[
+                "init",
+                kit,
+                "--track",
+                "devin-pro",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+            ],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        assert!(text.contains(expected), "{kit} {workspace}: {text}");
+        assert!(!root.join(kit).exists());
+    };
+    check("kit", "trusted", "must be an absolute path");
+    check(
+        "kit",
+        missing.to_str().unwrap(),
+        "must be an existing directory",
+    );
+    check("kit", root.to_str().unwrap(), "must be empty");
+    check(
+        "trusted/kit",
+        empty.to_str().unwrap(),
+        "cannot be inside --devin-workspace",
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&empty, root.join("link")).unwrap();
+        for name in ["link", "link/", "link/."] {
+            let link = root.join(name);
+            check("kit", link.to_str().unwrap(), "cannot be a symlink");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_parent_cannot_redirect_the_devin_workspace_later() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let real = root.join("real");
+    let empty = real.join("empty");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(&empty).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("alias")).unwrap();
+    let indirect = root.join("alias/empty");
+    let kit = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "devin-pro",
+            "--all-in",
+            "--connect",
+            "devin",
+            "--devin-workspace",
+            indirect.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["devin"]));
+    let pool: Value =
+        serde_json::from_slice(&fs::read(root.join("kit/pool.json")).unwrap()).unwrap();
+    let argv = pool["resources"]["devin"]["command"].as_array().unwrap();
+    let trusted = empty.canonicalize().unwrap();
+    assert!(
+        argv.windows(2)
+            .any(|p| p == ["--devin-workspace", trusted.to_str().unwrap()])
+    );
+    assert!(!argv.contains(&json!(indirect.to_str().unwrap())));
+}
+
+#[test]
 fn connect_without_matching_track_names_the_account_and_profile() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -399,6 +578,25 @@ fn a_file_with_a_trailing_slash_is_reported_as_already_there() {
     let text = err.as_str().unwrap();
     assert!(text.contains("is already there. Delete it"), "{text}");
     assert_eq!(fs::read_to_string(root.join("kit")).unwrap(), "taken");
+}
+
+#[test]
+fn missing_or_file_parent_reports_the_parent_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(root, &["init", "missing/kit"], 2);
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("parent directory missing does not exist or cannot be accessed"),
+        "{text}"
+    );
+    assert!(!root.join("missing").exists());
+
+    fs::write(root.join("taken"), "not a dir").unwrap();
+    let err = invoke(root, &["init", "taken/kit"], 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("parent taken is not a directory"), "{text}");
+    assert_eq!(fs::read_to_string(root.join("taken")).unwrap(), "not a dir");
 }
 
 #[test]
@@ -628,6 +826,87 @@ fn a_preview_is_exact_and_declined_once_it_costs_something() {
     assert_eq!(calls, "glm-5.3\n");
 }
 
+/// The models of the kit's accounts: what each costs and whether it may be asked for.
+#[cfg(unix)]
+fn listed(kit: &Path) -> Vec<String> {
+    let models = invoke(kit, &["models"], 0);
+    let rows = models["offered"].as_array().unwrap().iter();
+    let rows = rows.filter(|row| row["account"] == "devin-included");
+    let text = |row: &Value| {
+        let (model, price) = (&row["model"], &row["price"]);
+        format!("{model} {} {price} {}", row["efforts"], row["allowed"]).replace('"', "")
+    };
+    rows.map(text).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn every_model_that_devin_lists_is_shown_with_its_price() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    assert_eq!(listed(&kit).len(), 1, "nobody asked Devin yet");
+    invoke(&kit, &["providers", "--refresh"], 0);
+    let mut rows = listed(&kit);
+    rows.sort();
+    let wanted = [
+        "GLM 5.3 [] free false",
+        "GLM 5.4 [] free false",
+        "SWE 2.1 Max Lightning [] high false",
+        "SWE 2.1 Max Priority [] medium false",
+        "SWE 2.1 [high,max] free true",
+        "SWE 2.2 [high] free true",
+        // What the pool says, until the worker has said which one that is.
+        "SWE [high] null null",
+    ];
+    assert_eq!(rows, wanted);
+    // On the map, those that nobody here may use would only hide the others.
+    let map = invoke(&kit, &["map", "models"], 0).to_string();
+    assert!(map.contains("SWE 2.2") && !map.contains("Lightning") && !map.contains("GLM"));
+    // What costs something from now on is no longer offered to a worker for free ones.
+    fs::write(home.join("changed"), "").unwrap();
+    invoke(&kit, &["providers", "--refresh"], 0);
+    let rows = listed(&kit);
+    assert!(
+        rows.contains(&"SWE 2.2 [high] low false".into()),
+        "{rows:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn with_devin_free_jobs_also_go_to_free_models_of_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    let pool = starter(home, "devin-max", &["--devin-free"]);
+    let command = pool["resources"]["devin"]["command"].as_array().unwrap();
+    assert!(command.contains(&json!("--devin-free")));
+    install_devin_double(home);
+    invoke(&kit, &["providers", "--refresh"], 0);
+    let rows = listed(&kit);
+    for model in ["GLM 5.3", "GLM 5.4", "SWE 2.2"] {
+        let own = |row: &&String| row.starts_with(model) && row.ends_with("free true");
+        assert_eq!(rows.iter().filter(own).count(), 1, "{model}: {rows:?}");
+    }
+    let mut calls = String::new();
+    for n in 0..12 {
+        let id = format!("job-{n}");
+        invoke(&kit, &["queue", "add", "mission.json", "--id", &id], 0);
+        let work = ["queue", "work", "--live", "--all-in", "--learn"];
+        invoke(&kit, &work, 0);
+        calls = fs::read_to_string(home.join("calls")).unwrap();
+        if calls.contains("glm-") {
+            break;
+        }
+    }
+    assert!(calls.contains("glm-5."), "{calls}");
+    // It asks before every call, so a price that changed after the list counts at once.
+    assert!(calls.starts_with("swe-2-2-high\n"), "{calls}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_removed_subdirectory_does_not_block_script_renewal() {
@@ -709,4 +988,287 @@ fn a_corrupt_scripts_note_does_not_block_script_renewal() {
         include_bytes!("../adapters/fence.py")
     );
     assert!(serde_json::from_slice::<Value>(&fs::read(kit.join(".scripts.json")).unwrap()).is_ok());
+}
+
+#[test]
+fn duplicate_ssh_alias_names_the_alias_and_how_to_fix_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "mini=reader,mini=reader",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("duplicate SSH alias mini; remove or rename one --peer"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
+fn duplicate_claude_console_reports_the_duplicate_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--connect",
+            "claude-console,claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("duplicate connected account: claude-console"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn starter_check_does_not_follow_a_symlinked_slots_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let outside = root.join("outside.py");
+    fs::write(
+        &outside,
+        "def free_slots(total, busy):\n    return max(0, total - busy)\n",
+    )
+    .unwrap();
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    std::os::unix::fs::symlink(&outside, kit.join("slots.py")).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<_> = mission["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let status = Command::new(verify[0])
+        .args(&verify[1..])
+        .current_dir(&kit)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
+fn the_starter_mission_bounds_a_silent_worker_to_two_minutes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let mission: Value =
+        serde_json::from_slice(&fs::read(root.join("kit/mission.json")).unwrap()).unwrap();
+    assert_eq!(mission["timeout_ms"], json!(120_000));
+}
+
+#[cfg(unix)]
+#[test]
+fn starter_check_rejects_a_non_regular_slots_file_without_blocking() {
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    let fifo = Command::new("python3")
+        .args(["-I", "-S", "-c", "import os, sys; os.mkfifo(sys.argv[1])"])
+        .arg(kit.join("slots.py"))
+        .status()
+        .unwrap();
+    assert!(fifo.success());
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<_> = mission["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let mut child = Command::new(verify[0])
+        .args(&verify[1..])
+        .current_dir(&kit)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("starter check blocked on a FIFO slots.py");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_devin_workspace_names_the_flag_and_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let unreadable = root.join("unreadable");
+    fs::create_dir(&unreadable).unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "devin-pro",
+            "--all-in",
+            "--connect",
+            "devin",
+            "--devin-workspace",
+            unreadable.to_str().unwrap(),
+        ],
+        2,
+    );
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("--devin-workspace") && text.contains("cannot be read"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
+fn opus_and_fable_without_track_also_name_all_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (worker, expected) in [
+        (
+            "opus",
+            "--connect opus requires --track claude-cli or claude-cli-dual and --all-in",
+        ),
+        (
+            "fable",
+            "--connect fable requires --track claude-cli or claude-cli-dual with fable and --all-in",
+        ),
+    ] {
+        let err = invoke(root, &["init", "kit", "--connect", worker], 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains(expected), "{worker}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+}
+
+#[test]
+fn starter_check_skips_pathlib_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<_> = mission["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let check = *verify.last().unwrap();
+    let probe = concat!(
+        "import io, os, stat, sys\n",
+        "with open(sys.argv[1], 'rb') as f:\n",
+        "    code = f.read()\n",
+        "before = set(sys.modules)\n",
+        "status = None\n",
+        "try:\n",
+        "    exec(compile(code, sys.argv[1], 'exec'), {'__name__': '__main__'})
+",
+        "except SystemExit as e:\n",
+        "    status = e.code\n",
+        "extra = sorted(set(sys.modules) - before)\n",
+        "print(status, len(extra), *extra)\n",
+    );
+    let out = Command::new(verify[0])
+        .args(["-I", "-S", "-c", probe, check])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.trim(), "1 0", "loaded extra modules: {stdout}");
+}
+
+#[test]
+fn invalid_peer_port_names_the_peer_and_valid_range() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for spec in [
+        "mini@=reader",
+        "mini@0=reader",
+        "mini@abc=reader",
+        "mini@65536=reader",
+    ] {
+        let err = invoke(
+            root,
+            &["init", "kit", "--model", "writer", "--peer", spec],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        let expected =
+            format!("invalid peer port in {spec}; use ALIAS@PORT=MODEL with port 1 through 65535");
+        assert!(text.contains(&expected), "{spec}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+}
+
+#[test]
+fn model_names_and_paths_cannot_traverse_parent_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for args in [
+        &["init", "kit", "--model", "org/../secret"][..],
+        &[
+            "init",
+            "kit",
+            "--port",
+            "8000",
+            "--model",
+            "/models/../../etc/passwd",
+        ],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar@8000=/models/../secret",
+        ],
+    ] {
+        let err = invoke(root, args, 2);
+        let text = err.as_str().unwrap();
+        assert!(
+            text.contains("model ID or path cannot contain .. segments"),
+            "{args:?}: {text}"
+        );
+        assert!(!root.join("kit").exists());
+    }
 }

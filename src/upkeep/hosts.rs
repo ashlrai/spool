@@ -70,7 +70,7 @@ struct Found {
 impl Host {
     /// Whether another look can bring more, before there is a next version.
     fn open(&self) -> bool {
-        self.reason.is_some() || self.places.iter().any(Place::open)
+        self.reason.is_some() || self.worker == "changed" || self.places.iter().any(Place::open)
     }
     /// Whether agents were in the way. Then it needs the moment in which they rest.
     fn busy(&self) -> bool {
@@ -225,36 +225,171 @@ fn pack(target: &str, behind: &[&Found]) -> Result<Vec<u8>, String> {
     read().map_err(|_| "interrupted".into())
 }
 
+/// Describe the observed worker independently of a full Spool installation.
+fn host_row(name: &str, host: Option<&Host>) -> Value {
+    let Some(host) = host else {
+        return json!({"id":name,"has":"Not looked at yet","state":"waiting",
+            "waits":"No inspection receipt yet"});
+    };
+    let (worker, unresolved) = match host.worker.as_str() {
+        "current" | "upgraded" => (format!("worker {}", host.version), None),
+        "unmanaged" => ("a worker that you changed".into(), None),
+        "missing" => ("no worker yet".into(), None),
+        "off" => ("updates are turned off there".into(), None),
+        "custom" => (
+            "no enabled standard worker; custom commands not inspected".into(),
+            None,
+        ),
+        "unsafe" => (
+            "worker path unsafe".into(),
+            Some("Inspect the worker path before updating"),
+        ),
+        "changed" => (
+            "worker update unconfirmed".into(),
+            Some("Wait for another inspection to confirm the worker"),
+        ),
+        _ => (
+            "worker status unknown".into(),
+            Some("No usable worker inspection receipt yet"),
+        ),
+    };
+    let mut has = vec![worker];
+    has.extend(
+        host.places
+            .iter()
+            .map(|place| format!("{} {}", keep::named(&place.kind), place.version)),
+    );
+    let places: Vec<_> = host.places.iter().collect();
+    let mut row = keep::row(name, &has.join(", "), &places, host.reason.as_deref());
+    // An unavailable or unsafe worker is not an empty computer, nor a confirmed
+    // current one. Keep the place-specific update report as well.
+    if let Some(waits) = unresolved {
+        row["state"] = json!("waiting");
+        if host.reason.is_none() {
+            let detail = row["waits"]
+                .as_str()
+                .map_or_else(|| waits.to_owned(), |place| format!("{place}. {waits}"));
+            row["waits"] = json!(detail);
+        }
+    }
+    row["at"] = json!(host.at);
+    row
+}
+
 /// One line for each computer.
 pub(super) fn rows(pool: &Pool, state: &Path) -> Vec<Value> {
     let record = Record::load(state);
     fleet::hosts(pool)
         .into_iter()
-        .map(|name| {
-            let Some(host) = record.hosts.get(&name) else {
-                return json!({"id":name,"has":"Not looked at yet","state":"current"});
-            };
-            let mut has: Vec<String> = match host.worker.as_str() {
-                "current" | "upgraded" => vec![format!("worker {}", host.version)],
-                "unmanaged" => vec!["a worker that you changed".into()],
-                "missing" => vec!["no worker yet".into()],
-                "off" => vec!["updates are turned off there".into()],
-                _ => vec![],
-            };
-            has.extend(
-                host.places
-                    .iter()
-                    .map(|place| format!("{} {}", keep::named(&place.kind), place.version)),
-            );
-            if has.is_empty() {
-                let never = host.worker.is_empty();
-                let nothing = ["nothing of Spool", "not looked at yet"][usize::from(never)];
-                has.push(nothing.into());
-            }
-            let places: Vec<_> = host.places.iter().collect();
-            let mut row = keep::row(&name, &has.join(", "), &places, host.reason.as_deref());
-            row["at"] = json!(host.at);
-            row
-        })
+        .map(|name| host_row(&name, record.hosts.get(&name)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observed(worker: &str) -> Host {
+        Host {
+            worker: worker.into(),
+            version: VERSION.into(),
+            at: 42,
+            ..Host::default()
+        }
+    }
+
+    #[test]
+    fn a_peer_can_have_only_a_current_worker() {
+        let host = observed("current");
+        let row = host_row("peer", Some(&host));
+        assert_eq!(row["has"], format!("Worker {VERSION}"));
+        assert_eq!(row["state"], "current");
+        assert_eq!(row["at"], 42);
+        assert!(row["waits"].is_null());
+        assert!(!host.open());
+        assert!(host.places.is_empty());
+    }
+
+    #[test]
+    fn a_custom_worker_is_not_an_empty_computer_or_an_install_request() {
+        let host = observed("custom");
+        let row = host_row("peer", Some(&host));
+        assert_eq!(
+            row["has"],
+            "No enabled standard worker; custom commands not inspected"
+        );
+        assert_eq!(row["state"], "current");
+        assert!(!host.open());
+    }
+
+    #[test]
+    fn an_unknown_unsafe_or_changed_worker_is_never_reported_current() {
+        for (worker, has, retry) in [
+            ("", "Worker status unknown", false),
+            ("unsafe", "Worker path unsafe", false),
+            ("changed", "Worker update unconfirmed", true),
+            ("future_status", "Worker status unknown", false),
+        ] {
+            let host = observed(worker);
+            let row = host_row("peer", Some(&host));
+            assert_eq!(row["has"], has, "{worker}");
+            assert_eq!(row["state"], "waiting", "{worker}");
+            assert!(row["waits"].is_string(), "{worker}");
+            assert_eq!(host.open(), retry, "{worker}");
+        }
+        let row = host_row("peer", None);
+        assert_eq!(row["has"], "Not looked at yet");
+        assert_eq!(row["state"], "waiting");
+        assert!(row.get("at").is_none());
+    }
+
+    #[test]
+    fn unconfirmed_worker_preserves_the_app_update_explanations() {
+        for (worker, note) in [
+            ("unsafe", "Inspect the worker path before updating"),
+            (
+                "changed",
+                "Wait for another inspection to confirm the worker",
+            ),
+            ("", "No usable worker inspection receipt yet"),
+        ] {
+            let mut host = observed(worker);
+            for (state, reason, explanation) in [
+                (
+                    "failed",
+                    Some("setup_failed"),
+                    "0.1.23 did not start as the app. 0.1.22 stays until the next version. The setup program did not finish",
+                ),
+                ("manual", None, "The app needs you for 0.1.23"),
+                (
+                    "held",
+                    None,
+                    "You went back from 0.1.23. The app waits for the next version",
+                ),
+            ] {
+                host.places = vec![Place {
+                    kind: "desktop".into(),
+                    version: "0.1.22".into(),
+                    state: state.into(),
+                    reason: reason.map(str::to_owned),
+                    to: Some("0.1.23".into()),
+                    ..Place::default()
+                }];
+                let row = host_row("peer", Some(&host));
+                assert_eq!(row["state"], "waiting", "{worker}: {state}");
+                assert_eq!(row["waits"], format!("{explanation}. {note}"));
+            }
+        }
+    }
+
+    #[test]
+    fn an_explicit_failure_overrides_the_unknown_worker_explanation() {
+        let mut host = observed("changed");
+        host.reason = Some("unreachable".into());
+        let row = host_row("peer", Some(&host));
+        assert_eq!(row["has"], "Worker update unconfirmed");
+        assert_eq!(row["waits"], "It does not answer");
+        assert_eq!(row["state"], "waiting");
+        assert!(host.open());
+    }
 }

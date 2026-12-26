@@ -276,6 +276,10 @@ fn called(kind: &str) -> (&'static str, &'static str) {
         "install" => ("a new version of Spool", "new versions of Spool"),
         "pool" => ("a new pool file", "new pool files"),
         "proposal" => ("a change from a teammate", "changes from teammates"),
+        "mate" => (
+            "a persistent agent that needs you",
+            "persistent agents that need you",
+        ),
         "outbox" => ("a message to send", "messages to send"),
         "closed" => ("a closed pull request", "closed pull requests"),
         "release" => ("a failed release", "failed releases"),

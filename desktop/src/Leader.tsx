@@ -113,7 +113,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     <Looked up={turn.looked}/>
     {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
-        <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
+        <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':turn.why??'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
           <button className="link" onClick={()=>app.ask(turn.message,false,{resume:turn.id})} disabled={app.sending}>Resume turn</button>:
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
@@ -130,7 +130,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
 }
 
 type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void}
-/** A draft belongs to this factory, not to whether its sidebar is open. */
+/** A draft belongs to the current factory, not whether its panel is open. */
 export function Leader(props:LeaderProps){
   const [input,setInput]=useLasting('leader.text','')
   return props.app.panel||props.state.layout.orb?<LeaderPanel {...props} input={input} setInput={setInput}/>:null
@@ -144,8 +144,7 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
-  // A deliberate open can focus the panel before its factory reading is ready.
-  // Only move that fallback focus to the composer if nobody has moved elsewhere.
+  // Only hand off focus from the panel itself after a deliberate open before its reading.
   useLayoutEffect(()=>{if(app.panel&&ready&&document.activeElement===aside.current)box.current?.focus()},[app.panel,ready])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
@@ -163,14 +162,12 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
   async function send(){
     if(app.sending||!input.trim())return
     const message=input.trim()
-    // Keep focus from this deliberate gesture. A read-only draft can hold focus
-    // while the leader answers, without taking it back when the reply arrives.
-    box.current?.focus()
     setInput('')
     if(asked.gone)asked.choose(who)
     const ok=await app.ask(message,includeContext,{of:who?.way})
     if(!ok)setInput(message)
     else setContext(true)
+    box.current?.focus()
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
@@ -200,7 +197,7 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
-          readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
+          disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
         <div className="between">

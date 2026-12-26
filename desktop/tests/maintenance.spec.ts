@@ -225,6 +225,31 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   expect(fixture.calls.filter(c=>c.op==='maintenance').at(-1)).toEqual({op:'maintenance',policy:null})
 })
 
+test('the three Grok Build software entries keep their own existing versions and scope',async({page,fixture})=>{
+  const tools=fixture.machines.local.tools as Record<string,object>
+  const observed_at=fixture.snapshot.as_of
+  tools.grok={manager:'native',current:'1.1.1',available:null,state:'current',detail:'',observed_at}
+  tools['cursor-cli']={manager:'native',current:'2.2.2',available:null,state:'current',detail:'',observed_at}
+  tools.cursor={manager:'app',current:'3.3.3',available:null,state:'current',detail:'',observed_at}
+  fixture.tools.push('grok','cursor-cli','cursor')
+  fixture.workspace.maintenance=approval
+  fixture.policy!.tools.push('cursor-cli')
+  await page.goto('/')
+  await visit(page,'Updates')
+  const table=page.getByRole('table',{name:'Software on This computer'})
+  for(const [name,version,scope] of [
+    ['Grok Build TUI','1.1.1','Excluded'],
+    ['Grok Build CLI (former Cursor CLI)','2.2.2','Approved'],
+    ['Grok Build Desktop (former Cursor)','3.3.3','Excluded'],
+  ]) {
+    const row=table.getByRole('row').filter({has:page.getByText(name,{exact:true})})
+    await expect(row).toHaveCount(1)
+    await expect(row).toContainText(version)
+    await expect(row).toContainText(scope)
+  }
+  expect(fixture.calls.filter(c=>c.op==='maintenance'||c.op==='maintain'||c.op==='restart'||c.op==='updateItself')).toEqual([])
+})
+
 test('an app that has its update says that it waits for a restart, and since when',async({page,fixture})=>{
   const now=fixture.snapshot.as_of
   const row={manager:'app',current:'1.14.0',available:'1.15.0',observed_at:now},day=86400
@@ -509,20 +534,21 @@ test('machine history and disk space share the keyboard cursor, and a filling di
   await visit(page,'Compute')
   const slider=page.getByRole('slider',{name:'Readings over time'})
   // What the system would give back counts as free.
-  await expect(slider).toHaveAttribute('aria-valuetext',/Disk free 29 GiB/)
-  await expect(page.locator('.computeDetails')).toContainText('128 GiB total9 GiB at once')
+  await expect(slider).toHaveAttribute('aria-valuetext',/Disk available 29 GiB/)
+  await expect(page.locator('.computeDetails')).toContainText('128 GiB total9 GiB free now')
   await expect(page.getByText('Disk full in 4h 0m at 7 GiB an hour')).toBeVisible()
   await slider.press('ArrowLeft')
-  await expect(slider).toHaveAttribute('aria-valuetext',/CPU busy 12%.*Disk free 31 GiB/)
+  await expect(slider).toHaveAttribute('aria-valuetext',/CPU busy 12%.*Disk available 31 GiB/)
   await button(page,'Latest').click()
   // An older reading says its age and raises no alarm.
-  const studio=page.getByRole('button',{name:/^studio, Normal/})
-  await expect(studio.locator('.status.dim')).toHaveText('Normal2m ago')
+  const studio=page.getByRole('button',{name:/^studio, Last Normal/})
+  await expect(studio.locator('.status.dim')).toHaveText('Last Normal2m ago')
   await studio.click()
   await expect(page.getByRole('region',{name:'studio details'})).toContainText('Saved ')
+  await expect(page.getByRole('region',{name:'studio details'})).toContainText('Last disk forecast is not current')
   await expect(page.locator('.computeFleet .warn')).toHaveCount(0)
   await page.getByRole('button',{name:/^This computer,/}).click()
-  await button(page,'1 agent').click()
+  await button(page,'1 configured worker').click()
   await expect(page.locator('.rsName')).toHaveText(['Codex','This computer'])
   // Reading every file is not for a page that is only opened.
   expect(fixture.calls.some(c=>c.op==='storage')).toBe(false)
@@ -550,6 +576,37 @@ test('one computer stands without a list, and before the first check the page as
   await expect(page.locator('.computeView')).not.toContainText('—')
 })
 
+test('disk availability and immediate free are separate, and missing or future observations stay historical',async({page,fixture})=>{
+  const local=fixture.compute.machines.local as {sample:ComputeSample;fresh:boolean;scan_failed:boolean;workers:string[];trend:ComputeSample[]}
+  fixture.compute.spool={cores_in_use:0,cores_allowed:6,cores_left:2,work_waits:false}
+  await page.goto('/')
+  await visit(page,'Compute')
+  const work=page.getByRole('region',{name:'Checks and builds on this computer'})
+  await expect(work.locator('.lead')).toHaveText('0 of 6 slots reserved')
+  await expect(page.getByRole('button',{name:/^This computer,/})).toContainText('1 configured worker')
+  await expect(page.getByRole('button',{name:/^This computer,/})).toContainText('41%')
+  await expect(page.getByRole('slider',{name:'Readings over time'})).toHaveAttribute('aria-valuetext',/Disk available 29 GiB/)
+  await expect(page.locator('.computeDetails')).toContainText('9 GiB free now')
+  await expect(page.locator('.computeFacts')).toContainText('available may include reclaimable space')
+  const future={...local.sample,observed_at:local.sample.observed_at+3600}
+  fixture.compute.machines={local:{...local,trend:[local.sample,future]}}
+  await page.reload()
+  await visit(page,'Compute')
+  await expect(page.getByRole('region',{name:'This computer details'})).toContainText('The last plotted reading does not match the current machine sample.')
+  await expect(page.locator('.computeDetails')).toContainText('9 GiB free then')
+  await expect(page.getByText(/Disk full in/)).toHaveCount(0)
+  fixture.compute.machines={local:{...local,trend:[future],sample:future}}
+  fixture.compute.as_of=future.observed_at
+  Reflect.deleteProperty(fixture.compute,'spool')
+  await page.reload()
+  await visit(page,'Compute')
+  await expect(page.getByText('Local check and build policy unavailable.')).toBeVisible()
+  await expect(page.getByRole('region',{name:'This computer details'})).toContainText('Observation time is ahead of this clock.')
+  await expect(page.locator('.computeDetails')).toContainText('9 GiB free then')
+  await expect(page.getByText(/Disk full in/)).toHaveCount(0)
+  expect(fixture.calls.some(c=>c.op==='storage'||c.op==='compute'&&c.cores!==undefined)).toBe(false)
+})
+
 test('the page says what Spool takes of this computer, and a person sets how much that may be',async({page,fixture})=>{
   const words='oMLX holds 18.8 GB of memory and has not worked for 3h 12m. With an Idle Timeout in its settings it gives that back by itself.'
   fixture.compute.machines.local={...fixture.compute.machines.local,idle_models:[words]}
@@ -557,26 +614,32 @@ test('the page says what Spool takes of this computer, and a person sets how muc
   await page.goto('/')
   await visit(page,'Compute')
   await expect(page.getByRole('region',{name:'This computer details'})).toContainText(words)
-  const work=page.getByRole('region',{name:'What Spool uses'}),cores=work.getByRole('combobox',{name:'Cores that Spool may use'})
+  const work=page.getByRole('region',{name:'Checks and builds on this computer'}),cores=work.getByRole('combobox',{name:'Cores that Spool may use'})
   const answer=work.locator('.lead')
-  await expect(answer).toHaveText('Spool uses 5 of 6 cores, 2 stay yours')
-  await expect(work).toContainText('Some wait until there is room.')
+  await expect(answer).toHaveText('5 of 6 slots reserved')
+  await expect(work).toContainText('2 outside this check and build limit')
+  await expect(work).toContainText('Not agent jobs or measured CPU use')
+  await expect(work).toContainText('Some checks or builds wait.')
   await expect(cores.locator('option')).toHaveCount(8)
   await expect(cores.locator('option:checked')).toHaveText('6 cores, as usual')
   await shot(page,'compute-work')
   // It stays true while somebody looks at it, whether or not computers are monitored.
   fixture.compute.spool={cores_in_use:3,cores_allowed:6,cores_left:2,work_waits:false}
   await page.clock.fastForward(10000)
-  await expect(answer).toHaveText('Spool uses 3 of 6 cores, 2 stay yours')
+  await expect(answer).toHaveText('3 of 6 slots reserved')
+  fixture.compute.spool={cores_in_use:7,cores_allowed:6,cores_left:2,work_waits:true}
+  await page.clock.fastForward(10000)
+  await expect(answer).toHaveText('7 of 6 slots reserved')
+  await expect(work).toContainText('Reservations exceed the current limit')
   await cores.selectOption('1 core')
-  await expect(answer).toHaveText('Spool uses 0 of 1 core, 7 stay yours')
-  await expect(work).not.toContainText('Some wait')
+  await expect(answer).toHaveText('0 of 1 slot reserved')
+  await expect(work).not.toContainText('Some checks or builds wait')
   await cores.selectOption('7 cores')
-  await expect(answer).toHaveText('Spool uses 0 of 7 cores, 1 stays yours')
+  await expect(answer).toHaveText('0 of 7 slots reserved')
   await cores.selectOption('8 cores')
-  await expect(answer).toHaveText('Spool uses 0 of 8 cores')
+  await expect(answer).toHaveText('0 of 8 slots reserved')
   await cores.selectOption('6 cores, as usual')
-  await expect(answer).toHaveText('Spool uses 0 of 6 cores, 2 stay yours')
+  await expect(answer).toHaveText('0 of 6 slots reserved')
   expect(fixture.calls.flatMap(c=>c.op==='compute'&&c.cores!==undefined?[c]:[])).toEqual(
     [1,7,8,0].map(cores=>({op:'compute',refresh:false,cores})))
 })
@@ -809,6 +872,38 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
   await expect(page.locator('.intro p')).toHaveText(['The queue is not running','No job waits.'])
   expect(fixture.calls.filter(c=>c.op==='control')).toEqual([{op:'control',action:'drain'}])
   await expect(button(page,'Run queue')).toBeVisible()
+})
+
+test('maintenance separates a queue hold receipt from the last completed run',async({page,fixture})=>{
+  const s=fixture.snapshot
+  fixture.workspace.maintenance=approval
+  s.queue.hold={reason:'update',until:s.as_of+300}
+  await page.clock.install()
+  await page.goto('/')
+  await visit(page,'Updates')
+  const schedule=page.getByLabel('Automatic maintenance')
+  const receipt=schedule.getByLabel('Queue update hold')
+  await expect(schedule.getByText('Last completed run',{exact:true})).toBeVisible()
+  await expect(schedule.getByText('None recorded',{exact:true})).toBeVisible()
+  await expect(receipt).toContainText('Queue reports an update hold. New work waits.')
+  await expect(receipt).toContainText('Reported deadline:')
+  await expect(receipt).toContainText('does not establish which maintenance step is running')
+  await expect(button(schedule,'Run maintenance')).toBeEnabled()
+  fixture.readLost=true
+  await soon(page,expect=>expect(receipt).toContainText('Last queue reading reported an update hold. Current hold status is unknown.'))
+  fixture.readLost=false
+  s.as_of=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  s.queue.hold={reason:'update',until:s.as_of-1}
+  await soon(page,expect=>expect(receipt).toContainText('Last reported update hold deadline has passed. Current hold status is unknown.'))
+  delete s.queue.hold
+  s.as_of=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  await soon(page,expect=>expect(receipt).toContainText('No update hold in the last queue reading.'))
+  await expect(receipt).not.toContainText('Reported deadline:')
+  // Cached, successful-looking readings still age instead of promising that no hold exists.
+  await page.clock.fastForward(70000)
+  await expect(receipt).toContainText('Queue update hold status unavailable.')
+  await expect(receipt).not.toContainText('No update hold')
+  expect(fixture.calls.filter(c=>c.op==='maintain'||c.op==='maintenance'||c.op==='restart'||c.op==='work'||c.op==='updateItself')).toEqual([])
 })
 
 test('a maintenance receipt tells what was freed, and an older one does not guess',async({page,fixture})=>{

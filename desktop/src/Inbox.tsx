@@ -200,7 +200,7 @@ export function want(id:string){wanted=id;window.dispatchEvent(new Event('spool-
  *
  * On its page `children` stand beside the question, and the rest are lines below. With `first` it is only
  * the question and how many more there are, for a narrow place such as above a conversation. */
-export function Inbox({app,first=false,children}:{app:App;first?:boolean;children?:ReactNode}){
+export function Inbox({app,first=false,compact=false,children}:{app:App;first?:boolean;compact?:boolean;children?:ReactNode}){
   const {profile}=useContext(LeaderIdentity)
   const [at,setAt]=useState(''),[tries,setTries]=useState<Record<string,Try|undefined>>({}),[fresh,setFresh]=useState(false),[apart,setApart]=useState<string[]>([]),[shown,more]=useMore(6,30)
   const section=useRef<HTMLElement>(null),draft=useRef<Record<string,string>>({}),before=useRef<string[]>([]),mine=useRef(false)
@@ -248,11 +248,12 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
   })
   // Before the page is there, its question would only pass through the other place.
   if(!e||!app.snapshot)return null
-  const rest=groups.filter(g=>!g.includes(e)),left=order.length-1
-  const ask=<section className={'inbox'+(first?' first':'')+(fresh?' fresh':'')} aria-label="Needs you" ref={section} tabIndex={-1}><News app={app}/>
-    <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first} draft={draft.current} each={()=>setApart([...apart,e.kind])}/>
+  const rest=groups.filter(g=>!g.includes(e)),left=order.length-1,condensed=compact&&order.length===1
+  const ask=<section className={'inbox'+(first||condensed?' first':'')+(fresh?' fresh':'')} aria-label="Needs you" ref={section} tabIndex={-1}><News app={app}/>
+    <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first||condensed} draft={draft.current} each={()=>setApart([...apart,e.kind])}/>
     {first&&left>0&&<button className="link ibLeft" onClick={()=>app.navigate('overview')}>{left} more</button>}</section>
   if(first)return ask
+  if(condensed)return <>{children}{ask}<Own app={app}/></>
   const one=(x:Entry,others:Entry[])=>others.length&&x.all?x.all.ask:parts(app,x)[0]
   return <><div className="intro hero asking">{ask}<div>{children}</div></div>
     {left>0&&<section className="ibMore" aria-label="Also waits"><div className="sectionHead"><h2>{left} more</h2><button className="link" onClick={next}>Next<span aria-hidden><Kbd>N</Kbd></span></button></div>

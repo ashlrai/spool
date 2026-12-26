@@ -146,6 +146,18 @@ struct Out {
     why: String,
     /// Only a log points at it. No try has shown that it is the cause.
     guess: bool,
+    /// The one of our checks that it is blamed for, if that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check: Option<String>,
+}
+
+impl Out {
+    /// Whether it was only guessed that this check fails because of it.
+    fn guessed(&self, id: &str) -> bool {
+        // Before `check` was written down, only the reason named it.
+        let named = || self.why.starts_with(&still_fails(id));
+        self.guess && self.check.as_ref().map_or_else(named, |check| check == id)
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -391,6 +403,15 @@ fn check_lines(log: &str) -> Vec<String> {
     lines
 }
 
+/// The last try counts within a job, not across systems or shards.
+fn failed_across_jobs(logs: impl IntoIterator<Item = String>) -> Vec<String> {
+    logs.into_iter()
+        .flat_map(|log| checks::failed(&log))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn report(lines: &[String]) -> Option<Value> {
     let start = lines.iter().rposition(|l| l == "{")?;
     let text = lines[start..].join("\n");
@@ -443,6 +464,10 @@ fn count(changes: usize) -> String {
 
 fn why(checks: &str, said: &str) -> String {
     format!("{checks} failed on GitHub with it. Its log says: {said}")
+}
+
+fn still_fails(id: &str) -> String {
+    format!("{id} still fails here after leaving changes out")
 }
 
 /// What GitHub says about a commit.
@@ -867,6 +892,28 @@ impl<'a> Hub<'a> {
                     .filter(|(_, text)| text.contains("\nSpool-Job: "))
                     .map(|(change, _)| change)
             };
+            // A log also names what is innocent. If what it pointed at is gone and the
+            // same check still fails, only trying tells.
+            let wrong = failing
+                .iter()
+                .find(|(id, _)| d.out.iter().any(|out| out.guessed(id)));
+            if let Some((id, said)) = wrong {
+                let with = |out: &Out| !out.guessed(id);
+                let out: Vec<_> = d.out.iter().filter(|out| with(out)).collect();
+                let out: Vec<_> = out.iter().map(|out| out.change.clone()).collect();
+                let whole = self.tree.without(&base, &out)?;
+                if let Some(change) = self.culprit(&base, &whole, id)? {
+                    d.out.retain(with);
+                    d.exclude(Out {
+                        change,
+                        why: format!("{id} fails here with it and not without it: {said}"),
+                        guess: false,
+                        check: Some(id.clone()),
+                    });
+                    head = self.rest(d)?;
+                    continue;
+                }
+            }
             let n = d.out.len();
             for (id, said) in &failing {
                 let found = self.tree.test_change(said, &range, own())?;
@@ -877,8 +924,9 @@ impl<'a> Hub<'a> {
                 if let Some(change) = found {
                     d.exclude(Out {
                         change: change.clone(),
-                        why: format!("{id} still fails here after leaving changes out: {said}"),
+                        why: format!("{}: {said}", still_fails(id)),
                         guess: true,
+                        check: Some(id.clone()),
                     });
                 }
             }
@@ -901,6 +949,36 @@ impl<'a> Hub<'a> {
             }
             head = self.rest(d)?;
         }
+    }
+
+    /// The first change with which a check fails on this computer. None if it fails
+    /// without all of them, or if what it fails with is not ours to take back.
+    fn culprit(&self, base: &str, head: &str, id: &str) -> Result<Option<String>> {
+        let Some(steps) = self.tree.steps(base, head, &[])? else {
+            return Ok(None);
+        };
+        let only = [id.to_owned()];
+        let fails =
+            |n: usize| Ok::<_, anyhow::Error>(!self.tree.failing(&steps[n], &only)?.is_empty());
+        let (mut low, mut high) = (0, steps.len() - 1);
+        if !fails(high)? || fails(low)? {
+            return Ok(None);
+        }
+        // It passes with the first `low` of them, and fails with the first `high`.
+        while high - low > 1 {
+            let at = (low + high) / 2;
+            if fails(at)? {
+                high = at;
+            } else {
+                low = at;
+            }
+        }
+        let made = self.tree.every(&format!("{base}..{head}"))?;
+        Ok(made
+            .into_iter()
+            .nth(high - 1)
+            .filter(|(_, text)| text.contains("\nSpool-Job: "))
+            .map(|(change, _)| change))
     }
 
     fn send_head(&self, d: &mut Delivery, head: &str, seen: Option<&str>) -> Result<()> {
@@ -1063,8 +1141,7 @@ impl<'a> Hub<'a> {
         d: &Delivery,
         bad: &[&Value],
     ) -> Result<Option<JoinHandle<Result<Option<Search>>>>> {
-        let logs: String = bad.iter().map(|c| self.log(c)).collect();
-        let ids = checks::failed(&logs);
+        let ids = failed_across_jobs(bad.iter().map(|c| self.log(c)));
         if ids.is_empty() {
             return Ok(None);
         }
@@ -1121,13 +1198,14 @@ impl<'a> Hub<'a> {
         made.retain(|(_, text)| text.contains("\nSpool-Job: "));
         let mut out = vec![];
         for check in bad {
-            for said in self.faults(check) {
+            for (id, said) in self.faults(check) {
                 let made = made.iter().map(|(c, _)| c);
                 if let Some(change) = self.tree.pointed(&said, &d.commit, made)? {
                     out.push(Out {
                         change: change.clone(),
                         why: why(named(check), &said),
                         guess: true,
+                        check: id,
                     });
                 }
             }
@@ -1278,8 +1356,13 @@ impl<'a> Hub<'a> {
             return Ok(());
         };
         self.fetch(&self.ship.into)?;
-        let guess = false;
-        self.leave(d, vec![Out { change, why, guess }])
+        let out = Out {
+            change,
+            why,
+            guess: false,
+            check: None,
+        };
+        self.leave(d, vec![out])
     }
 
     /// What the steps of a check wrote that failed.
@@ -1369,26 +1452,30 @@ impl<'a> Hub<'a> {
 
     /// What the log of a failed check says about it, as one line of text.
     fn said(&self, check: &Value) -> String {
-        let mut text = self.faults(check).join(" | ");
+        let faults = self.faults(check).into_iter().map(|(_, said)| said);
+        let mut text = faults.collect::<Vec<_>>().join(" | ");
         shorten(&mut text, 1400);
         text
     }
 
     /// The same, one for each of ours that failed in it. A job runs many of them,
-    /// and each can be the fault of another change.
-    fn faults(&self, check: &Value) -> Vec<String> {
+    /// and each can be the fault of another change. The name of each comes first.
+    fn faults(&self, check: &Value) -> Vec<(Option<String>, String)> {
         let lines = check_lines(&self.log(check));
         if let Some(report) = report(&lines) {
             let failed = report["failed"].as_array().into_iter().flatten();
-            let ends = failed.filter_map(|f| f["end"].as_str());
-            let ends: Vec<_> = ends
-                .map(|end| reason(&Vec::from_iter(end.lines())))
+            let ends: Vec<_> = failed
+                .filter_map(|f| Some((&f["id"], f["end"].as_str()?)))
+                .map(|(id, end)| {
+                    let said = reason(&Vec::from_iter(end.lines()));
+                    (id.as_str().map(str::to_owned), said)
+                })
                 .collect();
             if !ends.is_empty() {
                 return ends;
             }
         }
-        vec![reason(&lines)]
+        vec![(None, reason(&lines))]
     }
 
     /// Write down how long the changes in this merge were under way.
@@ -1931,6 +2018,25 @@ pub fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_in_another_failed_job_does_not_erase_a_failure() {
+        let linux = "Linux 1\tcheck\t2026-01-01T12:00:00.1Z ✗ engine/a 1.0 s\n\
+                     ✗ engine/retried 1.0 s\n✓ engine/retried 1.1 s\n✓ engine/b 1.0 s\n";
+        let windows = "Windows 1\tcheck\t2026-01-01T12:00:00.2Z ✓ engine/a 1.0 s\n\
+                       ✗ engine/b 1.0 s";
+        for logs in [[linux, windows], [windows, linux]] {
+            assert_eq!(
+                failed_across_jobs(logs.map(str::to_owned)),
+                ["engine/a", "engine/b"]
+            );
+        }
+        assert_eq!(
+            failed_across_jobs([linux.to_owned(), linux.to_owned(), String::new()]),
+            ["engine/a"]
+        );
+        assert!(failed_across_jobs([String::new(), "no check here".into()]).is_empty());
+    }
 
     #[test]
     fn a_merge_during_a_release_gets_its_own() {

@@ -609,8 +609,8 @@ fn hear(p: &mut Round) -> Result<bool> {
         return Ok(false);
     };
     let area = match ended {
-        Some(entry) => named(p.q.verified(&entry)?.1[AREA].as_bytes()),
-        None => None,
+        Ok(entry) => named(p.q.verified(&entry)?.1[AREA].as_bytes()),
+        Err(_) => None,
     };
     let issue = p.progress.tracker.issues.entry(number).or_default();
     issue.sorting = None;

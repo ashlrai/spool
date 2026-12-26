@@ -13,10 +13,13 @@ import { card } from './card.mjs'
 import { NOTHING, draw, line, tell } from './numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
+import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = process.argv[2] ?? join(ROOT, 'site/out')
-const SITE = 'https://spool.ashlr.ai'
+const SITE = 'https://spoolsf.com'
+// A published Atom ID stays the same when the feed moves to a new address.
+const FEED_ID = 'https://spool.ashlr.ai/changelog'
 const REPO = 'https://github.com/ashlrai/spool'
 
 const read = name => readFileSync(join(ROOT, name), 'utf8')
@@ -67,13 +70,26 @@ if (numbers) {
   write('numbers.json', counted)
 }
 
+/* The distinct public run count is separate from the Git/CI numbers branch.
+   Its reviewed producer is not yet qualified, so no read or fetch happens
+   until the explicit allowlist is populated. No local factory is accessed. */
+let publicRuns = null
+if (approvedRunProducers.length) {
+  const RUNS = 'refs/remotes/origin/public-runs'
+  if (process.env.VERCEL) git('fetch', '--quiet', '--depth=1', REPO, `+refs/heads/public-runs:${RUNS}`)
+  const sourceCommit = git('rev-parse', '--verify', RUNS)
+  const bytes = sourceCommit ? Number(git('cat-file', '-s', `${sourceCommit}:runs.json`)) : 0
+  if (Number.isSafeInteger(bytes) && bytes > 0 && bytes <= 512_000)
+    publicRuns = publicRunReceipt(git('show', `${sourceCommit}:runs.json`), sourceCommit, approvedRunProducers)
+}
+
 /* The changelog up to the version that people can get. A newer one is in the file
    while its packages are built. */
 const release = JSON.parse(read('site/release.json')), CHANGELOG = 'CHANGELOG.md'
 const long = date => new Date(date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const [lead, ...versions] = read(CHANGELOG).split(/^(?=## v)/m)
 const newest = Math.max(0, versions.findIndex(text => text.startsWith(`## v${release.version} `)))
-const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : file === NUMBERS ? proof : read(file)
+const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : file === NUMBERS ? proof + runMarkdown(publicRuns) : read(file)
 
 /* Every page: the Markdown it is made from, its address and its place in the list. */
 const list = parse(read('docs/README.md')).find(block => block.type === 'table').rows.slice(1).map(([subject, links]) => ({
@@ -180,7 +196,7 @@ const facts = {
     ? 'macOS asks once whether you want to open it.'
     : `Apple has not checked this app, so macOS stops it once: open Spool, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`),
   written: numbers
-    ? `Spool builds itself, with people steering. <a href="/numbers">${numbers.verified.toLocaleString('en-US')} of ${numbers.changes.toLocaleString('en-US')} changes passed their checks before landing</a> in the count of ${long(numbers.read_at)} at ${new Date(numbers.read_at).toISOString().slice(11, 16)} UTC. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`
+    ? `Spool builds itself, with people steering. <a href="/numbers" data-latest-total>${numbers.verified.toLocaleString('en-US')} of ${numbers.changes.toLocaleString('en-US')} changes passed their checks before landing</a> in the count of <time data-latest-at datetime="${safe(numbers.read_at)}">${long(numbers.read_at)} at ${new Date(numbers.read_at).toISOString().slice(11, 16)} UTC</time>. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`
     : `Spool builds itself, with people steering. This build has no count. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`,
   proven: numbers ? line(numbers) : '<a href="/numbers">What a check has proven</a>',
 }
@@ -188,7 +204,7 @@ const facts = {
 const made = { '@type': 'Organization', '@id': `${SITE}/#maker`, name: 'Ashlr', url: 'https://ashlr.ai/', sameAs: ['https://github.com/ashlrai'] }
 const about = 'Spool runs Claude Code, Codex, Grok, Devin, Gemini and local models as one team that checks its own work. A free, open-source software factory.'
 const data = [
-  { '@type': 'WebSite', '@id': `${SITE}/#site`, name: 'Spool', alternateName: ['Ashlr Spool', 'spool.ashlr.ai'], url: `${SITE}/`, publisher: { '@id': made['@id'] } },
+  { '@type': 'WebSite', '@id': `${SITE}/#site`, name: 'Spool', alternateName: ['Ashlr Spool', 'spoolsf.com'], url: `${SITE}/`, publisher: { '@id': made['@id'] } },
   made,
   {
     '@type': 'SoftwareApplication', '@id': `${SITE}/#spool`, name: 'Spool', description: about, url: `${SITE}/`, image: `${SITE}/og.png`,
@@ -212,10 +228,12 @@ const agents = table.filter(({ program }, i, all) => program && i === all.findIn
 const alone = table.filter(({ kind, name }) => kind === 'persistent' && !agents.some(one => one.name === name))
 const done = rows => rows.filter(({ kind, tried }) => !kind || tried).length
 const receipts = persistentReceipts(read('docs/persistent-agents.md'), table.filter(({ kind }) => kind === 'persistent').map(({ name }) => name), REPO)
+// These are distinct connections in the same renamed product family, not new adapter IDs.
+const grokLabels = { grok: 'Grok Build TUI', cursor: 'Grok Build ACP' }
 const works = [
   ['Coding agents', `Spool starts them on your computer, gives each one a job and checks what comes back. ${done(agents)} of these have finished jobs here. The others start the way their makers document.`,
-    agents.map(({ id, name, mark, kind, tried }) => ({ name, mark, ...kind ? {
-      how: `${tried ? 'Has finished jobs here.' : 'Starts the way its maker documents. Not tried here yet.'} \`--connect ${id} --project FOLDER\``, page: 'docs/providers.md#use-any-other-agent',
+    agents.map(({ id, name, mark, kind, tried }) => ({ name: Object.hasOwn(grokLabels, id) ? grokLabels[id] : name, mark, grokFamily: Object.hasOwn(grokLabels, id), former: id === 'cursor' ? 'Formerly Cursor.' : '', ...kind ? {
+      how: `${id === 'cursor' ? 'Formerly Cursor. ' : ''}${tried ? 'Has finished jobs here.' : 'Starts the way its maker documents. Not tried here yet.'} \`--connect ${id} --project FOLDER\``, page: 'docs/providers.md#use-any-other-agent',
     } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: 'docs/providers.md#choose-the-accounts' } }))],
   ['Persistent agents', `${alone.length} persistent agents listed. ${alone.filter(({ name }) => receipts.has(name)).length} have a contribution recorded here.`,
     alone.map(({ name, mark, needs }) => ({ name, mark, status: receipts.has(name) ? 'Contribution recorded' : 'Contribution not yet recorded', how: `${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
@@ -233,9 +251,9 @@ const logo = mark => {
   write(`marks/${mark}.svg`, read(`desktop/public/brands/${mark}.svg`))
   return `<img${mono.has(mark) ? ' class="ink"' : ''} src="${src}" alt="" width="28" height="28" loading="lazy">`
 }
-const worksRow = ({ name, mark, how, page }, persistent) => {
+const worksRow = ({ name, mark, how, page, grokFamily, former }, persistent) => {
   const [file, part] = page.split('#')
-  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${persistent ? ' class="persistent-agent"' : ''}>${logo(mark)}${safe(name)}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
+  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${persistent ? ' class="persistent-agent"' : grokFamily ? ' class="grok-family"' : ''}${former ? ` aria-description="${safe(former)}"` : ''}>${logo(mark)}${safe(name)}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
 }
 // The homepage groups persistent agents by what they are. The guide and llms.txt keep
 // the separate evidence of which agents contributed; a place here is not that claim.
@@ -264,11 +282,22 @@ function page(file, address, { title, about, nodes, main, words }) {
   map.push({ address, day: changed[file] })
 }
 
+// Static build data remains authoritative without JavaScript. Only the two
+// public count pages have a lightweight same-origin freshness client.
+function attachLatest(name) {
+  if (!numbers) return
+  const receipt = { version: numbers.version, repository: numbers.repository, branch: numbers.branch,
+    commit: numbers.commit, started_at: numbers.started_at, read_at: numbers.read_at, changes: numbers.changes, verified: numbers.verified,
+    history: numbers.history && { step: numbers.history.step, rows: numbers.history.rows.map(([at,all,verified]) => [at,all,verified,null]) },
+    pace: numbers.pace && { bucket_seconds: numbers.pace.bucket_seconds, rows: numbers.pace.rows } }
+  const html = readFileSync(join(OUT, name+'.html'), 'utf8')
+  write(name+'.html', html.replace('</body>', () => `<div hidden data-latest-receipt>${safe(JSON.stringify(receipt))}</div><script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
+}
 page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
-
 /* The same page with a script before all others that says on the screen what the browser does with it. */
 const first = readFileSync(join(OUT, 'index.html'), 'utf8')
 write('look.html', first.replace('<script src=', `<meta name="robots" content="noindex">\n  <script src="${named('look.js')}"></script>\n  <script src=`))
+attachLatest('index')
 write('404.html', fill(read('site/404.html'), files))
 
 const link = (file, name, here) => `<a href="${pages.get(file)}"${file === here ? ' aria-current="page"' : ''}>${safe(name)}</a>`
@@ -300,10 +329,12 @@ for (const [file, text] of texts) {
 /* What is proven has a page of its own kind. */
 const markOf = id => table.filter(one => one.id === id && one.mark).map(({ mark }) => logo(mark))[0] ?? '<i></i>'
 const told = toHtml(NUMBERS)
+told.body = decorateRunHtml(told.body, publicRuns)
 page(NUMBERS, '/numbers', {
   words: told.title, title: `${told.title} in Spool`, about: told.about, nodes: crumbs(['Spool', '/'], [told.title, '/numbers']),
   main: `<link rel="stylesheet" href="${papers}">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n<script type="module" src="${named('pace.mjs')}"></script>\n</main>`,
 })
+attachLatest('numbers')
 /* The list of pages gets a line about each. */
 const front = toHtml('docs/README.md')
 page('docs/README.md', '/docs', {
@@ -318,7 +349,7 @@ const news = toHtml(CHANGELOG), entries = []
 news.body = news.body.replace(/<h3 id.*?><a.*?>(.*?)<\/a>/g, '<h3>$1')
   .replace(/<h2 id.*?><a.*?>(v[\d.]+) \((.*?)\)<\/a><\/h2>([^]*?)(?=<h2|$)/g, (_, version, date, text) => {
     const time = `${date}T00:00:00Z`, address = `${SITE}/changelog#${version}`
-    entries.push(`<entry><id>${address}</id><title>Spool ${version}</title><updated>${time}</updated><link href="${address}"/><content type="html">${safe(text.replace(/href="\//g, `href="${SITE}/`))}</content></entry>`)
+    entries.push(`<entry><id>${FEED_ID}#${version}</id><title>Spool ${version}</title><updated>${time}</updated><link href="${address}"/><content type="html">${safe(text.replace(/href="\//g, `href="${SITE}/`))}</content></entry>`)
     return `<h2 id="${version}"><a href="#${version}">${version}</a> <time datetime="${date}">${long(date)}</time></h2>${text}`
   })
 news.parts = [...news.body.matchAll(/<h2 id="(.*?)"/g)].map(([, version]) => [version, version])
@@ -328,7 +359,7 @@ page(CHANGELOG, '/changelog', {
 })
 write('changelog.atom', `<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
-<id>${SITE}/changelog</id><title>What is new in Spool</title>${entries[0].match(/<updated>.*?<\/updated>/)[0]}
+<id>${FEED_ID}</id><title>What is new in Spool</title>${entries[0].match(/<updated>.*?<\/updated>/)[0]}
 <link href="${SITE}/changelog"/><link rel="self" href="${SITE}/changelog.atom"/><author><name>Ashlr</name></author>
 ${entries.join('\n')}
 </feed>

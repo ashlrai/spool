@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT / "release"))
 import newcomer  # noqa: E402
 
 SITE = ROOT / "site"
-OURS = "https://spool.ashlr.ai"
+OURS = "https://spoolsf.com"
+FEED_ID = "https://spool.ashlr.ai/changelog"
 HUB = "https://github.com/ashlrai/spool"
 CODE = f"{HUB}/blob/main/"
 ENV = {k: v for k, v in os.environ.items() if k != "VERCEL"} | {
@@ -129,6 +130,7 @@ class Page(HTMLParser):
     def __init__(self, path):
         super().__init__()
         self.name, self.tags, self.text, self.times, self.open = path.relative_to(OUT).as_posix(), [], [], [], None
+        self.receipt_times = []
         self.address = "/" + self.name[:-5].removesuffix("index")
         self.source = path.read_text()
         self.feed(self.source)
@@ -147,7 +149,8 @@ class Page(HTMLParser):
     def handle_data(self, data):
         self.text.append(data)
         if self.open and self.open[0] == "time":
-            self.times.append((self.open[1]["datetime"], data))
+            times = self.receipt_times if "data-latest-at" in self.open[1] else self.times
+            times.append((self.open[1]["datetime"], data))
         self.open = None
 
 
@@ -243,7 +246,29 @@ class Site(unittest.TestCase):
         self.assertIn("required", next(a for a in fields if a["id"] == "enterprise-message"))
         self.assertIn('<a href="mailto:support@ashlr.ai">support@ashlr.ai</a>', HOME.source)
         self.assertIn('<a href="/#contact">Enterprise contact</a>', HOME.source)
-        self.assertIn("form-action 'none'", json.loads((SITE / "vercel.json").read_text())["headers"][0]["headers"][0]["value"])
+        self.assertTrue(all("form-action 'none'" in h["value"] for r in json.loads((SITE / "vercel.json").read_text())["headers"] for h in r["headers"] if h["key"] == "Content-Security-Policy"))
+
+    def test_game_development_is_a_guide_not_an_engine_integration(self):
+        address = "/docs/game-development"
+        guide = LISTED[address]
+        self.assertIn("game-development", HOME.ids)
+        self.assertIn('<a href="/docs/game-development">game development</a>', HOME.source)
+        self.assertLess(HOME.source.index('id="get"'), HOME.source.index('id="audiences"'))
+        self.assertLess(HOME.source.index('id="audiences"'), HOME.source.index('id="game-development"'))
+        self.assertLess(HOME.source.index('id="game-development"'), HOME.source.index('id="contact"'))
+        self.assertEqual(HOME.source.count('id="game-development"'), 1)
+        self.assertIn("Spool’s core is MIT-licensed.", HOME.source)
+        self.assertIn("commercial licensing and enterprise support", HOME.source)
+        self.assertTrue(any(a.get("href") == address for a in PAGES["/docs"].all("a")))
+        self.assertTrue(any(a.get("href") == address for a in PAGES["/agents"].all("a")))
+        self.assertIn("does not include a game engine or an engine-specific adapter", "".join(guide.text))
+        for engine in ("Godot", "Unity", "Unreal Engine", "LÖVE"):
+            self.assertIn(engine, "".join(guide.text))
+        self.assertIn(f"]({OURS}{address}.md)", (OUT / "llms.txt").read_text())
+        self.assertIn(f"]({OURS}{address}.md)", (OUT / "index.md").read_text())
+        self.assertIn(f"<!-- {OURS}{address} -->", (OUT / "llms-full.txt").read_text())
+        rows = ElementTree.parse(OUT / "sitemap.xml").getroot()
+        self.assertEqual(sum(row[0].text == OURS + address for row in rows), 1)
 
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
@@ -342,11 +367,14 @@ class Site(unittest.TestCase):
         name = "{http://www.w3.org/2005/Atom}"
         rows = [[row.find(name + part) for part in ("id", "title", "updated", "link", "content")] for row in feed.iter(f"{name}entry")]
         self.assertEqual([(at.text, title.text, updated.text) for at, title, updated, _, _ in rows],
-                         [(f"{OURS}/changelog#{version}", f"Spool {version}", f"{day}T00:00:00Z") for version, day in out])
+                         [(f"{FEED_ID}#{version}", f"Spool {version}", f"{day}T00:00:00Z") for version, day in out])
         for at, _, _, link, text in rows:
-            self.assertEqual((link.get("href"), text.get("type")), (at.text, "html"))
+            self.assertEqual((link.get("href"), text.get("type")), (OURS + "/changelog#" + at.text.split("#", 1)[1], "html"))
             self.assertRegex(text.text, "^\\s*<p>")
             self.assertNotIn('href="/', text.text)
+        self.assertEqual(feed.find(name + "id").text, FEED_ID)
+        self.assertEqual({link.get("rel", "alternate"): link.get("href") for link in feed.findall(name + "link")},
+                         {"alternate": OURS + "/changelog", "self": OURS + "/changelog.atom"})
         self.assertEqual(feed.find(name + "updated").text, rows[0][2].text)
         self.assertEqual([a["href"] for a in page.all("link") if a.get("type") == "application/atom+xml"], ["/changelog.atom"])
 
@@ -467,19 +495,38 @@ class Site(unittest.TestCase):
             self.assertIn("1,234 of 1,500 changes passed their checks before landing" if same else "This build has no count.", first)
             self.assertIn('href="https://github.com/ashlrai/spool/blob/numbers/numbers.json">Latest public count</a>', first)
             self.assertNotIn("1,000 of its 1,500 changes", first)
-            self.assertIn(">1,234 verified changes</a>" if same else ">What a check has proven</a>", first)
+            self.assertIn(">1,234 verified changes</span></a>" if same else ">What a check has proven</a>", first)
             if same:
-                self.assertIn("in the count of January 3, 2026 at 06:30 UTC", first)
+                self.assertIn('in the count of <time data-latest-at datetime="2026-01-03T06:30:00Z">January 3, 2026 at 06:30 UTC</time>', first)
                 self.assertIn('aria-label="1,234 verified changes, count of January 3, 2026 at 06:30 UTC"', first)
             else:
                 self.assertNotIn("changes passed their checks before landing", first)
             self.assertIn("# 1,234 verified changes\n" if same else "made without the numbers of Spool", told)
             self.assertEqual((made / "numbers.json").exists(), same)
+            self.assertEqual("data-latest-receipt" in first, same)
+            self.assertEqual("data-latest-receipt" in (made / "numbers.html").read_text(), same)
+            self.assertNotIn("data-latest-receipt", (made / "docs.html").read_text())
+            diagnostic = (made / "look.html").read_text()
+            self.assertNotIn("data-latest-receipt", diagnostic)
+            self.assertNotRegex(diagnostic, r'<script[^>]+src="/latest-numbers\.\w+\.mjs"')
+
+    def test_public_run_count_requires_qualified_producer(self):
+        subprocess.run(["node", "--test", SITE / "test-public-runs.mjs"], check=True,
+                       stdout=subprocess.DEVNULL, env=ENV)
+        text = (OUT / "numbers.md").read_text()
+        page = (OUT / "numbers.html").read_text()
+        self.assertIn("A qualified public total of distinct agent runs is not available yet.", text)
+        self.assertIn("Historical runs are unknown, not zero", page)
+        self.assertNotIn('class="run-curve"', page)
+        self.assertNotIn('id="observed-agent-runs"', page)
 
     def test_the_page_of_the_numbers_says_what_was_counted(self):
         page, text = PAGES["/numbers"], (OUT / "numbers.md").read_text()
         self.assertEqual(json.loads((OUT / "numbers.json").read_text()), COUNTED)
         self.assertIn("1,234 verified changes", "".join(page.text))
+        self.assertIn("This is the dated build snapshot.", "".join(page.text))
+        self.assertIn("headline, cumulative history, and reproducible commands describe that dated build snapshot", "".join(page.text))
+        self.assertIn("This snapshot has no quarter-hour history.", "".join(page.text))
         # The same words for people and for agents, and when somebody looked.
         for words in ("Of 1,500 changes since then, 1,234 can show that.", "made from the count of January 3, 2026 at 06:30 UTC", "1 person has given Spool a star.",
                       "38 minutes or less for half of them", "No project has said yet"):
@@ -543,7 +590,10 @@ class Site(unittest.TestCase):
         # The first page can say what a browser does with it. That is the same page and one more script.
         self.assertEqual((answer("/", "text/html", {"look"}), answer("/", "text/html")), ("/look", "/"))
         look = re.sub(r'<meta name="robots" content="noindex">\s*<script src="/look\.\w+\.js"></script>\s*', "", PAGES["/look"].source)
-        self.assertEqual(look, HOME.source)
+        static_home = re.sub(r'<div hidden data-latest-receipt>[^<]*</div><script type="module" src="/latest-numbers\.\w+\.mjs"></script>', "", HOME.source)
+        self.assertEqual(look, static_home)
+        self.assertNotIn("data-latest-receipt", PAGES["/look"].source)
+        self.assertNotRegex(PAGES["/look"].source, r'<script[^>]+src="/latest-numbers\.\w+\.mjs"')
         for path in ("/about", "/contact", "/privacy"):
             self.assertIn(answer(path), PAGES)
         for path in ("/logos.svg", "/install.sh", "/llms.txt", "/.well-known/agent-skills/index.json"):
@@ -552,6 +602,8 @@ class Site(unittest.TestCase):
         for name in ("site.0123abcd.js", "docs.0123abcd.css"):
             self.assertIn("immutable", str([rule["headers"] for rule in config["headers"] if re.fullmatch(rule["source"], f"/{name}")]))
         for rule in config["headers"]:
+            if rule["source"] == "/((?!numbers$).+)":
+                continue  # Explicit single negative lookahead for the noncanonical paths.
             self.assertNotRegex(re.sub(r"\([^()]*\)", "", rule["source"]), r"[][{}*+?]")
         # Vercel skips a build when this command succeeds.
         for before, skips in (("HEAD~1", False), ("HEAD", True), ("", False)):
@@ -574,13 +626,42 @@ class Site(unittest.TestCase):
                 self.assertFalse([a for a in attrs if a == "style" or a.startswith("on")], attrs)
         for target in re.findall(r"url\(([^)]*)\)", "".join(p.read_text() for p in OUT.glob("*.css"))):
             self.assertRegex(target, r"^/[a-z0-9][a-z0-9./]*$")
-        policy = json.loads((SITE / "vercel.json").read_text())["headers"][0]["headers"][0]["value"]
-        self.assertTrue(policy.startswith("default-src 'none'"))
-        self.assertNotRegex(policy, "unsafe|https:|data:|\\*")
+        config = json.loads((SITE / "vercel.json").read_text())
+        strict = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"
+        enabled = strict.replace("connect-src 'none'", "connect-src https://spoolsf.com/api/latest-numbers")
+        rules = config["headers"]
+        policies = [h["value"] for r in rules for h in r["headers"] if h["key"] == "Content-Security-Policy"]
+        self.assertEqual(set(policies), {strict, enabled})
+        diagnostic = next(r for r in config["routes"] if r["src"] == "/" and
+                          {"type": "query", "key": "look"} in r.get("has", []))
+        self.assertEqual(diagnostic["dest"], "/look")
+        self.assertFalse(diagnostic.get("continue", False))
+        self.assertEqual(diagnostic["headers"]["Content-Security-Policy"], strict)
+        self.assertEqual(config["functions"], {"api/latest-numbers.mjs": {"maxDuration": 3}})
+
+        def applies(part, host, accept, query):
+            value = {"host": host, "header": accept, "query": query.get(part.get("key"))}[part["type"]]
+            return value is not None and ("value" not in part or re.fullmatch(part["value"], value))
+
+        for path in ("/", "/numbers", "/look", "/numbers.md", "/index.md", "/index.html", "/numbers.html",
+                     "/numbers/", "/Numbers", "/api/latest-numbers", "/docs/about", "/images/a.svg", "/missing"):
+            for host in ("spoolsf.com", "spool.ashlr.ai", "www.spoolsf.com", "preview.invalid", None):
+                for accept in ("text/html", "application/json, text/markdown", "*/*", None):
+                    for query in ({}, {"look": ""}, {"look": "1"}):
+                        selected = [h["value"] for r in rules if re.fullmatch(r["source"], path)
+                                    and all(applies(p, host, accept, query) for p in r.get("has", []))
+                                    and not any(applies(p, host, accept, query) for p in r.get("missing", []))
+                                    for h in r["headers"] if h["key"] == "Content-Security-Policy"]
+                        live = host == "spoolsf.com" and path in ("/", "/numbers") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
+                        self.assertEqual(selected, [enabled if live else strict], (path, host, accept, query))
+        self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
+
 
     def test_every_tool_has_its_own_mark(self):
         names = [a["data-mark"] for _, a in HOME.tags if "data-mark" in a]
         self.assertEqual(len(names), len(set(names)))
+        self.assertIn('<li data-mark="grok">Grok Build TUI</li>', HOME.source)
+        self.assertIn('<li data-mark="cursor">Grok Build ACP</li>', HOME.source)
         self.assertEqual((SITE / "logos.svg").read_text(), logos.picture(), "run python3 brand/logos.py")
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
@@ -592,7 +673,10 @@ class Site(unittest.TestCase):
         programs = {row["program"]: row for row in reversed(table) if row.get("program")}
         # A persistent agent that is a coding agent, too, is shown once, there.
         alone = [row for row in table if row.get("kind") == "persistent" and row["name"] not in {one["name"] for one in programs.values()}]
-        wanted = [list(programs.values()), alone, read("workbenches"), others["models"], others["chat"], others["places"]]
+        labels = {"grok": "Grok Build TUI", "cursor": "Grok Build ACP"}
+        self.assertIn('aria-description="Formerly Cursor."', page)
+        coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
+        wanted = [coding, alone, read("workbenches"), others["models"], others["chat"], others["places"]]
         parts = re.findall("<section><div><h3>([^<]+)</h3><p>([^<]+)</p></div><ul>(.*?)</ul></section>", page)
         self.assertEqual(len(parts), len(wanted))
         # Independent read of the contribution column, not the runner's tried flag.
@@ -623,6 +707,8 @@ class Site(unittest.TestCase):
                     if one.get("kind"):
                         how = ("Has finished jobs here." if one.get("tried") else "Starts the way its maker documents. Not tried here yet.") + f' `--connect {one["id"]} --project FOLDER`'
                         target = "docs/providers.md#use-any-other-agent"
+                        if one["id"] == "cursor":
+                            how = "Formerly Cursor. " + how
                     else:
                         how = f'Has finished jobs here. Spool reads what is left of its plan. `--connect {one["id"]}`'
                         target = "docs/providers.md#choose-the-accounts"
@@ -638,6 +724,8 @@ class Site(unittest.TestCase):
                 self.assertEqual(row["how"], how, row["name"])
                 self.assertEqual(row["href"], "/" + target.replace(".md", ""), row["name"])
         self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows}), len(programs), "two agents have the same mark")
+        self.assertIn('class="grok-family"', parts[0][2])
+        self.assertEqual(parts[0][2].count('class="grok-family"'), 2)
         self.assertIn("Meta Muse", parts[1][2])
         known = {row["program"] for row in table if row.get("program") and ("kind" not in row or "tried" in row)}
         self.assertIn(f" {len(known)} of these have ", parts[0][1])
@@ -649,6 +737,7 @@ class Site(unittest.TestCase):
         self.assertEqual((OUT / "images/instinct.webp").read_bytes(), (SITE / "images/instinct.webp").read_bytes())
 
     def test_the_night_says_the_times_it_draws(self):
+        self.assertEqual(HOME.receipt_times, [(COUNTED["read_at"], "January 3, 2026 at 06:30 UTC")])
         times = HOME.times
         self.assertGreater(len(times), 50)
         for stamp, shown in times:
@@ -676,7 +765,7 @@ class Site(unittest.TestCase):
         self.assertNotIn("/story.", (OUT / "docs.html").read_text())
         first = ["index.html", *files[:2], "spool.woff2", "mark.svg"]
         systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
-        for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000)):
+        for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000), (["factory/compact.svg", "factory/wide.svg"], 1_500)):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):

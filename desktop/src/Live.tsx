@@ -9,7 +9,7 @@ import { openTrace, traceSays } from './Trace'
 import { AgentLabel, Empty, JobName, useWidth, WorkerLabel } from './ui'
 import './live.css'
 import { useSeconds, type App } from './useSpool'
-import type { Activity, ActivityCall, ActivityRun, Awake } from './types'
+import type { Account, Activity, ActivityCall, ActivityRun, Awake } from './types'
 
 const spans=[15,60,360,1440] as const
 const spanName=(m:number)=>m<60?m+' min':m<1440?m/60+(m===60?' hour':' hours'):'1 day'
@@ -103,7 +103,7 @@ const took=(c:ActivityCall)=>c.elapsed_ms!=null&&c.elapsed_ms<60_000?(c.elapsed_
 export const doing=(call?:Pick<ActivityCall,'role'>|null)=>!call?'checks':call.role==='reader'?'reviews':'writes'
 /** An agent at work: on what and for how long. It opens the steps, and beside it is the way to steer.
  * Between two calls the checks of its job run. */
-function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<ActivityCall>;since:number;took:string;children?:React.ReactNode}){
+function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<Pick<ActivityCall,'micro_usd'|'tokens'>>;since:number;took:string;children?:React.ReactNode}){
   const id=runJob(run.run), name=jobName(id), attempt=call&&call.step>1?', attempt '+call.step:''
   const does=[children||call?.role!=='writer'?doing(call):'',sum(call)].filter(Boolean).join(', ')
   return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. '+traceSays(app,run.run)}
@@ -123,19 +123,36 @@ function Hands({app,data}:{app:App;data:Activity}){
 }
 
 const FEW=6
-/** Home shows who works now, the longest first. The rest is on Live, where the seconds run. */
+/** These are reported persistent-agent signs, not active Spool calls. */
+export function PersistentEvidence({app,mates}:{app:App;mates:Account[]}){
+  if(!mates.length)return null
+  return <section aria-label="Persistent agent evidence"><div className="sectionHead"><h3>Persistent agent evidence</h3></div>
+    <p className="caption">Open pull requests and reported signs of work. Live session, model and entitlement are unconfirmed.</p>
+    <ul>{mates.map(a=>{
+      const mate=a.teammate!,seen=mate.seen_at
+      const known=typeof seen==='number'&&Number.isFinite(seen)&&seen>0&&seen<=app.now
+      const stale=!known||app.now-seen!>=86400||!!mate.failed||a.fix==='refresh'||!mate.open.length
+      return <li key={a.id}><b>{a.name}</b> — {known?'Last seen '+duration(app.now-seen!)+' ago':'Last observation unavailable'}.
+        {stale?' Current status not confirmed.':' Recent reported work.'}</li>
+    })}</ul></section>
+}
+/** Home shows the longest work entries first, with an inline option to show all. */
 export function WorkingNow({app,all}:{app:App;all:AtWork}){
   // The jobs say who works. Only what agents do in apps needs the record, and it is dear to read.
   const {data}=useActivity(app,1,15_000)
-  // So that what is below does not jump, whoever is done leaves an empty place for two minutes.
-  const used=useRef<number[]>([]).current, open=all.slice(0,FEW)
+  const [expanded,setExpanded]=useLasting('home.workingNowExpanded',false)
+  const viewAll=useRef<HTMLButtonElement>(null)
+  // A collapsing list must release the extra reserved places immediately.
+  const used=useRef<number[]>([]).current, open=expanded?all:all.slice(0,FEW)
+  if(!expanded)used.length=Math.min(used.length,FEW)
   open.forEach((_,i)=>{used[i]=app.now})
   const places=used.filter(at=>at>app.now-120).length
-  return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
-      <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
+  return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{!expanded&&all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
+      <button ref={viewAll} className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
       <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
-      {!places&&<p className="caption">No agent has a call right now.</p>}
+      {!places&&<p className="caption">No work entries observed in this snapshot.</p>}
+      {(all.length>FEW||expanded)&&<button className="btn" aria-expanded={expanded} onClick={()=>{if(expanded&&all.length<=FEW)viewAll.current?.focus();setExpanded(!expanded)}}>{expanded?'Show fewer work entries':'Show all '+all.length+' work entries'}</button>}
       {data&&<Hands app={app} data={data}/>}</section>
 }
 

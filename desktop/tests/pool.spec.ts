@@ -131,7 +131,8 @@ test('a credit that somebody entered shows its dollars, what blocks it and its n
   await expect(account('OpenAI organization')).toHaveText('OpenAI$1.5012d')
   await expect(account('Second organization')).toHaveText('Secondblocked 9d')
   await account('OpenAI organization').hover()
-  await expect(tip).toContainText('about $1.50 left')
+  await expect(tip).toContainText('about $1.50 (0.5%) left')
+  await expect(account('Anthropic organization')).toHaveAccessibleName(/\$150 \(75%\) left/)
   await expect(tip).toContainText('It was $300 at first.')
   await account('Second organization').hover()
   await expect(tip).toContainText('blocked')
@@ -191,20 +192,20 @@ test('every account of a full pool is in sight at once in a usual window',async(
 test('a persistent agent says whether it is there, and what it draws from',async({page})=>{
   await page.setViewportSize({width:1372,height:877})
   const {pool,account,tip,errors}=await open(page,{accounts:full}),rows=pool.getByRole('region',{name:'Persistent agents'})
-  await expect(rows.locator('.account')).toHaveText(['DuetConnected74%','DotWorking∞','InstinctConnected∞','Grok BotWaits for you','Devin BotNot seen78%'])
+  await expect(rows.locator('.account')).toHaveText(['DuetConnected74%','DotReported∞','InstinctConnected∞','Grok BotWaits for you','Devin BotNot seen78%'])
   await expect(rows.getByRole('heading')).toHaveText('Persistent agentsleft')
   await expect(rows.locator('.strand')).toHaveCount(1)
   expect(await cutOff(rows.locator('.account>:not(.threads,:first-child)'))).toEqual([])
   await expect(account('Claude Duet')).toHaveAccessibleName('Claude Duet, connected, Weekly credit 74% left, resets in 2d 23h, 21h old')
   await expect(account('Devin Bot')).toHaveAccessibleName('Devin Bot, not seen for a week, uses the Devin subscription, 78% left')
-  await expect(account('OpenAI Dot')).toHaveAccessibleName('OpenAI Dot, working, no limit for conversations. Copy the link to that')
+  await expect(account('OpenAI Dot')).toHaveAccessibleName('OpenAI Dot, reported work, no limit for conversations, Last seen 12m ago. Live session, model and entitlement unconfirmed. Copy the link to that')
   await expect(account('Instinct')).toHaveAccessibleName('Instinct, connected, no limit for conversations')
   for(const name of ['OpenAI Dot','Instinct']){
     await expect(account(name).locator('.share')).toHaveText('∞')
     await expect(account(name).locator('.strand')).toHaveCount(0)
   }
   await account('OpenAI Dot').hover()
-  await expect(tip).toContainText('Working. Pushed to #12 12m ago.')
+  await expect(tip).toContainText('Reported work. Pushed to #12 12m ago.')
   await expect(tip).toContainText('No limit for conversations.')
   await expect(tip).not.toContainText('∞')
   await expect(tip.getByRole('listitem')).toHaveText(['#12 Read the page in one step','#14 Say which file is missing'])
@@ -244,14 +245,14 @@ test('Grok Bot and Devin Bot show the parent subscription percentage without its
     {...grok,state:'used_up',fix:undefined,limits:[limit('grok-week','Weekly',0,2*day,{state:'used_up',tightest:true})]},
     {...devin,limits:[...devin.limits.map(l=>({...l,tightest:false})),limit('devin-short','5 hours',3,4*hour,{tightest:true})]},
   ]
-  const bots=[bot('grok-bot','Grok Bot','grokbot','xAI',{},'grok'),bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'working'},'devin')]
+  const bots=[bot('grok-bot','Grok Bot','grokbot','xAI',{},'grok'),bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'working',seen_at:now-8*hour,open:[pull(17,'A reported change')]},'devin')]
   const {account,pool,tip}=await open(page,{accounts:[...plans,...bots]})
   const rows=pool.getByRole('region',{name:'Persistent agents'})
   await expect(rows.getByRole('heading')).toHaveText('Persistent agentsleft')
-  await expect(rows.locator('.account')).toHaveText(['Grok BotConnected0%','Devin BotWorking3%'])
+  await expect(rows.locator('.account')).toHaveText(['Grok BotConnected0%','Devin BotReported3%'])
   await expect(rows.locator('.strand')).toHaveCount(0)
   await expect(account('Grok Bot')).toHaveAccessibleName('Grok Bot, connected, uses the Grok subscription, 0% left')
-  await expect(account('Devin Bot')).toHaveAccessibleName('Devin Bot, working, uses the Devin subscription, 3% left')
+  await expect(account('Devin Bot')).toHaveAccessibleName('Devin Bot, reported work, uses the Devin subscription, 3% left, Last seen 8h ago. Live session, model and entitlement unconfirmed')
   await account('Grok Bot').hover()
   await expect(tip).toContainText('Uses the Grok subscription, 0% left.')
   await expect(tip.locator('.strand')).toHaveCount(0)
@@ -259,26 +260,43 @@ test('Grok Bot and Devin Bot show the parent subscription percentage without its
 
 test('the inherited subscription reading never stands in for bot activity',async({page})=>{
   const plan={...devin,state:'old',limits:[limit('devin-week','Weekly',0,2*day,{state:'old',read_at:now-3*hour,tightest:true})]}
-  const mate=bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'working'},'devin')
+  const mate=bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'working',seen_at:now-8*hour,open:[pull(17,'A reported change')]},'devin')
   const {account,snapshot,look,tip}=await open(page,{accounts:[plan,mate]})
   const row=account('Devin Bot')
-  await expect(row).toHaveText('Devin BotWorkingold')
-  await expect(row).toHaveAccessibleName('Devin Bot, working, uses the Devin subscription, last read 0% left, 3h old')
+  await expect(row).toHaveText('Devin BotReportedold')
+  await expect(row).toHaveAccessibleName('Devin Bot, reported work, uses the Devin subscription, last read 0% left, 3h old, Last seen 8h ago. Live session, model and entitlement unconfirmed')
   await row.hover()
   await expect(tip).toContainText('Uses the Devin subscription, last read 0% left, 3h old.')
   snapshot.accounts![0]={...plan,state:'used_up',limits:[limit('devin-week','Weekly',0,2*day,{state:'used_up',tightest:true})]}
   await look()
-  await expect(row).toHaveText('Devin BotWorking0%')
+  await expect(row).toHaveText('Devin BotReported0%')
+  await expect(row).toHaveAccessibleName(/Last seen 8h ago. Live session, model and entitlement unconfirmed/)
   snapshot.accounts![0]={...plan,state:'ready',limits:[limit('devin-week','Weekly',78,-hour,{state:'current',tightest:true})]}
   await look()
-  await expect(row).toHaveText('Devin BotWorkingnot read')
-  await expect(row).toHaveAccessibleName('Devin Bot, working, uses the Devin subscription, reading expired, last read 78% left')
+  await expect(row).toHaveText('Devin BotReportednot read')
+  await expect(row).toHaveAccessibleName('Devin Bot, reported work, uses the Devin subscription, reading expired, last read 78% left, Last seen 8h ago. Live session, model and entitlement unconfirmed')
   snapshot.accounts![0]={...plan,state:'unread',limits:[unread('devin-week','Weekly',{tightest:true})]}
   await look()
-  await expect(row).toHaveText('Devin BotWorking')
-  await expect(row).toHaveAccessibleName('Devin Bot, working, uses the Devin subscription, shared limit not read')
+  await expect(row).toHaveText('Devin BotReported')
+  await expect(row).toHaveAccessibleName('Devin Bot, reported work, uses the Devin subscription, shared limit not read, Last seen 8h ago. Live session, model and entitlement unconfirmed')
 })
 
+test('persistent work cannot imply a live model when evidence is missing, stale or failed',async({page})=>{
+  const plan={...devin,state:'used_up',limits:[limit('devin-week','Weekly',0,2*day,{state:'used_up',tightest:true})]}
+  const mate=bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'working',open:[pull(17,'Reported change')]},'devin')
+  const {account,snapshot,look}=await open(page,{accounts:[plan,mate]})
+  const row=account('Devin Bot')
+  await expect(row).toHaveText('Devin BotUnconfirmed0%')
+  await expect(row).toHaveAccessibleName(/Last observation unavailable. Live session, model and entitlement unconfirmed/)
+  for(const evidence of [{seen_at:now+60},{seen_at:now-25*hour},{seen_at:now-8*hour,failed:'offline'}]){
+    snapshot.accounts![1]={...mate,teammate:{...mate.teammate!,...evidence}}
+    await look()
+    await expect(row).toHaveText('Devin BotUnconfirmed0%')
+  }
+  snapshot.accounts![1]={...mate,teammate:{...mate.teammate!,seen_at:now-8*hour}}
+  await look()
+  await expect(row).toHaveText('Devin BotReported0%')
+})
 test('a row has the thread of the limit to watch, and below it that of one more for the whole account',async({page})=>{
   const {account}=await open(page)
   const threads=(name:string)=>account(name).locator('.strand').evaluateAll(all=>all.map(e=>{

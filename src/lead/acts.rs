@@ -9,7 +9,15 @@ use std::{io::Write as _, path::PathBuf};
 const TO: &str = "TO";
 const MOST: usize = 8;
 /// After that, nobody wants an old step any more.
-const DAY: u64 = 24 * 3600;
+const DAY: u64 = 24 * HOUR;
+const HOUR: u64 = 3600;
+/// So many steps stand in a later turn, of those without a result and of those that
+/// went otherwise. And so long somebody still learns from them.
+const LEARNS: usize = 8;
+const WEEK: u64 = 7 * DAY;
+
+const LOOP_PAUSE: &str = "loop_pause";
+const LOOP_CONTINUE: &str = "loop_continue";
 
 struct Can {
     what: &'static str,
@@ -27,7 +35,7 @@ struct Can {
 }
 
 #[rustfmt::skip]
-const CAN: [Can; 12] = [
+const CAN: [Can; 17] = [
     Can { what: "pause", of: "", text: false, run: &["queue", "pause"], back: Some("resume"),
         does: "start no new jobs, those that run may finish", says: ["Pause the queue", "Paused the queue"] },
     Can { what: "resume", of: "", text: false, run: &["queue", "resume"], back: Some("pause"),
@@ -42,6 +50,16 @@ const CAN: [Can; 12] = [
         does: "put a held job back in line, or a cancelled one that had not begun", says: ["Put TO back in line", "Put TO back in line"] },
     Can { what: "cancel", of: "job", text: false, run: &["queue", "cancel", TO], back: Some("retry"),
         does: "cancel a job, also while its agent works", says: ["Cancel TO", "Cancelled TO"] },
+    Can { what: "first", of: "job", text: false, run: &["queue", "first", TO], back: Some("not_first"),
+        does: "put a job that waits before all others", says: ["Put TO first in line", "Put TO first in line"] },
+    Can { what: "not_first", of: "job", text: false, run: &["queue", "first", TO, "--back"], back: Some("first"),
+        does: "put such a job back where it was in line", says: ["Put TO back where it was in line", "Put TO back where it was in line"] },
+    Can { what: "again", of: "", text: false, run: &["queue", "again"], back: None,
+        does: "start a shift or an improvement loop again that ended without being told to", says: ["Start again what ended by itself", "Started again what ended by itself"] },
+    Can { what: LOOP_PAUSE, of: "", text: false, run: &["improve", "pause"], back: Some(LOOP_CONTINUE),
+        does: "let the improvement loop begin nothing new, what it has begun is finished", says: ["Pause the improvement loop", "Paused the improvement loop"] },
+    Can { what: LOOP_CONTINUE, of: "", text: false, run: &["improve", "continue"], back: Some(LOOP_PAUSE),
+        does: "let the improvement loop begin new work again", says: ["Let the improvement loop go on", "The improvement loop goes on"] },
     Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
         does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
     Can { what: "idea", of: "area", text: true, run: &["improve", "idea", TO], back: None,
@@ -75,6 +93,16 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    /// The map names a job `job:fix`, so a model writes that here too.
+    fn plain(mut self) -> Self {
+        let of = can(&self.what).map_or("", |can| can.of);
+        let name = self.to.strip_prefix(of).and_then(|to| to.strip_prefix(':'));
+        if let Some(name) = name.filter(|_| !of.is_empty()) {
+            self.to = name.into();
+        }
+        self
+    }
+
     pub fn fits(&self) -> bool {
         let short = |text: &str, most| text.len() <= most && !text.chars().any(char::is_control);
         let about = self.what.len() + self.to.len();
@@ -82,7 +110,7 @@ impl Step {
     }
 
     /// The command for it, or why there is none.
-    fn command(&self, pool: &Pool) -> Result<(Vec<String>, Option<String>)> {
+    fn command(&self, pool: &Pool, state: &Path) -> Result<(Vec<String>, Option<String>)> {
         let can = can(&self.what).with_context(|| format!("there is no step {}", self.what))?;
         if can.of.is_empty() {
             ensure!(
@@ -105,6 +133,12 @@ impl Step {
             can.text != self.text.trim().is_empty(),
             "a note, an idea and an answer need text, and nothing else has some"
         );
+        if [LOOP_PAUSE, LOOP_CONTINUE].contains(&can.what) {
+            ensure!(
+                state.join("improve").join("main").is_dir(),
+                "there is no improvement loop here"
+            );
+        }
         if matches!(self.what.as_str(), "answer" | "reopen") {
             return Ok((vec![], can.text.then(|| self.text.clone())));
         }
@@ -112,17 +146,28 @@ impl Step {
         Ok((run.collect(), can.text.then(|| self.text.clone())))
     }
 
-    /// Why only a person decides it: it can cost money, or nobody can take it back.
-    fn asks(&self, pool: &Pool, state: &Path) -> Option<&'static str> {
+    /// Why only a person decides it: it can cost money, or nobody can take it back. Or
+    /// nobody is there, and then all work would wait until somebody is.
+    fn asks(&self, pool: &Pool, state: &Path, alone: bool) -> Option<&'static str> {
         let agent = pool.resources.get(&self.to);
         match self.what.as_str() {
             "on" if agent.is_some_and(|r| pool.groups[&r.group].billing == "api") => {
                 Some("Each of its calls costs money.")
             }
+            "pause" | "stop" if alone => Some("Then nothing works until you start it again."),
             "cancel" if !queue::can_return(state, &self.to) => Some("It cannot be put back."),
             _ => None,
         }
     }
+}
+
+/// What a later turn says about a step.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Seen {
+    step: String,
+    as_expected: bool,
+    says: String,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
@@ -135,6 +180,26 @@ enum State {
     Done,
     Failed,
     Undone,
+}
+
+impl Seen {
+    pub fn fits(&self) -> bool {
+        self.step.len() <= 200
+            && !self.says.trim().is_empty()
+            && self.says.len() <= 600
+            && !self.says.chars().any(char::is_control)
+    }
+}
+
+/// What came of a step, as a later turn saw it.
+#[derive(Clone, Deserialize, Serialize)]
+struct Came {
+    at: u64,
+    as_expected: bool,
+    says: String,
+    /// Whether others' words were in what that turn read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quoted: bool,
 }
 
 /// A step and what became of it. The last line of a step counts.
@@ -163,6 +228,8 @@ pub(crate) struct Row {
     /// Whether it can be taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     undo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    came: Option<Came>,
 }
 
 impl Row {
@@ -172,6 +239,12 @@ impl Row {
             "at":self.at,"state":self.state,"action":can(&self.step.what).map(|c| c.what),
             "failed":self.failed,
         });
+        if let Some(came) = &self.came {
+            facts["as_expected"] = json!(came.as_expected);
+            if !came.quoted {
+                facts["came"] = json!(came.says);
+            }
+        }
         if self.quoted {
             facts["said"] = said;
         } else {
@@ -204,6 +277,10 @@ fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
     // What a person said yes to can be final, and then nothing offers to undo it.
     row.undo =
         now_is == State::Done && row.asks.is_none() && can.is_some_and(|can| can.back.is_some());
+    keep(state, row)
+}
+
+fn keep(state: &Path, row: &Row) -> Result<()> {
     let file = file(state);
     fs::create_dir_all(file.parent().context("state folder")?)?;
     let _guard = lock(&file.with_extension("lock"))?;
@@ -233,12 +310,12 @@ fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()
     note(state, row, State::Began)?;
     let done = row
         .step
-        .command(pool)
+        .command(pool, state)
         .and_then(|(_, text)| match row.step.what.as_str() {
             "answer" => inbox::answered(state, path, &row.step.to, text.as_deref().unwrap_or("")),
             "reopen" => inbox::reopen(state, path, &row.step.to),
             _ => {
-                let (run, text) = row.step.command(pool)?;
+                let (run, text) = row.step.command(pool, state)?;
                 inbox::spool(path, &run, text)
             }
         });
@@ -254,6 +331,17 @@ fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()
     )
 }
 
+/// What may happen without a person.
+#[derive(Clone, Copy, Default)]
+pub(super) struct May {
+    /// Whether steps happen at once.
+    pub act: bool,
+    /// Whether it read what others wrote. Then they do not.
+    pub quoted: bool,
+    /// Whether nobody asked, so perhaps nobody is there.
+    pub alone: bool,
+}
+
 /// Do these steps, or offer them to a person. A turn that goes on after a crash does
 /// nothing twice, and one that read what others wrote does nothing by itself.
 pub(super) fn take(
@@ -261,8 +349,7 @@ pub(super) fn take(
     turn: &str,
     by: Option<&str>,
     steps: Vec<Step>,
-    act: bool,
-    quoted: bool,
+    May { act, quoted, alone }: May,
 ) -> Result<()> {
     let known = rows(state);
     for (n, step) in steps.into_iter().take(MOST).enumerate() {
@@ -270,6 +357,7 @@ pub(super) fn take(
         if known.contains_key(&id) {
             continue;
         }
+        let step = step.plain();
         let mut row = Row {
             id,
             n: n + 1,
@@ -277,13 +365,14 @@ pub(super) fn take(
             by: by.map(str::to_owned),
             says: String::new(),
             state: State::Offered,
-            asks: step.asks(pool, state).map(str::to_owned),
+            asks: step.asks(pool, state, alone).map(str::to_owned),
             quoted,
             failed: None,
             undo: false,
+            came: None,
             step,
         };
-        match row.step.command(pool) {
+        match row.step.command(pool, state) {
             Err(why) => {
                 row.failed = Some(why.to_string());
                 note(state, &mut row, State::Failed)?;
@@ -331,7 +420,7 @@ pub(super) fn press(
         if back == "reopen" {
             inbox::reopen(state, path, &step.to)?;
         } else {
-            let (run, text) = step.command(pool)?;
+            let (run, text) = step.command(pool, state)?;
             inbox::spool(path, &run, text)?;
         }
         note(state, row, State::Undone)?;
@@ -347,6 +436,107 @@ pub(super) fn press(
     }
     Ok(json!({"version":1,"step":row}))
 }
+
+/// What a turn hears of earlier steps: those done an hour ago or more whose result nobody
+/// told yet, with what the map says now about what they touched, and those that went
+/// otherwise. Words that others wrote, or that come from them, are not in it.
+pub(super) fn earlier(pool: &Pool, state: &Path) -> Option<Value> {
+    let at = now();
+    let mut rows: Vec<_> = rows(state).into_values().collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.at));
+    let told = |row: &Row| {
+        let step = &row.step;
+        let words = |text: &String| (!text.is_empty()).then(|| json!(text));
+        let own = |text| words(text).filter(|_| !row.quoted);
+        json!({"step":row.id,"do":step.what,"to":words(&step.to),"at":row.at,
+            "why":own(&step.why),"expect":own(&step.expect)})
+    };
+    let open = rows.iter().filter(|row| {
+        row.state == State::Done
+            && row.came.is_none()
+            && (HOUR..WEEK).contains(&(at - row.at.min(at)))
+    });
+    let open: Vec<_> = open.take(LEARNS).collect();
+    let about = |row: &&Row| {
+        let of = can(&row.step.what).map_or("", |can| can.of);
+        let of = if of == "question" { "job" } else { of };
+        (!of.is_empty()).then(|| format!("{of}:{}", row.step.to))
+    };
+    let questions: BTreeSet<_> = open.iter().filter_map(about).collect();
+    let questions: Vec<_> = questions.into_iter().collect();
+    let mut map = map::answer(pool, state, &questions, questions.len() * 1500);
+    super::unquote(&mut map);
+    let says = |question: String| {
+        let answers = map["answers"].as_array().into_iter().flatten();
+        let mut answers = answers.filter(|row| row["asked"] == *question);
+        let mut thing = answers.next()?["things"][0].clone();
+        // The step says what it is about, and that is no news.
+        let known = ["id", "kind", "from", "links", "added_at"];
+        thing
+            .as_object_mut()?
+            .retain(|key, _| !known.contains(&&**key));
+        Some(thing)
+    };
+    let open = open.iter().map(|row| {
+        let mut told = told(row);
+        if let Some(now) = about(row).and_then(says) {
+            told["now"] = now;
+        }
+        told
+    });
+    let otherwise = rows.iter().filter(|row| {
+        let other = row.came.as_ref().is_some_and(|came| !came.as_expected);
+        row.at + 4 * WEEK > at && (other || row.state == State::Undone)
+    });
+    let otherwise = otherwise.take(LEARNS).map(|row| {
+        let mut told = told(row);
+        let came = row.came.as_ref().filter(|came| !came.quoted);
+        told["came"] = match (row.state, came) {
+            (State::Undone, _) => json!("A person took it back."),
+            (_, Some(came)) => json!(came.says),
+            _ => json!("It went otherwise."),
+        };
+        told
+    });
+    let (open, otherwise): (Vec<_>, Vec<_>) = (open.collect(), otherwise.collect());
+    let some = !open.is_empty() || !otherwise.is_empty();
+    some.then(|| {
+        let mut told = json!({"open":open,"otherwise":otherwise});
+        show::trim(&mut told);
+        told
+    })
+}
+
+/// Keep what a turn says about the steps it was asked about.
+pub(super) fn came(state: &Path, asked: &Value, seen: Vec<Seen>, quoted: bool) -> Result<()> {
+    let asked = |id: &str| {
+        let open = asked["open"].as_array().into_iter().flatten();
+        open.into_iter().any(|row| row["step"] == *id)
+    };
+    let mut rows = rows(state);
+    for seen in seen {
+        let Some(row) = rows.get_mut(&seen.step).filter(|_| asked(&seen.step)) else {
+            continue;
+        };
+        // Somebody may have said it or taken it back meanwhile.
+        if row.came.is_none() && row.state == State::Done {
+            row.came = Some(Came {
+                at: now(),
+                as_expected: seen.as_expected,
+                says: seen.says,
+                quoted,
+            });
+            keep(state, row)?;
+        }
+    }
+    Ok(())
+}
+
+/// How a turn says what came of earlier steps.
+pub(super) const LEARN: &str = " steps.open in fleet.json holds what you did an hour ago or more, what it should bring, and in now \
+     what Spool's map says today about what it touched. For each whose result you can tell from fleet.json, add to answer.json \
+     came: a list of {\"step\":ID, \"as_expected\":true or false, \"says\":WHAT CAME OF IT IN ONE SENTENCE}. Leave out one that is \
+     too early to tell. steps.otherwise holds what went otherwise or was taken back, so do not repeat it without a new reason.";
 
 /// Answers that still stand, newest first. The list on Home comes from here alone.
 pub(crate) fn answered(state: &Path) -> Vec<Value> {

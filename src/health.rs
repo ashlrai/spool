@@ -75,6 +75,9 @@ pub struct Observation {
     models: Map<Offer>,
     #[serde(skip)]
     recovery: bool,
+    /// The computer it was asked on, if that is another one.
+    #[serde(skip)]
+    host: Option<String>,
 }
 
 impl Observation {
@@ -86,6 +89,7 @@ impl Observation {
             started: Instant::now(),
             models: Map::new(),
             recovery: false,
+            host: None,
         }
     }
 
@@ -94,7 +98,10 @@ impl Observation {
         if !r.probe {
             return Self::unknown("probe_unsupported");
         }
-        let mut result = Self::unknown("probe_failed");
+        let mut result = Self {
+            host: r.host.clone(),
+            ..Self::unknown("probe_failed")
+        };
         // Some workers can't use apps. Better to learn that before a task.
         let hands = crate::hands::offer(pool, id, "probe").unwrap_or_default();
         let Ok(out) = transport::worker(r, None, None, hands) else {
@@ -174,9 +181,16 @@ impl Observation {
             }
             _ => "",
         };
+        let there = match (&self.host, self.evidence.as_str()) {
+            (Some(host), "probe_failed") => format!(
+                ". See whether `ssh {host} true` works without a question, and with \
+                 `spool peer --host {host} --check` whether its worker is there."
+            ),
+            _ => String::new(),
+        };
         ensure!(
             self.ready(),
-            "probe {}: {id} ({}){step}",
+            "probe {}: {id} ({}){step}{there}",
             self.state,
             self.evidence
         );
@@ -456,5 +470,17 @@ mod tests {
         report.require("writer").unwrap();
         report.started -= FRESH;
         assert!(report.require("writer").is_err());
+    }
+
+    #[test]
+    fn another_computer_that_gave_no_answer_has_a_next_step() {
+        let mut report = Observation::unknown("probe_failed");
+        let here = report.require("writer").unwrap_err().to_string();
+        assert!(!here.contains("ssh"), "{here}");
+        report.host = Some("mini".into());
+        let there = report.require("writer").unwrap_err().to_string();
+        for step in ["`ssh mini true`", "`spool peer --host mini --check`"] {
+            assert!(there.contains(step), "{there}");
+        }
     }
 }

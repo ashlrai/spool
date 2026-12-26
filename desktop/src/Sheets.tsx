@@ -12,9 +12,10 @@ import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
 import { leaderPart, whoAnswers } from './Leader'
-import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, JobModels, JobName, JobWorkers, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
 import { PhoneAccess } from './Phone'
-import { Alone } from './Inbox'
+import { Alone, want } from './Inbox'
+import { heldQuestion } from './jobResponsibility'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
@@ -162,13 +163,14 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
     if(out){app.close();app.tell('Saved '+out.file)}
   })
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
-  const s=app.snapshot!, says=jobSays(s,j), why=named(j.why??'',s)
+  const s=app.snapshot!, question=!outdated(s,j)&&!j.cancels?heldQuestion(s,j,app.now,app.readError):null,
+    says=question&&question.state!=='confirmed'?'The job receipt says held; the current question and decision owner are unconfirmed.':jobSays(s,j), why=named(j.why??'',s)
   return <Modal app={app} own title={jobTitle(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
-        {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
-          j.writer&&<WorkerLabel id={j.writer}/>}
+        <JobWorkers job={j}/>{j.status==='running'&&!j.away&&j.calling&&<span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span>}
         {j.units>0&&<span>{count(j.units,'unit')}</span>}{j.handoffs>0&&<span>{j.handoffs} {j.handoffs===1?'handoff':'handoffs'}</span>}</div>
+      <JobModels job={j}/>
       <div className="segmented">
         <button aria-pressed={tab==='details'} onClick={()=>setTab('details')}>Mission</button>
         {(takesNotes(j)||!!j.notes)&&<button aria-pressed={tab==='notes'} onClick={()=>setTab('notes')}>Notes{!!j.notes&&<span>{j.notes}</span>}</button>}
@@ -176,6 +178,20 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         {j.status==='verified'&&<button aria-pressed={tab==='diff'} onClick={()=>setTab('diff')}><FileDiff size={16}/>Patch</button>}
       </div>
       {says&&<p className="hint">{says}{j.pending&&(outdated(s,j)||j.status==='uncertain'&&!j.until)&&<> Once its agent has stopped, <code>spool settle {j.run} --workers-stopped</code> gives it up.</>}</p>}
+      {question&&<section aria-label="Decision evidence">
+        {question.state==='confirmed'?<>
+          <Detail label="Requester">{question.entry.from?<span title={question.entry.from}>{question.entry.from}{workerName(question.entry.from)!==question.entry.from&&` (${workerName(question.entry.from)})`}</span>:'Not recorded'}</Detail>
+          <Detail label="Asked">{question.at!==null?<span title={absolute(question.at)}>{elapsed(question.at,app.now)}</span>:'Time not recorded'}</Detail>
+          <Detail label="Decision needed">Human answer. Named decision owner not recorded.</Detail>
+          <p className="hint">{question.entry.ask}</p>
+          <p className="hint">{question.entry.why}</p>
+          <button className="btn" onClick={()=>{want(question.entry.id);app.navigate('overview')}}>Open question in Inbox</button>
+        </>:<>
+          <p className="hint">{question.state==='stale'?'The Inbox reading is old or unavailable.':question.state==='ambiguous'?'More than one current question matches this job.':'No current matching question is recorded.'} Refresh the job status before deciding.</p>
+          {Number.isSafeInteger(s.as_of)&&s.as_of>0&&s.as_of<=app.now&&<Detail label="Snapshot recorded">{absolute(s.as_of)}</Detail>}
+          <button className="btn" disabled={app.working} onClick={()=>void app.pull()}>Refresh job status</button>
+        </>}
+      </section>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading the job…"/>:
       tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
         <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
@@ -208,11 +224,16 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
 
 /** A job that a session does on its maker's computers. What Spool knows of it is on GitHub. */
 function SessionSheet({app,job:j,issue}:{app:App;job:Job;issue:Issue}){
-  const {calling:c}=j,[copied,setCopied]=useState('')
+  const {calling:c}=j,[copied,setCopied]=useState(''),at=c?.at??j.updated_at
+  const knownTime=Number.isSafeInteger(at)&&at>0&&at<=app.now
   return <Modal app={app} own title={jobTitle(j.id)}>
     <div className="body">
-      <div className="jobMeta"><Status state={j.status}/><WorkerLabel id={j.writer}/><span>{c?'writing, '+duration(app.now-c.at):elapsed(j.updated_at,app.now)}</span></div>
-      <p className="hint">{issue.status}</p>
+      <div className="jobMeta"><span>Recorded status</span><Status state={j.status}/><JobWorkers job={j}/></div>
+      <JobModels job={j}/>
+      <Detail label={c?'Request recorded':'Ledger time'}>{knownTime?<span title={absolute(at)}>{elapsed(at,app.now)}</span>:'Not recorded'}</Detail>
+      <Detail label="Last recorded status">{issue.status}</Detail>
+      <p className="hint">Current provider activity is not confirmed by this receipt. A job can stay recorded here whether or not its cloud session is still running.</p>
+      {!issue.session&&<p className="hint">No session link is recorded. This does not establish whether the session began.</p>}
       <Detail label={'Issue '+issue.id}>{issue.title}</Detail>
     </div>
     <div className="modalActions">{([['session',issue.session],['pull request',issue.pull]] as const).map(([what,url])=>url&&

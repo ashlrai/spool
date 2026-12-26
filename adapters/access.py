@@ -8,11 +8,12 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Lock, Thread, local
 import time
 
 
@@ -25,16 +26,19 @@ NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 # Those that have a command which tells it and asks no model.
 COMMANDS = {
-    "codex": (("login", "status"), rf"codex-cli {VERSION}"),
-    "claude": (("auth", "status"), rf"{VERSION} \(Claude Code\)"),
-    "devin": (("auth", "status"), rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
-    "agy": (("login", "--status"), VERSION),
+    "codex": (("login", "status"), rf"codex-cli ({VERSION})"),
+    "claude": (("auth", "status"), rf"({VERSION}) \(Claude Code\)"),
+    "devin": (("auth", "status"), rf"devin ({VERSION})(?: \([0-9a-f]{{5,40}}\))?"),
+    "agy": (("login", "--status"), rf"({VERSION})"),
     # The first line of its list of models tells it, and asks no model.
-    "grok": (("models",), rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
+    "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
 # Nested shells often repeat PATH entries. Every provider would search them again.
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
                              if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
+# /bin is often a link to /usr/bin. One folder needs one search under any name.
+SEARCH = tuple(dict.fromkeys(Path(os.path.realpath(p)) for p in SEARCH))
+PATH_LISTINGS = local()
 
 
 class Unavailable(Exception):
@@ -50,15 +54,61 @@ def result(state="unknown", evidence="unavailable"):
     return {"state": state, "evidence": evidence}
 
 
+def path_listings():
+    cache, lock = {}, Lock()
+
+    def entries(parent):
+        with lock:
+            if parent not in cache:
+                try:
+                    cache[parent] = {entry.casefold() for entry in os.listdir(parent)}
+                except OSError:
+                    cache[parent] = None
+            return cache[parent]
+
+    return entries
+
+
+def posix_user():
+    # An env-cleared Claude process can report a false sign-out when
+    # USER is missing. Recover the OS identity, never a provider account.
+    import pwd
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        # A UID that no passwd entry names, as in a container, keeps its number.
+        return str(os.geteuid())
+
+
+def cached(fn):
+    cache, lock = [], Lock()
+
+    def call(*args):
+        with lock:
+            if not cache or cache[0] != args:
+                cache[:] = [args, fn(*args)]
+            return cache[1]
+
+    return call
+
+
+join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
+
+
 def executable(name):
+    entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     for parent in SEARCH:
-        candidate = parent / (name + ".exe" if WINDOWS else name)
+        program = name + (".exe" if WINDOWS else "")
+        candidate = parent / program
+        listed = entries(parent) if entries else None
+        present = listed is None or program.casefold() in listed
         # Path.is_file can raise on an unreadable PATH entry and end the search.
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        if present and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-        if WINDOWS and any(os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
+        if WINDOWS and any((listed is None or os.path.normcase(name + suffix) in listed)
+                           and os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
             raise Unavailable()
     return None
 
@@ -74,6 +124,7 @@ def background(fn, *args):
 
     try:
         Thread(target=work, daemon=True).start()
+        future.started = True
     except RuntimeError as exc:
         # A host at its thread limit loses this probe, not the whole report.
         future.set_exception(exc)
@@ -85,7 +136,7 @@ def environment(folder, status):
     # status command can see the host's default profile via the official CLI.
     home = Path.home() if status else folder
     require(folder.is_absolute() and home.is_absolute())
-    env = dict(PATH=os.pathsep.join(map(str, SEARCH)), HOME=str(home), USERPROFILE=str(home),
+    env = dict(PATH=join_search_path(SEARCH), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                NO_COLOR="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
@@ -94,16 +145,11 @@ def environment(folder, status):
             if not status and key != "SystemRoot":
                 env[key] = str(folder)
             elif key in os.environ:
-                env[key] = os.environ[key]
+                value = os.environ[key]
+                require(re.match(r"[A-Za-z]:[\\/]", value))
+                env[key] = value
     elif status:
-        # An env-cleared Claude process can report a false sign-out when
-        # USER is missing. Recover the OS identity, never a provider account.
-        import pwd
-        try:
-            user = pwd.getpwuid(os.geteuid()).pw_name
-        except KeyError:
-            # A UID that no passwd entry names, as in a container, keeps its number.
-            user = str(os.geteuid())
+        user = getattr(PATH_LISTINGS, "user", posix_user)()
         env.update(USER=user, LOGNAME=user)
     return env
 
@@ -112,7 +158,8 @@ def run(exe, tool, args, folder, deadline):
     status_args = COMMANDS[tool][0]
     group = status_args[0]
     status = args == status_args
-    require(status or args in (("--version",), ("--help",), (group, "--help")))
+    allowed = (("--version",), ("--help",)) + (((group, "--help"),) if status_args[1:] else ())
+    require(status or args in allowed)
     until = min(deadline, time.monotonic() + (5 if status else 3))
     require(until > time.monotonic())
     env = environment(folder, status)
@@ -140,20 +187,56 @@ def run(exe, tool, args, folder, deadline):
         with child.stdout as stream:
             return stream.read(limit + 1)
 
+    reader = None
     try:
-        body = background(read).result(timeout=max(0, until - time.monotonic()))
+        selectable = False
+        if not WINDOWS:
+            with suppress(AttributeError, OSError):
+                child.stdout.fileno()
+                selectable = True
+        if selectable:
+            with child.stdout as stream, selectors.DefaultSelector() as selector:
+                selector.register(stream, selectors.EVENT_READ)
+                pieces, received, delay = [], 0, 0.1
+                while received <= limit:
+                    remaining = until - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if selector.select(min(delay, remaining)):
+                        piece = stream.read1(limit + 1 - received)
+                        if not piece:
+                            break
+                        pieces.append(piece)
+                        received += len(piece)
+                        delay = 0.1
+                    elif child.poll() is not None:
+                        if not selector.select(0):
+                            break
+                    else:
+                        delay *= 3
+                body = b"".join(pieces)
+        else:
+            reader = background(read)
+            body = reader.result(timeout=max(0, until - time.monotonic()))
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
+        if not WINDOWS:
+            with suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
         require(status or code == 0)
-        return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).replace("\r\n", "\n").replace("\r", "\n").strip()
+        text = body.decode("utf8")
+        if "\x1b" in text:
+            text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+        return code, text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
     except Exception:
-        if child.returncode is None:
+        if child.returncode is None or not WINDOWS:
             with suppress(OSError):
                 child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
             with suppress(OSError, subprocess.TimeoutExpired):
                 child.wait(timeout=0.25)
-        with suppress(OSError):
-            child.stdout.close()
+        if not getattr(reader, "started", False):
+            with suppress(OSError):
+                child.stdout.close()
         raise
 
 
@@ -165,38 +248,41 @@ def unique(pairs):
 
 def classify(tool, code, text):
     require(code in (0, 1) and text)
+    signed_in = code == 0
     if tool == "agy":
-        *notes, text = text.splitlines()
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
-        locked = r"W\d+ .+ Failed to load stored token from keyring, falling back to file: exit status 36"
-        require(all(SSH and re.fullmatch(locked, line) for line in notes))
-        signed_in = bool(re.fullmatch(r"Signed in as [^\r\n]{1,512}", text))
-        signed_out = text == "Error: not signed in; run 'agy login' to sign in"
-        require((code == 0 and signed_in) or (code == 1 and signed_out))
+        locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"
+        notes = rf"(?:{locked}(?:\r?\n|\r))*" if SSH else ""
+        state = r"Signed in as [^\r\n]{1,512}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"
+        require(re.fullmatch(notes + state + r"\r?\n?", text))
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and type(data.get("loggedIn")) is bool)
-        signed_in = data["loggedIn"]
-        require(signed_in == (code == 0))
+        require(data["loggedIn"] == signed_in)
         require(not signed_in or data.get("authMethod") != "none")
     elif tool == "codex":
-        lines = text.splitlines()
         # Read-only installations can warn when PATH setup is skipped.
-        require(all(re.fullmatch(r"WARNING: .+could not create PATH .+", line) for line in lines[:-1]))
-        signed_in = bool(re.fullmatch(r"Logged in using [^\r\n]{1,512}", lines[-1]))
-        require((signed_in and code == 0) or (lines[-1] == "Not logged in" and code == 1))
+        warnings = rf"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
+        require(re.fullmatch(warnings + (r"Logged in using [^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
-        said = re.findall(r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.$", text)
+        said, error = [], False
+        for found in re.finditer(
+                r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.\r?$"
+                r"|(?i:\b(?:error|failed)\b)", text):
+            if found.group(1):
+                said.append(found.group(1))
+            else:
+                error = True
         require(code == 0 and len(said) == 1)
         signed_in = said != ["not authenticated"]
         # An error can be why it found no sign-in.
-        require(signed_in or not re.search(r"\b(?:error|failed)\b", text, re.I))
+        require(signed_in or not error)
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
         # The macOS profile intentionally prevents writes to local CLI logs.
         lines = re.sub(
-            r"(?im)^warning: could not open log file .+operation not permitted \(os error 1\).+(?:\n|$)",
+            r"(?im)^warning: could not open log file [^\r\n]+operation not permitted \(os error 1\)\.?(?:\r?\n|\r|$)",
             "", text).splitlines()
         require(lines)
         first, *rest = lines
@@ -205,11 +291,11 @@ def classify(tool, code, text):
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if rest:
             body = "\n".join(rest)
-            require(not re.search(r"\b(?:logged in|authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
+            require(not re.search(r"\b(?:logged in|(?:un)?authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
             if signed_in:
-                body = re.sub(r"(?im)^.*failed to fetch from server[^\w\n]+connection failed\b.*$", "", body)
+                body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
             require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
                                   r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
@@ -222,7 +308,7 @@ def classify(tool, code, text):
     return out
 
 
-def advertised(text, usage, name=None):
+def advertised(text, usage, name):
     # Devin writes a heading in capitals since 3000.18, indented and without a colon.
     if usage.split()[0] == "devin":
         text = re.sub(r"(?m)^ *([A-Z]+)$", r"\1:", text)
@@ -232,16 +318,11 @@ def advertised(text, usage, name=None):
     agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
     if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False
-    if name is None:
-        return True
-    headings = {"commands:", "subcommands:"}
+    heading = "flags:" if usage == "agy login" else "(?:sub)?commands:"
     if usage == "devin":
-        headings.add("setup:")
+        heading += "|setup:"
     if agy_root:
-        headings.add("available subcommands:")
-    if usage == "agy login":
-        headings = {"flags:"}
-    heading = "|".join(map(re.escape, headings))
+        heading += "|available subcommands:"
     return bool(re.search(
         rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}{re.escape(name)}(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
@@ -258,28 +339,48 @@ def inspect(tool, deadline):
     group = args[0]
     with tempfile.TemporaryDirectory() as temporary:
         # Each command gets its own folder, so no probe sees another's files.
-        identity = exe.stat()
+        def identity():
+            st = exe.stat()
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+        before = identity()
 
         def command(*args):
-            require(os.path.samestat(identity, exe.stat()))
-            folder = Path(tempfile.mkdtemp(dir=temporary))
+            require(identity() == before)
+            folder = Path(tempfile.mkdtemp(dir=temporary)).resolve()
             code, text = run(exe, tool, args, folder, deadline)
+            require(identity() == before)
             # Installed by its long name, it also calls itself that.
             return code, text.replace("antigravity", "agy") if tool == "agy" else text
 
         said = command("--version")[1]
-        require(re.fullmatch(version, said))
+        matched = re.fullmatch(version, said)
+        require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
         if not advertised(command("--help")[1], tool, group):
             return result(evidence="unsupported")
-        if not advertised(command(group, "--help")[1], f"{tool} {group}", *args[1:]):
+        if args[1:] and not advertised(
+                command(group, "--help")[1], f"{tool} {group}", *args[1:]):
             return result(evidence="unsupported")
-        return {**classify(tool, *command(*args)), "version": re.search(VERSION, said).group()}
+        return {**classify(tool, *command(*args)), "version": matched.group(1)}
 
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
-    probes = {name: background(inspect, name, end) for name in dict.fromkeys(names)}
+    names = tuple(dict.fromkeys(names))
+    entries = path_listings()
+    user = cached(posix_user)
+
+    def probe(name):
+        PATH_LISTINGS.current = entries
+        PATH_LISTINGS.user = user
+        try:
+            return inspect(name, end)
+        finally:
+            del PATH_LISTINGS.current
+            del PATH_LISTINGS.user
+
+    probes = {name: background(probe, name) for name in names}
     providers = {}
     for name, probe in probes.items():
         try:
@@ -290,9 +391,30 @@ def observe(names=COMMANDS):
 
 
 if __name__ == "__main__":
-    if not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
+    def closed_pipe(kind):
+        with suppress(OSError):
+            print(f"access.py could not write its {kind}: standard output is closed.", file=sys.stderr)
+        with suppress(OSError):
+            sys.stdout.close()
+        raise SystemExit(1)
+
+    helping = sys.argv[1:] in (["-h"], ["--help"])
+    if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
         names = ", ".join(COMMANDS)
-        print(f"access.py takes names of programs ({names}), or none to check all. "
-              "It prints the sign-in status of each as JSON.", file=sys.stderr)
+        usage = (f"access.py takes names of programs ({names}), or none to check all. "
+                 "It prints the sign-in status of each as JSON.")
+        if helping:
+            try:
+                print(usage, flush=True)
+            except BrokenPipeError:
+                closed_pipe("usage")
+            raise SystemExit(0)
+        with suppress(BrokenPipeError):
+            print("No programs were checked: at least one name is not a valid program name.",
+                  file=sys.stderr)
+            print(usage, file=sys.stderr)
         raise SystemExit(2)
-    print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
+    try:
+        print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
+    except BrokenPipeError:
+        closed_pipe("report")

@@ -276,6 +276,15 @@ pub(crate) struct Verdict {
     pub hints: Vec<String>,
     /// How its program crashed, even if it passed when it ran again.
     pub crash: Option<&'static str>,
+    /// The other computer that proved it.
+    pub computer: Option<String>,
+}
+
+/// How one command of a check went, and what a `Verdict` says about it.
+struct Tested {
+    out: crate::transport::Output,
+    crash: Option<&'static str>,
+    computer: Option<String>,
 }
 
 impl Verdict {
@@ -284,6 +293,7 @@ impl Verdict {
             passed,
             hints: vec![],
             crash,
+            computer: None,
         }
     }
 }
@@ -295,6 +305,8 @@ pub struct Engine<'a> {
     pub mission: &'a Mission,
     pub files: Map<String>,
     pub verifier: Map<String>,
+    /// Whether any plan may take this job, once somebody has asked.
+    pub plans: std::sync::OnceLock<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -382,8 +394,12 @@ pub(crate) fn workers(action: &Action) -> impl Iterator<Item = &String> {
 /// What a person calls an action: the model of who works alone and how hard it thinks.
 /// Its own name where nobody knows that, or where several work together.
 pub(crate) fn called(pool: &Pool, id: &str, ledger: &Ledger) -> String {
+    titled(pool, id, &name::fleet(pool, ledger))
+}
+
+fn titled(pool: &Pool, id: &str, fleet: &Map<serde_json::Value>) -> String {
     let action = &pool.actions[id];
-    let row = &name::fleet(pool, ledger)[&action.writer];
+    let row = &fleet[&action.writer];
     let known = action.readers.is_empty() && row["exact"] == true;
     let title = row["title"].as_str().filter(|_| known);
     title.unwrap_or(id).to_owned()
@@ -436,7 +452,92 @@ impl std::fmt::Display for NoEligibleAction {
 
 impl std::error::Error for NoEligibleAction {}
 
-fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
+// Only the required minimum request failed, before any dispatch. Optional
+// history packing and later provider responses have their own paths.
+#[derive(Clone, Debug)]
+struct InputTooLarge {
+    worker: String,
+    role: &'static str,
+    bytes: usize,
+    limit: usize,
+}
+
+impl std::fmt::Display for InputTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "input too large for {}: {} requires {} bytes, limit {} bytes",
+            self.worker, self.role, self.bytes, self.limit
+        )
+    }
+}
+
+impl std::error::Error for InputTooLarge {}
+
+const INPUT_NOTE: &str = "Input too large on every considered route: ";
+const INPUT_SPLIT: &str = ". Split into smaller jobs with the same checks.";
+
+fn input_note(parts: &[(&str, usize, usize)]) -> String {
+    let text = parts
+        .iter()
+        .map(|(role, bytes, limit)| {
+            format!("{role} minimum request {bytes} bytes, largest rejected limit {limit} bytes")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("{INPUT_NOTE}{text}{INPUT_SPLIT}")
+}
+
+/// All considered exclusions must be the typed size check. A limit at the
+/// first rejecting worker is not a claim that the rest of its route is eligible.
+fn size_note(on: &Map<String>, sizes: &Map<InputTooLarge>) -> Option<String> {
+    if on.is_empty() || on.keys().any(|id| !sizes.contains_key(id)) {
+        return None;
+    }
+    let parts: Vec<_> = ["reader", "writer"]
+        .into_iter()
+        .filter_map(|role| {
+            on.keys()
+                .map(|id| &sizes[id])
+                .filter(|size| size.role == role)
+                .max_by_key(|size| size.limit)
+                .map(|size| (role, size.bytes, size.limit))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| input_note(&parts))
+}
+
+/// A compact status row exposes only the fixed diagnostic and numbers from
+/// the existing receipt, never arbitrary worker names or other error text.
+pub(crate) fn compact_input_size(why: &str) -> Option<String> {
+    let mut lines = why.lines();
+    if lines.next()? != "Nobody can take this job now." {
+        return None;
+    }
+    let line = lines
+        .next()?
+        .strip_prefix(INPUT_NOTE)?
+        .strip_suffix(INPUT_SPLIT)?;
+    let mut parts: Vec<(&str, usize, usize)> = Vec::new();
+    for part in line.split("; ") {
+        let (role, rest) = part.split_once(" minimum request ")?;
+        let (bytes, limit) = rest.split_once(" bytes, largest rejected limit ")?;
+        let limit = limit.strip_suffix(" bytes")?;
+        let bytes: usize = bytes.parse().ok()?;
+        let limit: usize = limit.parse().ok()?;
+        if !matches!(role, "reader" | "writer")
+            || limit == 0
+            || bytes <= limit
+            || parts.iter().any(|(old, _, _)| *old == role)
+        {
+            return None;
+        }
+        parts.push((role, bytes, limit));
+    }
+    (!parts.is_empty() && parts.len() <= 2).then(|| input_note(&parts))
+}
+
+fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>, sizes: &Map<InputTooLarge>) -> String {
     let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
                   \"disabled\" from it in pool.json.";
     if pool.resources.values().all(|r| r.disabled) {
@@ -447,6 +548,10 @@ fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
         on = excluded;
     }
     let mut text = "Nobody can take this job now.".to_owned();
+    if let Some(note) = size_note(&on, sizes) {
+        text.push('\n');
+        text.push_str(&note);
+    }
     for (id, why) in &on {
         // The app knows them by these names.
         let why = if let Some(window) = why.strip_prefix("collector unavailable for ") {
@@ -506,10 +611,15 @@ fn stage_dispatch(
 }
 
 impl Engine<'_> {
-    /// A leader answers a person. Its later attempts are for what it looked up in
-    /// between, not to try a bad answer again.
-    fn leads(&self) -> bool {
+    /// A person waits for this answer, so it has a place of its own.
+    fn waits_for_leader(&self) -> bool {
         self.mission.family == crate::lead::LEADER
+    }
+
+    /// A leader answers, or speaks first. Its later attempts are for what it looked up
+    /// in between, not to try a bad answer again.
+    fn leads(&self) -> bool {
+        self.waits_for_leader() || self.mission.family == crate::lead::SPEAKS
     }
 
     pub(crate) fn allowed(&self, id: &str) -> Result<()> {
@@ -605,14 +715,22 @@ impl Engine<'_> {
     ) -> Result<()> {
         let action = self.pool.actions.get(name).context("unknown action")?;
         let mut staged = Staging::default();
-        for (bytes, keys) in [
-            (sizes.reader, action.readers.as_slice()),
-            (sizes.writer, std::slice::from_ref(&action.writer)),
+        for (role, bytes, keys) in [
+            ("reader", sizes.reader, action.readers.as_slice()),
+            ("writer", sizes.writer, std::slice::from_ref(&action.writer)),
         ] {
             for key in keys {
                 let r = &self.pool.resources[key];
                 self.allowed(key)?;
-                ensure!(r.input_limit() >= bytes, "input too large for {key}");
+                if r.input_limit() < bytes {
+                    return Err(InputTooLarge {
+                        worker: key.clone(),
+                        role,
+                        bytes,
+                        limit: r.input_limit(),
+                    }
+                    .into());
+                }
             }
             staged.stage(ledger, self.pool, keys, at, active)?;
         }
@@ -675,7 +793,7 @@ impl Engine<'_> {
     /// The ledger, as it stands for who asks here.
     pub(crate) fn books(&self) -> Result<Ledger> {
         let mut ledger = Ledger::load(self.state)?;
-        ledger.first = self.leads();
+        ledger.first = self.waits_for_leader();
         Ok(ledger)
     }
 
@@ -714,12 +832,16 @@ impl Engine<'_> {
     /// Whether only models of one's own would work on it, and they are there for
     /// what the plans of this job cannot take.
     fn spare(&self, action: &Action) -> bool {
-        let own = |key: &String| self.pool.spare(&self.pool.resources[key].group);
+        let own = |key: &String| self.pool.stands_in(&self.pool.resources[key].group);
         let plan = |key: &String| {
             matches!(billing(self.pool, key), "subscription" | "credit")
                 && self.allowed(key).is_ok()
         };
-        workers(action).all(own) && self.pool.resources.keys().any(plan)
+        let any = || {
+            crate::io_counts::walked(self.pool.resources.len());
+            self.pool.resources.keys().any(plan)
+        };
+        workers(action).all(own) && *self.plans.get_or_init(any)
     }
 
     /// Whether it goes before the models that are spare. A paid API does not.
@@ -770,14 +892,16 @@ impl Engine<'_> {
     // What sets this action apart from the one that would be next.
     fn reason(&self, id: &String, excluded: &Map<String>, route: Routing<'_>) -> String {
         let ledger = route.ledger;
-        let who = called(self.pool, id, ledger);
+        let fleet = name::fleet(self.pool, ledger);
+        let called = |id: &String| titled(self.pool, id, &fleet);
+        let who = called(id);
         let spare = |id: &String| self.spare(&self.pool.actions[id]);
         if spare(id) {
             return format!("{who} steps in because no plan can take this job now.");
         }
         let first = self.next(excluded, None, route);
         if let Some(first) = first.filter(|first| *first != id) {
-            let first = called(self.pool, first, ledger);
+            let first = called(first);
             return format!("{who} has more allowance to use up soon than {first}.");
         }
         let mut others = excluded.clone();
@@ -791,7 +915,7 @@ impl Engine<'_> {
         let spare = spare(next);
         let room = |id: &String| !self.crowded(&self.pool.actions[id], ledger);
         let moved = full != next_full && room(id) && !room(next);
-        let (id, next) = (who, called(self.pool, next, ledger));
+        let (id, next) = (who, called(next));
         if rank < 2 && next_rank == 2 {
             goes_before(&id, &next)
         } else if rank == next_rank && moved {
@@ -1122,6 +1246,7 @@ impl Engine<'_> {
             "--all-in needs automatic routing"
         );
         let mut excluded = Map::new();
+        let mut input_rejections = Map::new();
         let sizes = InputSizes::minimum(self.mission, &self.files)?;
         let active = ledger.occupancy(true);
         let route = Routing {
@@ -1131,6 +1256,9 @@ impl Engine<'_> {
         };
         for name in pool.actions.keys() {
             if let Err(err) = self.eligible(name, ledger, &active, at, sizes) {
+                if let Some(size) = err.downcast_ref::<InputTooLarge>() {
+                    input_rejections.insert(name.clone(), size.clone());
+                }
                 excluded.insert(name.clone(), err.to_string());
             } else if !recover
                 && let Some(key) =
@@ -1234,7 +1362,12 @@ impl Engine<'_> {
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
-            bail!(NoEligibleAction(nobody(pool, self.mission, excluded)));
+            bail!(NoEligibleAction(nobody(
+                pool,
+                self.mission,
+                excluded,
+                &input_rejections
+            )));
         }
         Ok(Choice {
             why: match pin {
@@ -1487,7 +1620,7 @@ impl Engine<'_> {
             // Stage against a clone so a declined handoff cannot commit
             // half a reader group or bill a worker that never started.
             let mut trial = l.clone();
-            trial.first = self.leads();
+            trial.first = self.waits_for_leader();
             let admission = health::require(checked, self.permissions, required())
                 .and_then(|_| {
                     for key in required() {
@@ -1515,7 +1648,7 @@ impl Engine<'_> {
                     role: role.to_string(),
                     total_units: rec.units + units,
                     until: Some(until),
-                    first: self.leads(),
+                    first: self.waits_for_leader(),
                 },
             );
             Ok(())
@@ -1811,7 +1944,11 @@ impl Engine<'_> {
         files: &Map<String>,
         admitted: &dyn Fn() -> Result<()>,
     ) -> Result<Verdict> {
-        let (out, crash) = self.test_command(
+        let Tested {
+            out,
+            crash,
+            computer,
+        } = self.test_command(
             files,
             &self.mission.verify,
             self.mission.timeout_ms,
@@ -1829,22 +1966,29 @@ impl Engine<'_> {
                 );
                 return Ok(Verdict {
                     hints: self.mission.verify_hints.keys().cloned().collect(),
+                    computer,
                     ..Verdict::new(false, crash)
                 });
             }
             return Ok(Verdict {
                 hints: feedback::select(&self.mission.verify_hints, &out.stdout),
+                computer,
                 ..Verdict::new(false, crash)
             });
         }
         // Run guards in independent directories. Never relay a regression
         // check's diagnostics or interpret them as the current goal's hints.
-        let mut verdict = Verdict::new(true, crash);
+        let mut verdict = Verdict {
+            computer,
+            ..Verdict::new(true, crash)
+        };
         for guard in &self.mission.guards {
-            let (out, crash) =
-                self.test_command(files, &guard.verify, guard.timeout_ms, admitted)?;
-            verdict = Verdict::new(out.success, crash.or(verdict.crash));
-            if !out.success {
+            let guard = self.test_command(files, &guard.verify, guard.timeout_ms, admitted)?;
+            verdict = Verdict {
+                computer: guard.computer.or(verdict.computer),
+                ..Verdict::new(guard.out.success, guard.crash.or(verdict.crash))
+            };
+            if !verdict.passed {
                 break;
             }
         }
@@ -1873,7 +2017,7 @@ impl Engine<'_> {
         &self,
         files: &Map<String>,
         command: &[String],
-    ) -> Result<Option<cores::Turn>, crate::checks::Said> {
+    ) -> Result<Option<cores::Turn>, (String, crate::checks::Said)> {
         let hosts = crate::fleet::checkers(self.pool);
         let alone = hosts.is_empty() || self.pool.check_inside.is_some();
         if alone || !self.proves(files, command).1 {
@@ -1888,13 +2032,13 @@ impl Engine<'_> {
         command: &[String],
         timeout_ms: u64,
         admitted: &dyn Fn() -> Result<()>,
-    ) -> Result<(crate::transport::Output, Option<&'static str>)> {
+    ) -> Result<Tested> {
         // It can take a while, so it is no part of the time for the check.
         let room = self.room(files, command);
         self.verify_inputs()?;
         let _turn = match room {
             Ok(turn) => turn,
-            Err(why) => {
+            Err((computer, why)) => {
                 admitted()?;
                 // As `spool prove` answers here.
                 let stdout = why.as_ref().map_or(vec![], |why| {
@@ -1906,7 +2050,11 @@ impl Engine<'_> {
                     signal: None,
                     stdout,
                 };
-                return Ok((proven, None));
+                return Ok(Tested {
+                    out: proven,
+                    crash: None,
+                    computer: Some(computer),
+                });
             }
         };
         let once = || {
@@ -1963,7 +2111,11 @@ impl Engine<'_> {
                 "verifier modified its inputs: {name}"
             );
         }
-        Ok((out, crash))
+        Ok(Tested {
+            out,
+            crash,
+            computer: None,
+        })
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {
@@ -2183,6 +2335,7 @@ impl Engine<'_> {
                 passed,
                 hints,
                 crash,
+                ..
             } = self.assess(&self.files)?;
             let mut detail = json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,
                 "hint_count":hints.len(),"sandboxed":sandboxed});
@@ -2249,6 +2402,7 @@ impl Engine<'_> {
                 passed,
                 hints,
                 crash,
+                computer,
             } = if changed {
                 queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
             } else {
@@ -2289,6 +2443,9 @@ impl Engine<'_> {
             if let Some(how) = crash {
                 detail["crashed"] = json!(how);
             }
+            if let Some(computer) = computer {
+                detail["computer"] = json!(computer);
+            }
             rec.event(dir, "check", detail)?;
             if passed || self.leads() {
                 break;
@@ -2304,6 +2461,89 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_routes_name_wire_bytes_without_admitting() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let mission: Mission = serde_json::from_value(json!({
+            "version":1,"family":"repair","goal":"Finish the job.","root":".",
+            "files":["code"],"writable":["code"],"verify":["unused"],"budget":1
+        }))?;
+        let pool: Pool = serde_json::from_value(json!({
+            "version":1,"default":"a",
+            "resources":{
+                "a":{"group":"first","command":["unused"],"units":1,"context_bytes":512},
+                "b":{"group":"second","command":["unused"],"units":1,"context_bytes":1024}
+            },
+            "groups":{
+                "first":{"slots":1,"limit":10,"billing":"local"},
+                "second":{"slots":1,"limit":10,"billing":"local"}
+            },
+            "actions":{"a":{"writer":"a"},"b":{"writer":"b"}}
+        }))?;
+        for body in ["\\".repeat(700), "🙂".repeat(350)] {
+            assert!(body.chars().count() < 1024);
+            let files = Map::from([("code".into(), body)]);
+            let needed = InputSizes::minimum(&mission, &files)?.writer;
+            assert!(needed > 1024);
+            let engine = Engine {
+                pool: &pool,
+                state: state.path(),
+                permissions: &crate::Permissions::default(),
+                mission: &mission,
+                files,
+                verifier: Map::new(),
+                plans: Default::default(),
+            };
+            let ledger = Ledger::default();
+            let result = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 100);
+            let Err(error) = result else {
+                panic!("an oversized job was admitted");
+            };
+            let why = error.to_string();
+            assert_eq!(
+                compact_input_size(&why),
+                Some(input_note(&[("writer", needed, 1024)]))
+            );
+            assert!(ledger.pending.is_empty());
+            let mut fits = pool.clone();
+            fits.resources.get_mut("b").unwrap().context_bytes = needed;
+            let engine = Engine {
+                pool: &fits,
+                ..engine
+            };
+            let choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 100)?;
+            assert_eq!(choice.action, "b");
+            assert!(ledger.pending.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_exclusions_and_malformed_receipts_have_no_size_summary() {
+        let size = InputTooLarge {
+            worker: "private-worker".into(),
+            role: "reader",
+            bytes: 201,
+            limit: 200,
+        };
+        let mut on = Map::from([("a".into(), size.to_string())]);
+        let sizes = Map::from([("a".into(), size)]);
+        let note = size_note(&on, &sizes).unwrap();
+        let why = format!("Nobody can take this job now.\n{note}\n  private-worker");
+        assert_eq!(compact_input_size(&why), Some(note));
+        on.insert("b".into(), "quota exhausted".into());
+        assert!(size_note(&on, &sizes).is_none());
+        for bad in [
+            "reader minimum request private bytes, largest rejected limit 200 bytes",
+            "writer minimum request 100 bytes, largest rejected limit 200 bytes",
+            "unknown minimum request 201 bytes, largest rejected limit 200 bytes",
+            "reader minimum request 201 bytes, largest rejected limit 200 bytes; reader minimum request 202 bytes, largest rejected limit 200 bytes",
+        ] {
+            let why = format!("Nobody can take this job now.\n{INPUT_NOTE}{bad}{INPUT_SPLIT}");
+            assert!(compact_input_size(&why).is_none());
+        }
+    }
 
     #[test]
     fn routing_occupancy_at_scale() -> Result<()> {
@@ -2348,6 +2588,7 @@ mod tests {
                     mission: &mission,
                     files: Map::new(),
                     verifier: Map::new(),
+                    plans: Default::default(),
                 };
                 LEDGER_CLONES.set(0);
                 RESERVATION_VISITS.set(0);
@@ -2506,6 +2747,7 @@ mod tests {
             mission: &mission,
             files: Map::new(),
             verifier: Map::new(),
+            plans: Default::default(),
         };
         let choose = |at| engine.choose_on(None, None, false, &ledger, &mut Map::new(), at);
         let before = choose(9)?;

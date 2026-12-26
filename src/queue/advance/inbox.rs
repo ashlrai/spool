@@ -39,10 +39,20 @@ struct Ticket {
     progress: Progress,
 }
 
+fn registered_dir(q: &Queue) -> Result<PathBuf> {
+    let dir = q.dir.join("registered");
+    match dir.symlink_metadata() {
+        Ok(meta) => ensure!(meta.is_dir(), "invalid plan registration directory"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(dir)
+}
+
 fn path(q: &Queue, id: &str) -> Result<PathBuf> {
     validate_id(id)?;
     ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
-    Ok(q.dir.join("registered").join(format!("{id}.json")))
+    Ok(registered_dir(q)?.join(format!("{id}.json")))
 }
 fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
     let file = path(q, id)?;
@@ -62,10 +72,7 @@ fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
 
 impl Ticket {
     fn active(&self) -> bool {
-        matches!(
-            self.progress.status,
-            State::Queued | State::Waiting | State::Stopped
-        )
+        matches!(self.progress.status, State::Queued | State::Waiting)
     }
 
     fn closed(&self) -> bool {
@@ -128,7 +135,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     let reply = |t: &Ticket, duplicate| -> Result<Value> {
         ensure!(
             t.plan_sha256 == p.suite.fingerprint,
-            "plan ID belongs to different inputs"
+            "plan ID belongs to different inputs; restore them or choose a different --id"
         );
         let mut result = t.report();
         result["duplicate"] = json!(duplicate);
@@ -171,34 +178,13 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     for index in promoted..item.checks {
         let job = key(id, index);
         ensure!(
-            !q.path(&job).try_exists()?,
+            entry_missing(&q.path(&job))?,
             "unrecorded job {} blocks registration; register again with a different --id",
             job
         );
     }
-    let open = open_dir(q);
-    if !is_real_dir(&open)? {
-        // Index every earlier plan too, and publish the index only once it is whole.
-        // A symlink here points at another directory; replace the link, not its target.
-        let next = open.with_extension("next");
-        if let Ok(meta) = next.symlink_metadata() {
-            if meta.is_dir() {
-                fs::remove_dir_all(&next)?;
-            } else {
-                fs::remove_file(&next)?;
-            }
-        }
-        fs::create_dir_all(&next)?;
-        for earlier in ids(q)? {
-            if ticket(q, &earlier).is_ok_and(|t| !t.active() && !t.closed()) {
-                continue;
-            }
-            fs::write(next.join(earlier), b"")?;
-        }
-        if open.symlink_metadata().is_ok() {
-            fs::remove_file(&open)?;
-        }
-        fs::rename(next, &open)?;
+    if !is_real_dir(&open_dir(q)?)? {
+        rebuild_open(q)?;
     }
     let marker = open_path(q, id)?;
     if let Ok(meta) = marker.symlink_metadata() {
@@ -245,19 +231,50 @@ fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<bool> {
     let mut all_closed = true;
     // Publication can precede a progress update. Bound the search by the plan length.
     for n in 0..checks.min(32) {
-        if let Ok(e) = q.get(&key(id, n))
-            && e.plan.as_deref() == Some(id)
-        {
-            all_closed &= cancel_child(q, &e)?;
+        let job = key(id, n);
+        if entry_missing(&q.path(&job))? {
+            break;
+        }
+        match q.get(&job) {
+            Ok(e) if e.plan.as_deref() == Some(id) => {
+                all_closed &= cancel_child(q, &e)?;
+            }
+            Ok(_) => {}
+            Err(_) => all_closed = false,
         }
     }
     Ok(all_closed)
 }
 
+fn rebuild_open(q: &Queue) -> Result<()> {
+    // Index every earlier plan too, and publish the index only once it is whole.
+    // A symlink here points at another directory; replace the link, not its target.
+    let open = open_dir(q)?;
+    let next = open.with_extension("next");
+    if let Ok(meta) = next.symlink_metadata() {
+        if meta.is_dir() {
+            fs::remove_dir_all(&next)?;
+        } else {
+            fs::remove_file(&next)?;
+        }
+    }
+    fs::create_dir_all(&next)?;
+    for earlier in ids(q)? {
+        if ticket(q, &earlier).map_or(true, |t| t.active() || t.closed()) {
+            fs::write(next.join(earlier), b"")?;
+        }
+    }
+    if open.symlink_metadata().is_ok() {
+        fs::remove_file(&open)?;
+    }
+    fs::rename(next, &open)?;
+    Ok(())
+}
+
 fn ids(q: &Queue) -> Result<BTreeSet<String>> {
-    let dir = q.dir.join("registered");
+    let dir = registered_dir(q)?;
     let mut names = BTreeSet::new();
-    if dir.try_exists()? {
+    if is_real_dir(&dir)? {
         for item in fs::read_dir(dir)? {
             let name = item?.file_name();
             if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
@@ -280,20 +297,28 @@ fn is_real_dir(path: &Path) -> Result<bool> {
     }
 }
 
-fn open_dir(q: &Queue) -> PathBuf {
+fn entry_missing(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn open_dir(q: &Queue) -> Result<PathBuf> {
     // An `open` directory may be partial. Never trust one; this index replaces it.
-    q.dir.join("registered").join("open-v2")
+    Ok(registered_dir(q)?.join("open-v2"))
 }
 
 fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
     validate_id(id)?;
     ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
-    Ok(open_dir(q).join(id))
+    Ok(open_dir(q)?.join(id))
 }
 
 fn close_open(q: &Queue, id: &str) -> Result<()> {
     // Removing through a symlink would delete another directory's file.
-    if !is_real_dir(&open_dir(q))? {
+    if !is_real_dir(&open_dir(q)?)? {
         return Ok(());
     }
     match fs::remove_file(open_path(q, id)?) {
@@ -304,7 +329,7 @@ fn close_open(q: &Queue, id: &str) -> Result<()> {
 }
 
 fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
-    let dir = open_dir(q);
+    let dir = open_dir(q)?;
     // A symlink would list another directory and hide plans that are still open.
     if !is_real_dir(&dir)? {
         return ids(q);
@@ -374,6 +399,18 @@ pub(in crate::queue) struct Inbox {
 }
 
 impl Inbox {
+    /// For a shift. Plans from before the index get one here, so that no later scan
+    /// reads what is over. Somebody who only looks changes nothing.
+    pub(in crate::queue) fn for_shift(q: &Queue) -> Result<Self> {
+        if !is_real_dir(&open_dir(q)?)? && !ids(q)?.is_empty() {
+            let _edit = q.edit()?;
+            if !is_real_dir(&open_dir(q)?)? {
+                rebuild_open(q)?;
+            }
+        }
+        Ok(Self::default())
+    }
+
     pub(in crate::queue) fn ready(
         &mut self,
         q: &Queue,

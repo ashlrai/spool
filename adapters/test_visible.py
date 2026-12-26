@@ -16,7 +16,11 @@ NOW = 1_798_700_000
 RESET = NOW + 1000
 AMOUNT = ["--limit-cents", "50000"]
 PRIVATE = "PRIVATE_BROWSER_DATA"
-NO_OBSERVATION = "No observation. Check the focused usage page, label and options.\n"
+NO_OBSERVATION = ("No visible amount matched the case-sensitive label exactly once. "
+                  "Open the exact page given by --url in the front tab, keep that tab "
+                  "focused, check the exact label given by --label, and retry.\n")
+INVALID_OPTIONS = ("The options are invalid, so the browser was not read. Run this program "
+                   "with --help, correct them, and retry.\n")
 EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
                  "timestamp and retry.\n")
 READ_FAILED = ("The browser read failed. Open the --url page in the front tab, allow "
@@ -177,6 +181,335 @@ if (capture({}) !== read || capture({webkitTextFillColor:"red"}) !== read) proce
 if (capture({color:"rgba(255, 255, 255, 0)"}) !== "[]") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "[]") process.exit(3);
 if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(4);
+if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
+"""
+        self.node(harness, body)
+
+    def test_opaque_child_under_transparent_ancestor_is_read(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(order) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, color:"rgba(0, 0, 0, 0)", closest:()=>null};
+    const child = {parentElement:root, color:"black", closest:()=>null};
+    const items = [
+        {data:"Hidden credits: $9", length:18, parentElement:root},
+        {data:"Promotional credits: $5", length:23, parentElement:child},
+    ];
+    const nodes = order ? items : items.slice().reverse();
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = el => ({visibility:"visible", opacity:"1", color:el.color});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+const read = '[["Promotional credits","$5"]]';
+if (capture(true) !== read) process.exit(1);
+if (capture(false) !== read) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_page_without_a_body_yet_is_no_observation(self):
+        # A real TreeWalker rejects a null root, and that failed the whole read.
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(loaded) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const nodes = [{data:"Promotional credits: $5", length:23, parentElement:root}];
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:loaded ? root : null,
+        createTreeWalker:node => {
+            if (!node) throw new TypeError("parameter 1 is not of type 'Node'.");
+            return {nextNode:()=>current = nodes[next++]};
+        },
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+// The address matches but the body has not arrived: no evidence either way.
+if (capture(false) !== "") process.exit(1);
+const rows = JSON.parse(capture(true));
+if (rows.length !== 1 || rows[0][0] !== "Promotional credits" || rows[0][1] !== "$5") process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_visible_child_in_a_hidden_branch_is_read(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(visibility) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, visibility:"hidden", closest:()=>null};
+    const child = {parentElement:root, visibility, closest:()=>null};
+    const nodes = [
+        {data:"Promotional credits: $5", length:23, parentElement:child},
+        {data:"Hidden credits: $9", length:18, parentElement:root},
+    ];
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = el => ({visibility:el.visibility, opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+const read = '[["Promotional credits","$5"]]';
+if (capture("visible") !== read) process.exit(1);
+if (capture("hidden") !== "[]") process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_hidden_text_is_not_traced_to_the_root(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let styles = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const element = (parentElement, visibility) => ({parentElement, visibility, closest:()=>null});
+    let root = element(null, "visible");
+    for (let i = 0; i < 20; i++) root = element(root, "visible");
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length, parentElement:element(root, "hidden")});
+    }
+    const getComputedStyle = el => {
+        styles++;
+        return {visibility:el.visibility, opacity:"1", color:"black"};
+    };
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {styles, result};
+}
+const {styles, result} = capture();
+if (result !== "[]") process.exit(1);
+if (styles !== 20) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_irrelevant_text_is_not_hit_tested(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let hits = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Reset soon! " + i;
+        nodes.push({data, length:data.length, parentElement:root});
+    }
+    for (const data of ["Promotional credits", "$5"])
+        nodes.push({data, length:data.length, parentElement:root});
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>{ hits++; return current.parentElement; }};
+    const result = BODY;
+    return {hits, result};
+}
+const {hits, result} = capture();
+if (result !== '[["Promotional credits","$5"]]') process.exit(1);
+if (hits !== 2) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_unpaired_labels_are_not_hit_tested(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let hits = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Reset group " + i, top = i * 4;
+        nodes.push({data, length:data.length, parentElement:root,
+            rects:[{left:0, top, right:90, bottom:top + 4, width:90, height:4}]});
+    }
+    for (const [data, top] of [["Promotional credits", 80], ["$5", 84]])
+        nodes.push({data, length:data.length, parentElement:root,
+            rects:[{left:0, top, right:90, bottom:top + 4, width:90, height:4}]});
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
+        elementFromPoint:()=>{ hits++; return root; }};
+    const result = BODY;
+    return {hits, result};
+}
+const {hits, result} = capture();
+if (result !== '[[\"Promotional credits\",\"$5\"]]') process.exit(1);
+if (hits !== 2) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_irrelevant_text_is_not_measured(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(texts) {
+    let reads = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = texts.map(data => ({data, length:data.length, parentElement:root}));
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null,
+            getClientRects:()=>{ reads++; return [rect]; }}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {reads, result};
+}
+const other = Array(20).fill("Reset soon!");
+const plain = capture([...other, "Promotional credits", "$5"]);
+if (plain.result !== '[["Promotional credits","$5"]]') process.exit(1);
+if (plain.reads !== 2) process.exit(2);
+// The first other line after a label still separates it from the amount.
+const split = capture(["Promotional credits", ...other, "$5"]);
+if (split.result !== "[]") process.exit(3);
+if (split.reads !== 2) process.exit(4);
+"""
+        self.node(harness, body)
+
+    def test_unusable_amounts_are_not_measured(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(texts) {
+    let reads = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = texts.map(data => ({data, length:data.length, parentElement:root}));
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null,
+            getClientRects:()=>{ reads++; return [rect]; }}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {reads, result};
+}
+const standalone = Array.from({length:20}, (_, i) => "$" + (i + 1));
+const plain = capture([...standalone, "Total! $99", "Promotional credits", "$5"]);
+if (plain.result !== '[["Promotional credits","$5"]]') process.exit(1);
+if (plain.reads !== 2) process.exit(2);
+// An unusable amount after a label still separates it from a later amount.
+const split = capture(["Promotional credits", "Total! $99", "$5"]);
+if (split.result !== "[]") process.exit(3);
+if (split.reads !== 2) process.exit(4);
+"""
+        self.node(harness, body)
+
+    def test_excluded_container_text_is_not_measured(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(items) {
+    let reads = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const excluded = {parentElement:root, closest:()=>({})};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = items.map(([data, skip]) => ({data, length:data.length, parentElement:skip ? excluded : root}));
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null,
+            getClientRects:()=>{ reads++; return [rect]; }}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {reads, result};
+}
+const buttons = Array.from({length:20}, (_, i) => ["Button " + i, true]);
+const plain = capture([...buttons, ["Promotional credits", false], ["$5", false]]);
+if (plain.result !== '[["Promotional credits","$5"]]') process.exit(1);
+if (plain.reads !== 2) process.exit(2);
+// Visible text in an excluded container after a label still separates it from a later amount.
+const split = capture([["Promotional credits", false], ["Button 0", true], ["$5", false]]);
+if (split.result !== "[]") process.exit(3);
+if (split.reads !== 2) process.exit(4);
+"""
+        self.node(harness, body)
+
+    def test_surrounding_whitespace_does_not_count_toward_the_line_limit(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const data = " ".repeat(80) + "Promotional credits: $5" + " ".repeat(80);
+    const nodes = [{data, length:data.length, parentElement:root}];
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
+"""
+        self.node(harness, body)
+
+    def test_label_text_is_stripped_once_for_each_text_node(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let replacements = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i;
+        nodes.push({data, length:data.length, parentElement:root});
+    }
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const original = String.prototype.replace;
+    String.prototype.replace = function(search, replacement) {
+        replacements++;
+        return original.call(this, search, replacement);
+    };
+    const result = BODY;
+    String.prototype.replace = original;
+    return {replacements, result};
+}
+const {replacements, result} = capture();
+if (result !== "[]") process.exit(1);
+if (replacements !== 20) process.exit(2);
 """
         self.node(harness, body)
 
@@ -211,6 +544,37 @@ if (ranges !== 1) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_repeated_parent_elements_check_closest_once(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let lookups = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>{ lookups++; return null; }};
+    const excluded = {parentElement:root, closest:()=>{ lookups++; return {}; }};
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length, parentElement:root});
+        const hidden = "Hidden " + i + ": $" + i;
+        nodes.push({data:hidden, length:hidden.length, parentElement:excluded});
+    }
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {lookups, count:JSON.parse(result).length};
+}
+const {lookups, count} = capture();
+if (count !== 20) process.exit(1);
+if (lookups !== 2) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_dashboard_shared_ancestors_are_styled_once(self):
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
@@ -242,6 +606,78 @@ if (styles !== 52) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_transparent_dashboard_text_is_not_read(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture(fill) {
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:90, bottom:16};
+    const cell = {parentElement:null, opacity:"1", innerText:"Grant",
+        closest:()=>null, getBoundingClientRect:()=>rect, contains:()=>true};
+    const getComputedStyle = el => Object.assign(
+        {visibility:"visible", display:"block", opacity:el.opacity, color:"black"}, fill);
+    const cells = [cell];
+    const document = {visibilityState:"visible", hasFocus:()=>true,
+        elementFromPoint:()=>cell};
+    const result = BODY;
+    return result;
+}
+const row = '{"rows":[["Grant"]],"accounts":[]}';
+if (capture({}) !== row) process.exit(1);
+if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
+if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
+"""
+        self.node(harness, body)
+
+    def test_dashboard_cell_length_counts_astral_characters(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture(innerText) {
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:90, bottom:16};
+    const cell = {parentElement:null, opacity:"1", innerText,
+        closest:()=>null, getBoundingClientRect:()=>rect, contains:()=>true};
+    const getComputedStyle = el => ({visibility:"visible", display:"block", opacity:el.opacity, color:"black"});
+    const cells = [cell];
+    const document = {visibilityState:"visible", hasFocus:()=>true, elementFromPoint:()=>cell};
+    const result = BODY;
+    return result;
+}
+const ok = String.fromCodePoint(0x1F600).repeat(129);
+if (capture(ok) !== JSON.stringify({rows:[[ok]], accounts:[]})) process.exit(1);
+if (capture(String.fromCodePoint(0x1F600).repeat(257)) !== "") process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_dashboard_element_without_inner_text_does_not_crash(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "rows.push(['ok']);" + visible._BUTTONS)
+        harness = r"""
+function capture(label) {
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:90, bottom:16};
+    const svg = {parentElement:null, opacity:"1", closest:()=>null,
+        getBoundingClientRect:()=>rect, contains:()=>true,
+        getAttribute:()=>label, querySelector:()=>null};
+    const org = {parentElement:null, opacity:"1", innerText:"Selected Org", closest:()=>null,
+        getBoundingClientRect:()=>rect, contains:()=>true,
+        getAttribute:()=>null, querySelector:()=>null};
+    const getComputedStyle = el => ({visibility:"visible", display:"block", opacity:el.opacity, color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true,
+        querySelectorAll:()=>[svg, org], elementFromPoint:()=>svg};
+    const result = BODY;
+    return result;
+}
+if (capture(null) !== '{"rows":[["ok"]],"accounts":["Selected Org"]}') process.exit(1);
+if (capture("Next page") !== "") process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_unreadable_label_does_not_give_its_amount_to_an_earlier_label(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
@@ -258,7 +694,11 @@ function capture(middle) {
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
-        elementFromPoint:()=>current.covered ? root : current.parentElement};
+        elementFromPoint:(x,y)=>{
+            const hit = nodes.find(n => n.rects[0] && x >= n.rects[0].left && x < n.rects[0].right &&
+                y >= n.rects[0].top && y < n.rects[0].bottom);
+            return hit && !hit.covered ? hit.parentElement : root;
+        }};
     const result = BODY;
     return result;
 }
@@ -286,7 +726,11 @@ function capture(...items) {
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
-        elementFromPoint:()=>current.parentElement};
+        elementFromPoint:(x,y)=>{
+            const hit = nodes.find(n => x >= n.rects[0].left && x < n.rects[0].right &&
+                y >= n.rects[0].top && y < n.rects[0].bottom);
+            return hit ? hit.parentElement : root;
+        }};
     const result = BODY;
     return result;
 }
@@ -297,6 +741,37 @@ for (const top of [14, 20])
     if (capture(paid, promo, ["$100", 0, top], ["$5", 50, top]) !== "[]") process.exit(1);
 if (capture(promo, ["$5", 50, 20]) !== read) process.exit(2);
 if (capture(["Promotional credits", 0, 0], ["$5", 50, 0]) !== read) process.exit(3);
+"""
+        self.node(harness, body)
+
+    def test_nested_amount_on_the_same_line_is_paired_with_its_label(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const container = {parentElement:root, closest:()=>null};
+    const nested = {parentElement:container, closest:()=>null};
+    const box = (left, right) => ({left, top:0, right, bottom:16, width:right - left, height:16});
+    const nodes = [
+        {data:"Promotional credits", length:19, rects:[box(0, 50)], parentElement:container},
+        {data:"$5", length:2, rects:[box(55, 90)], parentElement:nested},
+    ];
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
+        elementFromPoint:(x,y)=>{
+            const hit = nodes.find(n => x >= n.rects[0].left && x < n.rects[0].right &&
+                y >= n.rects[0].top && y < n.rects[0].bottom);
+            return hit ? hit.parentElement : root;
+        }};
+    const result = BODY;
+    return result;
+}
+if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
 """
         self.node(harness, body)
 
@@ -331,6 +806,9 @@ for (const bad of [
   t=>t.closest=s=>s.includes("aria-busy"), t=>t.closest=s=>s.includes("form"),
   t=>t.querySelector=s=>s.includes("form"), t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
   (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
+  (_,r,c)=>c.value="Page 2",
+  (_,r,c)=>{ c.value="Next page"; c.closest=s=>s.includes("form"); },
+  (_,r,c)=>{ c.value=""; c.getAttribute=()=>" Next\n  page "; },
 ]) if (project(bad)!=="") process.exit(2);
 """
         self.node(harness, body)
@@ -380,6 +858,33 @@ for (const role of ["menu", "listbox"]) {
     if (project(button("Selected Org"), ...items) !== '["Selected Org"]') process.exit(2);
     if (project(...items) !== "[]") process.exit(3);
 }
+const astral = String.fromCodePoint(0x1F600).repeat(65);
+if (project(button(astral)) !== JSON.stringify([astral])) process.exit(4);
+"""
+        self.node(harness, visible._BUTTONS)
+
+    def test_irrelevant_buttons_skip_visibility_checks(self):
+        harness = r"""
+function project() {
+    let checks = 0;
+    const button = (value, area) => ({value, getAttribute:() => null, querySelector:() => null,
+        closest:s => area && s.includes(area) ? {} : null});
+    const visible = () => { checks++; return true; };
+    const text = b => b.value, accounts = [];
+    const buttons = [button("Selected Org")];
+    for (let i = 0; i < 10; i++) {
+        buttons.push(button("Action " + i, "table"));
+        buttons.push(button("Submit " + i, "form"));
+        buttons.push(button("Option " + i, '[role="menu"]'));
+        buttons.push(button(""));
+    }
+    const document = {querySelectorAll:() => buttons};
+    BODY
+    return {checks, accounts};
+}
+const {checks, accounts} = project();
+if (JSON.stringify(accounts) !== '["Selected Org"]') process.exit(1);
+if (checks !== 1) process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
 
@@ -421,6 +926,154 @@ if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM"))
 if (project(week(), Object.assign(card("Extra usage", ""), {busy:true})) !== "") process.exit(4);
 loading = true;
 if (project(week()) !== "") process.exit(5);
+"""
+        self.node(harness, visible._METERS)
+
+    def test_non_matching_dialogs_skip_visibility_checks(self):
+        harness = r"""
+function project() {
+    let checks = 0;
+    const all = e => [e, ...e.kids.flatMap(all)];
+    const node = (text, ...kids) => {
+        const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+            closest(s) {
+                if (s.includes("busy")) return null;
+                for (let e = self; e; e = e.parentElement) if (e.dialog) return e;
+                return null;
+            },
+            querySelector:() => null,
+            get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+        for (const kid of kids) kid.parentElement = self;
+        return self;
+    };
+    const makeDialog = (headings, ...cards) => {
+        const d = node("", ...headings, ...cards);
+        d.dialog = true;
+        const meters = d.querySelectorAll;
+        d.querySelectorAll = s => s.startsWith("h1") ? headings : meters();
+        return d;
+    };
+    const visible = () => { checks++; return true; };
+    const clean = s => s.trim(), text = e => e.text, rows = [];
+    const list = [];
+    for (let i = 0; i < 20; i++) list.push(makeDialog([node("Settings")]));
+    const headings = [];
+    for (let i = 0; i < 20; i++) headings.push(node("Plan " + i));
+    headings.push(node("Usage"));
+    const meter = Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+    const card = node("", node("This week"), meter, node("Resets Monday 3:30 PM"));
+    list.push(makeDialog(headings, card));
+    const document = {querySelectorAll:() => list};
+    BODY
+    return {checks, count:rows.length};
+}
+const {checks, count} = project();
+if (count !== 1) process.exit(1);
+// 1 matching heading, 1 matching dialog, 1 meter, and 1 card only.
+if (checks !== 4) process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
+    def test_nested_dialog_meters_skip_visibility_checks(self):
+        harness = r"""
+function project() {
+    let checks = 0;
+    const all = e => [e, ...e.kids.flatMap(all)];
+    const node = (text, ...kids) => {
+        const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+            closest(s) {
+                if (s.includes("busy")) return null;
+                for (let e = self; e; e = e.parentElement) if (e.dialog) return e;
+                return null;
+            },
+            querySelector:() => null,
+            get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+        for (const kid of kids) kid.parentElement = self;
+        return self;
+    };
+    const makeDialog = (headings, ...kids) => {
+        const d = node("", ...headings, ...kids);
+        d.dialog = true;
+        const meters = d.querySelectorAll;
+        d.querySelectorAll = s => s.startsWith("h1") ? headings : meters();
+        return d;
+    };
+    const visible = () => { checks++; return true; };
+    const clean = s => s.trim(), text = e => e.text, rows = [];
+    const nestedMeters = [];
+    for (let i = 0; i < 20; i++)
+        nestedMeters.push(Object.assign(node(""), {meter:true, getAttribute:() => "10% used"}));
+    const nested = makeDialog([node("Details")], ...nestedMeters);
+    const meter = Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+    const card = node("", node("This week"), meter, node("Resets Monday 3:30 PM"));
+    const outer = makeDialog([node("Usage")], card, nested);
+    const document = {querySelectorAll:() => [outer, nested]};
+    BODY
+    return {checks, count:rows.length};
+}
+const {checks, count} = project();
+if (count !== 1) process.exit(1);
+// 1 matching heading, 1 matching dialog, 1 meter, and 1 card only.
+if (checks !== 4) process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
+    def test_meter_card_with_form_or_iframe_is_ignored(self):
+        harness = r"""
+const all = e => [e, ...e.kids.flatMap(all)];
+const node = (text, ...kids) => {
+    const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+        closest:s => s.includes("busy") ? null : panel,
+        querySelector:s => all(self).find(e => e.tag && s.split(",").includes(e.tag)) || null,
+        get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+    for (const kid of kids) kid.parentElement = self;
+    return self;
+};
+const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+let panel;
+function project(extra) {
+    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    const card = node("", node("This week"), meter(), node("Resets Monday 3:30 PM"), ...(extra ? [extra] : []));
+    panel = node("", card);
+    const meters = panel.querySelectorAll;
+    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    const document = {querySelectorAll:() => [panel]};
+    BODY
+    return JSON.stringify(rows);
+}
+if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
+for (const tag of ["form", "iframe"]) {
+    if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
+}
+"""
+        self.node(harness, visible._METERS)
+
+    def test_meter_ancestor_without_inner_text_does_not_crash(self):
+        harness = r"""
+const all = e => [e, ...e.kids.flatMap(all)];
+const node = (text, ...kids) => {
+    const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+        closest:s => s.includes("busy") ? null : panel,
+        querySelector:() => null,
+        get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+    for (const kid of kids) kid.parentElement = self;
+    return self;
+};
+let panel;
+function project() {
+    const meter = Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+    const wrapper = node("", meter);
+    delete wrapper.innerText;
+    const card = node("", node("This week"), wrapper, node("Resets Monday 3:30 PM"));
+    panel = node("", card);
+    const meters = panel.querySelectorAll;
+    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    const document = {querySelectorAll:() => [panel]};
+    BODY
+    return JSON.stringify(rows);
+}
+if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
 """
         self.node(harness, visible._METERS)
 
@@ -467,6 +1120,34 @@ const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:null}}};
 const Application = () => { process.exit(2); };
 BODY
 if (run(["safari", URLS]) !== "") process.exit(1);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
+    def test_malformed_browser_output_is_not_evidence(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:{bundleIdentifier:"com.apple.Safari"}}}};
+const tab = {url:() => "https://claude.ai/new", index:() => 1};
+const Application = () => ({running:() => true, windows:[{currentTab:tab, id:() => 7}],
+    doJavaScript() { return "not json"; }});
+BODY
+if (run(["safari", URLS]) !== "") process.exit(1);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
+    def test_non_object_dashboard_output_returns_empty(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:{bundleIdentifier:"com.apple.Safari"}}}};
+const tab = {url:() => "https://claude.ai/new", index:() => 1};
+let reply;
+const Application = () => ({running:() => true, windows:[{currentTab:tab, id:() => 7}],
+    doJavaScript() { return reply; }});
+BODY
+for (const bad of ["null", "[]", "{}"]) {
+    reply = bad;
+    if (run(["safari", URLS]) !== "") process.exit(1);
+}
 """.replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
         self.node(harness, visible._PROGRAMS["claude", False])
 
@@ -531,24 +1212,44 @@ class VisibleTests(unittest.TestCase):
         self.assertEqual(set(first.kwargs["env"]), {"PATH"})
         self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
 
+    def test_untrusted_label_never_reaches_the_browser_command(self):
+        for label in ("", " credits", "Promotional credits\n", "a" * 97,
+                      "credits;rm"):
+            with self.assertRaises(ValueError):
+                visible.read_visible("chrome", URL, label)
+        self.spawn.assert_not_called()
+
+    def test_read_visible_explains_invalid_arguments(self):
+        cases = (
+            ("firefox", URL, LABEL, "^Unsupported browser\\. Use 'chrome' or 'safari'\\.$"),
+            ("chrome", "https://example.com/usage", LABEL,
+             "^Unsupported URL\\. Use an exact URL from PAGES\\.$"),
+            ("chrome", URL, "bad;label",
+             "^Invalid label\\. Pass 1 to 96 characters matching the allowed label format\\.$"),
+        )
+        for browser, url, label, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern):
+                visible.read_visible(browser, url, label)
+        self.spawn.assert_not_called()
+
     def test_exact_page_only(self):
         for url in (URL.upper(), URL + "/", URL + "?secret=" + PRIVATE, URL + "#billing",
                     URL.replace("https:", "http:"), URL.replace(".com/", ".com.example/"),
                     URL.replace("platform.", "user@platform."), "https://example.com/usage"):
             self.args[3] = url
-            self.observe()
+            self.observe(error=INVALID_OPTIONS)
         self.spawn.assert_not_called()
 
     def test_reject_bad_options_before_automation(self):
         for mode in ([], AMOUNT + ["--percent-used"], ["--limit-cents", "0"],
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
-            self.observe(mode)
+            self.observe(mode, error=INVALID_OPTIONS)
         for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)"),
                              (7, "../private")):
             previous = self.args[index]
             self.args[index] = value
-            self.observe()
+            self.observe(error=INVALID_OPTIONS)
             self.args[index] = previous
         self.spawn.assert_not_called()
 
@@ -607,6 +1308,11 @@ class VisibleTests(unittest.TestCase):
         self.clock.side_effect = [NOW, RESET]
         self.observe(error=EXPIRED_RESET)
 
+    def test_backward_clock_during_a_read_says_to_check_the_clock(self):
+        self.clock.side_effect = [NOW, NOW - 1]
+        self.observe(error=("The system clock moved backward during the browser read. "
+                            "Check the system clock and retry.\n"))
+
     def test_failed_read_names_the_page_and_permissions_to_check(self):
         self.child.wait.return_value = 1
         self.observe(error=READ_FAILED)
@@ -614,6 +1320,12 @@ class VisibleTests(unittest.TestCase):
         self.child.wait.return_value = 0
         self.read.return_value = b"\n"
         self.observe()
+
+    def test_no_observation_names_the_page_label_focus_and_retry(self):
+        self.read.return_value = b"\n"
+        self.observe(error=("No visible amount matched the case-sensitive label exactly once. "
+                            "Open the exact page given by --url in the front tab, keep that tab "
+                            "focused, check the exact label given by --label, and retry.\n"))
 
     def test_osascript_launch_error_reports_browser_read_failure(self):
         self.spawn.side_effect = OSError("missing")
@@ -623,6 +1335,15 @@ class VisibleTests(unittest.TestCase):
                 "^The browser read failed\\. Open the usage dashboard in the front tab, "
                 "allow Automation and JavaScript from Apple Events, and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
+
+    def test_non_ascii_rows_within_the_utf16_limit_are_read(self):
+        rows = [["😀" * 138 + str(i), "Active", "$4 / $10", "Feb 1, 2031"]
+                for i in range(20)]
+        text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+        self.assertLessEqual(len(text.encode("utf-16-le")) // 2, 8192)
+        self.assertGreater(len(text.encode()), 8192)
+        self.read.return_value = (text + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
 
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
@@ -645,11 +1366,13 @@ class VisibleTests(unittest.TestCase):
     def test_organization_is_data_and_never_part_of_the_program(self):
         rows = [["Jan 1, 2031", "Active", "$0.19", "Jan 1, 2032"]]
         self.read.return_value = (json.dumps(rows) + "\n").encode()
-        for account in ("Sample   Org", "Another Org"):
+        for account in ("Sample   Org", "-e Another Org"):
             self.assertEqual(visible.capture_dashboard("chrome", "openai", account), rows)
         first, second = self.spawn.call_args_list
         self.assertEqual(first.args[0][:-1], second.args[0][:-1])
         self.assertEqual(first.args[0][-1], "Sample Org")
+        self.assertEqual(first.args[0][-4:-1], ["--", "chrome", visible._PROFILES["openai"][0]])
+        self.assertEqual(second.args[0][-1], "-e Another Org")
         self.assertNotIn("Sample Org", first.args[0][4])
         self.assertIn("querySelectorAll('button", first.args[0][4])
 
@@ -682,8 +1405,32 @@ class VisibleTests(unittest.TestCase):
                     b'[["This week","100.5%","Resets later"]]\n',
                     b'[["This week","05% used","Resets later"]]\n'):
             self.read.return_value = raw
-            with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
+            with self.assertRaisesRegex(
+                    ValueError,
+                    "^No matching visible usage dashboard\\. Open the usage dashboard "
+                    "in the front tab, check the account, wait for it to finish loading, "
+                    "and retry\\.$"):
                 visible.capture_dashboard("safari", "claude")
+
+    def test_repeated_claude_meter_names_are_not_evidence(self):
+        rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
+                ["This week", "39% used", "Resets Tuesday 3:30 PM"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        with self.assertRaisesRegex(
+                ValueError,
+                "^No matching visible usage dashboard\\. Open the usage dashboard "
+                "in the front tab, check the account, wait for it to finish loading, "
+                "and retry\\.$"):
+            visible.capture_dashboard("safari", "claude")
+
+    def test_dashboard_without_a_match_says_how_to_retry(self):
+        self.read.return_value = b"\n"
+        with self.assertRaisesRegex(
+                ValueError,
+                "^No matching visible usage dashboard\\. Open the usage dashboard "
+                "in the front tab, check the account, wait for it to finish loading, "
+                "and retry\\.$"):
+            visible.capture_dashboard("safari", "claude")
 
     def test_dashboard_reports_timeout_read_failure_and_unsupported_os(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)

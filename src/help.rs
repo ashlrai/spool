@@ -24,14 +24,14 @@ const GROUPS: [(&str, &str); 9] = [
         "Watch",
         "status map inbox activity outside factories trace analytics numbers remote",
     ),
-    ("Talk", "lead team teammates ask words"),
+    ("Talk", "lead team teammates ask wiki words"),
     (
         "Resources",
         "usage credit pool providers models integrations offers topology browser hands",
     ),
     (
         "Improve",
-        "improve check prove news upkeep changelog experiment cycle community contribute",
+        "improve check prove news upkeep changelog experiment cycle community contribute receive",
     ),
     ("Keys and accounts", "vault account as"),
     ("Computers", "compute storage peer"),
@@ -404,6 +404,7 @@ spool queue patch first > change.patch
 spool queue land first urgent --plan
 spool queue land first urgent
 spool queue add mission.json --id urgent --priority 20
+spool queue first fix-1
 spool queue work --all-in --live --for-seconds 28800
 spool queue inspect mission.json
 spool queue advance plan.json --id bounds --enqueue
@@ -461,6 +462,7 @@ spool analytics --days 30
 spool remote serve --start --leader codex,claude --all-in --live
 spool remote pair
 spool remote chat add telegram
+spool remote chat add slack --person U01ABC2DEF
 spool remote connect
 spool remote chat link telegram
 spool remote chat list
@@ -490,6 +492,7 @@ spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revisi
 spool teammates
 spool teammates --refresh
 spool teammates --hand dot --issue 12
+spool teammates --resume dot
 spool outside
 spool outside --brief ID
 spool outside --off
@@ -501,6 +504,7 @@ spool team proposal submit --agent desk --id slots --file return.json
 spool team proposal verify --id slots --expect DIGEST
 spool team proposal patch --id slots --expect DIGEST
 spool team proposal close --id slots --expect DIGEST
+spool wiki tauri-apps/tauri "How does a window get its menu?"
 spool ask "Which name should the option get? I would take quiet." --choice quiet --choice silent
 spool words
 spool words add Ashlr.AI --heard "ashley ai"
@@ -593,6 +597,8 @@ spool community prepare alias-3 pilot --practice
 spool community check case.json
 spool community export first --out replay.json
 spool contribute OWNER/REPO -- python3 -m unittest
+spool receive OWNER/REPO
+spool receive OWNER/REPO --list
 spool numbers
 spool numbers --publish
 spool numbers --check "build and test"

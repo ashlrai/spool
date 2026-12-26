@@ -9,16 +9,23 @@ Use an IANA timezone matching the display. No background sign-in or requests.
 import argparse
 import contextlib
 from datetime import datetime, timedelta
+import fcntl
 from fractions import Fraction
+from functools import cache
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
 import sys
 import time
 from zoneinfo import ZoneInfo
+
+
+MONTHS = tuple("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())
+WEEKDAYS = tuple("Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split())
 
 
 def require(ok):
@@ -38,13 +45,13 @@ def dollars(value):
             value,
         )
     )
-    return int(Fraction(value[1:].replace(",", "")) * 100)
+    whole, _, cents = value[1:].partition(".")
+    return int(whole.replace(",", "")) * 100 + int(cents or "0")
 
 
 def cents_pair(text, separator):
-    left, right = text.split(separator)
-    a, b = dollars(left), dollars(right)
-    require(a <= b and b > 0)
+    a, b = map(dollars, text.split(separator))
+    require(a <= b > 0)
     return a, b
 
 
@@ -52,9 +59,7 @@ def timestamp(local, zone):
     # Reject missing or doubled wall-clock instants at DST boundaries.
     first = local.replace(tzinfo=zone, fold=0)
     require(first.utcoffset() == first.replace(fold=1).utcoffset())
-    epoch = int(first.timestamp())
-    require(datetime.fromtimestamp(epoch, zone).replace(tzinfo=None) == local)
-    return epoch
+    return int(first.timestamp())
 
 
 def zone_names(local, zone):
@@ -69,32 +74,62 @@ def zone_names(local, zone):
 def date_time(value, zone):
     # Credit pages may display only the date. Stop at the start of that
     # date rather than assuming the grant can be used throughout it.
-    if re.fullmatch(r"[A-Z][a-z]{2} \d{1,2}, \d{4}", value):
+    parts = re.fullmatch(r"([A-Z][a-z]{2}) ([0-9]{1,2}), ([0-9]{4})", value)
+    if parts:
         # If midnight is skipped or repeated, fold=0 is the date's first instant.
-        day = datetime.strptime(value, "%b %d, %Y")
-        return int(day.replace(tzinfo=zone, fold=0).timestamp())
+        month, day, year = parts.groups()
+        first = datetime(int(year), MONTHS.index(month) + 1, int(day))
+        epoch = int(first.replace(tzinfo=zone, fold=0).timestamp())
+        require(datetime.fromtimestamp(epoch, zone).date() == first.date())
+        return epoch
     clock, shown = value.rsplit(" ", 1)
-    require(
-        re.fullmatch(
-            r"[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M", clock
-        )
+    parts = re.fullmatch(
+        r"([A-Z][a-z]{2}) ([0-9]{1,2}), ([0-9]{4}), ([0-9]{1,2}):([0-9]{2}) ([AP]M)",
+        clock,
     )
-    local = datetime.strptime(clock, "%b %d, %Y, %I:%M %p")
-    require(shown in zone_names(local, zone))
+    require(parts)
+    month, day, year, hour, minute, marker = parts.groups()
+    hour = int(hour)
+    require(1 <= hour <= 12)
+    local = datetime(
+        int(year),
+        MONTHS.index(month) + 1,
+        int(day),
+        hour % 12 + (12 if marker == "PM" else 0),
+        int(minute),
+    )
+    if shown not in zone_names(local, zone) and shown not in zone_names(local.replace(fold=1), zone):
+        require(
+            re.fullmatch(
+                r"(?:[A-Za-z]{2,5}|(?:GMT|UTC)[+-][0-9]{1,2}(?::[0-9]{2})?)",
+                shown,
+            )
+        )
+        key = getattr(zone, "key", str(zone))
+        raise TimeZoneMismatch(
+            f"displayed time zone does not match --timezone {key!r}"
+        )
     return timestamp(local, zone)
 
 
-def next_reset(line, zone, now):
+def next_reset(line, zone, now, *, today=None):
     match = re.fullmatch(
-        r"Resets (?:(?:at)|([A-Za-z]{3,9})) (\d{1,2}:\d\d [AP]M)", line
+        r"Resets (?:(?:at)|([A-Za-z]{3,9})) ([0-9]{1,2}:[0-9]{2} [AP]M)", line
     )
     require(match)
     day, label = match.groups()
-    clock = datetime.strptime(label, "%I:%M %p").time()
-    today = datetime.fromtimestamp(now, zone).date()
+    hour, minute = label[:-3].split(":")
+    hour = int(hour)
+    require(1 <= hour <= 12)
+    clock = datetime(
+        2000, 1, 1, hour % 12 + (12 if label.endswith("PM") else 0), int(minute)
+    ).time()
+    if today is None:
+        today = datetime.fromtimestamp(now, zone).date()
     for offset in range(8):
         date = today + timedelta(days=offset)
-        if day and day not in (date.strftime("%A"), date.strftime("%a")):
+        name = WEEKDAYS[date.weekday()]
+        if day and day not in (name, name[:3]):
             continue
         local = datetime.combine(date, clock)
         if offset == 0:
@@ -112,20 +147,21 @@ def next_reset(line, zone, now):
             if real:
                 if max(real) // 60 < now // 60:
                     continue
+                if any(epoch // 60 == now // 60 for epoch in real):
+                    raise ResetDue()
             else:
                 lo, hi = min(bounds), max(bounds)
+                base = datetime.fromtimestamp(lo, zone).utcoffset()
                 while hi - lo > 1:
                     mid = (lo + hi) // 2
-                    same = (
-                        datetime.fromtimestamp(mid, zone).utcoffset()
-                        == datetime.fromtimestamp(lo, zone).utcoffset()
-                    )
+                    same = datetime.fromtimestamp(mid, zone).utcoffset() == base
                     lo, hi = (mid, hi) if same else (lo, mid)
                 if hi // 60 <= now // 60:
                     continue
         reset = timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.
-        require(reset // 60 != now // 60)
+        if reset // 60 == now // 60:
+            raise ResetDue()
         if reset > now:
             return reset
     raise ValueError()
@@ -135,8 +171,9 @@ def claude_meter(value):
     if value.endswith("% used"):
         used = value[:-6]
         require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,6})?", used))
-        require(Fraction(used) <= 100)
-        return int(10000 - Fraction(used) * 100)
+        left = 10000 - Fraction(used) * 100
+        require(0 <= left <= 10000)
+        return int(left)
     require(value.endswith(" USD used"))
     used, total = cents_pair(value[:-9], " / ")
     return (total - used) * 10000 // total
@@ -156,6 +193,34 @@ def fingerprint(data):
     return hashlib.sha256(raw).hexdigest()
 
 
+@contextlib.contextmanager
+def discard_output():
+    copies = {}
+    try:
+        for fd in (1, 2):
+            try:
+                copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+            except OSError:
+                pass
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            if null < 3:
+                duplicate = fcntl.fcntl(null, fcntl.F_DUPFD_CLOEXEC, 3)
+                os.close(null)
+                null = duplicate
+            for fd in copies:
+                os.dup2(null, fd)
+            with open(null, "w", closefd=False) as sink, \
+                    contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                yield
+        finally:
+            os.close(null)
+    finally:
+        for fd, copy in copies.items():
+            os.dup2(copy, fd)
+            os.close(copy)
+
+
 class InvalidCommand(ValueError):
     """The command can never succeed as written, whatever the page shows."""
 
@@ -164,8 +229,40 @@ class ReaderUnavailable(ValueError):
     """The page reader beside this file is missing or damaged."""
 
 
+class CaptureFailed(ValueError):
+    """The page reader raised an error before returning any readings."""
+
+
+class ReadingsMalformed(ValueError):
+    """The page reader returned rows outside the provider's format."""
+
+
+class MeterMissing(ValueError):
+    """A mapped meter label does not appear on the focused page."""
+
+
+class DuplicateMeter(ValueError):
+    """A mapped meter label appears more than once on the focused page."""
+
+
+class TimeZoneMismatch(ValueError):
+    """A displayed time zone suffix does not match the chosen IANA zone."""
+
+
+class ResetDue(ValueError):
+    """A meter resets this minute, so its reading may be from either window."""
+
+
+class GrantMissing(ValueError):
+    """The grant table was read, but no API grant matches --grant."""
+
+
 class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
+
+
+class ObservationUnwritten(ValueError):
+    """The completed observation could not be written to standard output."""
 
 
 def grants(source, rows, zone, now, grant, *, evidence=None):
@@ -178,50 +275,68 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     matched = False
     active = {}
     issued = {}
+    @cache
+    def when(value):
+        return date_time(value, zone)
+
+    @cache
+    def cents(text):
+        return cents_pair(text, " of " if source == "anthropic" else " / ")
+
+    @cache
+    def grant_scopes(text):
+        parts = [part.strip() for part in text.split(",")]
+        require(all(parts) and len(set(parts)) == len(parts))
+        return sorted(parts)
+
+    @cache
+    def cell_text(value):
+        require_text(value, 256)
+
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
         row = tuple(row)
         for cell in row:
-            require_text(cell, 256)
+            require(isinstance(cell, str))
+            cell_text(cell)
         require(row not in seen)
         seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
-            left, total = cents_pair(balance, " of ")
+            left, total = cents(balance)
             if name != grant:
                 continue
-            scopes = [part.strip() for part in scope.split(",")]
-            require(all(scopes) and len(set(scopes)) == len(scopes))
+            scopes = grant_scopes(scope)
             if "API" not in scopes:
                 continue
-            matched = True
         else:
             received, state, balance, expires = row
-            left, total = cents_pair(balance, " / ")
+            left, total = cents(balance)
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.
-                start = date_time(received, zone)
+                start = when(received)
                 require(start <= now)
                 if expires != "-":
-                    end = date_time(expires, zone)
+                    end = when(expires)
                     require(start < end and (state != "Expired" or end <= now))
                 matched = True
                 continue
             require(state == "Active")
-            matched = True
             scopes = ["API"]
-        start = date_time(received, zone)
-        end = date_time(expires, zone)
+        matched = True
+        start = when(received)
+        end = when(expires)
         require(start <= now and start < end)
         if end <= now:
             continue
         # A zero and a positive row sharing an expiry are ambiguous too.
         # Never turn a small positive sum rounded to 0 bps into zero proof.
         require(end not in issued)
-        issued[end] = (left, start, total, sorted(scopes))
+        issued[end] = (left, start, total, scopes)
         if left:
             active[end] = left * 10000 // total
-    require(matched)
+    if not matched:
+        raise GrantMissing(grant)
     if not active:
         raise NoEligibleGrant()
     first = min(active)
@@ -257,40 +372,52 @@ def destinations(source, mappings):
     return found
 
 
-def normalize(source, rows, zone, now, mappings, grant=None, account=None):
+def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, mapped=None):
     windows = {}
-    require(rows)
-    mapped = destinations(source, mappings)
-    by_label = {}
-    if source == "claude":
+    if mapped is None:
+        mapped = destinations(source, mappings)
+    if source in ("claude", "grok"):
+        by_label = {}
+        resets = {}
+        meter_bps = cache(claude_meter)
+        today = None
         require(isinstance(rows, (list, tuple)))
         for row in rows:
-            meter_row(row)
-            label = row[0]
+            label = meter_row(row)[0]
             if label in mapped:
+                if source == "grok" and label in by_label:
+                    raise DuplicateMeter(label)
                 by_label[label] = None if label in by_label else row
     for key, dest in mapped.items():
         evidence = None
-        if source == "claude":
-            row = by_label.get(key)
-            require(row is not None)
+        if source in ("claude", "grok"):
+            if key not in by_label:
+                raise MeterMissing(key)
+            row = by_label[key]
+            if row is None:
+                raise DuplicateMeter(key)
             _, value, reset = row
-            bps, end = claude_meter(value), next_reset(reset, zone, now)
-            if key == "24-hour limit":
-                require(end <= now + 86400)
-        elif source == "grok":
-            require(isinstance(rows, (list, tuple)) and len(rows) == 1)
-            label, value, reset = meter_row(rows[0])
-            require(label == "weekly" and value.endswith("% used"))
-            match = re.fullmatch(
-                r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
-            )
-            require(match)
-            end = date_time(match[1], ZoneInfo("UTC"))
-            require(now < end <= now + 7 * 86400)
-            bps = claude_meter(value)
+            if source == "claude":
+                bps = meter_bps(value)
+                end = resets.get(reset)
+                if end is None:
+                    if today is None:
+                        today = datetime.fromtimestamp(now, zone).date()
+                    end = resets[reset] = next_reset(reset, zone, now, today=today)
+                if key == "24-hour limit":
+                    end_local = datetime.fromtimestamp(end, zone).replace(tzinfo=None)
+                    now_local = datetime.fromtimestamp(now, zone).replace(tzinfo=None)
+                    require(end <= now + 86400 or end_local <= now_local + timedelta(days=1))
+            else:
+                require(value.endswith("% used"))
+                match = re.fullmatch(
+                    r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
+                )
+                require(match)
+                end = date_time(match[1], ZoneInfo("UTC"))
+                require(now < end <= now + 7 * 86400)
+                bps = claude_meter(value)
         else:
-            require(source in ("openai", "anthropic"))
             if account is not None:
                 require_text(account, compact=True)
                 evidence = {"scope_sha256": fingerprint(["grant-v1", source, account, grant, zone.key, dest])}
@@ -308,7 +435,7 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     cli = Parser(description=__doc__, allow_abbrev=False)
-    cli.add_argument("source", choices=("claude", "anthropic", "openai"))
+    cli.add_argument("source", choices=("claude", "grok", "anthropic", "openai"))
     cli.add_argument("--browser", required=True, choices=("chrome", "safari"))
     cli.add_argument("--timezone", required=True)
     cli.add_argument("--account", help="exact organization button label for API grants")
@@ -318,13 +445,13 @@ def main():
         action="append",
         required=True,
         metavar="LABEL=WINDOW",
-        help="meter label=window (use credit=WINDOW for anthropic and openai); "
+        help="meter label=window (use weekly=WINDOW for grok, credit=WINDOW for anthropic and openai); "
         "WINDOW is 1-96 letters, digits, '_' or '-',"
     )
     args = cli.parse_args()
-    if (args.account is not None) != (args.source != "claude"):
+    if (args.account is not None) != (args.source in ("anthropic", "openai")):
         raise InvalidCommand(
-            "--account is required for anthropic and openai and not allowed for claude"
+            "--account is required for anthropic and openai and not allowed for claude or grok"
         )
     if (args.grant is not None) != (args.source == "anthropic"):
         raise InvalidCommand(
@@ -340,6 +467,7 @@ def main():
             except ValueError:
                 raise InvalidCommand(message)
     try:
+        require(re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", args.timezone))
         zone = ZoneInfo(args.timezone)
     except Exception:
         raise InvalidCommand(
@@ -347,28 +475,41 @@ def main():
         )
     try:
         # A mapping that can never be accepted must not cost a capture on every run.
-        destinations(args.source, args.map)
+        mapped = destinations(args.source, args.map)
     except Exception:
         raise InvalidCommand(
             "--map must use unique LABEL=WINDOW pairs whose WINDOW is 1-96 letters, "
-            "digits, '_' or '-' (credit=WINDOW for anthropic and openai)"
+            "digits, '_' or '-' (weekly=WINDOW for grok, credit=WINDOW for anthropic and openai)"
         )
     try:
-        capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
-            "capture_dashboard"
-        ]
+        with discard_output():
+            capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
+                "capture_dashboard"
+            ]
         require(callable(capture))
-    except Exception:
-        raise ReaderUnavailable()
+    except (Exception, SystemExit):
+        raise ReaderUnavailable() from None
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
-    with contextlib.redirect_stdout(io.StringIO()):
-        rows = capture(args.browser, args.source, args.account)
-    print(
-        json.dumps(
-            normalize(args.source, rows, zone, now, args.map, args.grant, args.account)
+    with discard_output():
+        try:
+            rows = capture(args.browser, args.source, args.account)
+        except (Exception, SystemExit):
+            raise CaptureFailed() from None
+    try:
+        observation = json.dumps(
+            normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
         )
-    )
+    except ValueError as error:
+        if type(error) is ValueError:
+            raise ReadingsMalformed() from None
+        raise
+    try:
+        # print() silently does nothing when standard output was closed at startup.
+        require(sys.stdout is not None)
+        print(observation, flush=True)
+    except (OSError, ValueError):
+        raise ObservationUnwritten()
 
 
 if __name__ == "__main__":
@@ -389,9 +530,51 @@ if __name__ == "__main__":
             "No observation. The page was not read because visible.py could not be loaded. "
             "Restore it beside dashboard.py."
         )
+    except CaptureFailed:
+        sys.exit(
+            "No observation. The page reader raised an error before returning readings. "
+            "Check the browser connection and the focused page, then run again."
+        )
+    except ReadingsMalformed:
+        sys.exit(
+            "No observation. The page was read, but its rows do not match the provider's format. "
+            "Check the focused page, account, grant and displayed time zone."
+        )
+    except MeterMissing as error:
+        sys.exit(
+            f"No observation. The page was read, but no meter labeled "
+            f"{str(error)!r} is visible. Focus the provider's usage page or correct "
+            "the LABEL in --map."
+        )
+    except DuplicateMeter as error:
+        sys.exit(
+            f"No observation. The page was read, but more than one meter labeled "
+            f"{str(error)!r} is visible. Narrow the focused page or choose a unique "
+            "LABEL in --map."
+        )
+    except ResetDue:
+        sys.exit(
+            "No observation. The page was read, but a meter resets this minute. "
+            "Refresh the page after a minute and run again."
+        )
+    except GrantMissing as error:
+        sys.exit(
+            f"No observation. The grant table was read, but no API grant named "
+            f"{str(error)!r} is visible. Select the right account or correct --grant."
+        )
     except NoEligibleGrant:
         sys.exit(
             "No observation. The grant table was read, but every matching grant is spent, inactive or expired."
+        )
+    except ObservationUnwritten:
+        sys.exit(
+            "No observation. The page was read, but the completed observation "
+            "could not be written to standard output."
+        )
+    except TimeZoneMismatch as error:
+        sys.exit(
+            f"No observation. The page was read, but {error}. "
+            "Correct --timezone to match the page, then run again."
         )
     except Exception:
         sys.exit(

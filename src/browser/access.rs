@@ -8,8 +8,8 @@ pub struct Options {
     /// Ask macOS for one permission after reviewing this launcher's status.
     #[arg(long, value_parser = ["accessibility", "automation"], requires = "expect_pool")]
     request: Option<String>,
-    /// Require this exact pool_sha256 before opening a system prompt.
-    #[arg(long, value_parser = digest, requires = "request")]
+    /// Require this exact pool_sha256 before checking access or opening a system prompt.
+    #[arg(long, value_parser = digest)]
     expect_pool: Option<String>,
 }
 
@@ -137,21 +137,17 @@ fn check(
         )
     };
     let meta = fs::metadata(path).with_context(cannot_open)?;
-    ensure!(
-        !meta.is_dir(),
-        "{} is a folder, not a pool file. Pass the pool file with --pool",
-        path.display()
-    );
-    ensure!(
-        meta.is_file(),
-        "{} is not a regular file. Pass the pool file with --pool",
-        path.display()
-    );
-    ensure!(
-        meta.len() <= 1024 * 1024,
-        "{} is too large to be a pool file. Pass the pool file with --pool",
-        path.display()
-    );
+    for (ok, problem) in [
+        (!meta.is_dir(), "is a folder, not a pool file"),
+        (meta.is_file(), "is not a regular file"),
+        (meta.len() <= 1024 * 1024, "is too large to be a pool file"),
+    ] {
+        ensure!(
+            ok,
+            "{} {problem}. Pass the pool file with --pool",
+            path.display()
+        );
+    }
     let raw = fs::read(path).with_context(cannot_open)?;
     ensure!(
         !raw.iter().all(u8::is_ascii_whitespace),
@@ -181,6 +177,42 @@ fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    #[derive(clap::Parser)]
+    struct AccessArgs {
+        #[command(flatten)]
+        options: Options,
+    }
+
+    #[test]
+    fn passive_pin_is_accepted_but_requests_still_require_a_pin() -> Result<()> {
+        let pool = "2".repeat(64);
+        let options = AccessArgs::try_parse_from(["access"])?.options;
+        assert!(options.request.is_none() && options.expect_pool.is_none());
+        let options = AccessArgs::try_parse_from(["access", "--expect-pool", &pool])?.options;
+        assert!(options.request.is_none());
+        assert_eq!(options.expect_pool.as_deref(), Some(pool.as_str()));
+        for invalid in ["bad".to_owned(), "A".repeat(64), "0".repeat(63)] {
+            assert!(
+                AccessArgs::try_parse_from(["access", "--expect-pool", invalid.as_str()]).is_err()
+            );
+        }
+        for action in ["accessibility", "automation"] {
+            assert!(AccessArgs::try_parse_from(["access", "--request", action]).is_err());
+            let options = AccessArgs::try_parse_from([
+                "access",
+                "--expect-pool",
+                &pool,
+                "--request",
+                action,
+            ])?
+            .options;
+            assert_eq!(options.request.as_deref(), Some(action));
+            assert_eq!(options.expect_pool.as_deref(), Some(pool.as_str()));
+        }
+        Ok(())
+    }
 
     #[test]
     fn permission_check_is_passive_and_requests_pin_the_pool() -> Result<()> {
@@ -202,6 +234,22 @@ mod tests {
         })?;
         assert_eq!(report["chrome"], "prompt");
         assert_eq!(report["accessibility"], false);
+        let current = report["pool_sha256"].as_str().unwrap().to_owned();
+        let wrong = if current == "0".repeat(64) {
+            "1".repeat(64)
+        } else {
+            "0".repeat(64)
+        };
+        let pinned = AccessArgs::try_parse_from(["access", "--expect-pool", &current])?.options;
+        assert_eq!(
+            check(pinned, &path, |action| {
+                assert_eq!(action, None);
+                ok()
+            })?,
+            report
+        );
+        let stale = AccessArgs::try_parse_from(["access", "--expect-pool", &wrong])?.options;
+        assert!(check(stale, &path, |_| panic!("stale passive inspection")).is_err());
         for pin in [None, Some("0".repeat(64))] {
             let opts = Options {
                 request: Some("automation".into()),

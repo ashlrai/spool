@@ -53,9 +53,91 @@ test('the initial static panel has the chart, UTC timestamp, and exact table', (
   assert.match(html,/Landing pace/)
   assert.match(html,/Verified before landing/)
   assert.match(html,/No qualifying check record/)
-  assert.match(html,/snapshot was counted at 2026-01-03 00:05 UTC/)
+  assert.match(html,/<strong data-pace-count>5 of 10 verified<\/strong>/)
+  assert.match(html,/<time data-pace-at datetime="2026-01-03T00:05:00.000Z">2026-01-03 00:05 UTC<\/time>/)
+  assert.match(html,/Showing the dated build receipt\./)
+  assert.match(html,/Source commit not recorded/)
   assert.equal((html.match(/data-pace-index="/g)||[]).length,48)
   assert.match(html,/Exact counts by interval/)
   assert.match(html,/class="pace-controls" hidden/)
   assert.match(html,/class="pace-data" hidden/)
+})
+
+test('the native public count handler limits methods, upstream, output and cache', async () => {
+  const {handler} = await import('./api/latest-numbers.mjs')
+  const {project,readCount} = await import('./latest-numbers.mjs')
+  const read_at='2026-01-01T00:01:00Z', started_at='2026-01-01T00:00:00Z'
+  const publicReceipt={version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),
+    read_at,started_at,changes:2,verified:1,history:{step:'hour',rows:[[read_at,2,1,null]]},
+    pace:{bucket_seconds:900,rows:[[start,2,1]]},extra:'do not propagate'}
+  const now=()=>Date.parse(read_at)
+  const base='https://spool.ashlr.ai/api/latest-numbers'
+  let calls=0
+  const fetcher=async (url,opts)=>{
+    calls++
+    assert.equal(url,'https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.json')
+    assert.deepEqual(opts.headers,{Accept:'application/json'})
+    assert.equal(opts.credentials,'omit')
+    assert.equal(opts.redirect,'error')
+    assert.equal(opts.referrerPolicy,'no-referrer')
+    assert.equal(opts.method,'GET')
+    return new Response(JSON.stringify(publicReceipt),{headers:{'content-type':'text/plain'}})
+  }
+  const get=handler(fetcher,now)
+  for(const req of [new Request(base,{method:'POST'}),new Request(base+'?query=x'),new Request(base+'/other')]){
+    const r=await get(req)
+    assert.ok([404,405].includes(r.status))
+    assert.equal(r.headers.get('cache-control'),'no-store')
+  }
+  assert.equal(calls,0)
+  const r=await get(new Request(base,{headers:{Cookie:'not-forwarded',Authorization:'not-forwarded'}}))
+  assert.equal(r.status,200)
+  assert.equal(r.headers.get('Vercel-CDN-Cache-Control'),'public, max-age=60, must-revalidate')
+  assert.equal(r.headers.get('cache-control'),'public, max-age=30, must-revalidate')
+  assert.deepEqual(await r.json(),project(publicReceipt,{now:now()}))
+  assert.equal(calls,1)
+  for(const resp of [
+    ()=>new Response('x'.repeat(256*1024+1),{headers:{'content-type':'application/json'}}),
+    ()=>new Response('{}',{headers:{'content-type':'application/json','content-length':'262145'}}),
+    ()=>new Response('invalid',{headers:{'content-type':'application/json'}}),
+    ()=>new Response(JSON.stringify({...publicReceipt,repository:'other/repo'}),{headers:{'content-type':'application/json'}}),
+    ()=>Response.redirect('https://example.invalid/'),
+    ()=>{throw new Error('not available')},
+  ]){
+    const x=await handler(resp,now)(new Request(base))
+    assert.equal(x.status,503)
+    assert.equal(x.headers.get('cache-control'),'no-store')
+    assert.equal(x.headers.get('Vercel-CDN-Cache-Control'),'no-store')
+  }
+  assert.equal(project({...publicReceipt,read_at:'2026-01-01T00:00:59Z'},{now:now(),floor:publicReceipt}),null)
+  assert.equal(project(publicReceipt,{now:now(),floor:publicReceipt}),null)
+  await assert.rejects(readCount(()=>new Promise(()=>{}),base,{signal:AbortSignal.abort()}))
+})
+
+test('diagnostic pages never start public count refresh, with or without a receipt', async () => {
+  const {boot,controller} = await import('./latest-numbers.mjs')
+  const read_at='2026-01-01T00:01:00Z', started_at='2026-01-01T00:00:00Z'
+  const receipt={version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),
+    read_at,started_at,changes:2,verified:1,history:{step:'hour',rows:[[read_at,2,1,null]]},
+    pace:{bucket_seconds:900,rows:[[start,2,1]]}}
+  for(const [path,eligible] of [['/',true],['/numbers',true],['/?look',false],['/?look=',false],
+    ['/?look=1',false],['/?%6cook=1',false],['/?look=0&look=1',false],['/look',false],
+    ['/look?look=1',false],['/docs',false]]) {
+    for(const present of [true,false]){
+      let calls=0, events=0
+      const doc={visibilityState:'visible',querySelector:q=>q==='[data-latest-receipt]'&&present?{textContent:JSON.stringify(receipt)}:null,
+        addEventListener:()=>events++}
+      const win={location:new URL('https://spool.ashlr.ai'+path),addEventListener:()=>events++,setInterval:()=>events++}
+      const fetcher=async()=>{calls++;throw new Error('synthetic refusal')}
+      const expected=eligible&&present
+      assert.equal(Boolean(boot(win,doc,fetcher)),expected,path)
+      await new Promise(queueMicrotask)
+      await new Promise(queueMicrotask)
+      assert.equal(calls,expected?1:0,path)
+      assert.equal(events,expected?4:0,path)
+      const state=controller({doc,location:win.location,fetcher})
+      assert.equal(state.eligible(),expected,path)
+      if(!expected)assert.equal(await state.poll(),false,path)
+    }
+  }
 })

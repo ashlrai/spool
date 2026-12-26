@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -1095,6 +1095,27 @@ fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
 }
 
 #[test]
+fn a_job_that_waits_can_be_put_before_all_others_and_back() {
+    let q = Queue::new();
+    q.add("urgent", &["a"], 255);
+    q.add("old", &["a"], 0);
+    q.add("new", &["a"], 0);
+    q.add("newest", &["a"], 0);
+    q.invoke(&["first", "new", "--back"], 2);
+    q.invoke(&["first", "newest"], 0);
+    q.invoke(&["first", "new"], 0);
+    // It is the same submission as before.
+    let same = ["add", "new/m.json", "--id", "new", "--priority", "0"];
+    q.invoke(&same, 0);
+    q.invoke(&["first", "newest", "--back"], 0);
+    q.json(&["work", "--jobs", "1"]);
+    assert_eq!(q.calls(), "new a\nurgent a\nold a\nnewest a\n");
+    let refused = q.command(&["first", "new"]).output().unwrap();
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains("only a job that waits"), "{said}");
+}
+
+#[test]
 fn unrelated_completions_do_not_repeat_offline_probes() {
     let q = Queue::new();
     fs::write(q.root().join("b.offline"), "").unwrap();
@@ -1247,14 +1268,22 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
     assert_eq!(q.calls(), "hold a\nlate b\n");
 
     // Somebody who stops it is not told to wait.
-    thread::scope(|scope| {
-        let running = scope.spawn(|| q.command(&shift).output().unwrap());
-        q.wait(".spool/queue/worker.json");
-        fs::write(&path, "{").unwrap();
-        thread::sleep(Duration::from_secs(1));
-        q.json(&["stop"]);
-        assert_eq!(running.join().unwrap().status.code(), Some(2));
-    });
+    let mut shift = q.command(&shift);
+    let mut running = shift
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    q.wait(".spool/queue/worker.json");
+    fs::write(&path, "{").unwrap();
+    // A busy computer can take long until the shift looks at its ledger.
+    let mut said = BufReader::new(running.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert!(line.contains("Everything waits here"), "{line}");
+    q.json(&["stop"]);
+    said.read_to_string(&mut line).unwrap();
+    assert_eq!(running.wait().unwrap().code(), Some(2), "{line}");
 }
 
 #[test]
@@ -1759,6 +1788,11 @@ fn terminal_and_uncertain_outcomes_are_never_dispatched_again() {
         q.status("bad", "failed", 1);
         q.status("clean", "already_passing", 0);
     }
+    let more = |id: &str| q.json(&["status", id])["more"].clone();
+    assert_eq!(
+        (more("bad"), more("clean")),
+        (json!("spool trace q-bad"), Value::Null)
+    );
     q.invoke(&["retry", "lost"], 2);
     q.invoke(&["cancel", "lost"], 2);
     // This agent stopped before the first shift ended.
@@ -2166,6 +2200,45 @@ fn a_job_on_hold_keeps_the_cost_of_its_broken_off_call() {
     q.status("interrupted", "held", 1);
     let reason = &q.json(&["status", "interrupted"])["reason"];
     assert_eq!(reason, "input_changed");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_standby_clock_counts_dispatches_and_keeps_the_interrupted_call_visible() {
+    let report = Command::new("python3")
+        .args([
+            "-B",
+            "bench/standby.py",
+            "--spool",
+            env!("CARGO_BIN_EXE_spool"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["target_seconds"], 30);
+    assert_eq!(report["mode"], "local_rehearsal");
+    assert_eq!(report["missing_jobs"], json!([]));
+    assert_eq!(report["duplicate_dispatches"], 0);
+    assert_eq!(report["unfinished_jobs"], json!(["interrupted"]));
+    assert_eq!(report["completed_local_rehearsal"], false);
+    assert_eq!(
+        report["jobs"]["interrupted"],
+        json!({"status":"uncertain","dispatches":1,"writers":["primary"],"pending":true})
+    );
+    for (job, writer) in [("standby", "reserve"), ("returned", "primary")] {
+        assert_eq!(
+            report["jobs"][job],
+            json!({"status":"verified","dispatches":1,"writers":[writer],"pending":false})
+        );
+    }
+    for phase in ["failover_seconds", "handback_seconds"] {
+        assert!(report[phase].as_f64().is_some_and(|time| time >= 0.0));
+    }
 }
 
 #[test]

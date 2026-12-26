@@ -39,7 +39,7 @@ const fixes:Record<NonNullable<Account['fix']>,[string,string,(app:App,a:Account
   offers:['Connect','Connect its usage page',app=>app.navigate('usage','Offers')],
   page:['Connect','Connect its usage page',app=>app.navigate('usage','Grok')],
   program:['Connect','See what it needs',app=>app.navigate('usage')],
-  agent:['Connect','Copy the link to what it needs',app=>app.copy('https://spool.ashlr.ai/docs/persistent-agents')],
+  agent:['Connect','Copy the link to what it needs',app=>app.copy('https://spoolsf.com/docs/persistent-agents')],
 }
 export const helpFor=(a:Account)=>a.fix&&fixes[a.fix]
 /** The same for its row. A credit that somebody entered says more than the key that a job would need. */
@@ -73,16 +73,45 @@ export const share=(l:Limit,used:boolean)=>{
   }
   return l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
 }
+/** Exact dollar evidence from this limit. A percentage alone is never money. */
+export function creditDollars(l:Limit,used:boolean):string|null{
+  const {dollars_left:left,dollars:total}=l
+  if(typeof left!=='number'||!Number.isFinite(left)||left<0||
+    total!=null&&(typeof total!=='number'||!Number.isFinite(total)||total<=0||left>total)||
+    used&&total==null)return null
+  const n=used?total!-left:left
+  return n>0&&n<.01?'<$0.01':'$'+n.toFixed(Number.isInteger(n)?0:2)
+}
 /** Cents say nothing about hundreds of dollars. */
 const dollars=(n:number)=>'$'+n.toFixed(n>=100||!n?0:2)
 const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'not connected',no_limit:'no limit for conversations'}
-const moods={working:'working',waits:'waits for you',idle:'connected',unseen:'not seen for a week'}
-/** How a persistent agent is, by the last thing it left. */
-export const mood=(a:Account)=>a.teammate&&(a.fix==='refresh'?'not looked for yet':moods[a.teammate.state])
+const moods={working:'reported work',waits:'waits for you',idle:'connected',unseen:'not seen for a week'}
+/** A timestamp is evidence only if it is real and not in the future. */
+export function mateSeen(a:Account,now:number){
+  const at=a.teammate?.seen_at
+  return typeof at==='number'&&Number.isFinite(at)&&at>0&&at<=now?at:null
+}
+/** How a persistent agent is, by the last thing it left, not a live model call. */
+export function mood(a:Account,now?:number){
+  const mate=a.teammate;if(!mate)return
+  if(a.fix==='refresh')return 'not looked for yet'
+  if(mate.state==='working'){
+    const at=mate.seen_at
+    if(typeof at!=='number'||!Number.isFinite(at)||at<=0||mate.failed||!mate.open.length||
+      (now!==undefined&&(at>now||now-at>=86400)))return 'work unconfirmed'
+  }
+  return moods[mate.state]
+}
+/** The explicit distinction from the separately measured subscription. */
+export function mateWork(a:Account,now:number){
+  if(a.teammate?.state!=='working')return ''
+  const at=mateSeen(a,now)
+  return (at===null?'Last observation unavailable':'Last seen '+roughly(now-at)+' ago')+'. Live session, model and entitlement unconfirmed'
+}
 /** What stands in place of a number: nothing where the limits say it all. */
 export function stateOf(a:Account,now:number){
   if(a.state==='paused')return 'paused'+(a.paused_until?', '+until(a.paused_until,now):'')
-  if(a.teammate&&!a.limits.length)return mood(a)!
+  if(a.teammate&&!a.limits.length)return mood(a,now)!
   return a.limits.length&&!['signed_out','too_new'].includes(a.state)?'':states[a.state]??a.state.replace(/_/g,' ')
 }
 /** What else has to be said of an account, the most urgent first. */
@@ -135,7 +164,8 @@ export function reading(l:Limit,now:number,used:boolean):Glance{
 export function glance(a:Account,now:number,used:boolean,busy:number,allowance?:MateAllowance):Glance{
   const l=tightest(a),works=busy?busy+' busy':'',help=lacks(a)
   if(a.teammate||allowance?.number&&!l){
-    const word=help?.[0]??(a.teammate?.state==='unseen'?'Not seen':mood(a)?.replace(/^./,c=>c.toUpperCase()))
+    const report=mood(a,now)
+    const word=help?.[0]??(a.teammate?.state==='unseen'?'Not seen':report==='reported work'?'Reported':report==='work unconfirmed'?'Unconfirmed':report?.replace(/^./,c=>c.toUpperCase()))
     const number=l?share(l,used)||reading(l,now,used).word:allowance?.number
     return number?{known:word,number}:{word}
   }
@@ -158,14 +188,21 @@ export function gist(rows:Account[],now:number,used:boolean):{a:Account;says:str
   const out=first((l,a)=>!resting(a)&&l.runs_out_at)
   if(out)return {a:out.a,says:'out in '+roughly(out.n-now),warn:true}
   const least=first((l,a)=>!resting(a)&&l.percent_left)
-  if(least)return {a:least.a,says:said(least.l,used)}
+  if(least)return {a:least.a,says:said(least.l,used,true)}
   const back=first(l=>l.state==='used_up'&&l.resets_at)
   return back&&{a:back.a,says:'back in '+roughly(back.n-now)}
 }
 /** Whether nothing can be had from it now. */
 export const resting=(a:Account)=>a.teammate?a.teammate.state==='unseen':['used_up','blocked','paused','ended','signed_out','too_new','offline'].includes(a.state)
 /** "54% left", or the word for why there is no number. */
-export const said=(l:Limit,used:boolean)=>inWords(l)??(l.estimated?'about ':'')+share(l,used)+(used?' used':' left')
+export const said=(l:Limit,used:boolean,compact=false)=>{
+  const word=inWords(l)
+  if(word)return word
+  const amount=creditDollars(l,used)
+  const p=l.percent_left,pct=typeof p==='number'&&Number.isFinite(p)&&p>=0&&p<=100?about(used?100-p:p):null
+  const number=amount&&pct&&!compact?amount+' ('+pct+')':compact&&amount?share(l,used):amount??pct
+  return number?(l.estimated?'about ':'')+number+(used?' used':' left'):'not read'
+}
 /** "used up, back in 3h", where anything says when. */
 export const usedUp=(until:number|null|undefined,now:number)=>'used up'+(until&&until>now?', back in '+roughly(until-now):'')
 /** What is left of an account and for how long: "54% left, resets in 3d". */
@@ -175,14 +212,14 @@ export function standing(a:Account,now:number,used:boolean){
   if(l.state==='used_up')return l.next_at?said(l,used):usedUp(l.resets_at,now)
   if(l.state==='blocked')return 'blocked'+(l.resets_at?' for '+roughly(l.resets_at-now):'')
   const end=l.state==='current'?l.resets_at??l.ends_at:null
-  return said(l,used)+(word?', '+word:end?(l.resets_at?', resets in ':', ends in ')+roughly(end-now):'')
+  return said(l,used,true)+(word?', '+word:end?(l.resets_at?', resets in ':', ends in ')+roughly(end-now):'')
 }
 /** An account in one line, for who cannot see the row. */
 export function spoken(a:Account,now:number,used:boolean,allowance?:MateAllowance){
-  if(allowance&&!a.limits.length)return [a.name,mood(a),allowance.says].filter(Boolean).join(', ')
+  if(allowance&&!a.limits.length)return [a.name,mood(a,now),allowance.says,mateWork(a,now)].filter(Boolean).join(', ')
   const word=news(a,now),l=tightest(a)
-  if(stateOf(a,now)||!l)return a.name+(word&&', '+word)
-  const name=a.name+(a.teammate?', '+mood(a):'')
+  if(stateOf(a,now)||!l)return [a.name,word,mateWork(a,now)].filter(Boolean).join(', ')
+  const name=a.name+(a.teammate?', '+mood(a,now):'')
   const end=l.state==='ended'||l.state==='started_over'?null:l.resets_at??l.ends_at
-  return name+', '+l.name+' '+said(l,used)+(end?', '+(l.state==='blocked'?'opens again in ':l.resets_at?'resets in ':'ends in ')+until(end,now):'')+(word&&', '+word)
+  return name+', '+l.name+' '+said(l,used)+(end?', '+(l.state==='blocked'?'opens again in ':l.resets_at?'resets in ':'ends in ')+until(end,now):'')+(word&&', '+word)+(mateWork(a,now)?', '+mateWork(a,now):'')
 }
