@@ -94,13 +94,20 @@ impl Odd {
             let first = self.below(len);
             let bytes = get(first).as_ref();
             text.extend_from_slice(bytes);
-            for _ in 0..=self.below(3) {
+            let mut read: [Option<(usize, &[u8])>; 3] = [None; 3];
+            for slot in 0..=self.below(3) {
                 let other = self.below(len);
                 let source = || {
                     if other == first {
                         bytes
+                    } else if let Some(&(_, found)) =
+                        read.iter().flatten().find(|(i, _)| *i == other)
+                    {
+                        found
                     } else {
-                        get(other).as_ref()
+                        let found = get(other).as_ref();
+                        read[slot] = Some((other, found));
+                        found
                     }
                 };
                 self.change_from(text, source, word);

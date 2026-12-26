@@ -2022,6 +2022,29 @@ fn odd_fill_looks_up_another_example_only_when_copying_a_word() {
 }
 
 #[test]
+fn odd_fill_looks_up_each_example_at_most_once() {
+    use std::cell::Cell;
+    let valid = [&b"alpha beta"[..], &b"gamma delta"[..]];
+    let lookups = [Cell::new(0), Cell::new(0)];
+    let mut text = Vec::new();
+    for seed in 0..2_000u64 {
+        lookups.iter().for_each(|count| count.set(0));
+        odd::Odd::new(seed).fill_with(
+            valid.len(),
+            |i| {
+                lookups[i].set(lookups[i].get() + 1);
+                &valid[i]
+            },
+            &mut text,
+        );
+        assert!(
+            lookups.iter().all(|count| count.get() <= 1),
+            "seed {seed} looked up an example again"
+        );
+    }
+}
+
+#[test]
 fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
     use std::sync::{
         Arc,
