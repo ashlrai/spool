@@ -1500,6 +1500,21 @@ class Dashboard(unittest.TestCase):
                 with D["discard_output"]():
                     self.fail("reader must not run without output suppression")
 
+    def test_discard_output_preserves_descriptor_inheritance(self):
+        saved = {fd: os.get_inheritable(fd) for fd in (1, 2)}
+        try:
+            for flags in ((False, True), (True, False)):
+                for fd, flag in zip((1, 2), flags):
+                    os.set_inheritable(fd, flag)
+                with D["discard_output"]():
+                    pass
+                self.assertEqual(
+                    tuple(os.get_inheritable(fd) for fd in (1, 2)), flags
+                )
+        finally:
+            for fd, flag in saved.items():
+                os.set_inheritable(fd, flag)
+
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:

@@ -203,11 +203,13 @@ def fingerprint(data):
 @contextlib.contextmanager
 def discard_output():
     copies = {}
+    inheritable = {}
     reclose = set()
     try:
         for fd in (1, 2):
             try:
                 copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+                inheritable[fd] = os.get_inheritable(fd)
             except OSError as error:
                 if error.errno != errno.EBADF:
                     raise
@@ -239,7 +241,7 @@ def discard_output():
             os.close(null)
     finally:
         for fd, copy in copies.items():
-            os.dup2(copy, fd)
+            os.dup2(copy, fd, inheritable=inheritable[fd])
             os.close(copy)
         for fd in reclose:
             with contextlib.suppress(OSError):
