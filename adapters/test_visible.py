@@ -873,6 +873,21 @@ if (scans !== 2) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_rel_token_pagination_control_is_not_missed(self):
+        harness = r"""
+function project() {
+    const link = {value:"Example", tagName:"A",
+        getAttribute:name => name === "rel" ? "next nofollow" : null,
+        querySelector:()=>null, closest:()=>null};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:s => s.includes('a[rel~="next" i]') ? [link] : []};
+    BODY
+    return "accepted";
+}
+if (project() !== "") process.exit(1);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_account_offered_in_an_open_menu_is_not_the_selected_one(self):
         harness = r"""
 const button = (value, role) => ({value, getAttribute:()=>null, querySelector:()=>null,
