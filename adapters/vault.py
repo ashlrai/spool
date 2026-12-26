@@ -76,6 +76,7 @@ def forms(secret):
              standard, standard.rstrip(b"="),
              encoded, encoded.rstrip(b"="),
              pct("%%%02X"), pct("%%%02x"),
+             pct("%%%02X").replace(b"%20", b"+"), pct("%%%02x").replace(b"%20", b"+"),
              json.dumps(text, ensure_ascii=True)[1:-1].encode(),
              json.dumps(text, ensure_ascii=False)[1:-1].encode(),
              json.dumps(text, ensure_ascii=True)[1:-1].replace("/", "\\/").encode(),
