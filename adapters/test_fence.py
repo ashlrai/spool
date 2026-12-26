@@ -133,6 +133,18 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Could not open a folder to write in", said.getvalue())
         self.assertIn("Permission denied", said.getvalue())
 
+    def test_a_folder_that_has_become_a_file_cannot_start_the_fence(self):
+        with tempfile.NamedTemporaryFile() as item:
+            said = io.StringIO()
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", item.name, "--", "true"]), \
+                    patch("os.path.isdir", return_value=True), patch("fence.enter") as enter, \
+                    redirect_stderr(said), self.assertRaises(SystemExit) as end:
+                fence.main()
+        enter.assert_not_called()
+        self.assertEqual(end.exception.code, 69)
+        self.assertIn("Could not open a folder to write in", said.getvalue())
+
     def test_a_fence_that_cannot_start_exits_with_an_error(self):
         said = io.StringIO()
         with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
@@ -169,7 +181,7 @@ class CommandTests(unittest.TestCase):
         exists.assert_called_once_with("/room")
         isdir.assert_called_once_with("/room")
         resolve.assert_called_once_with("/room")
-        opened.assert_called_once_with("/room", os.O_RDONLY)
+        opened.assert_called_once_with("/room", os.O_RDONLY | os.O_DIRECTORY)
         enter.assert_called_once_with({"/room": 7}, ["true"], False)
 
     def test_a_folder_named_again_is_opened_once(self):

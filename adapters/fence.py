@@ -512,7 +512,7 @@ def main():
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
     given = [os.path.realpath(folder) for folder in args.write]
     try:
-        folders = {folder: os.open(folder, os.O_RDONLY) for folder in sorted({*given})}
+        folders = {folder: os.open(folder, os.O_RDONLY | os.O_DIRECTORY) for folder in sorted({*given})}
     except OSError as error:
         parser.exit(69, f"Could not open a folder to write in: {error}\n")
     if args.serve:
