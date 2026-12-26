@@ -118,7 +118,7 @@ try:
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
             raise SystemExit(1)
         actual = os.read(fd, len(expected) + 1)
-        while len(actual) < len(expected) and expected.startswith(actual):
+        while actual and len(actual) < len(expected) and expected.startswith(actual):
             chunk = os.read(fd, len(expected) + 1 - len(actual))
             if not chunk:
                 break

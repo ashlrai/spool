@@ -1506,6 +1506,42 @@ fn starter_check_accepts_a_complete_repair_after_a_short_read() {
 }
 
 #[test]
+fn starter_check_stops_at_the_first_empty_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "reads = []\n",
+        "def empty(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return b''\n",
+        "os.read = empty\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(reads))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 1");
+}
+
+#[test]
 fn starter_check_stops_after_a_wrong_short_read() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
