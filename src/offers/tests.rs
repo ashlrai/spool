@@ -2189,7 +2189,12 @@ fn padded_receipt_names_skip_number_parsing() {
 fn long_receipt_names_skip_digit_scans() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..20 {
-        fs::write(d.path().join(format!("claude-week-10000000000000000000{i}.json")), "{}").unwrap();
+        fs::write(
+            d.path()
+                .join(format!("claude-week-10000000000000000000{i}.json")),
+            "{}",
+        )
+        .unwrap();
     }
     fs::write(d.path().join("claude-week-100.json"), "{}").unwrap();
     RECEIPT_DIGIT_CHECKS.with(|count| count.set(0));
