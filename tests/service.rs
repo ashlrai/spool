@@ -1774,6 +1774,17 @@ fn a_supervisor_does_not_reread_its_own_record_writes() {
 }
 
 #[test]
+fn a_dangling_record_link_is_not_mistaken_for_an_empty_record() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    symlink("missing.json", place.at(".spool/service.json")).unwrap();
+
+    let status = place.status();
+    assert!(says(&status, "error", "service.json"), "{status}");
+    assert!(says(&status, "summary", "cannot be read"), "{status}");
+}
+
+#[test]
 fn status_names_the_record_when_a_link_points_to_itself() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();

@@ -359,11 +359,10 @@ impl Book {
 /// An empty one if there is none.
 fn load(state: &Path) -> Result<Book> {
     let path = state.join(RECORD);
-    if !path
-        .try_exists()
-        .with_context(|| format!("cannot check {}", path.display()))?
-    {
-        return Ok(Book::default());
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Book::default()),
+        Err(err) => return Err(err).with_context(|| format!("cannot check {}", path.display())),
     }
     let book: Book = read(&path)?;
     ensure!(book.version == 1, "{} has an unknown form", path.display());
