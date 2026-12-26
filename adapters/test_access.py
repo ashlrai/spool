@@ -147,6 +147,7 @@ class Readiness(unittest.TestCase):
     def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
         for tool, code, text in [
             ("codex", 0, "Not logged in"), ("codex", 1, "Logged in using ChatGPT"),
+            ("codex", 0, "Logged in using   "),
             ("agy", 0, "Error: not signed in; run 'agy login' to sign in"),
             ("agy", 1, "Signed in as PRIVATE"),
             ("agy", 1, "Error: could not verify credentials: network unavailable"),
