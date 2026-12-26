@@ -291,7 +291,10 @@ def setup(worker_sha256, expected, payload_hex):
             try:
                 fcntl.flock(folder, lock | fcntl.LOCK_NB)
                 break
-            except BlockingIOError:
+            except OSError as error:
+                # flock may report contention as EACCES or EAGAIN.
+                if error.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
                 if not retries:
                     return "busy", None, None
                 time.sleep(0.1)

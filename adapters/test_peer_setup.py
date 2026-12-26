@@ -535,6 +535,27 @@ class PeerSetupTests(unittest.TestCase):
         self.folder.chmod(0o2770)
         self.call("unsafe")
 
+    def test_lock_contention_reported_as_access_denied_is_retried(self):
+        import errno
+        import fcntl
+
+        self.folder.mkdir(mode=0o700)
+        original = fcntl.flock
+        attempts = []
+
+        def contend(fd, flags):
+            attempts.append(flags)
+            if len(attempts) == 1:
+                raise PermissionError(errno.EACCES, "lock held")
+            return original(fd, flags)
+
+        with patch.object(fcntl, "flock", side_effect=contend), \
+                patch.object(time, "sleep") as sleep:
+            self.call("missing")
+        sleep.assert_called_once_with(0.1)
+        self.assertEqual(len(attempts), 2)
+        self.assertFalse(self.worker.exists())
+
     def test_brief_lock_overlap_is_waited_out(self):
         import fcntl
         self.folder.mkdir(mode=0o700)
