@@ -778,6 +778,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                         usage.remaining_bps(value, fraction=fraction)
         self.assertEqual(exact.call_count, 0)
 
+    def test_repeated_decimal_balances_reuse_exact_conversion(self):
+        value = usage.Decimal("32.001")
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as exact:
+            usage.exact_fraction.cache_clear()
+            self.addCleanup(usage.exact_fraction.cache_clear)
+            readings = [usage.remaining_bps(value) for _ in range(64)]
+            self.assertEqual(readings, [6799] * 64)
+            self.assertEqual(exact.call_count, 1)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,

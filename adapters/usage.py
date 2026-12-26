@@ -97,6 +97,11 @@ def decode(raw):
     )
 
 
+@lru_cache(maxsize=64)
+def exact_fraction(value):
+    return Fraction(value)
+
+
 def remaining_bps(value, *, fraction=False):
     # Avoid binary floats and rounded subtraction near a basis-point boundary.
     if type(value) is int:
@@ -106,7 +111,7 @@ def remaining_bps(value, *, fraction=False):
     number = value
     require(0 <= number <= (1 if fraction else 100))
     require(abs(number.as_tuple().exponent) <= 128)
-    exact = Fraction(number)
+    exact = exact_fraction(number)
     return int(exact * 10000 if fraction else 10000 - exact * 100)
 
 
