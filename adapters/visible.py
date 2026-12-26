@@ -534,10 +534,16 @@ def observe(argv):
 
 def main(argv):
     try:
-        print(json.dumps(observe(argv), separators=(",", ":")))
-        return 0
+        result = json.dumps(observe(argv), separators=(",", ":"))
     except Exception as error:
         problem = _problem(error, "--url page", _NO_OBSERVATION)
+    else:
+        try:
+            print(result, flush=True)
+            return 0
+        except (OSError, ValueError):
+            problem = ("The observation could not be written to standard output. "
+                       "Check the output stream and retry.")
     print(problem, file=sys.stderr)
     return 1
 

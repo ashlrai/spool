@@ -1668,6 +1668,19 @@ class VisibleTests(unittest.TestCase):
                 "and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
 
+    def test_closed_stdout_reports_output_write_failure(self):
+        self.read.return_value = b"$12.34\n"
+        class ClosedStdout:
+            def write(self, text):
+                raise BrokenPipeError()
+        err = io.StringIO()
+        with redirect_stdout(ClosedStdout()), redirect_stderr(err):
+            code = visible.main(self.args + AMOUNT)
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(),
+                         "The observation could not be written to standard output. "
+                         "Check the output stream and retry.\n")
+
     def test_dashboard_reports_timeout_read_failure_and_unsupported_os(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
         with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
