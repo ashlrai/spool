@@ -658,6 +658,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
                 .unwrap_or("")
                 .chars()
                 .filter(|c| !hidden(*c))
+                .take(400)
                 .collect();
             let why = if why.trim().is_empty() {
                 "no answer"

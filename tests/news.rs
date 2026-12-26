@@ -2212,6 +2212,18 @@ fn a_blank_failed_page_reason_falls_back_to_no_answer() {
 
 #[cfg(unix)]
 #[test]
+fn long_failed_page_reasons_do_not_fill_the_log() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[])).unwrap();
+    page["sources"]["ollama"]["ok"] = json!(false);
+    page["sources"]["ollama"]["why"] = json!("x".repeat(1_000));
+    serve_changelog(f.root(), &page.to_string());
+    let view = check_news(&f);
+    assert_eq!(view["failed"][0]["why"], "x".repeat(400));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_page_link_to_another_site_is_dropped() {
     let f = Factory::new();
     let mut page: Value = serde_json::from_str(&changelog(&[])).unwrap();
