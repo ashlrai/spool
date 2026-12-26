@@ -291,7 +291,7 @@ def help_fields(text, usage):
                        or (usage == "devin" and heading == "sessions:"))
         if section and line and line[0].isspace() and not line[:5].isspace():
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
-                             r"(?=\s{2,}|\s+[\[<]|$)", line, re.I)
+                             r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
                 commands.update(name.strip().lower() for name in match[1].split(","))
     return flags, commands

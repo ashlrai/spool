@@ -263,6 +263,14 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(row, {**cloud.empty("unrecognized"), "cli_version": "2.0.0"})
                 self.assertEqual(self.calls, [("--version",), ("--help",)])
 
+    def test_tab_separated_command_descriptions_prove_cloud_support(self):
+        row = self.inspect("grok", "Commands:\n  cloud\tManagement", {
+            ("cloud", "--help"): "Usage: grok cloud\nCommands:\n  send\tSend",
+        }, "grok 2.0.0")
+        self.assertTrue(row["cloud"])
+        self.assertEqual(row["evidence"], ["grok_cloud"])
+        self.assertEqual(self.calls, [("--version",), ("--help",), ("cloud", "--help")])
+
     def test_grok_never_probes_unsupported_words_as_prompts(self):
         top = "Commands:\n  sessions  List sessions\nOptions:\n  -p, --single [prompt]\n"
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
