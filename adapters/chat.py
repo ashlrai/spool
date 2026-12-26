@@ -364,7 +364,9 @@ class Slack:
         path = "/api/" + method
         if get:
             path += "?" + urlencode(params)
-        _, data = call(self.host, "GET" if get else "POST", path, self.headers, None if get else params)
+        status, data = call(self.host, "GET" if get else "POST", path, self.headers, None if get else params)
+        if status == 401:
+            raise Trouble("bad_secret")
         if data.get("ok") is not True:
             raise Trouble(self.states.get(data.get("error"), "refused"))
         return data

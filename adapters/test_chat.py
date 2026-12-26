@@ -182,6 +182,12 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(sent["text"], "&lt;!channel&gt; &amp; &lt;b&gt;")
         self.assertIs(sent["mrkdwn"], False)
 
+    def test_slack_reports_http_401_as_a_bad_secret(self):
+        bot = chat.Slack(SLACK)
+        _, on = through((401, {}))
+        with on:
+            self.trouble("bad_secret", lambda: bot.api("auth.test"))
+
     def test_slack_escapes_a_reply_in_one_scan(self):
         class Counted(str):
             scanned = 0
