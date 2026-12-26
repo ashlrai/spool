@@ -342,8 +342,10 @@ def node_sdks(path=None):
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
         appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata) and real_directory(appdata):
-            roots.add(Path(appdata) / "npm")
+        if appdata and os.path.isabs(appdata):
+            appdata = Path(appdata)
+            if real_directory(appdata):
+                roots.add(appdata / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
     scopes = {}

@@ -1306,16 +1306,21 @@ class Integrations(unittest.TestCase):
             (package / "package.json").write_text(PRIVATE)
             appdata = root / "AppData"
             appdata.symlink_to(outside, target_is_directory=True)
-            with (
-                patch("integrations.executable", return_value=str(root / "nodejs" / "node.exe")),
-                patch("integrations.WINDOWS", True),
-                patch.dict(os.environ, {"APPDATA": str(appdata)}),
-                patch("integrations.os.stat", wraps=os.stat) as check,
+            for candidate in (
+                str(appdata),
+                str(appdata) + os.sep,
+                os.path.join(str(appdata), "."),
             ):
-                self.assertEqual(scan.node_sdks(), scan.sdks(()))
-            checked = {os.fspath(call.args[0]) for call in check.call_args_list}
-            self.assertNotIn(os.fspath(appdata / "npm"), checked)
-            self.assertNotIn(os.fspath(appdata / "npm" / "node_modules"), checked)
+                with (
+                    patch("integrations.executable", return_value=str(root / "nodejs" / "node.exe")),
+                    patch("integrations.WINDOWS", True),
+                    patch.dict(os.environ, {"APPDATA": candidate}),
+                    patch("integrations.os.stat", wraps=os.stat) as check,
+                ):
+                    self.assertEqual(scan.node_sdks(), scan.sdks(()))
+                checked = {os.fspath(call.args[0]) for call in check.call_args_list}
+                self.assertNotIn(os.fspath(appdata / "npm"), checked)
+                self.assertNotIn(os.fspath(appdata / "npm" / "node_modules"), checked)
 
     def test_unreadable_node_sdk_paths_are_failed_not_empty(self):
         with tempfile.TemporaryDirectory() as temp:
