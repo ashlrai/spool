@@ -142,7 +142,8 @@ def open_source(path, limit):
         info = path.lstat()
     except FileNotFoundError:
         raise Refused("source_changed")
-    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+            "not_regular_select_regular_file_without_hard_links")
     require(info.st_size > 0, "select_nonempty_note")
     require(info.st_size <= limit, "source_size_select_smaller_file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)

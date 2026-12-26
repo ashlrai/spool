@@ -600,6 +600,17 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_size_select_smaller_file")
         self.assertFalse(self.output.exists())
 
+    def test_directory_source_says_to_select_a_regular_file(self):
+        folder = self.root / "directory.md"
+        folder.mkdir()
+        args = self.args("markdown", folder)
+        reason = "not_regular_select_regular_file_without_hard_links"
+        with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.write(self.args("markdown", self.note, "--lines", "2-2"))["text"], ANS)
+
     def test_empty_source_asks_for_a_nonempty_note(self):
         self.note.write_bytes(b"")
         args = self.args("markdown", self.note)
