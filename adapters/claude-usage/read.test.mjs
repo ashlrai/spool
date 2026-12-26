@@ -1705,6 +1705,24 @@ test("reject missing, duplicate, malformed, stale and unmapped readings", () => 
   }
 });
 
+test("an inherited weekly property is not a plan limit", () => {
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "claude-week");
+  Object.defineProperty(Object.prototype, "claude-week", {
+    configurable: true,
+    writable: true,
+    value: { remaining_bps: 10000 },
+  });
+  try {
+    assert.throws(
+      () => observation(report([]), {}, 1),
+      (err) => err.constructor === Error,
+    );
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "claude-week", original);
+    else delete Object.prototype["claude-week"];
+  }
+});
+
 test("an inherited Fable property is not a plan limit", () => {
   const original = Object.getOwnPropertyDescriptor(Object.prototype, "fable");
   Object.defineProperty(Object.prototype, "fable", {

@@ -113,7 +113,7 @@ export function observation(report, options, now) {
     check(!Object.hasOwn(windows, id));
     windows[id] = reading(row, now);
   }
-  check(windows["claude-week"]);
+  check(Object.hasOwn(windows, "claude-week"));
   const why = [];
   const change = [];
   if (!options.dual && windows["claude-short"]) {
