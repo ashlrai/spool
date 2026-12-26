@@ -167,6 +167,22 @@ class ChatTests(unittest.TestCase):
         bot.confirm("8")
         self.assertEqual(bot.after, 8)
 
+    def test_telegram_skips_inline_bot_text_but_stores_the_cursor(self):
+        rows = []
+        for n, more in enumerate(({}, {"via_bot": dict(id=99, is_bot=True)}), 5):
+            rows.append(dict(update_id=n, message=dict(
+                {"from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                 "date": 1000, "text": "status" if n == 5 else "stop"}, **more)))
+        bot = chat.Telegram(TELEGRAM)
+        with patch.object(bot, "api", return_value=rows):
+            got = list(bot.read())
+        self.assertEqual([m["text"] for m in got], ["status"])
+        self.assertEqual(got[0]["cursor"], "7")
+        bot.confirm("7")
+        self.assertEqual(bot.after, 7)
+        with patch.object(bot, "api", return_value=[dict(rows[1], update_id=7)]):
+            self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="8")])
+
     def test_telegram_converts_each_update_once(self):
         def update(n, text=None):
             row = dict(update_id=n)
