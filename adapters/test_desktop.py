@@ -1651,6 +1651,20 @@ class IncludedTests(unittest.TestCase):
             desktop.unique(pairs())
         self.assertEqual(seen, 2)
 
+    def test_unique_does_not_wrap_each_pair_in_an_enumeration_tuple(self):
+        wrapped = []
+
+        def counted(pairs):
+            for item in enumerate(pairs):
+                wrapped.append(item)
+                yield item
+
+        pairs = [(f"k{i}", i) for i in range(100)]
+        with patch("desktop.enumerate", counted, create=True):
+            result = desktop.unique(iter(pairs))
+        self.assertEqual(result, dict(pairs))
+        self.assertEqual(len(wrapped), 0)
+
     def test_unique_reads_length_once_per_key(self):
         pairs = [(f"k{i}", i) for i in range(100)]
         with patch("desktop.len", wraps=len, create=True) as length:

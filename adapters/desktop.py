@@ -236,9 +236,11 @@ def reject_constant(value):
 
 def unique(pairs):
     obj = {}
-    for size, (key, value) in enumerate(pairs):
+    size = 0
+    for key, value in pairs:
+        size += 1
         obj.setdefault(key, value)
-        if len(obj) == size:
+        if len(obj) != size:
             raise Failure(
                 "No reading. The input contains a duplicate key. "
                 "Remove it and send the included balance shown in --demo."
