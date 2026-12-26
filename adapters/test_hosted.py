@@ -961,6 +961,13 @@ class ServiceTests(unittest.TestCase):
                 self.replies = replies
                 self.assertEqual(self.say("grok", "start")["state"], state)
 
+    def test_a_start_says_when_the_maker_does_not_answer(self):
+        self.replies = [(None, {})]
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "unclear")
+        self.assertIn("did not send a complete answer", said["why"])
+        self.assertIn(hosted.PAGES["grok"], said["why"])
+
     def test_a_refused_session_check_or_stop_says_what_to_check(self):
         for action, state in [("look", "unknown"), ("stop", "by_hand")]:
             with self.subTest(action):

@@ -296,6 +296,8 @@ def api(host, name, method, path, body=None, headers=None):
             **(headers or {})})
         reply = line.getresponse()
         raw = reply.read(4 << 20)
+    except (OSError, http.client.HTTPException):
+        raise InvalidReply(f"{host} did not send a complete answer.") from None
     finally:
         line.close()
     # 409 says that it knows this job, so a session may work on it.
