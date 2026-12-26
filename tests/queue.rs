@@ -2242,6 +2242,42 @@ fn the_standby_clock_counts_dispatches_and_keeps_the_interrupted_call_visible() 
 }
 
 #[test]
+fn standby_review_incompatible_primary_leaves_the_standby_in_charge() {
+    let q = Queue::new();
+    q.add_retry();
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    let mut standby = q
+        .command(&["work", "--coordinator", "standby", "--for-seconds", "20"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    q.wait("checkpoint-retry.started");
+    let log = q.root().join("waiting");
+    let mut primary = q
+        .command(&["work", "--coordinator", "primary", "--learn"])
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !fs::read_to_string(&log)
+        .unwrap()
+        .contains("Waiting for the queue coordinator.")
+    {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(q.root().join("release"), "").unwrap();
+    q.wait("checkpoint-retry.finished");
+    assert!(standby.try_wait().unwrap().is_none());
+    assert!(primary.try_wait().unwrap().is_none());
+    q.json(&["stop"]);
+    assert!(standby.wait().unwrap().success());
+    assert!(primary.wait().unwrap().success());
+    q.status("checkpoint-retry", "verified", 2);
+}
+
+#[test]
 fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
     let q = Queue::new();
     q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(2));

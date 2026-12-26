@@ -129,7 +129,8 @@ Start one `spool queue work --coordinator primary` and one
 `spool queue work --coordinator standby` against the same local queue, each with the
 permissions it may use. Add `--for-seconds` as for any shift that should wait for more work.
 The standby waits for the queue lock, which the operating system releases if the primary
-process dies. When the primary starts again, the standby checkpoints and keeps the
+process dies. When the primary returns with the same permissions and `--learn` setting,
+the standby checkpoints and keeps the
 queue lock until its active calls have drained. The primary only then starts work;
 `stop --hand-over` does not release the lock early for either of these shifts.
 

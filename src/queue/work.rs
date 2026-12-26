@@ -143,14 +143,14 @@ impl Options {
 }
 
 pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<String> {
-    let grants: BTreeSet<_> = p.allow.iter().collect();
+    let (all_in, live, grants, learn) = mode(p, learn);
     let binding = hash(&(
         "queue-v1",
         &e.identity,
         &e.id,
         e.priority,
-        p.all_in,
-        p.live,
+        all_in,
+        live,
         grants,
         learn,
     ))?;
@@ -159,6 +159,10 @@ pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<Str
         Some(grant) => hash(&("queue-grant-v1", binding, grant)),
         None => Ok(binding),
     }
+}
+
+fn mode(p: &Permissions, learn: bool) -> (bool, bool, BTreeSet<&String>, bool) {
+    (p.all_in, p.live, p.allow.iter().collect(), learn)
 }
 
 struct Task {
@@ -966,9 +970,17 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let source = Source::new(pool_path, opts, pool)?;
     fs::create_dir_all(&queue.dir)?;
     let primary = queue.dir.join("primary.lock");
-    let _preference = (opts.coordinator == Some(Coordinator::Primary))
-        .then(|| lock(&primary))
-        .transpose()?;
+    let _preference = if opts.coordinator == Some(Coordinator::Primary) {
+        let _edit = queue.edit()?;
+        let preference = lock(&primary)?;
+        save(
+            &queue.dir.join("primary-mode.json"),
+            &mode(&opts.permissions, opts.learn),
+        )?;
+        Some(preference)
+    } else {
+        None
+    };
     let (consumer, stops) = {
         let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary)? else {
             return Ok(json!({"version":1,"status":"stopped","finished":0}));
@@ -1301,7 +1313,15 @@ fn consume(
     let began = Instant::now();
     let (mut stopping, mut pause) = (false, false);
     let primary = queue.dir.join("primary.lock");
-    let yields = || opts.coordinator == Some(Coordinator::Standby) && held(&primary);
+    let mode_path = queue.dir.join("primary-mode.json");
+    let own_mode = serde_json::to_value(mode(&opts.permissions, opts.learn))?;
+    let yields = || -> Result<bool> {
+        if opts.coordinator != Some(Coordinator::Standby) || !held(&primary) {
+            return Ok(false);
+        }
+        let _edit = queue.edit()?;
+        Ok(held(&primary) && read::<Value>(&mode_path)? == own_mode)
+    };
     // Set once a new shift may have the queue.
     let mut finishing: Option<Finishing> = None;
     // When a job whose calls broke off last went on without an answer of any agent.
@@ -1440,7 +1460,7 @@ fn consume(
                     queue.drain(false, false)?;
                 }
             }
-            if yields() && !queue.checkpoint_requested()? {
+            if yields()? && !queue.checkpoint_requested()? {
                 let _edit = queue.edit()?;
                 queue.drain(true, false)?;
             }
@@ -1717,7 +1737,7 @@ fn consume(
                     let interrupted = || -> Result<bool> {
                         Ok((timed && Instant::now() >= end)
                             || cancelled.load(Ordering::Acquire)
-                            || yields()
+                            || yields()?
                             || queue.paused()?
                             || queue.holding()?
                             || queue.stopping()?)
