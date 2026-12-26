@@ -538,6 +538,26 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage.os.path, "realpath", meanwhile):
             self.assertEqual(list(told.caches(models)), [])
 
+    def test_a_folder_that_vanishes_as_it_is_listed_hides_no_other(self):
+        keep, gone = self.temp / "spool-keep", self.temp / "spool-gone"
+        keep.mkdir()
+        gone.mkdir()
+        scandir = os.scandir
+
+        def meanwhile(path):
+            if path != str(self.temp):
+                return scandir(path)
+            with scandir(path) as items:
+                items = list(items)
+            gone.rmdir()
+
+            def reading():
+                yield from items
+            return contextlib.closing(reading())
+
+        with patch.object(storage.os, "scandir", meanwhile):
+            self.assertEqual({item.name for item in storage.folders(str(self.temp))}, {"spool-keep"})
+
     def test_another_disk_is_left_alone(self):
         folder = self.target()
         look, lstat = storage.Storage.look, os.lstat

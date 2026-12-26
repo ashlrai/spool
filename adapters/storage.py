@@ -79,7 +79,12 @@ def folders(path):
         return []
     try:
         with os.scandir(path) as items:
-            return [i for i in items if i.is_dir(follow_symlinks=False) and ours(i.stat(follow_symlinks=False))]
+            found = []
+            for i in items:
+                with contextlib.suppress(FileNotFoundError):
+                    if i.is_dir(follow_symlinks=False) and ours(i.stat(follow_symlinks=False)):
+                        found.append(i)
+            return found
     except OSError:
         return []
 
