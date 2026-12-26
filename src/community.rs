@@ -232,6 +232,11 @@ impl Packet {
             meta.is_file(),
             "expected a regular case file. Pass the file itself instead of a link or directory."
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(meta.nlink() == 1, "expected a regular case file");
+        }
         let mut input = Vec::new();
         fs::File::open(file)
             .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut input))
