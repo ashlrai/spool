@@ -2494,13 +2494,19 @@ fn a_new_reading_keeps_earlier_findings() {
     f.arrive(&[("ollama", "v1", "A change.")]);
     let path = f.root().join(".spool/news.json");
     let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    news["findings"] = json!((0..200).map(|n| json!({
-        "id":format!("old-{n}"), "source":"ollama", "title":"Earlier", "at":null,
-        "url":"", "kind":"fix", "summary":"A fix.", "advice":"Use it.",
-        "spool":false, "by":"solo", "found_at":1
-    })).collect::<Vec<_>>());
+    news["findings"] = json!(
+        (0..200)
+            .map(|n| json!({
+                "id":format!("old-{n}"), "source":"ollama", "title":"Earlier", "at":null,
+                "url":"", "kind":"fix", "summary":"A fix.", "advice":"Use it.",
+                "spool":false, "by":"solo", "found_at":1
+            }))
+            .collect::<Vec<_>>()
+    );
     fs::write(&path, news.to_string()).unwrap();
-    f.answer(json!([{"change":0,"kind":"fix","summary":"A new fix.","advice":"Use it.","spool":false}]));
+    f.answer(
+        json!([{"change":0,"kind":"fix","summary":"A new fix.","advice":"Use it.","spool":false}]),
+    );
     let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
     assert_eq!(read["read"]["found"], 1);
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
