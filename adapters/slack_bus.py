@@ -71,7 +71,10 @@ def _drop(connection):
     global _CONNECTION
     if _CONNECTION is connection:
         _CONNECTION = None
-    connection.close()
+    try:
+        connection.close()
+    except OSError:
+        pass
 
 
 def _retry_details(response):

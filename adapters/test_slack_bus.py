@@ -380,6 +380,16 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 conn.close.assert_called_once()
 
+    def test_close_failure_does_not_mask_a_connection_error(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            conn = http.return_value
+            conn.request.side_effect = TimeoutError()
+            conn.close.side_effect = OSError("close failed")
+            with self.assertRaisesRegex(bus.Hold, "service_unavailable"):
+                bus.api(TOKEN, "auth.test", {})
+            self.assertIsNone(bus._CONNECTION)
+            conn.close.assert_called_once()
+
     def test_truncated_response_holds_and_drops_the_connection(self):
         with patch.object(bus.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
