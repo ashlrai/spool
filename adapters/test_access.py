@@ -173,6 +173,7 @@ class Readiness(unittest.TestCase):
             ("devin", 0, "Logged in as   "), ("devin", 0, "Authenticated as   "),
             ("devin", 0, "Authentication failed"), ("devin", 1, "Logged in"),
             ("devin", 2, "Not logged in."), ("devin", 0, ""),
+            ("grok", 0, "You are logged in with   ."),
             ("grok", 1, "You are logged in with PRIVATE."), ("grok", 0, "Default model: PRIVATE"),
             ("grok", 0, "You are not authenticated.\nYou are logged in with PRIVATE."),
             ("grok", 0, "2026-12-23T02:41:31Z ERROR name=PRIVATE\nYou are not authenticated."),
