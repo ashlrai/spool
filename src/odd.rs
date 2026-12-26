@@ -591,7 +591,7 @@ fn pack_until<S: AsRef<[u8]>>(
         }
         let id = unique.len();
         packed.insert(key, id);
-        if recent.len() == 2 {
+        if recent.len() == 3 {
             recent.remove(0);
         }
         recent.push((address, text.len(), key, id));
