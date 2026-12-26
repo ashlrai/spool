@@ -957,6 +957,18 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     usage.fetch("codex", 1)
             self.assertEqual(str(stopped.exception), message)
 
+    def test_repeated_integer_tokens_reuse_conversion(self):
+        usage.integer.cache_clear()
+        self.addCleanup(usage.integer.cache_clear)
+        raw = b'{"resetsAt":1700000000}'
+        with _DIRECT, patch.object(usage, "int", wraps=int, create=True) as convert:
+            readings = [usage.decode(raw) for _ in range(64)]
+            self.assertEqual(readings, [{"resetsAt": 1700000000}] * 64)
+            self.assertEqual(convert.call_count, 1)
+            with self.assertRaises(ValueError):
+                usage.decode(b'{"resetsAt":' + b'1' * 65 + b'}')
+            self.assertEqual(convert.call_count, 1)
+
     def test_oversized_decimal_tokens_are_rejected_before_conversion(self):
         raw = b'{"used_percentage":0.' + b'1' * 10000 + b'}'
         with _DIRECT, patch.object(usage, "Decimal", wraps=usage.Decimal) as convert:

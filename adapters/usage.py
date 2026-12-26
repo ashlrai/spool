@@ -80,6 +80,7 @@ def unique(pairs):
     return unique_pairs(pairs, lambda: require(False))
 
 
+@lru_cache(maxsize=64)
 def integer(text):
     # Bound parsing work even on Python versions without an integer digit limit.
     require(len(text) <= 64)
