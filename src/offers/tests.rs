@@ -683,7 +683,10 @@ fn oversized_blank_browser_output_still_reports_the_size_limit() {
 fn oversized_browser_output_says_how_to_retry() {
     let oversized = vec![b'x'; 8193];
     let error = capture(&oversized[..]).unwrap_err().to_string();
-    assert!(error.contains("check the browser reader and run it again"), "{error}");
+    assert!(
+        error.contains("check the browser reader and run it again"),
+        "{error}"
+    );
 }
 
 #[test]
