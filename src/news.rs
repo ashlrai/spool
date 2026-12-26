@@ -1121,21 +1121,15 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
 }
 
 pub fn repair(options: &Repair) -> Result<Value> {
-    let ecosystem = options.ecosystem;
     if options.all {
-        return repair_batch(&options.project, ecosystem);
+        return repair_batch(&options.project, options.ecosystem);
     }
     let (Some(package), Some(advisory), Some(fixed)) =
         (&options.package, &options.advisory, &options.fixed)
     else {
         anyhow::bail!("the repair needs a package, advisory and fixed version, or --all");
     };
-    run_repair(
-        &options.project,
-        ecosystem,
-        false,
-        &[package, advisory, fixed],
-    )
+    run_repair(&options.project, options.ecosystem, false, &[package, advisory, fixed])
 }
 
 pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
