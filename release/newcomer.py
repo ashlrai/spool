@@ -354,8 +354,14 @@ def decide(failing, issues, link):
 
 
 def github(route, *options, **more):
-    return subprocess.check_output(["gh", "api", f"repos/{REPO}/{route}", *options],
-                                   stderr=subprocess.PIPE, encoding="utf-8", timeout=60, **more)
+    argv = ["gh", "api", f"repos/{REPO}/{route}", *options]
+    tries = 1 if "--method" in options else 2
+    for attempt in range(tries):
+        try:
+            return subprocess.check_output(argv, stderr=subprocess.PIPE, encoding="utf-8", timeout=60, **more)
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            if attempt + 1 == tries:
+                raise
 
 
 def written(route, paginate=True):

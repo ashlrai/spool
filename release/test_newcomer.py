@@ -765,6 +765,23 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(newcomer.written("issues?state=open&direction=asc&"), [])
         self.assertIn(".pull_request == null", seen[0])
 
+    def test_a_failed_github_read_is_retried_but_a_write_is_not(self):
+        error = newcomer.subprocess.CalledProcessError(1, ["gh", "api"], stderr="connection reset")
+        calls = []
+
+        def check_output(argv, **kwargs):
+            calls.append(argv)
+            if len(calls) == 1 or "--method" in argv:
+                raise error
+            return '{"number": 3, "body": "", "comments": 0}\n'
+
+        with patch.object(newcomer.subprocess, "check_output", check_output):
+            self.assertEqual(newcomer.written("issues?"),
+                             [{"number": 3, "body": "", "comments": 0}])
+            with self.assertRaises(newcomer.subprocess.CalledProcessError):
+                newcomer.github("issues/3/comments", "--method", "POST", input="{}")
+        self.assertEqual(len(calls), 3)
+
     def test_report_explains_when_github_run_id_is_missing(self):
         for env in ({}, {"GITHUB_RUN_ID": ""}):
             with self.subTest(env=env), tempfile.TemporaryDirectory() as room, \
