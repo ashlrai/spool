@@ -973,7 +973,7 @@ test("an unopened browser tab is named and the next poll retries it", async () =
   assert.equal(w.sent[0].payload.rows, null);
   assert.equal(w.badges.at(-1), "!");
   assert.match(w.titles.at(-1),
-    /claude: dashboard unavailable\. Chrome did not open a tab\. It retries automatically\./);
+    /claude: dashboard unavailable\. Chrome did not open a tab\. It retries automatically\. If it continues, restart Chrome\./);
   assert.doesNotMatch(w.titles.at(-1), /private/);
   w.chrome.tabs.create = create;
   await w.tick();
