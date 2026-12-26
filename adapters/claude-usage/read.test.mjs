@@ -356,6 +356,51 @@ test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t
   assert.equal(executable([root, programs], true), realpathSync.native(native));
 });
 
+test("a Windows shim on PATH says that a native claude.exe is needed", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-shim-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const asWindows = "data:text/javascript,Object.defineProperty(process,'platform',{value:'win32'})";
+  const run = (dir) => {
+    const env = {
+      PATH: dir,
+      HOME: root,
+      USERPROFILE: root,
+      TMPDIR: root,
+      TEMP: root,
+      SYSTEMROOT: root,
+    };
+    const end = spawnSync(process.execPath, ["--import", asWindows, join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 1, end.stderr);
+    return JSON.parse(end.stdout);
+  };
+  for (const name of ["claude.cmd", "claude.bat"]) {
+    const dir = join(root, name.replace(".", "-"));
+    mkdirSync(dir);
+    writeFileSync(join(dir, name), "", { mode: 0o700 });
+    const out = run(dir);
+    assert.equal(out.version, 1);
+    assert.match(out.reason, /shim, not a native claude\.exe/);
+    assert.match(out.reason, /pool\.json/);
+    assert.ok(!out.reason.includes(root));
+  }
+  if (process.platform !== "win32") {
+    const linked = join(root, "linked");
+    mkdirSync(linked);
+    const target = join(root, "claude-target");
+    writeFileSync(target, "", { mode: 0o700 });
+    symlinkSync(target, join(linked, "claude.exe"));
+    const out = run(linked);
+    assert.equal(out.version, 1);
+    assert.match(out.reason, /shim, not a native claude\.exe/);
+  }
+  const folder = join(root, "folder");
+  mkdirSync(join(folder, "claude.cmd"), { recursive: true });
+  assert.match(run(folder).reason, /Check that it is installed/);
+});
+
 test("probe and pass each repeated PATH directory only once", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-dedup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

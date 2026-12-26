@@ -403,6 +403,21 @@ export function executable(directories, windows) {
   }
 }
 
+function windowsShim(directories) {
+  for (const dir of directories) {
+    for (const name of ["claude.cmd", "claude.bat", "claude.exe"]) {
+      try {
+        const path = realpathSync.native(join(dir, name));
+        if (name === "claude.exe" && path.toLowerCase().endsWith(".exe")) continue;
+        if (statSync(path).isFile()) return true;
+      } catch {
+        // Continue to the next candidate.
+      }
+    }
+  }
+  return false;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const known = args.every((a) => a === "--dual" || a === "--fable");
@@ -434,6 +449,13 @@ async function main() {
   const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
   const binary = executable(directories, windows);
   if (!binary) {
+    if (windows && windowsShim(directories)) {
+      throw told(
+        "Could not start claude because PATH only has a shim, not a native claude.exe. " +
+          "Install the native Windows Claude Code, put the folder with claude.exe on PATH, " +
+          "and include PATH in env for this collector in pool.json.",
+      );
+    }
     throw told(
       "Could not start claude. Check that it is installed and that a full path to its folder is in " +
         "PATH. If it is on PATH in your terminal, include PATH in env for this collector in " +
