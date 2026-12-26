@@ -2240,6 +2240,9 @@ fn status_counts_entries_in_one_pass() {
         .next()
         .unwrap();
     assert_eq!(view.matches("self.entries.values()").count(), 1);
+    assert_eq!(view.matches("rows.get(s.id)").count(), 1);
+    assert_eq!(view.matches("rows.clone()").count(), 0);
+    assert_eq!(view.matches(".min_by_key(").count(), 0);
 
     let f = Factory::new();
     f.arrive(&[

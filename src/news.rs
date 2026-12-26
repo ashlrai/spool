@@ -507,13 +507,23 @@ impl News {
             "version":1, "checked_at":self.checked_at,
             "sources":listed.iter().map(|s| {
                 let feed = self.sources.get(s.id);
-                let rows = rows.get(s.id).into_iter().flatten().copied();
+                let (unread, latest) = rows.get(s.id).into_iter().flatten().fold(
+                    (0, None::<&Entry>),
+                    |(unread, latest), e| {
+                        let latest = if latest.is_none_or(|old| e.age() > old.age()) {
+                            Some(*e)
+                        } else {
+                            latest
+                        };
+                        (unread + usize::from(e.text.is_some()), latest)
+                    },
+                );
                 json!({
                     "id":s.id, "name":s.name, "used":mine.contains(s.id),
                     "url":feed.map(|f| &f.url), "read_at":feed.map(|f| f.read_at),
                     "failing":feed.is_some_and(|f| f.failing),
-                    "unread":rows.clone().filter(|e| e.text.is_some()).count(),
-                    "latest":rows.min_by_key(|e| std::cmp::Reverse(e.age())).map(|e| json!({"title":e.title,"at":e.at,"url":e.url})),
+                    "unread":unread,
+                    "latest":latest.map(|e| json!({"title":e.title,"at":e.at,"url":e.url})),
                 })
             }).collect::<Vec<_>>(),
             "unread":unread,
