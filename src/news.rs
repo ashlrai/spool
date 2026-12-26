@@ -638,9 +638,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         !ids.is_empty(),
         "no followed tools; use `spool news check --all` or choose an ID from `spool news status` with `spool news check --source ID`"
     );
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    let mut child = adapter()?;
     child.args(&ids);
     let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
     ensure!(
@@ -1224,24 +1222,34 @@ fn run_repair(
     )
 }
 
+/// The Python adapter, ready for its arguments.
+fn adapter() -> Result<std::process::Command> {
+    let script = transport::with_runtime(SCRIPT);
+    transport::isolated_python(&script).context("Python 3.9 or later is required")
+}
+
+/// Fail with the error in a reply, cleaned and cut, or with `silent` if nothing is left.
+fn reported(reply: &Value, silent: &str) -> Result<()> {
+    if let Some(error) = reply["error"].as_str() {
+        let error: String = error.chars().filter(|c| !hidden(*c)).take(400).collect();
+        let error = error.trim();
+        anyhow::bail!("{}", if error.is_empty() { silent } else { error });
+    }
+    Ok(())
+}
+
 fn security_report(
     args: impl FnOnce(&mut std::process::Command),
     timeout: u64,
     limit: usize,
     unfinished: &'static str,
 ) -> Result<Value> {
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    let mut child = adapter()?;
     args(&mut child);
     let out = transport::run(child, b"", timeout, limit).context(unfinished)?;
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
-    if let Some(error) = report["error"].as_str() {
-        let error: String = error.chars().filter(|c| !hidden(*c)).take(400).collect();
-        let error = error.trim();
-        anyhow::bail!("{}", if error.is_empty() { unfinished } else { error });
-    }
+    reported(&report, unfinished)?;
     ensure!(report["version"] == 1, "invalid advisory report");
     Ok(report)
 }
@@ -1249,21 +1257,14 @@ fn security_report(
 /// What DeepWiki, a public service, says about a public repository on GitHub. Somebody
 /// else wrote all of it.
 pub(crate) fn wiki(repository: &str, question: &str) -> Result<String> {
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    let mut child = adapter()?;
     child.arg("--wiki");
     let asked = json!({"repository":repository,"question":question}).to_string();
     let out = transport::run(child, asked.as_bytes(), 120_000, 1024 * 1024)
         .context("DeepWiki did not answer")?;
     ensure!(out.success, "DeepWiki did not answer");
     let said: Value = transport::object(&out.stdout).context("DeepWiki did not answer")?;
-    if let Some(error) = said["error"].as_str() {
-        let error: String = error.chars().filter(|c| !hidden(*c)).take(400).collect();
-        let error = error.trim();
-        let silent = "DeepWiki did not answer";
-        anyhow::bail!("{}", if error.is_empty() { silent } else { error });
-    }
+    reported(&said, "DeepWiki did not answer")?;
     let answer = said["answer"].as_str().context("DeepWiki did not answer")?;
     let answer: String = answer
         .chars()
