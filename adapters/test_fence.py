@@ -2,6 +2,7 @@
 runs here, around harmless programs in a temporary folder."""
 from contextlib import redirect_stderr, redirect_stdout
 import ctypes
+import errno
 import io
 import json
 import os
@@ -1103,7 +1104,7 @@ class CommandTests(unittest.TestCase):
     def test_macos_closes_no_port_when_no_other_server_runs(self):
         only_ours = subprocess.CompletedProcess([], 0, b"tcp4 127.0.0.1:5000<->*:*,Listen,\n")
         with patch("socket.create_server") as server, patch("subprocess.run", return_value=only_ours), \
-                patch("os.open", side_effect=OSError), patch("fence.aside"):
+                patch("os.open", side_effect=OSError(errno.ENXIO, "no terminal")), patch("fence.aside"):
             server.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 5000)
             argv = fence.on_mac({}, ["true"], True)
         rules = argv[argv.index("-p") + 1]
@@ -1121,8 +1122,15 @@ class CommandTests(unittest.TestCase):
                     fence.on_mac({}, ["true"])
             close.assert_called_once_with(17)
 
+    def test_macos_refuses_to_start_when_opening_the_terminal_fails(self):
+        for error in PermissionError(errno.EACCES, "denied"), OSError(errno.EMFILE, "too many open files"):
+            with self.subTest(error=error), patch("os.open", side_effect=error), patch("fence.aside") as aside, \
+                    self.assertRaises(OSError):
+                fence.on_mac({}, ["true"])
+            aside.assert_not_called()
+
     def test_macos_ends_options_before_the_program(self):
-        with patch("os.open", side_effect=OSError), patch("fence.aside"):
+        with patch("os.open", side_effect=OSError(errno.ENXIO, "no terminal")), patch("fence.aside"):
             argv = fence.on_mac({}, ["-p", "(version 1)(allow default)", "true"])
         self.assertEqual(argv[-4:], ["--", "-p", "(version 1)(allow default)", "true"])
 

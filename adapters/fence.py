@@ -24,6 +24,7 @@ import argparse
 from collections import deque
 from contextlib import suppress
 import ctypes
+import errno
 import heapq
 import json
 import math
@@ -167,8 +168,9 @@ def on_mac(folders, program, local=False):
     # It could type into the terminal that this was started from.
     try:
         terminal = os.open("/dev/tty", os.O_RDWR)
-    except OSError:
-        pass
+    except OSError as error:
+        if error.errno != errno.ENXIO:
+            raise
     else:
         try:
             fcntl.ioctl(terminal, termios.TIOCNOTTY)
