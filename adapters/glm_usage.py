@@ -154,6 +154,7 @@ def constant(_):
     raise ValueError()
 
 
+@lru_cache(maxsize=8)
 def number(text):
     require(len(text) <= 64)
     value = Decimal(text)

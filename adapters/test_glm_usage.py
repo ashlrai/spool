@@ -609,6 +609,20 @@ class GlmTests(unittest.TestCase):
                 )
         self.assertEqual(fraction.call_count, 0)
 
+    def test_repeated_percentages_build_one_decimal_for_fresh_readings(self):
+        glm_usage.number.cache_clear()
+        self.addCleanup(glm_usage.number.cache_clear)
+        raw = json.dumps(envelope(SHORT)).encode()
+        for offset in range(100):
+            windows = glm_usage.readings(glm_usage.limits(raw), NOW + offset)
+            self.assertEqual(
+                windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+            )
+        info = glm_usage.number.cache_info()
+        self.assertEqual(info.misses, 1)
+        self.assertEqual(info.hits, 99)
+        self.assertEqual(info.maxsize, 8)
+
     def test_unused_floats_do_not_build_decimals(self):
         details = [{"modelCode": "search", "usage": count + 0.5} for count in range(100)]
         raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
