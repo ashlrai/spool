@@ -334,6 +334,7 @@ def main(argv):
 
                 try:
                     raw = bytearray()
+                    extend = raw.extend
                     stream = sys.stdin.buffer
                     # A timed-out reader must not hold stdin's buffered shutdown lock.
                     stream = getattr(stream, "raw", stream)
@@ -350,7 +351,7 @@ def main(argv):
                                     raise OSError("Standard input would block")
                                 if not chunk:
                                     break
-                                raw.extend(chunk)
+                                extend(chunk)
                         except BaseException as exc:
                             error[0] = exc
 

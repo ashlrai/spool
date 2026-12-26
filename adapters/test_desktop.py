@@ -1161,8 +1161,14 @@ class IncludedTests(unittest.TestCase):
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
         payload = json.dumps(obj).encode()
         appended = []
+        extend_lookups = []
 
         class Buffer(bytearray):
+            def __getattribute__(self, name):
+                if name == "extend":
+                    extend_lookups.append(True)
+                return super().__getattribute__(name)
+
             def extend(self, chunk):
                 appended.append(len(chunk))
                 super().extend(chunk)
@@ -1190,6 +1196,7 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
         self.assertEqual(appended, [1] * len(payload))
+        self.assertEqual(len(extend_lookups), 1)
         self.assertGreater(len(payload), 100)
         self.assertEqual(len(lookups), 1)
 
