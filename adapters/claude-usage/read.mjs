@@ -179,7 +179,7 @@ function inventory(rows) {
   const models = {};
   for (const [id, { entries, family }] of groups) {
     for (const key of [family, "default", id])
-      if (entries[key]) models[key] = entries[key];
+      if (Object.hasOwn(entries, key)) models[key] = entries[key];
   }
   return models;
 }

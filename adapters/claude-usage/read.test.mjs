@@ -653,6 +653,25 @@ test("a full model list is read in one pass instead of rescanning for every mode
   });
 });
 
+test("keep inherited aliases out of the model list", async () => {
+  const rows = [{ value: "claude-sonnet-5-5" }];
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "default");
+  Object.defineProperty(Object.prototype, "default", {
+    configurable: true,
+    writable: true,
+    value: { model: "PRIVATE" },
+  });
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "default", original);
+    else delete Object.prototype.default;
+  }
+  assert.deepEqual(Object.keys(sample.models.claude), ["claude-sonnet-5-5"]);
+  assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
+});
+
 test("skip names that cannot belong to a model group", async () => {
   const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
   const original = Object.getOwnPropertyDescriptor(Object.prototype, "opus");
