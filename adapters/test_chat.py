@@ -1000,6 +1000,19 @@ class ChatTests(unittest.TestCase):
             self.trouble("offline", lambda: list(box.read()))
         self.assertEqual(mail.left, 1)
 
+    def test_missing_mail_search_result_is_retried(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        mail = self.mailbox(8, 6, {5: self.letter(box)})
+        uid = mail.uid
+        for missing in ([], [None]):
+            mail.uid = lambda *_args: ("OK", missing)
+            with patch.object(box, "inbox", return_value=mail):
+                self.trouble("offline", lambda: list(box.read()))
+            self.assertEqual(box.after, 4)
+        mail.uid = uid
+        with patch.object(box, "inbox", return_value=mail):
+            self.assertEqual([row["text"] for row in box.read()], ["status"])
+
     def test_idle_mail_polls_do_not_search_when_uidnext_has_not_moved(self):
         box = chat.Email(dict(EMAIL, cursor="8:40"))
         mail = self.mailbox(8, 41, {})
