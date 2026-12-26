@@ -593,7 +593,8 @@ class PacketTests(unittest.TestCase):
         self.assertIn("may or may not have been sent", result["next"])
         self.assertIn("Do not submit again", result["next"])
         self.assertIn("SPOOL --pool POOL bus status", result["next"])
-        self.assertIn("queue it as a new message only if it is absent", result["next"])
+        self.assertIn("sent after the claim was written", result["next"])
+        self.assertNotIn("only if it is absent", result["next"])
 
     def test_unexpected_error_after_claim_reports_submitted(self):
         with tempfile.TemporaryDirectory() as root:
@@ -608,8 +609,8 @@ class PacketTests(unittest.TestCase):
                     "check_local_receipt": True,
                     "next": ("The claim was written, but the Shortcut did not confirm completion, "
                              "so the message may or may not have been sent. Do not submit again. "
-                             "Check the local receipt with SPOOL --pool POOL bus status, then look in Messages for the reviewed text; "
-                             "queue it as a new message only if it is absent.")}))
+                             "Check the local receipt with SPOOL --pool POOL bus status, then look in Messages for a copy of "
+                             "the reviewed text sent after the claim was written; queue it as a new message only if no such copy is present.")}))
 
     def test_submit_scans_the_body_once_and_still_rejects_a_changed_claim(self):
         with tempfile.TemporaryDirectory() as root:
@@ -645,7 +646,8 @@ class PacketTests(unittest.TestCase):
         self.assertIn("nothing was sent", result["next"])
         self.assertIn("claim may have been written", result["next"])
         self.assertIn("Check the local receipt", result["next"])
-        self.assertIn("queue it as a new message only if it is absent", result["next"])
+        self.assertIn("sent after the claim was written", result["next"])
+        self.assertNotIn("only if it is absent", result["next"])
 
     def test_oversized_body_is_rejected_without_scanning_it(self):
         data = json.dumps(dict(self.row, text="a" * 30000)).encode()

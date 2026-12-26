@@ -154,7 +154,8 @@ def bridge(args):
                             "sent but the claim may have been written. Check the local receipt "
                             "with SPOOL --pool POOL bus status. If no claim was written, submit "
                             "again. Otherwise do not retry the same message; look in Messages for "
-                            "the reviewed text and queue it as a new message only if it is absent.")}
+                            "a copy of the reviewed text sent after the claim was written, and "
+                            "queue it as a new message only if no such copy is present.")}
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
     try:
@@ -165,8 +166,8 @@ def bridge(args):
         pass
     result["next"] = ("The claim was written, but the Shortcut did not confirm completion, "
                       "so the message may or may not have been sent. Do not submit again. "
-                      "Check the local receipt with SPOOL --pool POOL bus status, then look in Messages for the reviewed text; "
-                      "queue it as a new message only if it is absent.")
+                      "Check the local receipt with SPOOL --pool POOL bus status, then look in Messages for a copy of "
+                      "the reviewed text sent after the claim was written; queue it as a new message only if no such copy is present.")
     return 2, dict(result, check_local_receipt=True)
 
 
