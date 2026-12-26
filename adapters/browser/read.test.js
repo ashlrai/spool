@@ -1118,6 +1118,7 @@ test("dialogs cannot supply grant text, account labels, Grok usage, or nested Cl
     assert.equal(run("claude", [offerPanel], { offers: true }).offer.weekly_reset, "");
   }
   assert.equal(run("claude", [wrap("alertdialog", [panel([week])])]), null);
+  assert.equal(run("claude", [wrap("dialog", [panel([week])])]), null);
 
   for (const kind of ["dialog", "alertdialog", "modal"]) {
     const popup = (children, value = "") => kind === "modal" ?

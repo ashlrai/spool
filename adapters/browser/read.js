@@ -115,7 +115,8 @@ function readDashboard(source, account, labels, offers) {
       (offers ? "," + group + ",button" : "");
     const matches = [];
     for (const d of document.querySelectorAll(dialog)) {
-      if (!rendered(d) || d.closest(unsafe + ',[role="alertdialog"]')) continue;
+      if (!rendered(d) || d.closest(unsafe + ',[role="alertdialog"]') ||
+          d.parentElement?.closest('dialog')) continue;
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
       const blocked = new Map([[d, false]]);
