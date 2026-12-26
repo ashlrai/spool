@@ -1054,9 +1054,17 @@ class IncludedTests(unittest.TestCase):
         else:
             self.assertEqual(err.getvalue(), error + "\n")
 
+    def test_empty_stdin_is_named(self):
+        message = (
+            "No reading. Standard input contains no balance. "
+            "Send the included balance shown in --demo, then close standard input."
+        )
+        for payload in (b"", b" \t\r\n"):
+            self.read(payload, error=message)
+
     def test_unparseable_stdin_is_named(self):
         message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
-        for payload in (b"", b"\xff", b"{", b"[]\n{}"):
+        for payload in (b"\xff", b"{", b"[]\n{}"):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 

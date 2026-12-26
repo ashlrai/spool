@@ -372,6 +372,11 @@ def main(argv):
                         f"No reading. The input is larger than {MAX_BYTES} bytes. "
                         "Send only the included balance shown in --demo."
                     )
+                if not raw.strip():
+                    raise Failure(
+                        "No reading. Standard input contains no balance. "
+                        "Send the included balance shown in --demo, then close standard input."
+                    )
                 try:
                     data = json.loads(
                         raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant
