@@ -398,7 +398,7 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
         );
     }
     ensure!(
-        !meta.file_type().is_symlink() && !meta.is_dir(),
+        meta.is_file(),
         "expected a regular case file"
     );
     // One byte over the limit is enough for `numbers` to refuse the file.

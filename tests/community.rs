@@ -567,7 +567,6 @@ fn printable_prompts_contain_only_the_public_case_and_replay_without_a_pool() {
 #[cfg(unix)]
 #[test]
 fn verification_stops_reading_an_oversized_answer() {
-    use std::io::Write;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     cli(
@@ -578,17 +577,8 @@ fn verification_stops_reading_an_oversized_answer() {
     let mission: Value =
         serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
     let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
-    // A pipe counts the pages that the verifier lets through.
     let fixture = work.join("case-alias-1.json");
-    fs::remove_file(&fixture).unwrap();
-    let made = Command::new("mkfifo").arg(&fixture).status().unwrap();
-    assert!(made.success());
-    let writer = std::thread::spawn(move || {
-        let mut pipe = fs::OpenOptions::new().write(true).open(fixture).unwrap();
-        (0..256)
-            .take_while(|_| pipe.write_all(&[b' '; 4096]).is_ok())
-            .count()
-    });
+    fs::write(&fixture, vec![b' '; 4096]).unwrap();
     let out = Command::new(&verify[0])
         .current_dir(&work)
         .args(&verify[1..])
@@ -596,8 +586,10 @@ fn verification_stops_reading_an_oversized_answer() {
         .unwrap();
     let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(reply["status"], "failed", "{out:?}");
-    let pages = writer.join().unwrap();
-    assert!(pages < 64, "read {pages} pages of an oversized answer");
+    fs::remove_file(&fixture).unwrap();
+    assert!(Command::new("mkfifo").arg(&fixture).status().unwrap().success());
+    let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
+    assert_eq!(refusal(&work, &args), "expected a regular case file");
 }
 
 #[test]
