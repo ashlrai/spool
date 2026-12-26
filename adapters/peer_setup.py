@@ -177,6 +177,7 @@ def works():
             with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                 if os.fstat(called.fileno()).st_uid == uid:
                     for arg in called.read().split(b"\0"):
+                        arg = os.path.normpath(arg)
                         if arg == name or arg.endswith(suffix):
                             return True
     except FileNotFoundError:

@@ -245,6 +245,8 @@ class PeerSetupTests(unittest.TestCase):
             for args, busy in ((b"python\0spool-home/worker.py.bak\0", False),
                                (b"python\0other-spool-home/worker.py\0", False),
                                (b"python\0spool-home/worker.py\0", True),
+                               (b"python\0spool-home//worker.py\0", True),
+                               (b"python\0spool-home/./worker.py\0", True),
                                (b"python\0/home/me/spool-home/worker.py\0", True)):
                 with patch("builtins.open", return_value=Cmdline(args)):
                     self.assertEqual(self.works(), busy)
