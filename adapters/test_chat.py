@@ -2038,6 +2038,21 @@ class ChatTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in got], ["new"])
         self.assertEqual(bot.after, snow + 1)
 
+    def test_discord_skips_forwarded_text_but_stores_the_cursor(self):
+        bot = chat.Discord(dict(DISCORD, cursor="1"))
+        bot.room = "55"
+        rows = [dict(id="2", content="status", author=dict(id=DISCORD["person"])),
+                dict(id="3", content="stop", author=dict(id=DISCORD["person"]),
+                     message_reference=dict(type=1, message_id="99", channel_id="66"),
+                     message_snapshots=[dict(message=dict(content="stop"))])]
+        with patch.object(bot, "api", return_value=rows):
+            got = list(bot.read())
+        self.assertEqual([m["text"] for m in got], ["status"])
+        self.assertEqual(got[0]["cursor"], "3")
+        self.assertEqual(bot.after, 3)
+        with patch.object(bot, "api", return_value=[dict(rows[1], id="4")]):
+            self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="4")])
+
     def test_discord_reads_from_an_explicit_zero_cursor(self):
         bot = chat.Discord(dict(DISCORD, cursor=0))
         bot.room = "55"

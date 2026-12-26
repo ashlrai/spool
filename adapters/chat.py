@@ -337,7 +337,8 @@ class Discord:
                 if snowflake <= after:
                     continue
                 after = snowflake
-                if m["author"]["id"] == self.person and m.get("content"):
+                if (m["author"]["id"] == self.person and m.get("content")
+                        and "message_snapshots" not in m):
                     found.append(dict(
                         id=m["id"], sender=self.person, chat=room,
                         at=((snowflake >> 22) + self.epoch) // 1000,
