@@ -1051,6 +1051,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                 self.reject(dict(data, **block), *CODEX)
                 self.reject(dict(data, **block), *CODEX_INVENTORY)
 
+    def test_codex_outer_plan_block_applies_to_wrapped_results(self):
+        window = {"usedPercent": 0, "resetsAt": RESET}
+        data = {"ordinaryUsageAllowed": False, "result": {
+            "rateLimits": {"limitId": "codex", "primary": window}}}
+        self.reject(data, *CODEX)
+        self.reject(data, *CODEX_INVENTORY)
+        window["usedPercent"] = 100
+        self.check(data, *CODEX, short=0)
+        self.assertEqual(self.codex_inventory(data)["primary"]["remaining_bps"], 0)
+
     def test_codex_window_reads_each_balance_once(self):
         reads = []
 

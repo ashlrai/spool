@@ -151,7 +151,7 @@ def codex_out(record):
 def require_codex_reason(data, views, sources):
     """A plan that is used up has to show the window with nothing left. Only
     that one tells when it comes back."""
-    out = [codex_out(view) for view in (data.get("result", data), *views) if view is not None]
+    out = [codex_out(view) for view in (data, data.get("result", data), *views) if view is not None]
     require(not any(out) or any(
         isinstance(view.get(source), dict) and view[source].get("usedPercent") == 100
         for view in views if view is not None for source in sources
