@@ -839,6 +839,18 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(len(calls), 63)
             self.assertEqual(sum(calls), len(names + suffix))
 
+    def test_unmatched_shortcut_list_is_not_decoded(self):
+        name = "Spool iMessage - instinct"
+        other = "é\n".encode() * 20000
+        for names in [other, other + (name.encode() + b"\n") * 2]:
+            listed = SimpleNamespace(returncode=0, stdout=names)
+            with patch.object(bus.sys, "platform", "darwin"), \
+                    patch.object(bus.subprocess, "run", return_value=listed), \
+                    patch.object(bus.codecs, "getincrementaldecoder",
+                                 wraps=bus.codecs.getincrementaldecoder) as decoder:
+                self.assertFalse(bus.available(name))
+            self.assertEqual(decoder.call_count, 0)
+
     def test_shortcut_list_requires_complete_utf8(self):
         name = "Spool iMessage - instinct"
         needle = name.encode() + b"\n"
