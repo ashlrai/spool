@@ -206,11 +206,12 @@ def limits(raw):
         refuse(code)
         if code not in (0, 200):
             raise QuotaError(NO_READING)
-    if data.get("success") is False:
+    success = data.get("success", True)
+    if success is False:
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    require(data.get("success", True) is True)
+    require(success is True)
     section = data.get("data")
     rows = section.get("limits") if isinstance(section, dict) else None
     if not isinstance(rows, list):
