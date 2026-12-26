@@ -304,7 +304,15 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
             *CLAUDE,
         )
         self.reject(
+            {"rate_limits": {"error": PRIVATE, "five_hour": {"used_percentage": 0, "resets_at": RESET}}},
+            *CLAUDE,
+        )
+        self.reject(
             {"error": PRIVATE, "quota": {"bucket": {"remaining_fraction": 1, "reset_time": STAMP}}},
+            *GOOGLE,
+        )
+        self.reject(
+            {"quota": {"error": PRIVATE, "bucket": {"remaining_fraction": 1, "reset_time": STAMP}}},
             *GOOGLE,
         )
         muse = {"observedAtMs": int(time.time()) * 1000, "window": {"usedPercent": 0, "resetsAtMs": RESET * 1000}}

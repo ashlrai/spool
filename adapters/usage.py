@@ -370,7 +370,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         require(0 < observed <= now)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
-    require(isinstance(limits, dict))
+        require(isinstance(limits, dict) and "error" not in limits)
 
     windows = {}
     disabled = []
