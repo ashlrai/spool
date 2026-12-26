@@ -384,12 +384,12 @@ def check_selection(args):
     else:
         require(args.conversation is None and args.project is None and args.message is None, "invalid_selection")
     if args.lines is not None:
-        line_bounds(args.lines)
+        return line_bounds(args.lines)
     elif args.heading is not None:
         require(0 < len(args.heading) <= 128 and args.heading.isprintable(), "invalid_heading")
 
 
-def selected_text(args, raw):
+def selected_text(args, raw, bounds=None):
     if args.source == "chatgpt":
         source, text = chatgpt(raw, args)
     else:
@@ -404,7 +404,7 @@ def selected_text(args, raw):
         text = text.replace("\r\n", "\n").replace("\r", "\n")
     # Only a line or heading selector needs each line.
     if args.lines is not None:
-        start, end = line_bounds(args.lines)
+        start, end = bounds if bounds is not None else line_bounds(args.lines)
         # Stop splitting once the selected range ends.
         lines = text.split("\n", end)
         # A final newline ends the last line; it does not start another one.
@@ -461,9 +461,9 @@ def convert(args):
         require(not os.path.lexists(args.out), "output_exists_choose_new_path")
     else:
         require(args.expect is None, "expect_requires_out")
-    check_selection(args)
+    bounds = check_selection(args)
     raw = read_source(args)
-    source, text = selected_text(args, raw)
+    source, text = selected_text(args, raw, bounds)
     # The contributor supplies a stable public topic. Re-importing a changed
     # note uses the native team's pool- and revision-bound edit review.
     key = f"ctx-{source}-{args.topic}"

@@ -636,6 +636,13 @@ class Import(unittest.TestCase):
         self.assertEqual(converter.selected_text(ranged, Raw(b"one\ntwo\n"))[1], "one")
         self.assertEqual(Text.splits, 1)
 
+    def test_convert_parses_line_bounds_once(self):
+        with mock.patch.object(converter, "line_bounds", wraps=converter.line_bounds) as bounds:
+            for _ in range(3):
+                result = self.convert(*self.args("markdown", self.note, "--lines", "2-2"))
+                self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
+        self.assertEqual(bounds.call_count, 3)
+
     def test_line_range_stops_splitting_after_end_line(self):
         class Text(str):
             parts = 0
