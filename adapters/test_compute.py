@@ -1262,6 +1262,28 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling failed. "
                                          "Check that system counters are readable and try again.\n")
 
+    def test_a_closed_error_stream_never_hides_the_answer_or_exit_status(self):
+        class Closed:
+            def write(self, _text):
+                raise BrokenPipeError
+
+            def flush(self):
+                pass
+
+            def close(self):
+                pass
+
+        out = io.StringIO()
+        with patch.object(m.sys, "stderr", Closed()), \
+                contextlib.redirect_stdout(out), \
+                patch.object(m, "collect", side_effect=OSError("private machine path")):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+        with patch.object(m.sys, "stderr", Closed()), \
+                patch.object(m.sys, "stdout", Closed()), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            self.assertEqual(m.main(), 1)
+
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
         closed.close()
