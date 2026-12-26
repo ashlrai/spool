@@ -324,10 +324,11 @@ export async function collect(query, options, config) {
     for await (const event of events) {
       if (closed) return;
       if (showsOnly(event)) {
-        if (event.session_id != null) {
-          check(typeof event.session_id === "string" && event.session_id.length);
-          if (session || displaySession) check(event.session_id === (session || displaySession));
-          else displaySession = event.session_id;
+        const eventSession = event.session_id;
+        if (eventSession != null) {
+          check(typeof eventSession === "string" && eventSession.length);
+          if (session || displaySession) check(eventSession === (session || displaySession));
+          else displaySession = eventSession;
         }
         for (const field of REPORT_FIELDS) check(!Object.hasOwn(event, field));
         check(++skipped <= 256);

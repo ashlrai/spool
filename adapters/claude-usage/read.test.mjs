@@ -1024,6 +1024,23 @@ test("read no subtype for non-system display events", async () => {
   assert.equal(reads, 0);
 });
 
+test("read the session of a display event only once", async () => {
+  let reads = 0;
+  const redraw = {
+    type: "system",
+    subtype: "ui_invalidate",
+    event: "ui.render",
+    get session_id() {
+      reads++;
+      return "s";
+    },
+  };
+  const data = [...Array(256).fill(redraw), ...events()];
+  const sample = await collect(mock([builtin], data, {}), {}, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(reads, 256);
+});
+
 test("stop reading after too many display events without a result", async () => {
   const [init, usage, result] = events();
   const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
