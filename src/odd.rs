@@ -254,7 +254,9 @@ fn hide_reader_panics() -> Reading {
                 return;
             }
             if READING.load(Ordering::Acquire) > 0
-                && !REPORTING.try_with(|reporting| reporting.get()).unwrap_or(false)
+                && !REPORTING
+                    .try_with(|reporting| reporting.get())
+                    .unwrap_or(false)
             {
                 eprintln!("a thread panicked; its message is hidden");
             } else {
