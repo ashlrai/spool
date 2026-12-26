@@ -2923,12 +2923,14 @@ fn the_leader_hears_the_most_important_findings_first() {
     );
     assert_eq!(brief.matches(".rev()").count(), 0);
     assert_eq!(
-        brief.matches("for (n, f) in news.findings.iter().enumerate()")
+        brief
+            .matches("for (n, f) in news.findings.iter().enumerate()")
             .count(),
         0
     );
     assert_eq!(
-        brief.matches("for (n, f) in open.iter().enumerate()")
+        brief
+            .matches("for (n, f) in open.iter().enumerate()")
             .count(),
         1
     );
