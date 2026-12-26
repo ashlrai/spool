@@ -1190,6 +1190,30 @@ class Import(unittest.TestCase):
         self.run_adapter(args, ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_short_packet_writes_are_completed(self):
+        real = converter.os.fdopen
+
+        class ShortWrite:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def write(self, raw):
+                return self.stream.write(raw[:3])
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+        packet = converter.encode({"version": 1})
+        with mock.patch.object(converter.os, "fdopen", side_effect=lambda fd, mode: ShortWrite(real(fd, mode))):
+            converter.write_packet(self.output, packet)
+        self.assertEqual(self.output.read_bytes(), packet + b"\n")
+
     def test_short_packet_write_removes_incomplete_output(self):
         real = converter.os.fdopen
 
