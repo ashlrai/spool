@@ -749,6 +749,26 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertFalse(devin.eligible({"plan": "max", "families": duplicated}, HIGH, None))
         self.assertEqual(duplicated.reads, 2)
 
+    def test_permit_explains_models_unavailable_for_free_use(self):
+        report = devin.project(
+            payload(family("swe", model(HIGH, "Low cost"), model(MAX))), "max"
+        )
+        with patch("devin_inventory.inventory", return_value=(report, True)):
+            for uid, preview in (
+                (HIGH, None),
+                ("swe-9-high", None),
+                ("swe-high", None),
+                ("glm-5.3", "glm-5.3"),
+            ):
+                with self.subTest(uid=uid, preview=preview):
+                    with self.assertRaises(ValueError) as stopped:
+                        devin.permit(uid, preview=preview)
+                    self.assertEqual(
+                        str(stopped.exception),
+                        "Devin did not list the selected model as eligible for free use; "
+                        "run python3 -I -S devin_inventory.py and select an eligible free model",
+                    )
+
     def test_permit_explains_unsupported_included_model_names(self):
         with patch("devin_inventory.inventory") as load:
             for uid in ("gpt-6.2", "swe-2-1-priority-high", "glm-5.3"):
