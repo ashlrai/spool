@@ -1087,6 +1087,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                                      "reset_time": "1970-01-01T00:00:00Z"}}}
         self.assertEqual(self.reject(data, *GOOGLE, why=why), 1)
 
+    def test_a_snapshot_without_provider_limits_says_what_is_missing(self):
+        cases = (
+            (CLAUDE, "Claude Code", "rate_limits"),
+            (GOOGLE, "Antigravity", "quota"),
+        )
+        for args, name, key in cases:
+            why = (f"The snapshot has no {name} {key} object. Pipe the fresh "
+                   f"status-line snapshot that {name} produces into this command.")
+            with self.subTest(provider=args[0]):
+                self.assertEqual(self.reject({"disabled": False}, *args, why=why), 1)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,

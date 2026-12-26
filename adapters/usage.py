@@ -394,8 +394,13 @@ def normalize(data, provider, mappings, limit_id, group, now, *,
         observed //= 1000
         require(0 < observed <= now)
     else:
-        limits = data["rate_limits" if provider == "claude" else "quota"]
-        require(isinstance(limits, dict) and "error" not in limits)
+        key = "rate_limits" if provider == "claude" else "quota"
+        limits = data.get(key)
+        if not isinstance(limits, dict):
+            name = "Claude Code" if provider == "claude" else "Antigravity"
+            raise Reason(f"The snapshot has no {name} {key} object. Pipe the fresh "
+                         f"status-line snapshot that {name} produces into this command.")
+        require("error" not in limits)
         require(limits.get("disabled", False) is False)
 
     windows = {}
