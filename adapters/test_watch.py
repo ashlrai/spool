@@ -216,6 +216,21 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(failure["action"], "check source files; watch retries on the next tick")
         self.assertFalse(self.calls.exists())
 
+    def test_once_touch_between_samples_still_submits(self):
+        def touch(_):
+            info = self.source.stat()
+            os.utime(self.source, ns=(info.st_atime_ns, info.st_mtime_ns + 2000000000))
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=touch)):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(
+            [json.loads(line)["event"] for line in output.getvalue().splitlines()],
+            ["queued"],
+        )
+        self.assertEqual(self.calls.read_text().count("add"), 1)
+
     def test_touch_during_inspection_still_submits(self):
         self.mock_spool(after="if action == 'inspect': source.touch()")
         (first,) = self.once()

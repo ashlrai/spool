@@ -305,9 +305,12 @@ class Mission:
     def poll(self, app, pins, index, seen):
         current = self.sample(seen)
         previous, self.previous = self.previous, current
-        if current is None or (app.once and current != previous):
+        if current is None or (app.once and (
+            previous is None
+            or [digest for _, digest in current] != [digest for _, digest in previous]
+        )):
             return "unstable", 1, "input_unstable"
-        if current != previous or current == self.settled:
+        if (not app.once and current != previous) or current == self.settled:
             return None, 0, None
         contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
         if contents in self.sent:
