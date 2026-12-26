@@ -243,6 +243,7 @@ def setup(worker_sha256, expected, payload_hex):
             unchanged(expected == "absent")
             if sha256:
                 fence_data = unhex(fence_hex, sha256)
+            require(os.access(".", os.W_OK, dir_fd=root))
             if works():
                 return "busy", None, None
             umask = os.umask(0o077)
