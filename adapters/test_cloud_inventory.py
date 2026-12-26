@@ -1384,6 +1384,12 @@ class InventoryTests(unittest.TestCase):
         row = self.inspect("codex", top, {("exec", "--help"): RuntimeError("PRIVATE_threads")})
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_undecodable_optional_help_marks_the_probe_unrecognized(self):
+        top = "Commands:\n  exec   Run non-interactively"
+        row = self.inspect("codex", top, {("exec", "--help"): UnicodeError("PRIVATE_codec")})
+        self.assertEqual(row, cloud.empty("unrecognized"))
+        self.assertNotIn("PRIVATE", json.dumps(row))
+
     def test_search_path_ignores_double_slash_entries(self):
         with patch.dict(os.environ, PATH=os.pathsep.join(["//evil/share", str(self.root)])):
             loaded = runpy.run_path(cloud.__file__)

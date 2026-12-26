@@ -352,6 +352,8 @@ def inspect(tool, exe, folder, deadline):
                 result = help_for(*path)
                 answered.add(path)
                 return result
+        except UnicodeError:
+            raise Invalid()
         except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
         return set(), set()
