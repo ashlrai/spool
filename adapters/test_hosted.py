@@ -908,6 +908,14 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(hosted.pull_request(items, "pr_url", self.job["remote"]), PULL)
         self.assertEqual(match.call_count, 1)
 
+    def test_pull_request_checks_only_links_from_the_same_repository(self):
+        wrong = "https://github.com/elsewhere/example/pull/1"
+        items = [dict(pr_url=wrong)] * 100 + [dict(pr_url=PULL)]
+        with patch.object(hosted.re, "fullmatch", wraps=hosted.re.fullmatch) as match, \
+                patch.object(hosted, "repository", return_value="ashlrai/spool"):
+            self.assertEqual(hosted.pull_request(items, "pr_url", self.job["remote"]), PULL)
+        self.assertEqual(match.call_count, 1)
+
     def test_pull_request_folds_the_repository_once(self):
         class Repository(str):
             calls = 0
