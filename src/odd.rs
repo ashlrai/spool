@@ -194,7 +194,7 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
 pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> Range<usize> {
     let at = at.min(text.len());
     let apart =
-        |b: &u8| b" ,:;=?&#|/\\{}[]()<>\t\r\n\x0b\x0c\x1b\x1c\x1d\x1e\x1f\x7f\0".contains(b);
+        |b: &u8| b.is_ascii_control() || b" ,:;=?&#|/\\{}[]()<>".contains(b);
     let starts = |i: usize| i == 0 || apart(&text[i - 1]) || matches!(text[i - 1], b'"' | b'\'');
     let next_quote = |rest: &[u8], quote: u8| {
         let mut escaped = false;
