@@ -106,8 +106,11 @@ def aside(watch, *what):
         except OSError:
             os._exit(1)
         if not watching:  # A child of its own would keep a program waiting that waits for all of them.
-            os.setsid()
-            watch(*what)
+            try:
+                os.setsid()
+                watch(*what)
+            finally:
+                os._exit(0)
         os._exit(0)
     if os.waitpid(pid, 0)[1]:
         raise OSError("the watcher did not start")

@@ -1153,6 +1153,13 @@ class CommandTests(unittest.TestCase):
             fence.aside(lambda: None)
         self.assertIn("watcher did not start", str(error.exception))
 
+    def test_aside_exits_the_watcher_even_when_watch_fails(self):
+        with patch("os.fork", side_effect=[0, 0]), patch("os.setsid"), \
+                patch("os._exit", side_effect=SystemExit(0)) as exit_process, \
+                self.assertRaises(SystemExit):
+            fence.aside(Mock(side_effect=OSError("boom")))
+        exit_process.assert_called_once_with(0)
+
     def test_a_reset_input_connection_stops_a_running_call(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         line = json.dumps(call).encode() + b"\n"
