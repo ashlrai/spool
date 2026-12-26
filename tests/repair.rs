@@ -209,7 +209,10 @@ fn preview_check_error_reads_the_pool_as_often_as_a_clean_check() {
     let r = Repo::new();
     let path = std::ffi::CString::new(r.root().join("pool.json").as_os_str().as_bytes()).unwrap();
     let opens = |code: i32, state: &str| {
-        r.write("check script.py", &format!("import sys\nsys.exit({code})\n"));
+        r.write(
+            "check script.py",
+            &format!("import sys\nsys.exit({code})\n"),
+        );
         // Watch closes too so consecutive opens cannot coalesce.
         let fd = unsafe { inotify_init1(0) };
         assert!(fd >= 0);
