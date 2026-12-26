@@ -621,6 +621,35 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage.os, "scandir", meanwhile):
             self.assertEqual({item.name for item in storage.folders(str(self.temp))}, {"spool-keep"})
 
+    def test_a_folder_entry_that_cannot_be_inspected_hides_no_other(self):
+        keep = self.temp / "spool-keep"
+        keep.mkdir()
+        scandir = os.scandir
+
+        class Entry:
+            name = "spool-closed"
+            path = str(self.temp / name)
+
+            def is_dir(self, **more):
+                return True
+
+            def stat(self, **more):
+                raise PermissionError(13, "Permission denied")
+
+        def entries(path):
+            if path != str(self.temp):
+                return scandir(path)
+            with scandir(path) as items:
+                found = [item for item in items if item.name == "spool-keep"]
+
+            def reading():
+                yield from found
+                yield Entry()
+            return contextlib.closing(reading())
+
+        with patch.object(storage.os, "scandir", entries):
+            self.assertEqual({item.name for item in storage.folders(str(self.temp))}, {"spool-keep"})
+
     def test_another_disk_is_left_alone(self):
         folder = self.target()
         look, lstat = storage.Storage.look, os.lstat

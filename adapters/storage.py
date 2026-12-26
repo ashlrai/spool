@@ -98,7 +98,7 @@ def folders(path):
         with os.scandir(path) as items:
             found = []
             for i in items:
-                with contextlib.suppress(FileNotFoundError):
+                with contextlib.suppress(OSError):
                     if i.is_dir(follow_symlinks=False) and ours(i.stat(follow_symlinks=False)):
                         found.append(i)
             return found
