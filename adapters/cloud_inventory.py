@@ -53,11 +53,6 @@ def search_entries(entries):
     return tuple(dict.fromkeys(entries))
 
 
-@lru_cache(maxsize=1)
-def search_path(entries):
-    return os.pathsep.join(map(str, search_entries(entries)))
-
-
 @lru_cache(maxsize=64)
 def folder_entries(folder, windows):
     try:
@@ -183,7 +178,8 @@ def environment_for(folder, entries, windows, root):
         " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), home)
     if windows and validated_system_root(root):
         clean["SystemRoot"] = root
-    clean.update(PATH=search_path(entries), LANG="C", CI="true", NO_COLOR="1",
+    clean.update(PATH=os.pathsep.join(map(str, search_entries(entries))),
+                 LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     return clean
