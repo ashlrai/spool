@@ -462,7 +462,11 @@ class Linux:
             return optional(lambda: (supply / name).read_text().strip())
         # The battery of a mouse has the scope Device.
         unknown = False
-        for supply in self.supplies.iterdir():
+        try:
+            entries = list(self.supplies.iterdir())
+        except FileNotFoundError:
+            return False
+        for supply in entries:
             kind = told(supply, "type")
             if kind is None:
                 unknown = True

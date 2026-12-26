@@ -572,6 +572,12 @@ class ComputeTests(unittest.TestCase):
             (battery / "status").write_text("Discharging\n")
             self.assertIs(host.on_battery(), True)
 
+    def test_a_missing_power_supply_directory_is_not_on_battery(self):
+        host = m.Linux.__new__(m.Linux)
+        with tempfile.TemporaryDirectory() as root:
+            host.supplies = Path(root) / "missing"
+            self.assertFalse(host.on_battery())
+
     def test_a_mac_says_how_long_nobody_touched_it(self):
         mac = m.Mac.__new__(m.Mac)
         with patch.object(m, "mac_idle", side_effect=OSError):
