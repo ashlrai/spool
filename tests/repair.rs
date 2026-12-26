@@ -400,6 +400,27 @@ fn absolute_worker_directory_arguments_stay_in_the_check_directory() {
 }
 
 #[test]
+#[cfg(unix)]
+fn linked_worker_directory_argument_reads_the_check_directory() {
+    let r = Repo::new();
+    std::os::unix::fs::symlink("src", r.root().join("alias")).unwrap();
+    r.write(
+        "check script.py",
+        "import pathlib, sys\nsys.exit(0 if (pathlib.Path(sys.argv[1]) / 'quota.py').is_file() else 2)\n",
+    );
+    let report = r.call(
+        &[
+            "repair", "--root", "repo in space", "--write", "src/quota.py",
+            "--pin", "check script.py", "--failure-line", "FAIL", "--resource", "rule",
+            "--budget", "2", "--goal", "Fix quota", "--", PYTHON, "-I", "-S",
+            "check script.py", "alias",
+        ],
+        0,
+    );
+    assert_eq!(report["state"], "clean");
+}
+
+#[test]
 fn outside_verifier_directories_are_refused_before_checking() {
     let r = Repo::new();
     let outside = r.0.path().join("outside");
