@@ -800,6 +800,12 @@ class CommandTests(unittest.TestCase):
             "Stopped after 120 seconds, with all that it started."
             f" For longer commands, set seconds up to {fence.LONGEST}.\n"))
 
+    def test_a_command_that_ended_before_it_was_stopped_keeps_its_exit_code(self):
+        call = Mock(output=10, pid=20, size=0, seconds=120, ends=float("inf"), kept=[])
+        with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
+            result = fence.Call.result(call)
+        self.assertEqual((result["content"][0]["text"], result["isError"]), ("Exit code 0.\n", False))
+
     def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
         call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])
         with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
