@@ -53,7 +53,12 @@ def locate(path, kind):
 def contained(parent, name, kind, cache):
     candidate = parent / name
     key = (parent, candidate)
-    resolved = candidate.resolve()
+    try:
+        resolved = candidate.resolve()
+    except PermissionError:
+        raise Refused("unreadable", kind) from None
+    except (OSError, RuntimeError):
+        raise Refused("missing", kind) from None
     if not resolved.is_relative_to(parent):
         raise Refused("invalid", "mission",
                       action="keep root and verify_files inside the mission directory, then restart watch")

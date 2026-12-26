@@ -416,6 +416,23 @@ class WatchTests(unittest.TestCase):
                     )
         self.assertFalse(self.calls.exists())
 
+    def test_mission_input_resolution_errors_are_named(self):
+        for kind in ("source_root", "verify_file"):
+            for error, reason in (
+                (PermissionError("PRIVATE"), "unreadable"),
+                (OSError(errno.ELOOP, "PRIVATE"), "missing"),
+                (RuntimeError("PRIVATE symlink loop"), "missing"),
+            ):
+                with self.subTest(kind=kind, reason=reason, error=type(error)):
+                    with patch.object(Path, "resolve", side_effect=error):
+                        with self.assertRaises(watch.Refused) as raised:
+                            watch.contained(self.root, "loop", kind, {})
+                    self.assertEqual(
+                        raised.exception.fields,
+                        dict(reason=reason, component=kind, action=watch.REFUSALS[reason]),
+                    )
+        self.assertFalse(self.calls.exists())
+
     def test_non_executable_spool_is_named(self):
         self.controller.chmod(0o600)
         (refusal,) = self.once(code=2)
