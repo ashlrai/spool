@@ -105,22 +105,22 @@ const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + bu
 pub(crate) const CHECK: &str = r#"import os
 import stat
 
-expected = b"def free_slots(total, busy):\n    return max(0, total - busy)"
+expected = b"def free_slots(total, busy):\n    return max(0, total - busy)\n"
 path = "slots.py"
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 try:
     info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or not len(expected) <= info.st_size <= len(expected) + 1:
+    if not stat.S_ISREG(info.st_mode) or info.st_size != len(expected):
         raise SystemExit(1)
     with os.fdopen(os.open(path, flags), "rb") as file:
         info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode) or not len(expected) <= info.st_size <= len(expected) + 1:
+        if not stat.S_ISREG(info.st_mode) or info.st_size != len(expected):
             raise SystemExit(1)
-        actual = file.read(len(expected) + 2)
+        actual = file.read(len(expected) + 1)
 except OSError as error:
     os.write(2, ("cannot read slots.py: " + str(error) + "\n").encode())
     raise SystemExit(2)
-raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)
+raise SystemExit(0 if actual == expected else 1)
 "#;
 
 struct Peer<'a> {
