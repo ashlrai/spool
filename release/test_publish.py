@@ -103,6 +103,14 @@ class PublishTests(unittest.TestCase):
         self.assertIn("See v0.1.24.\n", text)
         self.assertIn("tag=v0.1.3\n", text)
 
+    def test_bumping_a_version_at_the_end_of_a_sentence(self):
+        publish.bump(self.root, "0.1.2")
+        page = self.root / "docs/releases.md"
+        page.write_text(page.read_text(encoding="utf-8") + "\nSee v0.1.2. Next: v0.1.2.3.\n", encoding="utf-8")
+        with patch.object(publish, "check_versions"):
+            publish.bump(self.root, "0.1.3")
+        self.assertIn("See v0.1.3. Next: v0.1.2.3.\n", page.read_text(encoding="utf-8"))
+
     def draft(self, tag, draft=True):
         packages = [name for target in publish.PLATFORMS for name in publish.asset_names(tag, target)]
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", published_at="2026-12-22T10:55:21Z",

@@ -79,7 +79,7 @@ def bump(root, new):
             elif name.endswith("Cargo.toml"):
                 text = text.replace(f'\nversion = "{old}"', f'\nversion = "{new}"', 1)
             elif name.endswith(".md"):
-                text = re.sub(rf"\bv{re.escape(old)}(?![0-9.])", f"v{new}", text)
+                text = re.sub(rf"\bv{re.escape(old)}(?![0-9]|\.[0-9])", f"v{new}", text)
             else:
                 # Its own version comes first, and in the lock file twice.
                 text = text.replace(f'"version": "{old}"', f'"version": "{new}"', 2 if "lock" in name else 1)
