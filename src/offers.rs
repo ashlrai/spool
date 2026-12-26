@@ -359,6 +359,16 @@ fn check_panel(p: &Panel, at: u64) -> Result<()> {
     );
     Ok(())
 }
+fn check_reading(saved: Option<&Evidence>, p: &Panel, at: u64) -> Result<()> {
+    check_panel(p, at)?;
+    // A saved time still in the future means the clock was set back. It
+    // cannot order readings, and is never fresh enough to confirm one.
+    ensure!(
+        saved.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
+        "Claude usage reading is older than the last saved one; take a new reading"
+    );
+    Ok(())
+}
 fn decide(
     pool: &Pool,
     key: &str,
@@ -367,14 +377,8 @@ fn decide(
     at: u64,
     native: bool,
 ) -> Result<(Evidence, bool)> {
-    check_panel(p, at)?;
     let saved = l.claude_offer.as_ref();
-    // A saved time still in the future means the clock was set back. It
-    // cannot order readings, and is never fresh enough to confirm one.
-    ensure!(
-        saved.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
-        "Claude usage reading is older than the last saved one; take a new reading"
-    );
+    check_reading(saved, p, at)?;
     let old = saved.filter(|e| e.pool_sha256 == key);
     // `key` is the hash of this pool, made once by the caller.
     let week = current_week(pool, l, at);
@@ -778,6 +782,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         if !redeem {
             let mut ledger = Ledger::load(state)?;
             let at = now();
+            check_reading(ledger.claude_offer.as_ref(), &p, at)?;
             if let Some(prev) = ledger.claude_offer.as_ref()
                 && same_panel(prev, &key, &p, options.refresh)
                 && !prev.duet

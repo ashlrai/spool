@@ -1950,6 +1950,44 @@ fn offer_lock_does_not_follow_a_symlink_or_accept_a_directory() {
 }
 
 #[test]
+fn older_browser_captures_do_not_open_a_ledger_change() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let capture_opts = || Options {
+        refresh: false,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: true,
+        pool_sha256: Some(key.clone()),
+        all_in: false,
+    };
+
+    LEDGER_CHANGES.with(|count| count.set(0));
+    let payload = serde_json::to_vec(&view).unwrap();
+    run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
+    view.observed_at = at - 1;
+    let older = serde_json::to_vec(&view).unwrap();
+    for _ in 0..20 {
+        let error = run_with(&p, dir.path(), capture_opts(), older.as_slice()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Claude usage reading is older than the last saved one; take a new reading"
+        );
+    }
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+    let saved = Ledger::load(dir.path()).unwrap().claude_offer.unwrap();
+    assert_eq!(saved.observed_at, at);
+}
+
+#[test]
 fn repeated_unchanged_captures_do_not_rewrite_the_ledger() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();
