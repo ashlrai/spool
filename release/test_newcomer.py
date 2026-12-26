@@ -502,6 +502,17 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(issue["body"].count("### "), 1)
             self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_a_result_hard_link_cannot_read_another_jobs_file(self):
+        row = {"system": FEDORA, "failed": {}}
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            outside = Path(room) / "other-job.json"
+            outside.write_text(json.dumps(row), encoding="utf-8")
+            folder = Path(room) / "results" / FEDORA
+            folder.mkdir(parents=True)
+            os.link(outside, folder / "result.json")
+            with patch.object(Path, "read_text", side_effect=AssertionError("must not read another job")):
+                self.assertEqual(list(newcomer.received(folder.parent)), [])
+
     def test_a_result_symlink_cannot_read_another_file_in_its_folder(self):
         row = {"system": FEDORA, "failed": {"demo": "not a result log"}}
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):

@@ -401,6 +401,8 @@ def received(folder):
                 raise ValueError("points to another file")
             if not stat.S_ISREG(meta.st_mode):
                 raise ValueError("not a regular file")
+            if meta.st_nlink != 1:
+                raise ValueError("linked to another file")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("failed"), dict)
