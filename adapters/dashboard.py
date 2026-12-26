@@ -50,9 +50,7 @@ def dollars(value):
     return int(whole.replace(",", "")) * 100 + int(cents or "0")
 
 
-def cents_pair(text, separator, *, parse=None):
-    if parse is None:
-        parse = dollars
+def cents_pair(text, separator, *, parse):
     a, b = map(parse, text.split(separator))
     require(a <= b > 0)
     return a, b
@@ -75,6 +73,12 @@ def zone_names(local, zone):
     return local.tzname(), offset, offset.removesuffix("+0")
 
 
+def clock_hour(hour, marker):
+    hour = int(hour)
+    require(1 <= hour <= 12)
+    return hour % 12 + (12 if marker == "PM" else 0)
+
+
 def date_time(value, zone):
     # Credit pages may display only the date. Stop at the start of that
     # date rather than assuming the grant can be used throughout it.
@@ -93,13 +97,11 @@ def date_time(value, zone):
     )
     require(parts)
     month, day, year, hour, minute, marker = parts.groups()
-    hour = int(hour)
-    require(1 <= hour <= 12)
     local = datetime(
         int(year),
         MONTHS.index(month) + 1,
         int(day),
-        hour % 12 + (12 if marker == "PM" else 0),
+        clock_hour(hour, marker),
         int(minute),
     )
     if shown not in zone_names(local, zone) and shown not in zone_names(local.replace(fold=1), zone):
@@ -118,16 +120,11 @@ def date_time(value, zone):
 
 def next_reset(line, zone, now, *, today=None):
     match = re.fullmatch(
-        r"Resets (?:(?:at)|([A-Za-z]{3,9})) ([0-9]{1,2}:[0-9]{2} [AP]M)", line
+        r"Resets (?:at|([A-Za-z]{3,9})) ([0-9]{1,2}):([0-9]{2}) ([AP]M)", line
     )
     require(match)
-    day, label = match.groups()
-    hour, minute = label[:-3].split(":")
-    hour = int(hour)
-    require(1 <= hour <= 12)
-    clock = datetime(
-        2000, 1, 1, hour % 12 + (12 if label.endswith("PM") else 0), int(minute)
-    ).time()
+    day, hour, minute, marker = match.groups()
+    clock = datetime(2000, 1, 1, clock_hour(hour, marker), int(minute)).time()
     if today is None:
         today = datetime.fromtimestamp(now, zone).date()
     for offset in range(8):
@@ -175,7 +172,7 @@ def next_reset(line, zone, now, *, today=None):
     raise ValueError()
 
 
-def claude_meter(value, *, parse=None):
+def claude_meter(value, *, parse=dollars):
     if value.endswith("% used"):
         used = value[:-6]
         require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,6})?", used))
@@ -326,16 +323,14 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         require(all(parts) and len(set(parts)) == len(parts))
         return sorted(parts)
 
-    @cache
-    def cell_text(value):
-        require_text(value, 256)
+    cell_text = cache(require_text)
 
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
         row = tuple(row)
         for cell in row:
             require(isinstance(cell, str))
-            cell_text(cell)
+            cell_text(cell, 256)
         require(row not in seen)
         seen.add(row)
         if source == "anthropic":
