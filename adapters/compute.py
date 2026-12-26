@@ -442,7 +442,7 @@ def linux_stalls(raw):
                         some = percentage
                     if parts[0] == "full" and percentage >= 1:
                         return "critical"
-    except OSError:
+    except (OSError, ValueError):
         # A later read failure does not erase an observed stall.
         if some < 1:
             raise

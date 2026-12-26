@@ -989,6 +989,13 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m, "proc", side_effect=[raw, stalls()]):
             self.assertEqual(host.memory()["memory_pressure"], "elevated")
 
+    def test_linux_elevated_stalls_survive_malformed_counter_bytes(self):
+        raw = b"some avg10=2.50 avg60=0.00\nfull avg10=\xff\n"
+        with patch.object(m.Path, "open", return_value=io.BytesIO(raw)):
+            self.assertEqual(m.linux_stalls(m.proc("pressure/memory")), "elevated")
+        with patch.object(m.Path, "open", return_value=io.BytesIO(b"\xff\n")):
+            self.assertIsNone(m.optional(lambda: m.linux_stalls(m.proc("pressure/memory"))))
+
     def test_linux_critical_memory_skips_the_pressure_read(self):
         host = m.Linux.__new__(m.Linux)
         raw = "MemTotal: 100 kB\nMemAvailable: 1 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
