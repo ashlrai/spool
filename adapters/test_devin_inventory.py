@@ -1866,6 +1866,21 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(str(stopped.exception), message)
         self.assertNotIn(PRIVATE, str(stopped.exception))
 
+    def test_already_closed_temporary_output_explains_how_to_recover(self):
+        output = BytesIO()
+        output.close()
+        with (
+            patch.object(devin.tempfile, "TemporaryFile", return_value=output),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(
+            str(stopped.exception),
+            "Could not create temporary storage for Devin output; "
+            "check the temporary directory and free disk space and try again",
+        )
+        self.assertEqual(self.args, [])
+
     def test_closed_temporary_output_is_reported_as_a_storage_failure(self):
         class ClosedOutput(BytesIO):
             def seek(self, offset, whence=0):

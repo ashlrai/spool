@@ -287,7 +287,7 @@ def inventory(included_only=False):
         def __enter__(self):
             try:
                 return self.storage.__enter__()
-            except OSError:
+            except (OSError, ValueError):
                 raise FailedCommand(storage_failure) from None
 
         def __exit__(self, *exc):
