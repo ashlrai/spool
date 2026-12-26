@@ -337,6 +337,22 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         ):
             self.reject({"usage": bad}, *args)
 
+    def test_disabled_snapshots_never_authorize_work(self):
+        cases = (
+            (CLAUDE, {"rate_limits": {"five_hour": {
+                "used_percentage": 0, "resets_at": RESET}}}),
+            (GOOGLE, {"quota": {"bucket": {
+                "remaining_fraction": 1, "reset_time": STAMP}}}),
+            (("muse", "--map", "window=short"), {"usage": {
+                "observedAtMs": int(time.time()) * 1000,
+                "window": {"usedPercent": 0, "resetsAtMs": RESET * 1000}}}),
+        )
+        for args, data in cases:
+            for disabled in (True, "false", 0, None):
+                with self.subTest(provider=args[0], disabled=disabled):
+                    self.reject(dict(data, disabled=disabled), *args)
+            self.check(dict(data, disabled=False), *args, short=10000)
+
     def test_error_snapshots_never_authorize_work(self):
         self.reject(
             {"error": PRIVATE, "rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}},

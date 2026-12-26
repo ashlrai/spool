@@ -370,6 +370,8 @@ def normalize(data, provider, mappings, limit_id, group, now, *,
               require_complete=False, fetched=False):
     require(isinstance(data, dict) and "error" not in data)
     observed = now
+    if provider in ("claude", "antigravity", "muse"):
+        require(data.get("disabled", False) is False)
     if provider == "codex":
         limits, alias = codex_limits(data, limit_id)
         if require_complete:
