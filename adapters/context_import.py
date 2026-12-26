@@ -485,11 +485,13 @@ def write_packet(path, packet):
                 written += count
             target.flush()
             os.fsync(target.fileno())
-    except BaseException:
+    except BaseException as exc:
         try:
             os.unlink(path)
         except OSError:
             pass
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            raise Refused("output_full_free_space_and_retry")
         raise
 
 
