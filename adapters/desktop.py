@@ -140,11 +140,12 @@ def read_rows():
         try:
             try:
                 fd = child.stdout.fileno()
+                read = os.read
                 while len(raw) <= 512:
                     ready, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
                     if not ready:
                         raise subprocess.TimeoutExpired(child.args, 15)
-                    chunk = os.read(fd, 513 - len(raw))
+                    chunk = read(fd, 513 - len(raw))
                     if not chunk:
                         break
                     raw.extend(chunk)

@@ -380,6 +380,24 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(desktop.read_rows(), [WEEK])
         self.assertEqual(self.child.stdout.fileno.call_count, 1)
 
+    def test_fragmented_helper_output_looks_up_read_once(self):
+        payload = json.dumps([WEEK]).encode().ljust(512)
+        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
+        lookups = []
+        read = self.read
+
+        class OperatingSystem:
+            def __getattr__(self, name):
+                if name == "read":
+                    lookups.append(True)
+                    return read
+                return getattr(os, name)
+
+        with patch("desktop.os", OperatingSystem()):
+            self.assertEqual(desktop.read_rows(), [WEEK])
+        self.assertEqual(len(lookups), 1)
+        self.assertEqual(read.call_count, 513)
+
     def test_fragmented_helper_output_is_read_to_end(self):
         payload = json.dumps([WEEK]).encode()
         self.read.side_effect = [payload[:7], payload[7:19], payload[19:], b""]
