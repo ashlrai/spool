@@ -802,6 +802,14 @@ class InventoryTests(unittest.TestCase):
                         cloud.write_report({})
                 self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_output_file_size_limit_says_how_to_retry(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EFBIG, "PRIVATE_destination")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "choose an output destination with a higher file size limit and run it again") as error:
+                cloud.write_report({})
+        self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_full_output_device_says_how_to_retry(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.ENOSPC, "PRIVATE_device")
