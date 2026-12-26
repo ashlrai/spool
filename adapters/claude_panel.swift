@@ -391,6 +391,8 @@ func grokRows<Element>(
           matches(used,#"\A(?:0|[1-9][0-9]?|100)% used\z"#),
           matches(reset,#"\AResets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4} \(UTC\)\z"#)
     else { throw PanelError.unavailable }
+    let names = ["AXDescription","AXTitle"].compactMap { field(bar,$0) }.filter { !$0.isEmpty }
+    try check(names.allSatisfy { $0.utf8.elementsEqual(label.utf8) })
     // dashboard.normalize validates the UTC calendar date and seven-day horizon.
     return (panel,[["weekly",used,reset]])
 }

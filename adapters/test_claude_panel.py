@@ -718,8 +718,8 @@ let counted = try grokRows(area,account:label,field:{ node, key in
     if key == "AXTitle" { titleReads += 1 }
     return node.field(key)
 },descend:{ $0.items })
-// Only the account button and API credits region need their titles.
-precondition(counted.rows == expected && titleReads == 2)
+// Check the meter title for a conflicting name too.
+precondition(counted.rows == expected && titleReads == 3)
 precondition(result() == expected && result("Other") == nil)
 let precomposed = "Caf\u{E9} Plan"
 let decomposed = "Cafe\u{301} Plan"
@@ -775,6 +775,7 @@ invalid(panel,"AXDescription",["API usage",nil])
 invalid(bar,"AXRole",["AXProgressIndicator","AXSlider"])
 invalid(bar,"AXSubrole",["AXProgressIndicator",nil])
 invalid(bar,"AXDescription",["Used",nil])
+invalid(bar,"AXTitle",["API credits"])
 invalid(bar,"AXValue",["1","2% used",nil])
 invalid(bar,"AXValueDescription",["1","2% used",nil])
 for node in [area,main,nav,button,panel,bar,reset] { invalid(node,kAXElementBusyAttribute,["busy"]) }
