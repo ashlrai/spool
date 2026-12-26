@@ -370,6 +370,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *,
     elif provider == "muse":
         limits = data["usage"]
         require(isinstance(limits, dict) and "error" not in limits)
+        require(limits.get("disabled", False) is False)
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
         observed = limits["observedAtMs"] // 1000

@@ -281,6 +281,15 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         self.check({"usage": {"observedAtMs": int(time.time()) * 1000,
                               "window": dict(window, disabled=False)}}, *args, short=10000)
 
+    def test_muse_disabled_report_never_authorizes_work(self):
+        args = ("muse", "--map", "window=short")
+        report = {"observedAtMs": int(time.time()) * 1000,
+                  "window": {"usedPercent": 0, "resetsAtMs": RESET * 1000}}
+        for disabled in (True, "false", 0, None):
+            with self.subTest(disabled=disabled):
+                self.reject({"usage": dict(report, disabled=disabled)}, *args)
+        self.check({"usage": dict(report, disabled=False)}, *args, short=10000)
+
     def test_muse_reads_each_window_field_once(self):
         reads = []
 
