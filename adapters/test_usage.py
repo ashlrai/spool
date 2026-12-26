@@ -1588,6 +1588,22 @@ print(json.dumps(%r))
         self.assertEqual(len(report["groups"]), 32)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_agy_inventory_reads_each_bucket_disabled_flag_once(self):
+        reads = []
+
+        class Bucket(dict):
+            def get(self, key, default=None):
+                if key == "disabled":
+                    reads.append(1)
+                return super().get(key, default)
+
+        for _ in range(64):
+            bucket = Bucket(remaining_fraction=1, reset_time=STAMP)
+            self.assertEqual(usage.agy_reading(bucket, False, RESET - 60),
+                             {"state": "reported", "remaining_bps": 10000,
+                              "reset_at": RESET})
+        self.assertEqual(len(reads), 64)
+
     def test_agy_inventory_reads_each_reset_time_once(self):
         reads = []
 

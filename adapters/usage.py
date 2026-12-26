@@ -298,10 +298,11 @@ def agy_reading(bucket, disabled, now):
         return {"state": "disabled"}
     if "error" in bucket:
         return {"state": "unknown"}
-    if bucket.get("disabled") is True:
+    disabled = bucket.get("disabled", False)
+    if disabled is True:
         return {"state": "disabled"}
     try:
-        require(bucket.get("disabled", False) is False)
+        require(disabled is False)
         fraction = bucket.get("remaining_fraction")
         bps = remaining_bps(fraction, fraction=True)
         result = {"remaining_bps": bps}
