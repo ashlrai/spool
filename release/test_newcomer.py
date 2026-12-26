@@ -837,6 +837,21 @@ class IssueTests(unittest.TestCase):
         self.assertIn("Cannot reach GitHub:", message)
         self.assertIn("gh: waiting on rate limit", message)
 
+    def test_result_read_errors_cannot_issue_workflow_commands(self):
+        log = io.StringIO()
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(log):
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            (folder / "result.json").write_text("{}", encoding="utf-8")
+            with patch.object(Path, "read_text", side_effect=OSError("::error::bad\nx ##[add-mask]secret")):
+                self.assertEqual(list(newcomer.received(room)), [])
+        out = log.getvalue()
+        self.assertIn("Cannot read ", out)
+        self.assertIn(":\u200b:error:\u200b:bad", out)
+        self.assertIn("##\u200b[add-mask]secret", out)
+        self.assertNotIn("::", out)
+        self.assertNotIn("##[", out)
+
 
 class MainTests(unittest.TestCase):
     def test_malformed_inspection_fields_are_reported(self):

@@ -402,7 +402,7 @@ def received(folder):
                 raise ValueError("not a result")
             yield row
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"Cannot read {path}: {error}")
+            print(f"Cannot read {path}: {error}".replace("::", ":\u200b:").replace("##[", "##\u200b["))
 
 
 def threads(rows, failing):
