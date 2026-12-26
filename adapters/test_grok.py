@@ -212,6 +212,17 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "missing")
         self.assertEqual(which.call_count, 1)
 
+    def test_duplicate_path_entries_are_normalized_once(self):
+        os.environ["PATH"] = os.pathsep.join([str(self.root)] * 100)
+        with (
+            patch("grok.shutil.which", return_value=None) as which,
+            patch("grok.os.path.normpath", wraps=os.path.normpath) as normpath,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+        self.assertEqual(which.call_count, 1)
+        self.assertEqual(normpath.call_count, 1)
+
     def test_equivalent_noncanonical_path_entries_are_searched_once(self):
         os.environ["PATH"] = os.pathsep.join(
             [str(self.root) + os.sep * count for count in range(1, 20)]
