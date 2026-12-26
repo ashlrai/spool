@@ -1590,6 +1590,18 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.release(tool, "latest", self.root)
 
+    def test_non_mapping_npm_bin_metadata_is_refused(self):
+        tool = u.Install("codex", "0.172.0", "npm", self.bin / "codex")
+        for bins in ("bin/codex.js", None, []):
+            meta = {"name": "@openai/codex", "version": "0.179.0", "bin": bins}
+            with (
+                self.subTest(bins=bins),
+                patch.object(u, "discover", return_value=tool),
+                patch.object(u, "public", return_value=json.dumps(meta).encode()),
+            ):
+                row = self.cli("--check", "--tool", "codex")["codex"]
+            self.assertEqual((row["state"], row["detail"]), ("blocked", "identity_mismatch"))
+
     def test_disabled_or_deprecated_packages_are_manual_before_apply(self):
         gemini = u.Install("gemini", "0.73.0", "homebrew-formula", self.bin / "gemini", self.brew, "0.73.0")
         for flag in ("disabled", "deprecated"):

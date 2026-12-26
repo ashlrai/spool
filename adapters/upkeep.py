@@ -517,7 +517,8 @@ def npm_install(tool, root, launcher):
         shim = bounded(launcher).decode("utf-8").replace("\\", "/")
         require(f"node_modules/{package}/{suffix}" in shim)
     meta = decode(bounded(base / "package.json"))
-    require(meta.get("name") == package and meta.get("bin", {}).get(tool) == suffix)
+    bins = meta.get("bin")
+    require(meta.get("name") == package and isinstance(bins, dict) and bins.get(tool) == suffix)
     return Install(tool, version(tool, meta.get("version")), "npm", launcher, root)
 
 
@@ -685,7 +686,8 @@ def release(install, channel, cwd):
     if install.manager == "npm":
         name, suffix = NPM[tool]
         meta = decode(public("registry.npmjs.org", "/" + name.replace("/", "%2f") + "/latest"))
-        require(meta.get("name") == name and meta.get("bin", {}).get(tool) == suffix)
+        bins = meta.get("bin")
+        require(meta.get("name") == name and isinstance(bins, dict) and bins.get(tool) == suffix)
         return version(tool, meta.get("version"))
     token = install.package
     if token is None:
@@ -829,7 +831,8 @@ def npm_command(install, target, cwd):
         )
     require(node.is_file() and node.resolve().is_relative_to(node.parent.parent))
     meta = decode(bounded(npm.parent.parent / "package.json"))
-    require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
+    bins = meta.get("bin")
+    require(meta.get("name") == "npm" and isinstance(bins, dict) and bins.get("npm") == "bin/npm-cli.js")
     # The npm 11 plan includes absolute paths for every change. A summary
     # containing just counters cannot establish that global siblings survive.
     require(number(version("npm", meta["version"]))[0] == 11, "unsupported_manager")
