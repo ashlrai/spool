@@ -450,6 +450,7 @@ def read_codex(child, *, want_models=True):
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
                 require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
+                require(model not in found)
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
