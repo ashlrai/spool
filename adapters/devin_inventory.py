@@ -209,9 +209,7 @@ def eligible(report, uid, preview):
                         if tier != "free" or family is not None:
                             return False
                         family = entry["id"]
-    if family is None:
-        return False
-    return preview is None or not re.match(r"swe(?:$|[._-])", family)
+    return family is not None and (preview is None or not re.match(r"swe(?:$|[._-])", family))
 
 
 def inventory(included_only=False):
