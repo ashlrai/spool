@@ -1106,6 +1106,21 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(D["ObservationUnwritten"]):
             D["main"]()
 
+    def test_stdout_with_noncallable_flush_is_reported_as_unwritten(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        rows = [["This week", "0% used", "Resets Thursday 6:00 PM"]]
+        visible = {"capture_dashboard": lambda *args: rows}
+        output = mock.Mock(spec=["write", "flush"], write=lambda text: len(text), flush=None)
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch.object(D["sys"], "stdout", output), \
+                self.assertRaises(D["ObservationUnwritten"]):
+            D["main"]()
+
     def test_stdout_without_write_is_reported_as_unwritten(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
         argv = [

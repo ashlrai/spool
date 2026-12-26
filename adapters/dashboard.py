@@ -213,7 +213,7 @@ def discard_output():
     def flush():
         for stream in streams:
             if stream is not None:
-                with contextlib.suppress(AttributeError, OSError, ValueError):
+                with contextlib.suppress(AttributeError, OSError, TypeError, ValueError):
                     stream.flush()
 
     copies = {}
