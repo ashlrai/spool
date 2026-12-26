@@ -306,7 +306,7 @@ def describe(failing, link):
         parts.append("### " + names)
         for step, log in failing[systems[0]].items():
             parts.append(STEPS[step])
-            key = (step, log)
+            key = log
             if key in shown:
                 part = shown[key]
             else:

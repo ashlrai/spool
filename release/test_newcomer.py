@@ -210,6 +210,17 @@ class IssueTests(unittest.TestCase):
         for system in newcomer.SYSTEMS:
             self.assertIn(system, visible)
 
+    def test_a_log_shared_by_different_steps_is_only_tailed_once(self):
+        log = "the same failure log"
+        failing = {FEDORA: {"install": log, "demo": log}}
+        with patch.object(newcomer, "tail", wraps=newcomer.tail) as tail:
+            visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
+        tail.assert_called_once_with(log, 2000)
+        self.assertEqual(visible.count(log), 1)
+        self.assertEqual(visible.count("The same log as for"), 1)
+        for step in failing[FEDORA]:
+            self.assertIn(newcomer.STEPS[step], visible)
+
     def test_an_empty_log_is_not_referenced_as_shown_above(self):
         failing = {
             FEDORA: {"demo": "", "install": "no curl"},
