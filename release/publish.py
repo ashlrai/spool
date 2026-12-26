@@ -732,7 +732,6 @@ def publish(given, every=0, at_once=False):
             row = newest_build(tag, head, legacy=bool(at))
             return row if row and row["id"] != last else None
         if not release:
-            row = None
             for _ in range(24):
                 row = look()
                 if row:
