@@ -332,9 +332,9 @@ impl Options {
             .hint
             .iter()
             .filter(|hint| {
-                !hint.split_once('=').is_some_and(|(id, text)| {
-                    !id.trim().is_empty() && !text.trim().is_empty()
-                })
+                !hint
+                    .split_once('=')
+                    .is_some_and(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
             })
             .collect();
         if malformed.len() == 1 {
