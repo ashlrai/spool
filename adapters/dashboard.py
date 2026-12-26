@@ -549,7 +549,9 @@ def main():
                 "capture_dashboard"
             ]
             require(callable(capture))
-        except (Exception, SystemExit) as error:
+        except BaseException as error:
+            if type(error) is KeyboardInterrupt and not error.args:
+                raise
             if isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
                 raise
             raise ReaderUnavailable() from None
@@ -558,7 +560,9 @@ def main():
     with discard_output():
         try:
             rows = capture(args.browser, args.source, args.account)
-        except (Exception, SystemExit) as error:
+        except BaseException as error:
+            if type(error) is KeyboardInterrupt and not error.args:
+                raise
             if isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
                 raise
             raise CaptureFailed() from None

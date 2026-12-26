@@ -409,6 +409,25 @@ class Dashboard(unittest.TestCase):
         self.assertIn("page reader raised an error before returning readings", raised.exception.code)
         self.assertNotIn("page secret", raised.exception.code)
 
+    def test_page_reader_interrupt_payload_is_reported_as_a_capture_failure(self):
+        def capture(browser, source, account):
+            raise KeyboardInterrupt("page secret: hidden meter")
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": capture}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("page reader raised an error before returning readings", raised.exception.code)
+        self.assertNotIn("page secret", raised.exception.code)
+
     def test_page_reader_import_noise_never_reaches_the_observation_stream(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
 
