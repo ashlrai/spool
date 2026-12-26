@@ -2029,6 +2029,22 @@ fn padded_receipt_names_skip_number_parsing() {
 }
 
 #[test]
+fn oversized_receipt_numbers_skip_parsing() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        fs::write(d.path().join(format!("claude-week-10000000000000000000{i}.json")), "{}").unwrap();
+    }
+    let canonical = d.path().join("claude-week-100.json");
+    fs::write(&canonical, "{}").unwrap();
+
+    RECEIPT_PARSES.with(|count| count.set(0));
+    prune(d.path(), 100_000);
+    assert_eq!(RECEIPT_PARSES.with(|count| count.get()), 1);
+    assert!(!canonical.exists());
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 20);
+}
+
+#[test]
 fn prune_only_removes_canonical_receipt_files_in_a_real_directory() {
     let d = tempfile::tempdir().unwrap();
     let expired = d.path().join("claude-week-100.json");
