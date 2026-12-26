@@ -920,7 +920,9 @@ pub fn init(options: Options) -> Result<Value> {
         // Validate the identifier offline. Model entitlement belongs to the operator.
         ensure!(
             name.len() <= 128
-                && name.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("glm-"))
+                && name
+                    .get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("glm-"))
                 && name[4..].split(['.', '-']).all(|part| {
                     !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
                 }),

@@ -931,13 +931,33 @@ fn glm_model_validation_does_not_copy_the_name() {
     let model = format!("GlM-{}", "1".repeat(124));
     let kit = invoke(
         tmp.path(),
-        &["init", "kit", "--track", "glm", "--all-in", "--connect", "glm", "--glm-model", &model],
+        &[
+            "init",
+            "kit",
+            "--track",
+            "glm",
+            "--all-in",
+            "--connect",
+            "glm",
+            "--glm-model",
+            &model,
+        ],
         0,
     );
     assert_eq!(kit["enabled"], json!(["glm"]));
     let err = invoke(
         tmp.path(),
-        &["init", "other", "--track", "glm", "--all-in", "--connect", "glm", "--glm-model", "GlM-4..7"],
+        &[
+            "init",
+            "other",
+            "--track",
+            "glm",
+            "--all-in",
+            "--connect",
+            "glm",
+            "--glm-model",
+            "GlM-4..7",
+        ],
         2,
     );
     assert!(err.as_str().unwrap().contains("expected a GLM model ID"));
