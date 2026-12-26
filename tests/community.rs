@@ -2822,3 +2822,14 @@ fn slower_worker_search_rejects_oversized_n_before_multiplying() {
     let loop_start = turn.find("for c in 1..=8_u8").unwrap();
     assert!(guard < loop_start, "{turn}");
 }
+
+#[test]
+fn weekly_prompts_state_that_a_makes_whole_calls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "weekly-1"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("makes as many whole calls as its c units allow within this budget."),
+        "{prompt}"
+    );
+}
