@@ -433,7 +433,11 @@ def read_visible(browser, url, label):
         raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
                          "start with a letter or digit and omit surrounding spaces.")
     try:
-        return _read(browser, _SCRIPT, url, 64, label)
+        value = _read(browser, _SCRIPT, url, 64, label)
+        require(re.fullmatch(
+            r"(?:\$(?:0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.[0-9]{2})?"
+            r"|(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,9})?%(?: (?:used|remaining))?)", value))
+        return value
     except Exception as error:
         message = _problem(error, "--url page", _NO_OBSERVATION)
     raise _Problem(message)

@@ -1631,6 +1631,11 @@ class VisibleTests(unittest.TestCase):
                              "start with a letter or digit and omit surrounding spaces.")
         self.spawn.assert_not_called()
 
+    def test_browser_output_is_validated_before_leaving_read_visible(self):
+        self.read.return_value = PRIVATE.encode() + b"\r\n"
+        with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
+            visible.read_visible("chrome", URL, LABEL)
+
     def test_read_visible_reports_timeout_read_failure_and_no_observation(self):
         self.read.return_value = b"\n"
         with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
