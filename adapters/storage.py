@@ -64,6 +64,10 @@ class Row:
         self.build, self.within = build, False  # A build has its lock and its list beside it.
 
 
+def full(home, path):
+    return home + path[1:] if path == "~" or path.startswith("~/") else path
+
+
 def key(info):
     return info.st_dev, info.st_ino
 
@@ -181,9 +185,8 @@ def open_on_mac():
     result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=60)
     result.check_returncode()
-    out = result.stdout
     pid = disk = None
-    for line in out.decode("ascii", "replace").splitlines():
+    for line in result.stdout.decode("ascii", "replace").splitlines():
         if line.startswith("p"):
             pid = line[1:]
         elif line.startswith("D"):
@@ -325,9 +328,6 @@ class Models:
             except Exception:  # Each can change how it keeps them. That must not hide the rest.
                 self.refused["~/" + folder] = "keeps its models in a way that Spool does not know"
 
-    def full(self, path):
-        return self.home + path[1:] if path == "~" or path.startswith("~/") else path
-
     def add(self, path, name, keeper, size, server=None, **more):
         """One row, unless it is as small as the note of a model that runs elsewhere."""
         row = dict(name=name, keeper=keeper, bytes=size, memory_bytes=None, ids=[(server, name)], used_at=None,
@@ -345,7 +345,7 @@ class Models:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
         named = {}
-        for store in sorted({os.path.realpath(self.full(at)) for at in stores if at}):
+        for store in sorted({os.path.realpath(full(self.home, at)) for at in stores if at}):
             under = store == self.home or store.startswith(self.home + os.sep)
             folder, owner = None if store == usual else ("~" + store[len(self.home):] if under else store), {}
             for tree, host in (("manifests", "registry.ollama.ai/"), ("manifests-v2", "ollama.com/")):
@@ -586,7 +586,7 @@ class Storage:
         # The last is what an interrupted build of Spool itself leaves.
         for given, listed in [*((path, True) for path in GIVEN["CACHES"] or []),
                               *[("~/Library/Application Support/Spool/build-cache", False)] * MAC]:
-            root = os.path.normpath(self.home + given[1:] if given == "~" or given.startswith("~/") else given)
+            root = os.path.normpath(full(self.home, given))
             marker = os.path.normcase(root)
             if marker in seen:
                 continue
