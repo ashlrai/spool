@@ -407,8 +407,9 @@ impl Challenge {
                 return format!(
                     "A project has files 1 to a (a is 1 to 150). File k imports file k+b, if there is \
                      one (b is 1 to 4). Each file has one check. It runs when that file changed or \
-                     any file that it leads to, over any number of imports. Files c and d are two \
-                     different ones (each 1 to a). Changing only file c must run exactly {n} checks, \
+                     any file that it leads to, over any number of imports. A check runs only once \
+                     even if it leads to both changed files. Files c and d are two different ones \
+                     (each 1 to a). Changing only file c must run exactly {n} checks, \
                      and changing file d as well must run exactly {n} more and leave exactly {n} \
                      that do not run."
                 );

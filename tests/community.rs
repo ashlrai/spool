@@ -1286,6 +1286,20 @@ fn changed_file_fixtures_import_only_files_that_exist() {
 }
 
 #[test]
+fn changed_files_on_one_import_chain_share_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let raw = invoke(root, &["community", "prompt", "checks-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("A check runs only once"), "{prompt}");
+    let case = json!({"version":1,"challenge":"checks-2","values":[6,1,2,4]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let record = cli(root, &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([2, 4]));
+    assert_eq!(record["evidence"]["after"], json!([4, 2]));
+}
+
+#[test]
 fn changed_file_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
