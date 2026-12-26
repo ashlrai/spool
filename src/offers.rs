@@ -291,12 +291,10 @@ impl Evidence {
             Some(end) if end > at => {
                 let live = end > at.saturating_add(25)
                     && (self.reset_at > at.saturating_add(300) || self.reset_at >= end);
-                match self.ready_since {
-                    Some(t) if live && self.observed_at.checked_sub(t).is_some_and(|n| n >= 30) => {
-                        "ready"
-                    }
-                    Some(t) if live && t <= self.observed_at => "confirming",
-                    _ => "available",
+                match self.ready_since.filter(|&t| live && t <= self.observed_at) {
+                    Some(t) if self.observed_at - t >= 30 => "ready",
+                    Some(_) => "confirming",
+                    None => "available",
                 }
             }
             _ if self.boost_until.is_some_and(|t| t > at) => "boost",
