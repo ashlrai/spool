@@ -134,6 +134,14 @@ fn packed_examples_are_counted_when_fingerprints_collide() {
 }
 
 #[test]
+fn repeated_examples_are_reused_after_a_fingerprint_collision() {
+    let (bytes, ranges, runs) = odd::pack_with(vec![b"a", b"b", b"a", b"b"], |_| [0, 0]);
+    assert_eq!(runs, 2);
+    assert_eq!(bytes, b"ab");
+    assert_eq!(ranges, vec![0..1, 1..2, 0..1, 1..2]);
+}
+
+#[test]
 fn alternating_examples_reuse_fingerprints() {
     use std::cell::Cell;
     let calls = Cell::new(0);

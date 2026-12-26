@@ -394,6 +394,10 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
                 ranges.push(range.clone());
                 continue;
             }
+            if let Some(range) = ranges.iter().find(|range| &bytes[(*range).clone()] == text) {
+                ranges.push(range.clone());
+                continue;
+            }
         }
         let i = ranges.len();
         packed.insert(key, i);
