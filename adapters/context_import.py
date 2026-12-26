@@ -30,7 +30,6 @@ TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
-ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Conservative guard for common accidentally pasted secrets. Never print
 # a match or offer to bypass the guard. A human must still inspect the note.
 SENSITIVE = re.compile(
@@ -108,21 +107,17 @@ def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
     ascii_only = text.isascii()
-    if ascii_only:
-        require(not ASCII_CONTROL.search(text), "control_characters")
-    else:
-        if not text.translate({9: None, 10: None, 13: None}).isprintable():
-            categories = {}
-            for c in text:
-                if c not in "\t\n\r" and not " " <= c <= "~":
-                    category = categories.get(c)
-                    if category is None:
-                        category = unicodedata.category(c)
-                        categories[c] = category
-                    require(category not in ("Cc", "Cf", "Cs"), "control_characters")
-    size = len(text) if ascii_only else len(text.encode())
+    if not text.translate({9: None, 10: None, 13: None}).isprintable():
+        categories = {}
+        for c in text:
+            if c not in "\t\n\r" and not " " <= c <= "~":
+                category = categories.get(c)
+                if category is None:
+                    category = unicodedata.category(c)
+                    categories[c] = category
+                require(category not in ("Cc", "Cf", "Cs"), "control_characters")
     require(text.strip(), "select_nonempty_note")
-    require(size <= NOTE_LIMIT, "select_shorter_note")
+    require(ascii_only or len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
     speakers = SPEAKER.finditer(normalized)
