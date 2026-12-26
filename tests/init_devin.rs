@@ -665,7 +665,11 @@ fn one_attempt_reports_every_invalid_peer_model() {
         2,
     );
     let text = err.as_str().unwrap();
-    assert_eq!(text.matches("choose a local Ollama model").count(), 16, "{text}");
+    assert_eq!(
+        text.matches("choose a local Ollama model").count(),
+        16,
+        "{text}"
+    );
     for n in 1..=16 {
         assert!(text.contains(&format!("--peer host-{n}:")), "{text}");
     }
