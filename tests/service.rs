@@ -2654,7 +2654,10 @@ fn a_copy_uses_the_original_when_the_record_has_no_program() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
     let original = place.tools().join("original");
-    executable(&original, "#!/bin/sh\ntouch \"${0%/*}/original-used\"\nexec \"${0%/*}/real\" \"$@\"\n");
+    executable(
+        &original,
+        "#!/bin/sh\ntouch \"${0%/*}/original-used\"\nexec \"${0%/*}/real\" \"$@\"\n",
+    );
     let record = json!({"version":1,"commands":{
         "usage":{"args":["usage","--watch","60"],"folder":place.pool(),
             "pool":place.at("pool.json"),"turn":1}
