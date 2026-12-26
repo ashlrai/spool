@@ -345,6 +345,28 @@ class CommandTests(unittest.TestCase):
             os.close(ours)
             self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
 
+    def test_a_writable_link_cannot_redirect_checked_bubblewrap(self):
+        with tempfile.TemporaryDirectory() as place:
+            room, links, tools = (Path(os.path.realpath(place), name) for name in ("room", "links", "tools"))
+            for folder in room, links, tools:
+                folder.mkdir()
+            target = tools / "bwrap"
+            target.write_text(NO_FENCE)
+            target.chmod(0o755)
+            redirect = room / "redirect"
+            redirect.symlink_to(target)
+            (links / "bwrap").symlink_to(redirect)
+            held = os.open(room, os.O_RDONLY)
+            self.addCleanup(os.close, held)
+            with patch.dict(os.environ, PATH=str(links)), patch("fence.aside") as aside:
+                argv = fence.on_linux({str(room): held}, ["true"])
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+            redirect.unlink()
+            redirect.symlink_to(room / "replacement")
+            self.assertEqual(os.path.realpath(argv[0]), str(target))
+
     def test_bubblewrap_target_is_resolved_once_for_many_folders(self):
         folders = {f"/writable/{number}": number for number in range(100)}
         realpath = os.path.realpath

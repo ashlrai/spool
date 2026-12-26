@@ -240,7 +240,7 @@ def on_linux(folders, program, local=False):
         if found:
             target = Path(os.path.realpath(os.path.join(place, "bwrap")))
             if not any(target.is_relative_to(folder) for folder in writable):
-                bwrap = found
+                bwrap = str(target) if os.path.islink(found) else found
                 break
     if not bwrap:
         raise OSError("no bwrap on PATH outside the folders to write in; install bubblewrap or add its folder outside those folders to PATH")
