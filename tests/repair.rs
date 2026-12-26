@@ -2363,18 +2363,41 @@ fn verifier_on_relative_path_runs_in_the_check_directory() {
     fs::write(&runner, format!("#!/bin/sh\nexec {PYTHON} \"$@\"\n")).unwrap();
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
     let mut paths = vec![PathBuf::from("bin")];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(&r.0)
         .env("PATH", std::env::join_paths(paths).unwrap())
         .args([
-            "--pool", "repo in space/pool.json", "queue", "repair",
-            "--root", "repo in space", "--write", "src/quota.py",
-            "--pin", "check script.py", "--pin", "expected.txt",
-            "--failure-line", "PRIVATE_FAILURE", "--resource", "rule",
-            "--budget", "2", "--goal", "Fix quota", "--",
-            "relative-check", "-I", "-S", "check script.py",
-            "two words", "--no-shell", "$HOME",
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            "relative-check",
+            "-I",
+            "-S",
+            "check script.py",
+            "two words",
+            "--no-shell",
+            "$HOME",
         ])
         .output()
         .unwrap();
