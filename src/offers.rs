@@ -308,7 +308,7 @@ fn pool_hash(pool: &Pool) -> Result<String> {
 fn same_pool(pool: &Pool, sha256: &str) -> bool {
     pool_hash(pool).ok().as_deref() == Some(sha256)
 }
-fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64)> {
+fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64, u64)> {
     if !account(pool) || l.unavailable.contains(WEEK) {
         return None;
     }
@@ -326,6 +326,7 @@ fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64)> {
     Some((
         row["reset_at"].as_u64()?,
         row["observed_remaining_bps"].as_u64()?,
+        row["observed_at"].as_u64()?,
     ))
 }
 fn idle(l: &Ledger) -> bool {
@@ -385,7 +386,7 @@ fn decide(
     // `key` is the hash of this pool, made once by the caller.
     let week = current_week(pool, l, at);
     let coupled = week
-        .is_some_and(|(reset_at, bps)| reset_at == p.reset_at && bps == u64::from(p.remaining_bps));
+        .is_some_and(|(reset_at, bps, _)| reset_at == p.reset_at && bps == u64::from(p.remaining_bps));
     let mut claim = saved.and_then(|e| e.claim.clone());
     // A claim made under another pool still spends its offer, but can never
     // restore a balance in this one.
@@ -400,6 +401,7 @@ fn decide(
         && c.status == "submitted"
         && coupled
         && p.observed_at > c.requested_at
+        && week.is_some_and(|(_, _, observed_at)| observed_at > c.requested_at)
         && p.reset_at == c.reset_at
         && p.remaining_bps >= 9500
         && p.remaining_bps > c.prior_bps

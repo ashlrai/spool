@@ -1369,6 +1369,27 @@ fn reserve_reports_the_path_and_remedy_for_a_bad_receipt_directory() {
 }
 
 #[test]
+fn a_balance_before_the_reset_request_cannot_clear_the_hold() {
+    let (p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    l.claude_offer.as_mut().unwrap().claim.as_mut().unwrap().requested_at = 145;
+    l.usage.observe(&p, WEEK, 10000, 12000, 140, 140).unwrap();
+    view.observed_at = 150;
+    view.remaining_bps = 10000;
+    view.weekly_expires_at = None;
+    view.holiday_weekly = false;
+    let e = decide(&p, &mut l, &view, 150, true).unwrap();
+    assert!(e.matched);
+    assert_eq!(e.state(150), "submitted");
+    assert_eq!(e.hold("claude", 150), Some(235));
+
+    l.usage.observe(&p, WEEK, 10000, 12000, 151, 151).unwrap();
+    let e = decide(&p, &mut l, &view, 151, true).unwrap();
+    assert_eq!(e.state(151), "observed");
+    assert_eq!(e.hold("claude", 151), None);
+}
+
+#[test]
 fn a_browser_reading_cannot_clear_a_submitted_reset_hold() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();
