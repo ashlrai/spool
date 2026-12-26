@@ -993,7 +993,7 @@ print(commands[tuple(sys.argv[2:])])
             patch("grok.local_command", return_value=b"grok 1.0.0") as run,
         ):
             result = self.invoke(["inventory"])
-        self.assertEqual(result["cli"], "failed")
+        self.assertEqual(result["cli"], "missing_systemroot")
         run.assert_not_called()
 
     def test_non_directory_systemroot_on_windows_is_rejected(self):
@@ -1006,7 +1006,18 @@ print(commands[tuple(sys.argv[2:])])
             patch("grok.local_command", return_value=b"grok 1.0.0") as run,
         ):
             result = self.invoke(["inventory"])
-        self.assertEqual(result["cli"], "failed")
+        self.assertEqual(result["cli"], "missing_systemroot")
+        run.assert_not_called()
+
+    def test_missing_systemroot_on_windows_is_named(self):
+        os.environ.pop("SYSTEMROOT", None)
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing_systemroot")
         run.assert_not_called()
 
     def test_prose_that_starts_with_usage_is_not_the_usage_command(self):
