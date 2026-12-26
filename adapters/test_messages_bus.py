@@ -421,7 +421,9 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(json.loads(stdout.getvalue()), {
                     "state": "held", "reason": "invalid_packet", "check_local_receipt": True,
                     "next": ("The engine returned a malformed or disallowed message packet, so this "
-                             "run wrote no claim and sent nothing. Confirm that --spool is a "
+                             "run wrote no claim and sent nothing. Use an agent ID of 1 to 64 ASCII "
+                             "letters, digits, underscores, or hyphens starting with a letter or digit. "
+                             "Confirm that --spool is a "
                              "compatible spool binary and that the queued message text is neither empty "
                              "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible "
                              "characters or control characters other than tab, line feed, or carriage "
@@ -450,6 +452,25 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("4096 UTF-8 bytes", result["next"])
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
+
+    def test_invalid_agent_guidance_names_the_accepted_format(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(
+            dict(self.row, agent="-agent")).encode())
+        info = SimpleNamespace(st_mode=0o100700, st_uid=0)
+        stdout = io.StringIO()
+        with patch.object(bus.os, "lstat", return_value=info), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus.subprocess, "run", return_value=output) as runner, \
+                redirect_stdout(stdout):
+            self.assertEqual(bus.main(cmd), 2)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["reason"], "invalid_packet")
+        self.assertIn("agent ID of 1 to 64 ASCII letters, digits, underscores, or hyphens "
+                      "starting with a letter or digit", result["next"])
+        self.assertIn("wrote no claim and sent nothing", result["next"])
+        self.assertEqual(runner.call_count, 1)
 
     def test_blank_body_guidance_mentions_whitespace_only_text(self):
         with tempfile.TemporaryDirectory() as root:

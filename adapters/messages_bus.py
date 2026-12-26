@@ -226,7 +226,8 @@ def main(argv=None):
             "route_changed": ("The queued message no longer matches the pinned local iMessage route, so this run %s. "
                               "Verify the message's binding and --expect-pool, --id, and --target, then retry."),
             "invalid_packet": ("The engine returned a malformed or disallowed message packet, so this run %s. "
-                               "Confirm that --spool is a compatible spool binary and that the queued message "
+                               "Use an agent ID of 1 to 64 ASCII letters, digits, underscores, or hyphens "
+                               "starting with a letter or digit. Confirm that --spool is a compatible spool binary and that the queued message "
                                "text is neither empty nor whitespace-only, stays within 4096 UTF-8 bytes, "
                                "and has no invisible characters or control characters other than tab, "
                                "line feed, or carriage return, then retry.")
