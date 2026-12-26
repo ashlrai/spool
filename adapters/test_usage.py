@@ -518,6 +518,21 @@ print(json.dumps(%r))
         ), self.assertRaises(TimeoutError):
             usage.fetch("agy", 5)
 
+    def test_late_rpc_reply_is_rejected_before_the_windows_timer_fires(self):
+        installed = str(FILTER.resolve().with_name("codex.exe"))
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=True,
+            os=Mock(environ=dict(HOME="home", PATH="path", SYSTEMROOT="root"), path=usage.os.path),
+            shutil=Mock(which=Mock(return_value=installed)),
+            spawn=Mock(return_value=Mock()),
+            read_codex=Mock(return_value=({}, {})),
+            stop=Mock(),
+            Timer=Mock(),
+            time=Mock(monotonic=Mock(side_effect=[100.0, 105.0])),
+        ), self.assertRaises(TimeoutError):
+            usage.fetch("codex", 5)
+
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
         for extra in (

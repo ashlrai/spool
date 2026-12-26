@@ -694,7 +694,10 @@ def fetch(provider, timeout, *, want_models=True):
             signal.alarm(timeout)
         try:
             if read:
-                return read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
+                result = read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError()
+                return result
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             require(child.wait() == 0)
             if want_models and os.environ.get("SPOOL_MODELS") == "1":
