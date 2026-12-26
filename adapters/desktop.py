@@ -295,7 +295,12 @@ def normalize(data, plan, now):
         require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
         remaining, reset = row["remaining_bps"], row["reset_at"]
         require(type(remaining) is int and 0 <= remaining <= 10_000)
-        require(type(reset) is int and observed <= reset)
+        require(type(reset) is int)
+        if reset < observed:
+            raise Failure(
+                f"No reading. The {period} reset_at is earlier than observed_at. "
+                "Read the balance again and send exact Unix reset_at seconds."
+            )
         if reset > observed + MAX_PERIOD[period]:
             raise Failure(
                 f"No reading. The {period} reset_at is later than its quota period allows. "

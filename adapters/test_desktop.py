@@ -1893,6 +1893,21 @@ class IncludedTests(unittest.TestCase):
         )
         self.read(obj, "pro", error=message)
 
+    def test_reset_before_reading_is_named(self):
+        day = dict(remaining_bps=0, reset_at=NOW - 11)
+        week = dict(remaining_bps=0, reset_at=NOW + 3600)
+        obj = dict(
+            version=1, plan="pro", observed_at=NOW - 10, included=dict(daily=day, weekly=week)
+        )
+        self.read(
+            obj,
+            "pro",
+            error=(
+                "No reading. The daily reset_at is earlier than observed_at. "
+                "Read the balance again and send exact Unix reset_at seconds."
+            ),
+        )
+
     def test_reset_since_reading_is_named(self):
         message = "No reading. A limit reset after it was read. Read the balance again."
         general = "No reading. Check the plan and fresh included limits against --demo."
@@ -1903,7 +1918,14 @@ class IncludedTests(unittest.TestCase):
 
         for reset in (NOW - 10, NOW - 5, NOW):
             self.read(reading(reset), "max", error=message)
-        self.read(reading(NOW - 11), "max", error=general)
+        self.read(
+            reading(NOW - 11),
+            "max",
+            error=(
+                "No reading. The weekly reset_at is earlier than observed_at. "
+                "Read the balance again and send exact Unix reset_at seconds."
+            ),
+        )
         day = dict(remaining_bps=0, reset_at=NOW)
         week = dict(remaining_bps=0, reset_at=NOW + 3600)
         pro = dict(
@@ -1912,7 +1934,6 @@ class IncludedTests(unittest.TestCase):
         self.read(pro, "pro", error=message)
         for bad_week in (
             dict(week, remaining_bps=-1),
-            dict(week, reset_at=NOW - 11),
             None,
         ):
             self.read(dict(pro, included=dict(daily=day, weekly=bad_week)), "pro", error=general)
