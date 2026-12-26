@@ -569,6 +569,9 @@ if mode == 'fake_delivered':
 if mode == 'fake_checked':
     print(json.dumps(dict(state='checked', matched=0, imported=0, replay='--replay' in sys.argv, more=False, after=None)))
     sys.exit()
+if mode == 'stale_empty':
+    print(json.dumps(dict(state='checked', matched=0, imported=0, replay=False, more=False, after=(base/'submitted').read_text())))
+    sys.exit()
 old_run = subprocess.run
 def local(argv, **kw):
     assert argv[:6] == [sys.argv[2], '--pool', sys.argv[4], 'bus', '--expect-pool', sys.argv[6]]
@@ -1056,6 +1059,16 @@ sys.exit(code)
         f.call(&f.post(), "ok", 0);
         let scan = f.call("replies", "ok", 0);
         assert_eq!(f.call("replies", "fake_checked", 1), hold("unavailable"));
+        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
+    }
+
+    #[test]
+    fn a_reply_scan_cannot_rewind_or_repeat_the_saved_cursor() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        let scan = f.call("replies", "ok", 0);
+        assert_eq!(f.call("replies", "uncommitted", 1), hold("unavailable"));
+        assert_eq!(f.call("replies", "stale_empty", 1), hold("unavailable"));
         assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
     }
 

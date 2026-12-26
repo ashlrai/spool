@@ -266,6 +266,7 @@ fn accepted(
     opts: &Options,
     scope: &str,
     token: &str,
+    saved_after: Option<&str>,
     result: transport::Output,
 ) -> Option<Value> {
     if result.code == Some(2) {
@@ -363,6 +364,11 @@ fn accepted(
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
             let next = order(after.as_str());
+            let floor = if *replay {
+                prior.as_deref()
+            } else {
+                saved_after
+            };
             let committed = delivered(pool, state, scope, &opts.id)
                 && delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
                     *replay
@@ -374,11 +380,15 @@ fn accepted(
             } else if *matched == 0 {
                 !more
                     && (after.is_null() || after.as_str().is_some_and(timestamp))
-                    && (!replay || *after == json!(prior))
+                    && if *replay {
+                        *after == json!(prior)
+                    } else {
+                        next >= order(floor)
+                    }
             } else {
                 *matched <= 15
                     && after.as_str().is_some_and(timestamp)
-                    && next > order(prior.as_deref())
+                    && next > order(floor)
             }
         }
         _ => false,
@@ -495,6 +505,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that
     // from the same ledger.
+    let mut saved_after = None;
     let held = if unclaimed_only {
         match delivery::preview(pool, &state, opts.id.clone()) {
             Ok(preview) => {
@@ -531,8 +542,14 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             Err(_) => true,
         }
     } else if matches!(opts.action, Action::Replies { .. }) {
-        !delivered(pool, &state, scope, &opts.id)
-            || delivery::thread(pool, &state, &opts.id).is_err()
+        if !delivered(pool, &state, scope, &opts.id) {
+            true
+        } else if let Ok(thread) = delivery::thread(pool, &state, &opts.id) {
+            saved_after = thread["after"].as_str().map(str::to_owned);
+            false
+        } else {
+            true
+        }
     } else {
         false
     };
@@ -546,7 +563,17 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let result = invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, &token, out))
+        .and_then(|out| {
+            accepted(
+                pool,
+                &state,
+                &opts,
+                scope,
+                &token,
+                saved_after.as_deref(),
+                out,
+            )
+        })
         .unwrap_or_else(|| hold("unavailable"));
     // The ledger, not the adapter's output, proves a new delivery, even if the
     // adapter stops or reports unavailable after recording it.
