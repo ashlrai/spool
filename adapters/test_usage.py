@@ -466,7 +466,7 @@ print(json.dumps(%r))
 
         for elapsed, expected in ((2.5, [2.5]), (5.0, [])):
             seen.clear()
-            times = iter([100.0, 100.0 + elapsed])
+            times = iter([100.0, 100.0 + elapsed, 100.0 + elapsed])
             with self.subTest(elapsed=elapsed), _DIRECT, patch.multiple(
                 usage,
                 WINDOWS=True,
@@ -480,6 +480,22 @@ print(json.dumps(%r))
             ):
                 usage.fetch("agy", 5)
             self.assertEqual(seen, expected)
+
+    def test_model_list_ended_at_the_deadline_is_late_before_the_alarm_fires(self):
+        # The list's timer and the alarm are both due at the deadline. Either may win.
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=True,
+            os=Mock(environ=dict(HOME="home", PATH="path", SPOOL_MODELS="1", SYSTEMROOT="root"), path=usage.os.path),
+            shutil=Mock(which=Mock(return_value=str(FILTER.resolve().with_name("agy.exe")))),
+            spawn=Mock(return_value=Mock(
+                stdout=Mock(read=Mock(return_value=json.dumps(agy()).encode())), wait=Mock(return_value=0))),
+            stop=Mock(),
+            Timer=Mock(),
+            agy_models=Mock(side_effect=ValueError),
+            time=Mock(monotonic=Mock(side_effect=[100.0, 102.5, 105.0])),
+        ), self.assertRaises(TimeoutError):
+            usage.fetch("agy", 5)
 
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
