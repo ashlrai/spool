@@ -192,9 +192,7 @@ def claude_meter(value, *, parse=dollars):
 
 def meter_row(row, check=require_text):
     require(isinstance(row, (list, tuple)) and len(row) == 3)
-    require(isinstance(row[0], str))
-    check(row[0])
-    for cell in row[1:]:
+    for cell in row:
         require(isinstance(cell, str))
         check(cell)
     return row
