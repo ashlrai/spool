@@ -647,6 +647,8 @@ impl Options {
                 };
             } else if path.is_file() {
                 unpinned.insert(arg.clone());
+            } else if path.is_dir() && !path.starts_with(&root) {
+                anyhow::bail!("keep verifier directories inside the repair root: {arg:?}");
             } else if let Ok(rel) = path.strip_prefix(&root)
                 && Path::new(arg.as_str()).is_absolute()
                 && files.iter().any(|file| Path::new(file).starts_with(rel))

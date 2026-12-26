@@ -400,6 +400,26 @@ fn absolute_worker_directory_arguments_stay_in_the_check_directory() {
 }
 
 #[test]
+fn outside_verifier_directories_are_refused_before_checking() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    for arg in ["../outside", outside.to_str().unwrap()] {
+        let refused = r.call(
+            &[
+                "repair", "--root", "repo in space", "--write", "src/quota.py",
+                "--pin", "check script.py", "--failure-line", "FAIL", "--resource", "rule",
+                "--budget", "2", "--goal", "Fix quota", "--", PYTHON, "-I", "-S",
+                "check script.py", arg,
+            ],
+            2,
+        );
+        assert!(refused["error"].as_str().unwrap().contains("inside the repair root"));
+    }
+    assert!(!r.root().join("count").exists());
+}
+
+#[test]
 fn pinned_checker_matches_the_command_however_its_path_is_written() {
     let r = Repo::new();
     let original = r.root().join("src/quota.py");
