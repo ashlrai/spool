@@ -228,7 +228,7 @@ def summary_state(row, used, reset, now, period):
         return "exhausted" if used == 100 else "reported"
     milliseconds = row.get("nextResetTime")
     if milliseconds is None:
-        return "reset_missing"
+        return "unused" if used == 0 else "reset_missing"
     if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
         return "reset_elapsed"
     return "reset_invalid"

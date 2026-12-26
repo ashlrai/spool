@@ -313,6 +313,22 @@ class GlmTests(unittest.TestCase):
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
 
+    def test_summary_marks_an_unused_period_instead_of_a_reset_failure(self):
+        row = dict(SHORT, percentage=0)
+        del row["nextResetTime"]
+        self.invoke(
+            envelope(row, WEEK),
+            "--summary",
+            expected={
+                "5h": {"state": "unused", "remaining_bps": 10000, "reset_at": None},
+                "weekly": {
+                    "state": "exhausted",
+                    "remaining_bps": 0,
+                    "reset_at": NOW + 4 * 86400,
+                },
+            },
+        )
+
     def test_reset_beyond_period_by_part_of_a_second_is_not_admitted(self):
         row = dict(SHORT, nextResetTime=(NOW + 5 * 3600) * 1000 + 1)
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
