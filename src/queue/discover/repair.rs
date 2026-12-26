@@ -341,7 +341,10 @@ impl Options {
                     .is_some_and(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
             })
             .map(|hint| {
-                if hint.split_once('=').is_some_and(|(id, _)| id.trim().is_empty()) {
+                if hint
+                    .split_once('=')
+                    .is_some_and(|(id, _)| id.trim().is_empty())
+                {
                     "<blank ID>".to_owned()
                 } else {
                     hint.clone()
