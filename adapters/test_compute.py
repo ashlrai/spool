@@ -1854,7 +1854,7 @@ class ComputeTests(unittest.TestCase):
 
     def test_credential_bearing_hardware_labels_stay_private(self):
         for credential in ("api_key", "API Key", "access_token", "Access Token", "client_secret",
-                           "refresh_token", "Refresh Token"):
+                           "refresh_token", "Refresh Token", "private_key", "Private Key"):
             with self.subTest(credential=credential):
                 secret = credential + "=private-value"
                 self.assertIsNone(m.label(secret))

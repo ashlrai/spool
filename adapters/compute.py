@@ -184,7 +184,7 @@ def strongest(*levels):
 PRIVATE = re.compile(
     r"serial|uuid|udid|username|user.?name|hostname|computer.?name|registered.?owner|"
     r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
-    r"logon|account.?name|password|api.?key|(?:access|refresh).?token|secret|product_serial|board_serial|chassis_serial|product_uuid",
+    r"logon|account.?name|password|(?:api|private).?key|(?:access|refresh).?token|secret|product_serial|board_serial|chassis_serial|product_uuid",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
