@@ -583,7 +583,11 @@ fn a_full_browser_reading_needs_only_two_reads() {
     let mut bytes = serde_json::to_vec(&view).unwrap();
     bytes.resize(8192, b' ');
     let calls = std::cell::Cell::new(0);
-    let reading = capture(Counted { bytes: &bytes, calls: &calls }).unwrap();
+    let reading = capture(Counted {
+        bytes: &bytes,
+        calls: &calls,
+    })
+    .unwrap();
     assert_eq!(reading.observed_at, view.observed_at);
     assert_eq!(calls.get(), 2);
 }
