@@ -296,7 +296,7 @@ def ask(port, what):
         if not isinstance(models, list):
             return []
         return [model for model in models if isinstance(model, dict) and isinstance(model.get("name"), str)
-                and isinstance(model.get("size"), int)]
+                and type(model.get("size")) is int and model["size"] >= 0]
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return []
     finally:

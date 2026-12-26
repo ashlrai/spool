@@ -1546,6 +1546,7 @@ class StorageTests(unittest.TestCase):
 
     def test_malformed_model_entries_from_a_server_are_skipped(self):
         payload = (b'{"models": [null, {"name": "bad"}, {"name": "bad-size", "size": "big"},'
+                   b'{"name": "negative", "size": -1}, {"name": "boolean", "size": true},'
                    b'{"name": "good:latest", "size": 50000}]}')
         with patch.object(storage.http.client, "HTTPConnection") as server:
             server.return_value.getresponse.return_value.read.return_value = payload
