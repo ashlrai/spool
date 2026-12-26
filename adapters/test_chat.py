@@ -724,6 +724,13 @@ class ChatTests(unittest.TestCase):
             page = f"<p>status</p><{tag} hidden><p>done</p>"
             self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone", tag)
 
+    def test_html_horizontal_rules_separate_words(self):
+        box = chat.Email(EMAIL)
+        for rule in ("<hr>", "<hr/>"):
+            page = "status" + rule + "now<blockquote>stop<hr>cancel</blockquote>"
+            self.assertEqual(chat.html_text(page), "status\nnow")
+            self.assertEqual(box.parse(self.html(box, page))["text"], "status\nnow")
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"

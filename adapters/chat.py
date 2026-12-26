@@ -502,7 +502,7 @@ def html_text(raw):
 
         def handle_starttag(self, tag, attrs):
             if tag in self.void:
-                if not self.hidden and tag == "br":
+                if not self.hidden and tag in ("br", "hr"):
                     self.parts.append("\n")
                 return
             # HTML lets a mail leave `</head>` out. The body ends it.
