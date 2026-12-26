@@ -472,6 +472,14 @@ if __name__ == "__main__":
             sys.stdout.close()
         raise SystemExit(1)
 
+    def write(kind, text):
+        try:
+            print(text, flush=True)
+        except BrokenPipeError:
+            closed_pipe(kind)
+        except OSError as error:
+            closed_pipe(kind, error.strerror or str(error))
+
     helping = sys.argv[1:] in (["-h"], ["--help"])
     if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
         names = ", ".join(COMMANDS)
@@ -482,21 +490,11 @@ if __name__ == "__main__":
                  "Run the program's own sign-in status command to diagnose it. "
                  f"The commands are: {checks}.")
         if helping:
-            try:
-                print(usage, flush=True)
-            except BrokenPipeError:
-                closed_pipe("usage")
-            except OSError as error:
-                closed_pipe("usage", error.strerror or str(error))
+            write("usage", usage)
             raise SystemExit(0)
         with suppress(OSError):
             print("No programs were checked: names must start with a lowercase letter and contain "
                   "only lowercase letters, digits or hyphens, up to 32 characters.", file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
-    try:
-        print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
-    except BrokenPipeError:
-        closed_pipe("report")
-    except OSError as error:
-        closed_pipe("report", error.strerror or str(error))
+    write("report", json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
