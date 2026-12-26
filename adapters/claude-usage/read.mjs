@@ -315,6 +315,7 @@ export async function collect(query, options, config) {
     })();
     for await (const event of events) {
       if (showsOnly(event)) {
+        if (session && event.session_id != null) check(event.session_id === session);
         for (const field of REPORT_FIELDS) check(!Object.hasOwn(event, field));
         check(++skipped <= 256);
         continue;

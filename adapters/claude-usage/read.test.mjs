@@ -780,6 +780,7 @@ test("lines for a display never hide a report, not even before the first event",
     [redraw, usage, result],
     [redraw, init, usage],
     [redraw, init, retry, usage, result],
+    [redraw, init, { ...other, session_id: "other" }, usage, result],
     [redraw, init, { ...init }, usage, result],
   ]) {
     await assert.rejects(collect(mock([builtin], bad, {}), {}, {}));
