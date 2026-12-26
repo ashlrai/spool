@@ -487,14 +487,16 @@ class Door(BaseHTTPRequestHandler):
         stream = not empty and self.request_version != "HTTP/1.0"
         drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         kept = []
+        there = None
         for name, value in answer.getheaders():
             if name.lower() in drop:
                 continue
             if name.lower() in ("link", "location"):
                 # Stay on this path while the service moves or continues a page.
                 here = f"http://{self.headers['Host']}/{host}"
-                there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))"
-                value = re.sub(there, rf"\g<1>{here}", value, flags=re.I)
+                if there is None:
+                    there = re.compile(rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))", re.I)
+                value = there.sub(rf"\g<1>{here}", value)
             kept.append((name, value))
         raw = [
             (answer.reason or "").encode("latin-1", "replace"),

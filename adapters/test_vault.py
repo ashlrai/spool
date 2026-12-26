@@ -98,6 +98,13 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/many-links":
+            self.send_response(200)
+            for i in range(20):
+                self.send_header("Link", f'</page-{i}>; rel="next"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/key-name":
             self.send_response(200)
             self.send_header(SECRET, "1")
@@ -592,6 +599,15 @@ class VaultTests(unittest.TestCase):
         body = reply.read()
         self.assertEqual((reply.status, b"part" in body), (502, True))
         self.assertNotIn(SECRET[4:].encode(), body)
+
+    def test_many_page_links_share_one_search(self):
+        with patch.object(vault.re, "sub", wraps=vault.re.sub) as sub:
+            reply = self.ask(f"/{self.host}/many-links", Authorization=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        here = f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}"
+        self.assertEqual(reply.headers.get_all("Link"), [f'<{here}/page-{i}>; rel="next"' for i in range(20)])
+        self.assertEqual(sub.call_count, 1)
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
