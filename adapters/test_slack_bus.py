@@ -610,6 +610,17 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 self.assertEqual(held.exception.details, {"retry_after_seconds": 17})
 
+    def test_rate_limit_dates_use_the_service_date_as_their_start(self):
+        headers = {"Retry-After": "Sun, 06 Nov 1994 08:50:07 GMT",
+                   "Date": "Sun, 06 Nov 1994 08:49:37 GMT"}
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 429
+            response.getheader.side_effect = headers.get
+            with self.assertRaisesRegex(bus.Hold, "rate_limited") as held:
+                bus.api(TOKEN, "auth.test", {})
+        self.assertEqual(held.exception.details, {"retry_after_seconds": 30})
+
     def test_reconcile_required_output_keeps_the_pending_id_before_the_check_flag(self):
         stdout = io.StringIO()
         argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",

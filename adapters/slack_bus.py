@@ -100,6 +100,11 @@ def _retry_details(response):
     retry = response.getheader("Retry-After")
     if isinstance(retry, str) and re.fullmatch(r"[0-9]{1,10}", retry):
         return {"retry_after_seconds": int(retry)}
+    retry_stamp = service_time(retry) if isinstance(retry, str) else None
+    if retry_stamp is not None:
+        sent_stamp = service_time(response.getheader("Date"))
+        if sent_stamp is not None:
+            return {"retry_after_seconds": max(0, retry_stamp - sent_stamp)}
     return {}
 
 
