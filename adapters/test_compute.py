@@ -378,6 +378,14 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
 
+    def test_running_rejects_finite_but_malformed_cpu_time(self):
+        text = (b"1024 1e2:00 omlx-server\n"
+                b"1024 1.5:00 omlx-server\n"
+                b"1024 0:01e2 omlx-server\n"
+                b"1024 0:01.00 omlx-server\n")
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
+
     def test_overflowing_program_cpu_time_does_not_hide_valid_servers(self):
         text = (b"1048576 0:1e308 ollama serve\n"
                 b"1048576 0:01.00 omlx-server\n")

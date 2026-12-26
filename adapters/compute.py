@@ -343,10 +343,17 @@ def running():
                 try:
                     memory_bytes = int(fields[1].decode("ascii")) * 1024
                     days, sep, clock = fields[2].rpartition(b"-")
+                    parts = clock.split(b":")
+                    if not all(part.isdigit() for part in parts[:-1]):
+                        raise ValueError
+                    if not re.fullmatch(rb"[0-9]+(?:\.[0-9]+)?", parts[-1]):
+                        raise ValueError
                     seconds = 0
-                    for part in clock.split(b":"):
+                    for part in parts:
                         seconds = seconds * 60 + float(part.decode("ascii"))
                     if sep:
+                        if not days.isdigit():
+                            raise ValueError
                         seconds += int(days.decode("ascii")) * 86400
                 except (ValueError, OverflowError):
                     continue
