@@ -112,11 +112,14 @@ try:
     info = os.lstat(path)
     if not stat.S_ISREG(info.st_mode) or info.st_size != len(expected):
         raise SystemExit(1)
-    with os.fdopen(os.open(path, flags), "rb") as file:
-        info = os.fstat(file.fileno())
+    fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
+    try:
+        info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size != len(expected):
             raise SystemExit(1)
-        actual = file.read(len(expected) + 1)
+        actual = os.read(fd, len(expected) + 1)
+    finally:
+        os.close(fd)
 except OSError as error:
     os.write(2, ("cannot read slots.py: " + str(error) + "\n").encode())
     raise SystemExit(2)

@@ -1368,6 +1368,49 @@ fn starter_check_does_not_open_a_truncated_file() {
 }
 
 #[test]
+fn starter_check_reads_a_repair_once_without_a_buffered_wrapper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "read, fdopen = os.read, os.fdopen\n",
+        "reads, wrappers = [], []\n",
+        "def counted(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return read(fd, size)\n",
+        "def wrapped(*args, **kwargs):\n",
+        "    wrappers.append(1)\n",
+        "    return fdopen(*args, **kwargs)\n",
+        "os.read, os.fdopen = counted, wrapped\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(reads), len(wrappers))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0 1 0");
+}
+
+#[test]
 fn starter_check_does_not_read_an_oversized_file() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -1379,17 +1422,12 @@ fn starter_check_does_not_read_an_oversized_file() {
     let verify = mission["verify"].as_array().unwrap();
     let probe = concat!(
         "import os, sys\n",
-        "original = os.fdopen\n",
+        "original = os.read\n",
         "reads = []\n",
-        "class Counted:\n",
-        "    def __init__(self, file): self.file = file\n",
-        "    def __enter__(self): return self\n",
-        "    def __exit__(self, *args): self.file.close()\n",
-        "    def fileno(self): return self.file.fileno()\n",
-        "    def read(self, size):\n",
-        "        reads.append(size)\n",
-        "        return self.file.read(size)\n",
-        "os.fdopen = lambda *args: Counted(original(*args))\n",
+        "def counted(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return original(fd, size)\n",
+        "os.read = counted\n",
         "try:\n",
         "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
         "except SystemExit as e:\n",
