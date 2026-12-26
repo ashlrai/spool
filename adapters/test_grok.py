@@ -55,6 +55,15 @@ class GrokTests(unittest.TestCase):
             "application/json" if h == "Content-Type" else default
         )
         reply.read.return_value = json.dumps({"items": items}).encode()
+
+        class Headers:
+            def get_all(self, name, default=None):
+                value = reply.getheader(name, None)
+                if value is None:
+                    return default
+                return [value]
+
+        reply.headers = Headers()
         client = Mock()
         client.getresponse.return_value = reply
         self.network.side_effect = [client]
@@ -426,6 +435,20 @@ print(commands[tuple(sys.argv[2:])])
         )
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         response.read.assert_called_once()
+        client.close.assert_called_once()
+
+    def test_duplicate_content_lengths_are_rejected_before_reading(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        first = str(len(response.read.return_value))
+        second = str(len(response.read.return_value) + 1)
+        response.headers.get_all = Mock(return_value=[first, second])
+        response.getheader.side_effect = lambda h, default="": (
+            first if h == "Content-Length" else
+            "application/json" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        response.read.assert_not_called()
         client.close.assert_called_once()
 
     def test_overlong_content_length_is_rejected_before_reading(self):

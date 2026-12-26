@@ -404,7 +404,9 @@ def exchange(path):
             content_type = response.getheader("Content-Type", "")
             require("," not in content_type)
             require(content_type.split(";")[0].strip().lower() == "application/json")
-            length = response.getheader("Content-Length", None)
+            lengths = response.headers.get_all("Content-Length", [])
+            require(len(lengths) <= 1)
+            length = lengths[0] if lengths else None
             require(length is None or response.getheader("Transfer-Encoding", None) is None)
             declared = None
             if length is not None:
