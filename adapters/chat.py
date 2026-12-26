@@ -687,7 +687,7 @@ class Email:
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))
             text = part.get_content() if part is not None else ""
-            if not text.strip():
+            if not text or text.isspace():
                 part = m.get_body(("html",))
                 if part is not None:
                     text = html_text(part.get_content())

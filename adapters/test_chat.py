@@ -551,6 +551,26 @@ class ChatTests(unittest.TestCase):
         both.add_alternative("<p>run</p>", subtype="html")
         self.assertEqual(box.parse(bytes(both))["text"], "jobs")
 
+    def test_plain_mail_blank_check_does_not_copy_the_body(self):
+        class Counted(str):
+            copies = 0
+
+            def strip(self):
+                result = super().strip()
+                Counted.copies += len(result)
+                return result
+
+        box = chat.Email(EMAIL)
+        raw = self.letter(box)
+        m = chat.email.message_from_bytes(raw, policy=chat.email.policy.default)
+        part = m.get_body(("plain",))
+        text = Counted(" " + "word " * 20000)
+        with patch.object(chat.email, "message_from_bytes", return_value=m), \
+             patch.object(part, "get_content", return_value=text):
+            got = box.parse(raw)
+        self.assertEqual(got["text"], chat.Email.fresh(str(text)))
+        self.assertEqual(Counted.copies, 0)
+
     def test_blank_plain_mail_falls_back_to_the_html_part(self):
         box = chat.Email(EMAIL)
         m = EmailMessage()
