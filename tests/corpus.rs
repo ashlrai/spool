@@ -635,6 +635,26 @@ fn reader_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn a_reader_panic_names_the_odd_text_after_duplicate_examples() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each_from(vec!["[1]", "[1]", "[2]"], |text| {
+            if text != b"[1]" && text != b"[2]" {
+                panic!("broke");
+            }
+            true
+        });
+    });
+    let error = failed.expect_err("a panicking reader was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(error.contains("input 3 ("), "{error}");
+    assert!(error.contains("odd text 1 ("), "{error}");
+    assert!(
+        error.contains("rerun with the same examples in the same order"),
+        "{error}"
+    );
+}
+
+#[test]
 fn reader_input_is_not_copied_into_a_panic_log() {
     let secret = "a-corpus-secret".to_string();
     let input = secret.clone();

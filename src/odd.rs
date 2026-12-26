@@ -290,7 +290,14 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     });
     let last = || {
         let (input, bytes, _) = *given.lock().unwrap();
-        format!("input {input} ({bytes} bytes)")
+        let mut name = format!("input {input} ({bytes} bytes)");
+        if input > runs {
+            name.push_str(&format!(
+                ", odd text {} (rerun with the same examples in the same order)",
+                input - runs
+            ));
+        }
+        name
     };
     let mut progress = (0, 0, false);
     let mut idle = Instant::now();
