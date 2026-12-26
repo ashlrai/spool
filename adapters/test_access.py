@@ -908,7 +908,8 @@ class Readiness(unittest.TestCase):
                 patch.object(access.time, "monotonic", side_effect=lambda: now[0]):
             with self.assertRaises(access.Unavailable):
                 access.run(self.root, "codex", ("login", "status"), self.root, 5.0)
-        self.assertLessEqual(len(selects), 5)
+        self.assertLessEqual(len(selects), 8)
+        self.assertLessEqual(max(selects), 0.9)
 
     @unittest.skipIf(access.WINDOWS, "POSIX pipe")
     def test_posix_probe_drains_output_written_just_before_exit(self):

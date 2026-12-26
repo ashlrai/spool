@@ -214,7 +214,7 @@ def run(exe, tool, args, folder, deadline):
                         received += len(piece)
                         delay = 0.1
                     elif child.poll() is None:
-                        delay *= 3
+                        delay = min(delay * 3, 0.9)
                     elif not selector.select(0):
                         break
                 body = b"".join(pieces)
