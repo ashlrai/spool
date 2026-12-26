@@ -892,6 +892,10 @@ fn only_what_can_run_for_long_is_kept() {
         ("remote devices", "spool remote devices ends by itself"),
         ("improve run improve.json --plan", "--plan only shows"),
         (
+            "improve run improve.json --plan",
+            "To see the plan, run spool improve run with --plan",
+        ),
+        (
             "queue work --pool a.json",
             "spool --pool POOL service start queue work",
         ),

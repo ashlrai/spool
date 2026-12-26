@@ -149,7 +149,7 @@ impl Order {
         );
         ensure!(
             !matches!(leaf.try_get_one("plan"), Ok(Some(true))),
-            "--plan only shows what would happen, so there is nothing to keep going"
+            "--plan only shows what would happen, so there is nothing to keep going. To see the plan, run spool {line} with --plan and your other arguments, without service start"
         );
         let number = |id| leaf.try_get_one::<u64>(id).ok().flatten().copied();
         let seconds = match number("for_seconds") {
