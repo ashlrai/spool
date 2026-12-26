@@ -624,6 +624,7 @@ class ProcessMemory(c.Structure):
 
 
 class PageFile(c.Structure):
+    # psapi.h ENUM_PAGE_FILE_INFORMATION. All sizes are in pages.
     _fields_ = [("cb", UINT), ("reserved", UINT), ("total", SIZE), ("used", SIZE), ("peak", SIZE)]
 
 
@@ -644,7 +645,7 @@ def windows_memory(stats, pagefiles):
     # remaining observations if the pair is temporarily inconsistent.
     if used is not None and (limit is None or used > limit):
         used = None
-    swap_total, swap_used = pagefiles or (None, None)
+    swap_total, swap_used = (pages(count, stats.page_size) for count in pagefiles or (None, None))
     return dict(ram_total_bytes=total, ram_available_bytes=available,
                 swap_total_bytes=swap_total, swap_used_bytes=swap_used,
                 commit_limit_bytes=limit, commit_used_bytes=used, memory_pressure=signal)
