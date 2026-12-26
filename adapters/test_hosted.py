@@ -474,6 +474,16 @@ class CodexTests(unittest.TestCase):
         self.assertFalse((self.root / "new.jsonl").exists())
         self.assertEqual(self.called(), [])
 
+    def test_codex_refuses_when_its_log_folder_cannot_be_created(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with patch.object(Path, "mkdir", side_effect=PermissionError(13, "Permission denied")), \
+                patch.object(hosted.subprocess, "Popen") as opened, \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("log folder could not be created", str(raised.exception))
+        self.assertIn("Permission denied", str(raised.exception))
+        opened.assert_not_called()
+
     def test_codex_refuses_and_cleans_up_when_cli_cannot_start(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)

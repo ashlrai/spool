@@ -134,7 +134,10 @@ def codex_start(args, job):
         path = codex_log(job)
     except ValueError:
         raise Refused("The job identity is not a safe file name.") from None
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as failed:
+        raise Refused(f"The Codex log folder could not be created: {failed.strerror or failed}.") from None
     argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
