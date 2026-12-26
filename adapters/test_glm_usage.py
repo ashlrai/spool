@@ -840,6 +840,20 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(make_real.call_count, 1)
         self.assertEqual(glm_usage.real.cache_info().maxsize, 8)
 
+    def test_oversized_unused_float_tokens_are_not_retained_in_cache(self):
+        glm_usage.real.cache_clear()
+        self.addCleanup(glm_usage.real.cache_clear)
+        for digit in range(1, 9):
+            token = "0." + str(digit) * 10000
+            raw = json.dumps(envelope(dict(MCP, usage=0.5))).encode()
+            raw = raw.replace(b"0.5", token.encode())
+            rows = glm_usage.limits(raw)
+            self.assertEqual(rows[0]["usage"].text, token)
+        self.assertEqual(glm_usage.real.cache_info().currsize, 0)
+        raw = json.dumps(envelope(SHORT)).encode().replace(b"12.345", token.encode())
+        with self.assertRaises(glm_usage.QuotaError):
+            glm_usage.readings(glm_usage.limits(raw), NOW)
+
     def test_cached_float_cannot_change_a_later_quota_reading(self):
         glm_usage.real.cache_clear()
         self.addCleanup(glm_usage.real.cache_clear)

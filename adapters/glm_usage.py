@@ -190,7 +190,8 @@ def number(text):
 DECODER = json.JSONDecoder(
     object_pairs_hook=unique,
     parse_int=integer,
-    parse_float=real,
+    # Long unused tokens must not occupy the cache between responses.
+    parse_float=lambda text: real(text) if len(text) <= 64 else Real(text),
     parse_constant=constant,
 )
 ENCODER = json.JSONEncoder(separators=(",", ":"))
