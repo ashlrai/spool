@@ -643,7 +643,7 @@ def main(args):
         hint = (
             "Retry without --refresh to check local SDKs only."
             if args
-            else "Check local environment and retry."
+            else "Check directory permissions and PATH, then run integrations.py again."
         )
         print("Integration inventory unavailable. " + hint, file=sys.stderr)
         return 1

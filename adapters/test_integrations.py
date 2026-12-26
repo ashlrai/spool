@@ -1252,7 +1252,7 @@ class Integrations(unittest.TestCase):
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Retry without --refresh"),
-            ([], "Check local environment and retry."),
+            ([], "Check directory permissions and PATH, then run integrations.py again."),
         ]:
             out, err = io.StringIO(), io.StringIO()
             with (
