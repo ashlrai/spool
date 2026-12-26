@@ -144,27 +144,29 @@ def read_rows():
         require(code == 0)
         raw = bytearray()
         deadline = time.monotonic() + 15
-        while len(raw) <= 512:
-            ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
-            if not ready:
-                stop()
-                raise subprocess.TimeoutExpired(child.args, 15)
-            try:
-                chunk = os.read(child.stdout.fileno(), 513 - len(raw))
-            except OSError:
+        try:
+            while len(raw) <= 512:
+                ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
+                if not ready:
+                    raise subprocess.TimeoutExpired(child.args, 15)
+                try:
+                    chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+                except OSError:
+                    raise Failure(
+                        "No display reading. The macOS reader's output could not be read. Try again."
+                    )
+                if not chunk:
+                    break
+                raw.extend(chunk)
+            if len(raw) > 512:
+                # Oversized helper output is a desktop.swift problem, not a panel problem.
                 raise Failure(
-                    "No display reading. The macOS reader's output could not be read. Try again."
+                    "No display reading. desktop.swift printed more than 512 bytes. "
+                    "Restore the original file or use an offline mode listed in --help."
                 )
-            if not chunk:
-                break
-            raw.extend(chunk)
-        if len(raw) > 512:
+        except BaseException:
             stop()
-            # Oversized helper output is a desktop.swift problem, not a panel problem.
-            raise Failure(
-                "No display reading. desktop.swift printed more than 512 bytes. "
-                "Restore the original file or use an offline mode listed in --help."
-            )
+            raise
     return json.loads(raw.decode("utf-8"))
 
 

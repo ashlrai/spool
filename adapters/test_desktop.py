@@ -309,6 +309,13 @@ class DesktopTests(unittest.TestCase):
             err.getvalue(),
             "No display reading. The macOS reader's output could not be read. Try again.\n",
         )
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
+    def test_interrupted_helper_read_stops_reader_descendants(self):
+        self.select.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            desktop.read_rows()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
     def test_fragmented_helper_output_appends_each_byte_once(self):
         payload = json.dumps([WEEK]).encode().ljust(512)
