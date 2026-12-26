@@ -504,6 +504,19 @@ print(json.dumps(%r))
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
 
+    def test_unreadable_standard_input_says_what_happened_and_what_to_do(self):
+        stdin = Mock()
+        stdin.buffer.read.side_effect = OSError("closed pipe")
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), *CLAUDE]), patch.object(
+            sys, "stdin", stdin
+        ):
+            with self.assertRaises(usage.Reason) as stopped:
+                usage.main()
+        self.assertEqual(str(stopped.exception),
+                         "Could not read the snapshot from standard input. Pipe a fresh provider "
+                         "snapshot into this command again.")
+        stdin.buffer.read.assert_called_once_with(usage.MAX_BYTES + 1)
+
     def test_empty_standard_input_says_what_happened_and_what_to_do(self):
         why = ("No snapshot arrived on standard input. Pipe a fresh provider snapshot into "
                "this command.")

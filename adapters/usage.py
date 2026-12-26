@@ -725,7 +725,11 @@ def main():
     if args.fetch:
         data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
-        raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        try:
+            raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        except OSError:
+            raise Reason("Could not read the snapshot from standard input. Pipe a fresh provider "
+                         "snapshot into this command again.")
         if not raw.strip():
             raise Reason("No snapshot arrived on standard input. Pipe a fresh provider snapshot "
                          "into this command.")
