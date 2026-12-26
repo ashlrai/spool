@@ -745,8 +745,13 @@ def publish(given, every=0, at_once=False):
             row = newest_build(tag, head, legacy=bool(at))
             return row if row and row["id"] != last else None
         if not release:
-            for _ in range(24):
-                row = look()
+            for left in range(23, -1, -1):
+                try:
+                    row = look()
+                except (OSError, ValueError, ReleaseError, subprocess.SubprocessError):
+                    if not left:
+                        raise
+                    row = None  # The build has started. One lost answer does not end the search.
                 if row:
                     break
                 time.sleep(5)

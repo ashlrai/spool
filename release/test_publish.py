@@ -335,6 +335,20 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(waits, 30)
         self.assertLess(self.run_reads, 350)
 
+    def test_one_lost_answer_after_a_build_starts_does_not_stop_the_release(self):
+        look, lost = publish.newest_build, []
+
+        def once(*args, **kwargs):
+            if self.runs and not lost:
+                lost.append(True)
+                raise publish.ReleaseError("gh api failed")
+            return look(*args, **kwargs)
+
+        with patch.object(publish, "newest_build", once), patch.object(publish.time, "sleep"):
+            self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertEqual(lost, [True])
+        self.assertEqual(len([d for d in self.did if "gh workflow run" in d]), 1)
+
     def test_a_merge_before_dispatch_is_taken_along(self):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
