@@ -293,6 +293,7 @@ impl<'de> Deserialize<'de> for Evidence {
             }
         }
         from.deserialize_map(Object)
+            .map_err(|_| serde::de::Error::custom("invalid evidence object"))
     }
 }
 

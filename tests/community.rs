@@ -2334,3 +2334,22 @@ fn hourly_mix_checks_the_first_side_before_replaying_the_second() {
         "expected each side to be checked right after its mix replay"
     );
 }
+
+#[test]
+fn non_object_evidence_errors_do_not_repeat_private_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut record = cli(root, &["community", "demo", "alias-1"]);
+    record["evidence"] = json!("PRIVATE value");
+    fs::write(root.join("input"), record.to_string()).unwrap();
+    refusal(root, &["community", "check", "input"]);
+    let source = include_str!("../src/community/cases.rs");
+    let reader = source
+        .split_once("from.deserialize_map(Object)")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    assert!(reader.contains(".map_err(|_|"), "{reader}");
+}
