@@ -600,6 +600,12 @@ print(json.dumps(%r))
                     usage.fetch("codex", 1)
                 self.assertEqual(launch.called, found == installed)
 
+    def test_fetch_hands_the_cli_only_absolute_path_entries(self):
+        home = self.fake_cli("agy", "print(json.dumps(%r))\n" % agy())
+        # fake_cli itself asserts that PATH holds nothing but its own folder.
+        self.env["PATH"] = ":".join((".", "", "bin", str(home)))
+        self.check(PRIVATE, *AGY, "--fetch", short=9876)
+
     def test_invalid_replies_fail_without_logging(self):
         for frame in (
             {"id": 1, "error": {"message": PRIVATE}},
