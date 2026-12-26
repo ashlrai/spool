@@ -457,6 +457,19 @@ class InventoryTests(unittest.TestCase):
         time.sleep(2.5)
         self.assertEqual(list(self.root.glob("late*")), [])
 
+    def test_executable_names_cannot_escape_unreadable_search_folders(self):
+        folder = self.root / "bin"
+        folder.mkdir()
+        outside = self.root / "outside"
+        outside.write_bytes(b"never execute")
+        outside.chmod(0o700)
+        with patch.object(cloud, "SEARCH", (folder,)), \
+                patch.object(cloud, "WINDOWS", False), \
+                patch.object(os, "listdir", side_effect=PermissionError(13, "Permission denied")):
+            for name in ("../outside", str(outside)):
+                with self.subTest(name=name):
+                    self.assertIsNone(cloud.executable(name))
+
     def test_windows_cmd_shim_counts_as_installed_cli(self):
         shim = self.root / "codex.cmd"
         shim.write_bytes(b"never execute")

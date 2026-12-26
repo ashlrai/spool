@@ -101,6 +101,8 @@ def executable(name):
 
 @lru_cache(maxsize=16)
 def executable_in(name, entries, windows):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        return None
     suffixes = (".exe", ".cmd") if windows else ("",)
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
