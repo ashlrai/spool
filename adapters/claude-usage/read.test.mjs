@@ -1276,6 +1276,30 @@ test("reject mixed sessions, tools, credit fallback and any model execution", as
   }
 });
 
+test("read the usage of a result only once", async () => {
+  const data = events();
+  const counted = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_creation_input_tokens: 1,
+  };
+  const emptyUsage = { input_tokens: 0, output_tokens: 0 };
+  let reads = 0;
+  Object.defineProperty(data[2], "usage", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      reads++;
+      return reads === 1 ? counted : emptyUsage;
+    },
+  });
+  await assert.rejects(
+    collect(mock([builtin], data, {}), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 1);
+});
+
 test("a client that never answers is late, which is no bad report", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const state = {};
