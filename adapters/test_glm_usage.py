@@ -575,12 +575,30 @@ class GlmTests(unittest.TestCase):
             )
         alarm.assert_not_called()
 
+    def test_delayed_fetch_keeps_the_original_plan_key(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        self.response.read.return_value = raw
+
+        class Pending:
+            def __init__(self, work):
+                self.work = work
+
+            def result(self, timeout):
+                glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = "another-job-key"
+                return self.work()
+
+        with patch.object(glm_usage, "background", Pending):
+            self.assertEqual(glm_usage.windows_fetch(10), raw)
+        self.connection.request.assert_called_once_with(
+            "GET", "/api/monitor/usage/quota/limit", headers={"Authorization": KEY}
+        )
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
                 raise glm_usage.FutureTimeout(PRIVATE)
 
-        def fetching(connections=None):
+        def fetching(connections=None, *, key=None):
             if connections is not None:
                 connections.append(self.connection)
 
@@ -599,7 +617,7 @@ class GlmTests(unittest.TestCase):
             def result(self, timeout):
                 raise glm_usage.FutureTimeout(PRIVATE)
 
-        def fetching(connections=None):
+        def fetching(connections=None, *, key=None):
             connections.append(self.connection)
 
         def start(work):
