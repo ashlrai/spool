@@ -1237,6 +1237,9 @@ fn an_unread_entry_that_cannot_fit_is_reported() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("unread changelog entries do not fit"), "{err}");
+    assert!(err.contains("input context (solo)"), "{err}");
+    assert!(err.contains("choose a reader with more input context"), "{err}");
+    assert!(err.contains("spool news read --resource ID --live"), "{err}");
     assert_eq!(f.json(&["news", "status"])["unread"], 1);
     assert!(f.asked().is_empty());
 }

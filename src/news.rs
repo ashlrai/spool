@@ -874,7 +874,8 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let batch = news.batch(room);
     ensure!(
         !batch.is_empty(),
-        "unread changelog entries do not fit in the readers' input context"
+        "unread changelog entries do not fit in the readers' input context ({}); choose a reader with more input context and run `spool news read --resource ID --live` again",
+        active.join(", ")
     );
     let ids: Vec<String> = batch.iter().map(|(id, _)| (*id).clone()).collect();
     let changes: Vec<_> = batch
