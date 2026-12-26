@@ -148,10 +148,7 @@ def read_rows():
                 empty = []
                 while len(raw) <= 512:
                     remaining = deadline - monotonic()
-                    if remaining <= 0:
-                        raise subprocess.TimeoutExpired(child.args, 15)
-                    ready, _, _ = wait_ready(fds, empty, empty, remaining)
-                    if not ready:
+                    if remaining <= 0 or not wait_ready(fds, empty, empty, remaining)[0]:
                         raise subprocess.TimeoutExpired(child.args, 15)
                     chunk = read(fd, 513 - len(raw))
                     if not chunk:
