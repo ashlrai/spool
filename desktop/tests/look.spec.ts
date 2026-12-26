@@ -5,6 +5,8 @@ import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
+// A worker can load this file minutes before a test starts. For exact ages
+// and countdowns, give the browser the same time as the fixture.
 const now=Math.floor(Date.now()/1000)
 const agent=(group:string,more:Partial<Worker>={}):Worker=>({group,billing:'subscription',peer:null,remote:false,windows:[],probe:true,state:'ready',blocked:null,model:null,
   capabilities:[],slot_limit:4,units:1,context_bytes:4096,observation:{state:'available',evidence:'worker_ready',checked_at:now-1},
@@ -81,6 +83,7 @@ test('who works is a bead on the loop, who could stands beside it, and both lead
 })
 
 test('the rings name the accounts, what is left and when it resets',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   await boot(page,s=>{
     s.workers['sonnet-two']=agent('claude',{windows:['claude-week']})
     s.workers.api=agent('api',{provider:'claude-console',billing:'credit',model:'Opus 5.6'})
@@ -424,6 +427,7 @@ test('only a worker goes by its model, and a tool or a member of the team by its
 })
 
 test('recent work is what came out, the latest first and a line each',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const row=(id:string,status:string,ago:number):Job=>({...job(id,'grok',false),status,updated_at:now-ago*60})
   await boot(page,s=>{s.queue.jobs=[job('at-work','claude'),row('waits','queued',0),row('stuck','held',0),row('given-up','cancelled',0),row('parser','verified',9),row('lexer','failed',3),
     row('left','abandoned',12),row('done-before','already_passing',30),...[40,50,60].map(ago=>row('old-'+ago,'verified',ago))]})
@@ -433,6 +437,7 @@ test('recent work is what came out, the latest first and a line each',async({pag
 })
 
 test('jobs that wait for the same are one line, and the next one stands first below it',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const why=(time:string)=>`Waits for claude, which is busy but should deliver in about ${time}, sooner than grok, which has room: 4 of 5 such jobs succeeded at about 9 min each.`
   const row=(id:string,added:number,more:Partial<Job>={}):Job=>({...job(id,'grok',false),status:'queued',writer:null,units:0,submitted_ns:(now-added*60)*1e9,...more})
   const {snapshot:s}=await boot(page,s=>{s.queue.counts={running:1,queued:6,held:1,verified:1};s.queue.jobs=[job('at-work','claude'),row('second',30,{why:why('3 min')}),row('third',5,{why:why('90 s')}),
@@ -523,6 +528,7 @@ test('a dialog, the leader and the theme do not draw the page again',async({page
 })
 
 test('the last state is there at once, while the engine still starts',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const {snapshot:s,asked,times}=await boot(page,s=>{s.queue.jobs[1].status='verified'})
   // Little shows the public cases, so nobody asks for them here.
   expect(times('catalog')).toBe(0)
