@@ -223,7 +223,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         "no valid examples were given; pass at least one valid example"
     );
     let mut bytes = Vec::new();
-    let mut ends = Vec::with_capacity(valid.len());
+    let mut ends = Vec::with_capacity(valid.len() + 1);
+    ends.push(0);
     for text in valid {
         bytes.extend_from_slice(text.as_ref());
         ends.push(bytes.len());
@@ -236,15 +237,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     std::thread::spawn(move || {
         hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut start = 0;
-            let valid: Vec<&[u8]> = ends
-                .iter()
-                .map(|&end| {
-                    let slice = &bytes[start..end];
-                    start = end;
-                    slice
-                })
-                .collect();
+            let valid: Vec<&[u8]> = ends.windows(2).map(|w| &bytes[w[0]..w[1]]).collect();
             let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
