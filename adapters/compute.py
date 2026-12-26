@@ -261,8 +261,6 @@ def mac_profile(text):
         key = key.strip()
         if key in ("Model Name", "Chip", "Processor Name"):
             found[key] = label(value)
-            if found.get("Model Name") and (found.get("Chip") or found.get("Processor Name")):
-                break
     return found
 
 
