@@ -703,10 +703,12 @@ class Email:
                 return None
             # The provider writes the first one. Later ones came with the mail.
             verdict = str(m.get("Authentication-Results", "")).lower()
+            if re.search(r"\bdmarc\s*=\s*fail\b", verdict):
+                return None
             automatic = any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
             ) or bool(m.get_all("X-Spool"))
-            if re.search(r"\bdmarc\s*=\s*fail\b", verdict) or automatic:
+            if automatic:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))

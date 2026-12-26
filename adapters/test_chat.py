@@ -517,6 +517,26 @@ class ChatTests(unittest.TestCase):
             for call in scanned.call_args_list
         ), 0)
 
+    def test_dmarc_failure_does_not_collect_automatic_headers(self):
+        box = chat.Email(EMAIL)
+        raw = self.letter(box, Authentication_Results="mx.google.com; dmarc=fail")
+        m = chat.email.message_from_bytes(raw, policy=chat.email.policy.default)
+        for _ in range(100):
+            m["X-Spool"] = "1"
+        collected, get_all = [], m.get_all
+
+        def counting(name, *args):
+            values = get_all(name, *args)
+            if name in ("Auto-Submitted", "X-Spool"):
+                collected.extend(values or [])
+            return values
+
+        with patch.object(chat.email, "message_from_bytes", return_value=m), \
+             patch.object(m, "get_all", side_effect=counting):
+            self.assertIsNone(box.parse(raw))
+        self.assertEqual(len(collected), 0)
+        self.assertEqual(box.subjects, {})
+
     def test_mail_with_an_impossible_date_is_ignored(self):
         box = chat.Email(EMAIL)
         raw = re.sub(rb"Date: [^\r\n]*", b"Date: Mon, 1 Jan 99999999999 00:00:00 +0000",
