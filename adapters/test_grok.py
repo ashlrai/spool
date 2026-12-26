@@ -1071,6 +1071,19 @@ print(commands[tuple(sys.argv[2:])])
         env = run.call_args.args[3]
         self.assertEqual((env["HOME"], env["USERPROFILE"]), (str(self.root), str(self.root)))
 
+    def test_unnormalized_systemroot_on_windows_is_rejected(self):
+        child = self.root / "child"
+        child.mkdir()
+        os.environ["SYSTEMROOT"] = os.path.join(str(child), os.pardir)
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing_systemroot")
+        run.assert_not_called()
+
     def test_relative_systemroot_on_windows_is_rejected(self):
         os.environ["SYSTEMROOT"] = "relative"
         with (

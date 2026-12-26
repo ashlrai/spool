@@ -313,7 +313,12 @@ def inventory(usage):
             env = {"HOME": cwd, "PATH": os.path.dirname(binary), "TMPDIR": cwd}
             if WINDOWS:
                 systemroot = os.environ.get("SYSTEMROOT")
-                if not (systemroot and os.path.isabs(systemroot) and os.path.isdir(systemroot)):
+                if not (
+                    systemroot
+                    and os.path.isabs(systemroot)
+                    and os.pardir not in Path(systemroot).parts
+                    and os.path.isdir(systemroot)
+                ):
                     return unavailable("missing_systemroot")
                 env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot, TEMP=cwd, TMP=cwd)
 
