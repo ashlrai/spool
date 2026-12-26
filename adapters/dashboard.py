@@ -180,7 +180,7 @@ def claude_meter(value, *, parse=dollars):
         require(0 <= left <= 10000)
         return int(left)
     require(value.endswith(" USD used"))
-    used, total = cents_pair(value[:-9], " / ", parse=parse)
+    used, total = cents_pair(value[:-9], " / ", parse=dollars if parse is None else parse)
     return (total - used) * 10000 // total
 
 

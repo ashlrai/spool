@@ -164,6 +164,11 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["windows"]["win_0"]["remaining_bps"], 7680)
         self.assertEqual(calls, [])
 
+    def test_claude_meter_none_parser_uses_dollars(self):
+        self.assertEqual(
+            D["claude_meter"]("$3.48 / $15 USD used", parse=None), 7680
+        )
+
     def test_claude_meter_keeps_fraction_subtraction_expression(self):
         tree = ast.parse(Path(__file__).with_name("dashboard.py").read_text())
         fn = next(
