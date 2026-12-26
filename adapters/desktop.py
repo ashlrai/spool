@@ -264,21 +264,20 @@ def demo(plan):
     import copy
 
     cached = DEMOS.get(plan)
-    if cached is not None:
-        return copy.deepcopy(cached)
-    # Use a fixed historical clock and an envelope rejected by spool observe.
-    now = 1_700_000_000
-    example = {
-        "version": 1,
-        "plan": plan,
-        "observed_at": now,
-        "included": {"weekly": {"remaining_bps": 6300, "reset_at": now + 4 * 86400}},
-    }
-    if plan == "pro":
-        example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
-    result = {"demo": True, "input": example, "output": normalize(example, plan, now)}
-    DEMOS[plan] = result
-    return copy.deepcopy(result)
+    if cached is None:
+        # Use a fixed historical clock and an envelope rejected by spool observe.
+        now = 1_700_000_000
+        example = {
+            "version": 1,
+            "plan": plan,
+            "observed_at": now,
+            "included": {"weekly": {"remaining_bps": 6300, "reset_at": now + 4 * 86400}},
+        }
+        if plan == "pro":
+            example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
+        cached = {"demo": True, "input": example, "output": normalize(example, plan, now)}
+        DEMOS[plan] = cached
+    return copy.deepcopy(cached)
 
 
 def main(argv):
