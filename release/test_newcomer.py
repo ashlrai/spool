@@ -878,6 +878,36 @@ class PersonTests(unittest.TestCase):
         self.assertIn(changed, failed["app"])
 
 
+    def test_failed_repeat_inspection_keeps_install_logs_and_other_failures(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        self.verifies = 1
+        self.installer = (
+            'if [ -e ~/.local/bin/spool ] && [ "$1" != --app ]; then echo "CLI repeat failed" >&2; exit 1; fi; '
+            'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
+        )
+        self.app = f'if [ -e {newcomer.MAC} ]; then echo "app repeat failed" >&2; exit 1; fi; {APP}'
+        real_look = newcomer.Person.look
+        reads = {}
+
+        def look(person, program):
+            reads[program] = reads.get(program, 0) + 1
+            if reads[program] == 2:
+                if program == person.program:
+                    raise RuntimeError("CLI inspection failed")
+                raise PermissionError("app inspection failed")
+            return real_look(person, program)
+
+        with patch.object(newcomer.Person, "look", look):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["version", "origin", "again", "app"])
+        for step, subject in (("again", "CLI"), ("app", "app")):
+            self.assertIn(f"{subject} repeat failed", failed[step])
+            self.assertIn(f"{subject} inspection failed", failed[step])
+            self.assertIn("Before:", failed[step])
+            self.assertNotIn("After:  None", failed[step])
+        self.assertEqual(reads, {newcomer.UNIX[2]: 2, newcomer.MAC: 2})
+
+
 class LookTests(unittest.TestCase):
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
         data = bytes(11 * 2**16 + 1)

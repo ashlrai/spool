@@ -182,6 +182,14 @@ def proven(out):
         return False
 
 
+def after_failed_repeat(person, program):
+    """Best-effort inspection must not discard the failed installer's log."""
+    try:
+        return person.look(program)
+    except (OSError, RuntimeError) as error:
+        return f"Unknown: {error}"
+
+
 def attempt(person, newest):
     """Each step that fails, with its log."""
     failed = {}
@@ -200,7 +208,7 @@ def attempt(person, newest):
         failed["origin"] = log
     code, second, log = person.install(person.line, person.program)
     if code:
-        second = person.look(person.program)
+        second = after_failed_repeat(person, person.program)
     if code or second != first:
         failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
     code, out, log = person.spool("up spool-demo")
@@ -214,7 +222,7 @@ def attempt(person, newest):
         if not code and first:
             code, second, log = person.install(person.app_line, person.app)
             if code:
-                second = person.look(person.app)
+                second = after_failed_repeat(person, person.app)
         if code or not first or second != first:
             if not code and not first:
                 log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
