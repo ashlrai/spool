@@ -714,7 +714,12 @@ fn reserve(
             )
         })?;
     }
-    let old = meta(&path)?;
+    let old = meta(&path).with_context(|| {
+        format!(
+            "could not check offer receipt path {}; check the state directory and retry",
+            path.display()
+        )
+    })?;
     if let Some(m) = &old {
         check_file(&path, m, "offer receipt path")?;
         claim.status = "review".into();
