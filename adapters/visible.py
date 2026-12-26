@@ -77,7 +77,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     const range = document.createRange(), excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
         return excluded.get(el);
     };
     let previous = null, count = 0, node;
