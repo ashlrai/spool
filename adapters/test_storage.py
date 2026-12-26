@@ -504,6 +504,15 @@ class StorageTests(unittest.TestCase):
             list(storage.Storage(60).caches(models))
         self.assertEqual(scanned.count(str(folder)), 1)
 
+    def test_a_cache_root_inside_a_found_cache_is_not_scanned(self):
+        outer = self.target("outer")
+        inner = self.target("outer/parts/inner")
+        self.given["CACHES"] = [str(self.work), str(inner.parent)]
+        models = storage.argparse.Namespace(found={})
+        with self.later(24):
+            rows = list(storage.Storage(60).caches(models))
+        self.assertEqual([row.path for row in rows], [str(outer)])
+
     def test_separate_cache_roots_do_not_compare_every_found_cache(self):
         roots = []
         for n in range(20):
