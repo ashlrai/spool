@@ -1542,6 +1542,16 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
 
+    def test_symlink_loop_reports_the_affected_path(self):
+        args = self.args("markdown", self.note)
+        # Python 3.9 reports a resolution loop as RuntimeError.
+        with mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop")):
+            with self.assertRaisesRegex(converter.Refused, "^source_path$"):
+                self.convert(*args)
+            with self.assertRaisesRegex(converter.Refused, "^output_path$"):
+                converter.write_packet(self.output, converter.encode({"version": 1}))
+        self.assertFalse(self.output.exists())
+
     def test_relative_or_linked_path_reason_says_what_path_to_use(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]

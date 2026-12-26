@@ -132,7 +132,7 @@ def resolve_exact(path, reason):
     require(path.is_absolute(), hint)
     try:
         require(path.resolve(strict=True) == path, hint)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         raise Refused(reason)
 
 
