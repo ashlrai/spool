@@ -686,9 +686,9 @@ class GlmTests(unittest.TestCase):
                 raise glm_usage.FutureTimeout(PRIVATE)
 
         with patch.object(glm_usage, "background", lambda work: Pending()):
-            self.invoke(envelope(SHORT), reason="arrived on stdin")
-            self.invoke(envelope(SHORT), "--summary", reason="arrived on stdin")
-            self.invoke(envelope(SHORT), *MAPS, reason="arrived on stdin")
+            self.invoke(envelope(SHORT), reason="timed out")
+            self.invoke(envelope(SHORT), "--summary", reason="timed out")
+            self.invoke(envelope(SHORT), *MAPS, reason="timed out")
         self.stdin.buffer.read.assert_not_called()
 
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
