@@ -1513,6 +1513,17 @@ class DevinCommandTests(unittest.TestCase):
             [["--help"], ["auth", "status", "--process-model", "in-process"]],
         )
 
+    def test_permit_names_a_recognized_plan_that_is_not_included(self):
+        for plan in ("Free", "Trial", "Enterprise"):
+            self.account = f"Signed in as {PRIVATE}\nPlan: {plan}\n"
+            with self.subTest(plan=plan), self.assertRaises(ValueError) as stopped:
+                devin.permit(HIGH)
+            self.assertEqual(
+                str(stopped.exception),
+                f"Devin reports the {plan.lower()} plan, which is not an included plan; "
+                "sign in with a Pro, Max, or Team plan and try again",
+            )
+
     def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):
         args = self.included_args()
         self.assertEqual(args.devin_workspace, self.workspace)
