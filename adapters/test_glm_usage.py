@@ -390,6 +390,13 @@ class GlmTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.invoke(data, *args, reason="missing a required field")
 
+    def test_mistyped_percentage_names_a_malformed_response(self):
+        data = envelope(dict(SHORT, percentage=PRIVATE))
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(data, *args, reason="malformed")
+                self.invoke(data, *args, reason="--fetch")
+
     def test_inconsistent_envelopes_and_ambiguous_windows(self):
         data = envelope(SHORT)
         for bad in (

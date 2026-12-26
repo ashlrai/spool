@@ -62,7 +62,10 @@ class QuotaError(ValueError):
 
 def require(ok):
     if not ok:
-        raise ValueError()
+        raise QuotaError(
+            "The quota response is malformed. "
+            "Pipe in the original JSON response or try again with --fetch."
+        )
 
 
 def deadline(*_):
