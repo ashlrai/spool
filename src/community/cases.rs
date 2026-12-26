@@ -390,7 +390,8 @@ impl Challenge {
             ),
             Grant => format!(
                 "A costs more than B (a > b) and B costs at least two units (b >= 2). A spends first from c \
-                 expiring credits. B uses the remaining shared units. Increasing c by one must \
+                 expiring credits. This credit does not add to the shared balance. \
+                 B uses the remaining shared units. Increasing c by one must \
                  give A one more call and cost B exactly {n} calls. Both still run at least once."
             ),
             Tie => format!(

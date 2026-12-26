@@ -2469,6 +2469,17 @@ fn expiring_credit_prompts_state_the_cost_inequalities() {
 }
 
 #[test]
+fn expiring_credit_prompts_state_that_the_credit_is_not_extra() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "grant-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("This credit does not add to the shared balance."),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn hourly_mix_checks_the_first_side_before_replaying_the_second() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
