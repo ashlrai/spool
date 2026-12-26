@@ -396,6 +396,19 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
         self.assertEqual(bot.after, 3)
 
+    def test_discord_keeps_its_cursor_when_message_text_is_malformed(self):
+        bot = chat.Discord(dict(DISCORD, cursor="1"))
+        bot.room = "55"
+        first = dict(id="2", content="first", author=dict(id=DISCORD["person"]))
+        second = dict(id="3", content="second", author=dict(id=DISCORD["person"]))
+        bad = dict(second, content=["second"])
+        with patch.object(bot, "api", side_effect=[[first, bad], [first, second]]):
+            with self.assertRaises(TypeError):
+                list(bot.read())
+            self.assertEqual(bot.after, 1)
+            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
+        self.assertEqual(bot.after, 3)
+
     def test_slack_keeps_its_cursor_when_a_page_is_malformed(self):
         bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
         bot.room = "D1"
