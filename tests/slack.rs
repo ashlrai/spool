@@ -1247,8 +1247,7 @@ sys.exit(code)
                 .count()
         };
         let starts = count();
-        let reconcile =
-            format!("reconcile --sender {SENDER} --expect {digest} --timestamp {root}");
+        let reconcile = format!("reconcile --sender {SENDER} --expect {digest} --timestamp {root}");
         for _ in 0..3 {
             assert_eq!(
                 f.call_for("next", &reconcile, "ok", 1),
