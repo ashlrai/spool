@@ -479,6 +479,10 @@ if __name__ == "__main__":
             print(text(), flush=True)
         except BrokenPipeError:
             closed_pipe(kind)
+        except ValueError:
+            if not sys.stdout.closed:
+                raise
+            closed_pipe(kind)
         except OSError as error:
             closed_pipe(kind, error.strerror or str(error))
 
