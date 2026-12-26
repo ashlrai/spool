@@ -497,27 +497,21 @@ impl News {
         if listed.is_empty() {
             listed = SOURCES.iter().collect();
         }
-        let mut rows: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        let mut rows: BTreeMap<&str, (usize, Option<&Entry>)> = BTreeMap::new();
         let mut unread = 0;
         for e in self.entries.values() {
-            rows.entry(&e.source).or_default().push(e);
+            let row = rows.entry(&e.source).or_insert((0, None));
+            row.0 += usize::from(e.text.is_some());
+            if row.1.is_none_or(|old| e.age() > old.age()) {
+                row.1 = Some(e);
+            }
             unread += usize::from(e.text.is_some());
         }
         let mut view = json!({
             "version":1, "checked_at":self.checked_at,
             "sources":listed.iter().map(|s| {
                 let feed = self.sources.get(s.id);
-                let (unread, latest) = rows.get(s.id).into_iter().flatten().fold(
-                    (0, None::<&Entry>),
-                    |(unread, latest), e| {
-                        let latest = if latest.is_none_or(|old| e.age() > old.age()) {
-                            Some(*e)
-                        } else {
-                            latest
-                        };
-                        (unread + usize::from(e.text.is_some()), latest)
-                    },
-                );
+                let (unread, latest) = rows.get(s.id).copied().unwrap_or((0, None));
                 json!({
                     "id":s.id, "name":s.name, "used":mine.contains(s.id),
                     "url":feed.map(|f| &f.url), "read_at":feed.map(|f| f.read_at),

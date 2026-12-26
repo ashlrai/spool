@@ -2245,6 +2245,28 @@ fn a_failed_software_check_reports_why_it_failed() {
 }
 
 #[test]
+fn status_keeps_one_summary_per_source() {
+    let source = include_str!("../src/news.rs");
+    let view = source
+        .split("    fn view(&self, pool: &Pool) -> Value {")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n\n/// Many pages")
+        .next()
+        .unwrap();
+    assert_eq!(view.matches("Vec<&Entry>").count(), 0);
+
+    let f = Factory::new();
+    f.arrive(&vec![("ollama", "Release", "x"); 700]);
+    let status = f.json(&["news", "status"]);
+    assert_eq!(status["unread"], 700);
+    let sources = status["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["unread"], 700);
+    assert_eq!(sources[0]["latest"]["title"], "Release");
+}
+
+#[test]
 fn status_counts_entries_in_one_pass() {
     let source = include_str!("../src/news.rs");
     let view = source
