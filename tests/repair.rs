@@ -1761,6 +1761,34 @@ fn bare_verifier_runs_from_path_when_a_local_directory_has_its_name() {
 }
 
 #[test]
+fn bare_verifier_on_path_is_not_hijacked_by_local_file_or_symlink() {
+    let r = Repo::new();
+    r.write(PYTHON, "#!/bin/sh\nexit 0\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(r.root().join(PYTHON), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(r.repair(&[], 0)["state"], "finding");
+    assert_eq!(r.read("count").lines().count(), 2);
+    assert_eq!(r.repair(&["--pin", PYTHON], 0)["state"], "finding");
+    assert_eq!(r.read("count").lines().count(), 4);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let marker = r.0.path().join("hijacked");
+        let hijack = r.0.path().join("hijack.sh");
+        fs::write(&hijack, "#!/bin/sh\n: > \"$(dirname \"$0\")/hijacked\"\nexit 0\n").unwrap();
+        fs::set_permissions(&hijack, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_file(r.root().join(PYTHON)).unwrap();
+        std::os::unix::fs::symlink(&hijack, r.root().join(PYTHON)).unwrap();
+        assert_eq!(r.repair(&[], 0)["state"], "finding");
+        assert!(!marker.exists());
+        assert_eq!(r.read("count").lines().count(), 6);
+    }
+}
+
+#[test]
 fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
     let r = Repo::new();
     let missing_abs = r.0.path().join("missing-checker.sh");

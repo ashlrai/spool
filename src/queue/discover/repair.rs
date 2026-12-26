@@ -330,11 +330,10 @@ impl Options {
                     .canonicalize()
                     .with_context(|| format!("invalid repair verifier executable {exe_arg:?}"))?,
             )
+        } else if on_path(exe_arg) {
+            None
         } else {
-            root.join(exe_arg)
-                .canonicalize()
-                .ok()
-                .filter(|exe| !exe.is_dir() || !on_path(exe_arg))
+            root.join(exe_arg).canonicalize().ok()
         };
         if let Some(exe) = &exe {
             ensure!(
@@ -364,11 +363,14 @@ impl Options {
                 continue;
             }
             let path = file.to_str().context("expected a UTF-8 checker path")?;
-            for arg in self.verify.iter_mut().filter(|arg| {
-                root.join(arg.as_str())
-                    .canonicalize()
-                    .is_ok_and(|p| same_file(&p, &file))
-            }) {
+            for arg in self.verify[usize::from(exe.is_none())..]
+                .iter_mut()
+                .filter(|arg| {
+                    root.join(arg.as_str())
+                        .canonicalize()
+                        .is_ok_and(|p| same_file(&p, &file))
+                })
+            {
                 *arg = path.into();
             }
             pins.insert(file);
