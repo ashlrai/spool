@@ -298,7 +298,7 @@ def codex_look(args, job):
         return dict(state="ended")
     if size == seen:
         return dict(state="working")
-    if seen is None or seen > size:
+    if seen is None:
         at = seen = max(0, size - (1 << 16))
     fresh = data = b""
     if seen < size:
@@ -319,7 +319,6 @@ def codex_look(args, job):
             at += len(data)
         else:
             end = len(data) if data.endswith((b"\n", b"\r")) else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
-            ended = False
             if end and (TURN_ENDS.search(data) or codex_escaped(data, (b"type", b"turn.completed", b"turn.failed"))):
                 whole = data if end == len(data) else data[:end]
                 ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
