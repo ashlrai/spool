@@ -922,6 +922,16 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.say("grok", "stop")["state"], "stopped")
         self.assertEqual(self.asked[-1], ("POST", f"api.cursor.com/v1/agents/{agent}/runs/run-1/cancel", {}))
 
+    def test_grok_retries_use_the_same_identity_for_commit_casing(self):
+        for commit in ("dc" * 20, "dc" * 32):
+            self.replies = [(201, dict(agent=dict(id="bc-1")))] * 2
+            for spelling in (commit, commit.title()):
+                self.job["commit"] = spelling
+                self.assertEqual(self.say("grok", "start")["state"], "started")
+            first, second = [body for _, _, body in self.asked[-2:]]
+            self.assertEqual(first["repos"][0]["startingRef"], commit)
+            self.assertEqual(first, second)
+
     def test_grok_retries_use_the_same_identity_for_repository_casing(self):
         self.replies = [(201, dict(agent=dict(id="bc-1")))] * 2
         for remote in ("git@github.com:Ashlrai/Spool.git", "https://github.com/ashlrai/spool"):
