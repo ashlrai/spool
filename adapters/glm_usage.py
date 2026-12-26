@@ -143,7 +143,10 @@ def fetch(connections=None, *, key=None):
             raise QuotaError(NO_READING)
         return raw
     finally:
-        connection.close()
+        try:
+            connection.close()
+        except OSError:
+            pass  # Cleanup must not hide the quota result.
 
 
 def unique(pairs):

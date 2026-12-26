@@ -673,6 +673,21 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT, WEEK), "--fetch", *MAPS, reason="cut short")
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_connection_close_error_preserves_the_quota_result(self):
+        self.connection.close.side_effect = OSError(PRIVATE)
+        self.response.status = 401
+        self.invoke(envelope(SHORT), "--fetch", reason="Set ZAI_CODING_PLAN_KEY")
+        self.response.status = 200
+        self.response.read.side_effect = TimeoutError(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        self.response.read.side_effect = None
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.assertEqual(self.connection.close.call_count, 3)
+
     def test_empty_fetch_body_is_no_reading_not_a_response_to_check(self):
         for length in (0, None):
             with self.subTest(length=length):
