@@ -420,8 +420,7 @@ impl Options {
                 "The selected check failed. Address the stated goal.".into(),
             );
         }
-        let mut files = self.write.clone();
-        files.extend(self.context.iter().cloned());
+        let files = [self.write.as_slice(), self.context.as_slice()].concat();
         let exe_arg = self.verify[0].as_str();
         let exe_is_path = exe_arg.contains(['/', '\\']) || matches!(exe_arg, "." | "..");
         let exe = if exe_is_path {
