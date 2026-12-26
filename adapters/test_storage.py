@@ -1009,6 +1009,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
         self.assertEqual(list(self.temp.iterdir()), [small])
 
+    def test_a_model_in_the_temp_folder_is_no_leftover(self):
+        hub = self.temp / "hub"
+        model = self.file(hub / "models--org--name/snapshots/1/model.safetensors", BLOCK * 6)
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        with patch.dict(os.environ, {"HF_HUB_CACHE": str(hub)}):
+            self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
+        self.assertTrue(model.exists())
+        self.assertFalse(image.exists())
+
     def test_recently_read_leftovers_stay_until_they_are_idle(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         download = self.file(self.temp / "download/image.iso", BLOCK * 6)
