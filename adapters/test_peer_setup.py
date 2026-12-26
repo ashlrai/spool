@@ -442,6 +442,18 @@ class PeerSetupTests(unittest.TestCase):
             os.close(fd)
         self.assertFalse(self.worker.exists())
 
+    def test_first_install_can_use_a_folder_created_concurrently(self):
+        original = os.mkdir
+
+        def race(path, mode=0o777, *, dir_fd=None):
+            if path == peer.FOLDER and dir_fd is not None:
+                original(path, mode, dir_fd=dir_fd)
+            original(path, mode, dir_fd=dir_fd)
+
+        with patch.object(os, "mkdir", race):
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_a_restrictive_umask_cannot_make_a_new_folder_unusable(self):
         restore = os.umask(0o777)
         try:

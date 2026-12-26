@@ -240,7 +240,8 @@ def setup(worker_sha256, expected, payload_hex):
                 return "busy", None, None
             umask = os.umask(0o077)
             try:
-                os.mkdir(FOLDER, mode=0o700, dir_fd=root)
+                with suppress(FileExistsError):
+                    os.mkdir(FOLDER, mode=0o700, dir_fd=root)
             finally:
                 os.umask(umask)
         folder, folder_id = directory(FOLDER, root)
