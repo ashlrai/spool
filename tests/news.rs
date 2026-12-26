@@ -1186,8 +1186,10 @@ fn disabled_readers_do_not_block_or_shrink_an_enabled_reader() {
     assert!(err.contains("choose from solo"), "{err}");
 
     f.arrive(&[("ollama", "v0.40", "Structured output can now stream.")]);
-    f.answer(json!([{"change":0,"kind":"feature","summary":"Structured output streams.",
-        "advice":"Use it.","spool":false}]));
+    f.answer(
+        json!([{"change":0,"kind":"feature","summary":"Structured output streams.",
+        "advice":"Use it.","spool":false}]),
+    );
     let read = f.json(&["news", "read", "--resource", "small,solo", "--live"]);
     assert_eq!(read["status"], "read", "{read}");
     assert_eq!(read["read"]["by"], "solo", "{read}");
