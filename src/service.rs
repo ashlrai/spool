@@ -950,6 +950,7 @@ struct Keeper<'a> {
     state: &'a Path,
     pool: &'a Path,
     record: PathBuf,
+    this: PathBuf,
     book: Book,
     marked: Stamp,
     reads: u64,
@@ -965,6 +966,7 @@ impl<'a> Keeper<'a> {
             state,
             pool,
             record: state.join(RECORD),
+            this: PathBuf::new(),
             book: Book::default(),
             marked: None,
             reads: 1,
@@ -974,6 +976,15 @@ impl<'a> Keeper<'a> {
             order_checks: 0,
         }
     }
+
+    fn program(&self) -> &Path {
+        if self.book.program.as_os_str().is_empty() {
+            &self.this
+        } else {
+            &self.book.program
+        }
+    }
+
     fn log(&self, row: Value) {
         log(self.state, row);
     }
@@ -1040,13 +1051,13 @@ impl<'a> Keeper<'a> {
             };
             self.book = book;
         }
-        let this = absolute(env::current_exe()?)?;
+        self.this = absolute(env::current_exe()?)?;
         if cfg!(windows) && !copied {
             // A program that runs cannot be replaced there. So a copy does this
             // work, and an update finds the original at rest between two rounds.
             let copy = self.state.join("service.exe");
             let mut tries = 100;
-            while let Err(err) = fs::copy(&this, &copy) {
+            while let Err(err) = fs::copy(&self.this, &copy) {
                 // The copy before this one can take a moment to leave.
                 tries -= 1;
                 ensure!(tries > 0, "cannot write {}: {err}", copy.display());
@@ -1056,7 +1067,11 @@ impl<'a> Keeper<'a> {
             release(&copy, self.pool, &["--copied"])?;
             return Ok(Value::Null);
         }
-        let own = stamp(if copied { &self.book.program } else { &this });
+        let own = stamp(if copied {
+            self.program()
+        } else {
+            self.this.as_path()
+        });
         // Status still calls the last run running until this is written. Do it
         // before `began`, so whoever waits for that sees how those runs ended.
         if self.book.commands.values().any(|kept| kept.since.is_some())
@@ -1100,7 +1115,7 @@ impl<'a> Keeper<'a> {
             if !self.refresh()? {
                 return Ok(Value::Null);
             }
-            let new = stamp(&self.book.program);
+            let new = stamp(self.program());
             if new.is_none() || new == own {
                 continue;
             }
@@ -1108,14 +1123,14 @@ impl<'a> Keeper<'a> {
             #[cfg(unix)]
             {
                 // The process stays the same, so the system does not notice.
-                let mut next = crate::own_umask(Command::new(&self.book.program));
+                let mut next = crate::own_umask(Command::new(self.program()));
                 next.arg("--pool").arg(self.pool).args(["service", "run"]);
                 let err = std::os::unix::process::CommandExt::exec(&mut next);
                 self.log(json!({"event":"renewed", "error":err.to_string()}));
             }
             #[cfg(windows)]
             {
-                release(&self.book.program, self.pool, &[])?;
+                release(self.program(), self.pool, &[])?;
                 return Ok(Value::Null);
             }
         }
@@ -1257,7 +1272,8 @@ impl<'a> Keeper<'a> {
     }
 
     fn begin(&self, name: &str, order: &Order, left: u64) -> Result<(Option<Run>, Note)> {
-        let mut command = apart(&self.book.program);
+        let program = self.program();
+        let mut command = apart(program);
         command.arg("--pool").arg(&order.pool).arg("--kept");
         let mut seconds = left;
         if order.seconds > 0 {
@@ -1279,7 +1295,7 @@ impl<'a> Keeper<'a> {
         let child = match child {
             Ok(child) => child,
             Err(err) => {
-                let (program, folder) = (self.book.program.display(), order.folder.display());
+                let (program, folder) = (program.display(), order.folder.display());
                 let error = format!("cannot start {program} in {folder}: {err}");
                 let note = self.ended(name, order.clone(), None, Some(error), true);
                 return Ok((None, note));
@@ -1353,10 +1369,10 @@ impl<'a> Keeper<'a> {
         let mut command = apart(if cfg!(windows) {
             env::current_exe()?
         } else {
-            self.book.program.clone()
+            self.program().to_owned()
         });
         #[cfg(windows)]
-        command.env(crate::upkeep::ORIGINAL, &self.book.program);
+        command.env(crate::upkeep::ORIGINAL, self.program());
         command.arg("--pool").arg(pool);
         command.args(["upkeep", "maintain", "--if-due"]);
         // It may use what the commands of this pool may use.

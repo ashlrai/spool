@@ -2606,3 +2606,37 @@ fn status_omits_missing_folder_and_pool_in_retry_hints() {
     assert!(!says(&failed, "summary", "Run in:"), "{failed}");
     assert!(!says(&failed, "summary", "''"), "{failed}");
 }
+
+#[test]
+fn a_record_without_a_program_runs_with_the_current_spool() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({
+        "version": 1,
+        "commands": {
+            "usage": {
+                "args": ["usage", "--watch", "60"],
+                "folder": place.pool(),
+                "pool": place.at("pool.json"),
+                "turn": 1,
+            }
+        }
+    });
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let mut run = place
+        .command(&place.program(), &["service", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut row = Value::Null;
+    place.until("usage started or failed", || {
+        row = place.status()["commands"]["usage"].take();
+        matches!(row["status"].as_str(), Some("running" | "failed"))
+    });
+    place.json(&["service", "stop"]);
+    let status = run.wait().unwrap();
+    assert!(status.success());
+    assert_eq!(row["status"], "running", "{row}");
+}
