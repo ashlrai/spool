@@ -98,10 +98,10 @@ def executable_in(name, entries, windows):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         return None
     filenames = (name + ".exe", name + ".cmd") if windows else (name,)
+    keys = tuple(filename.casefold() for filename in filenames) if windows else filenames
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
-        for filename in filenames:
-            key = filename.casefold() if windows else filename
+        for filename, key in zip(filenames, keys):
             if names is not None and key not in names:
                 continue
             try:

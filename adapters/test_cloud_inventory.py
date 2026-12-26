@@ -1273,6 +1273,27 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(checked.call_count, 32)
         self.assertEqual(additions, [".exe", ".cmd"])
 
+    def test_windows_search_folds_filenames_once_across_folders(self):
+        folds = []
+
+        class Name(str):
+            def __add__(self, suffix):
+                return Name(super().__add__(suffix))
+
+            def casefold(self):
+                folds.append(str(self))
+                return super().casefold()
+
+        entries = tuple(self.root / str(index) for index in range(16))
+        expected = entries[-1] / "codex.cmd"
+        cloud.executable_in.cache_clear()
+        self.addCleanup(cloud.executable_in.cache_clear)
+        with patch.object(cloud, "folder_entries", return_value={"codex.exe", "codex.cmd"}), \
+                patch.object(Path, "is_file", lambda path: path == expected), \
+                patch.object(os, "access", return_value=True):
+            self.assertEqual(cloud.executable_in(Name("codex"), entries, True), expected)
+        self.assertEqual(folds, ["codex.exe", "codex.cmd"])
+
     def test_executable_checks_duplicate_path_entries_once(self):
         blocked = self.root / "blocked"
         checked = []
