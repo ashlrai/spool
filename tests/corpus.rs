@@ -786,13 +786,13 @@ fn reader_thread_panic_in_a_process_of_its_own() {
         odd::each(vec!["private-thread-text".to_string()], |text| {
             let text = text.to_vec();
             std::thread::Builder::new()
-            .name("reader-child".to_string())
-            .spawn(move || {
-                panic!("invalid input: {}", String::from_utf8_lossy(&text));
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+                .name("reader-child".to_string())
+                .spawn(move || {
+                    panic!("invalid input: {}", String::from_utf8_lossy(&text));
+                })
+                .unwrap()
+                .join()
+                .unwrap();
             true
         });
     });
