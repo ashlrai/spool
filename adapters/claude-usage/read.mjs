@@ -133,14 +133,14 @@ export function observation(report, options, now) {
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
 // deployment aliases and unresolved aliases never become model IDs.
-const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 function efforts(row) {
   const levels = row?.supportedEffortLevels;
   if (levels === undefined) return levels;
-  check(Array.isArray(levels) && levels.length <= EFFORTS.length);
+  check(Array.isArray(levels) && levels.length <= EFFORTS.size);
   const copy = [...levels];
-  check(copy.every((level) => EFFORTS.includes(level)));
+  check(copy.every((level) => EFFORTS.has(level)));
   return copy;
 }
 

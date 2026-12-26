@@ -1288,12 +1288,15 @@ test("read no model target for a name outside every model group", async () => {
   assert.equal(reads, 0);
 });
 
-test("match each model name once without rewriting or scanning aliases", async () => {
+test("match each model name once without rewriting or scanning aliases or effort levels", async () => {
   const rows = [
     { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]" },
     { value: "claude-opus-5-6[1m]" },
     { value: "haiku" },
-    ...Array.from({ length: 253 }, (_, i) => ({ value: `claude-sonnet-${i}` })),
+    ...Array.from({ length: 253 }, (_, i) => ({
+      value: `claude-sonnet-${i}`,
+      supportedEffortLevels: ["low", "high", "max"],
+    })),
   ];
   const origExec = RegExp.prototype.exec;
   const origReplace = String.prototype.replace;
@@ -1324,6 +1327,7 @@ test("match each model name once without rewriting or scanning aliases", async (
   assert.equal(Object.keys(sample.models.claude).length, 255);
   assert.equal(sample.models.claude.opus.model, "claude-opus-5-6");
   assert.equal(sample.models.claude["claude-opus-5-6"].model, "claude-opus-5-6");
+  assert.deepEqual(sample.models.claude["claude-sonnet-252"].efforts, ["low", "high", "max"]);
   assert.equal(modelMatches, 255);
   assert.equal(rewrites, 0);
   assert.equal(aliasScans, 0);
