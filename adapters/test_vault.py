@@ -316,6 +316,34 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(refused.exception.status, 403)
         self.assertEqual(hosts.checks, 2)
 
+    def test_allowed_hosts_are_not_scanned_for_every_request(self):
+        class Hosts(list):
+            checks = 0
+
+            def __contains__(self, host):
+                type(self).checks += 1
+                return super().__contains__(host)
+
+        keys = [
+            {"name": f"K{i}", "secret": f"secret-{i}", "ticket": f"stand-in-{i}",
+             "hosts": Hosts([f"api{i}.other.dev"]), "mark": str(self.mark.with_name(f"K{i}-used"))}
+            for i in range(10)
+        ]
+        keys.append({"name": "KEY", "secret": SECRET, "ticket": TICKET,
+                     "hosts": [self.host], "mark": str(self.mark)})
+        door = vault.serve(keys)
+        threading.Thread(target=door.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(door.server_close)
+        self.addCleanup(door.shutdown)
+        for _ in range(5):
+            conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("GET", f"/{self.host}/v1/x?q=1", headers={"Authorization": TICKET})
+            reply = conn.getresponse()
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(Hosts.checks, 0)
+
     def test_a_key_in_many_headers_is_kept_once_for_noting(self):
         key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
                "hosts": [self.host], "mark": str(self.mark)}

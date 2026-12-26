@@ -288,6 +288,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
 class Door(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     keys = ()
+    hosts = frozenset()
 
     def log_message(self, *_):
         pass
@@ -381,8 +382,8 @@ class Door(BaseHTTPRequestHandler):
         # A query may follow the host at once, as in a rewritten Location.
         host, rest = re.match(r"([^/?]*)/?(.*)", self.path[1:]).groups()
         host = host.lower()
-        if not any(host in k["hosts"] for k in self.keys):
-            allowed = ", ".join(sorted({h for k in self.keys for h in k["hosts"]}))
+        if host not in self.hosts:
+            allowed = ", ".join(sorted(self.hosts))
             why = f"start the path with an allowed host: {allowed}" if allowed else "no keys are available"
             raise Refused(404, why)
         # In a part of an answer, half a key would pass unseen.
@@ -624,7 +625,8 @@ class Server(socketserver.ThreadingTCPServer):
 
 def serve(keys):
     keys = tuple(keys)
-    door = type("Keys", (Door,), {"keys": keys, "prepared": prepare(keys)})
+    hosts = frozenset(h for k in keys for h in k["hosts"])
+    door = type("Keys", (Door,), {"keys": keys, "hosts": hosts, "prepared": prepare(keys)})
     return Server(("127.0.0.1", 0), door)
 
 
