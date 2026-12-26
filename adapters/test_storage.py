@@ -643,9 +643,12 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.sweep()["refused"], {})
 
     def test_a_relative_cache_root_says_to_list_its_full_path(self):
-        self.given["CACHES"] = ["."]
+        missing = os.path.join(self.root.name, "missing")
+        self.assertFalse(os.path.exists(missing))
+        self.given["CACHES"] = [".", missing]
         report = self.sweep("--free", "all")
-        self.assertEqual(report["refused"], {".": "is not an absolute path, list its full path instead"})
+        why = "is not an absolute path, list its full path instead"
+        self.assertEqual(report["refused"], {".": why, missing: why})
 
     def test_a_cache_root_that_cannot_be_read_is_reported(self):
         scandir = os.scandir
