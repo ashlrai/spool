@@ -311,6 +311,11 @@ impl Options {
                 !has_file(&files, exe),
                 "repair verifier executable cannot be a worker file: {exe_arg:?}"
             );
+        } else {
+            ensure!(
+                on_path(exe_arg),
+                "invalid repair verifier executable {exe_arg:?}: not found on PATH"
+            );
         }
         let mut pins = BTreeSet::<PathBuf>::new();
         for name in &self.pin {

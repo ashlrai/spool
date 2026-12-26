@@ -1619,6 +1619,7 @@ fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
     let missing_abs = r.0.path().join("missing-checker.sh");
     let root_abs = r.root();
     for (exe, expected) in [
+        ("spool-missing-verifier-73f92b", "not found on PATH"),
         ("./missing.sh", "invalid repair verifier executable"),
         ("src/missing.py", "invalid repair verifier executable"),
         (
