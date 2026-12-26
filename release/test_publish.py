@@ -1259,6 +1259,25 @@ class PublishTests(unittest.TestCase):
                 patch.object(publish, "run", side_effect=answers), patch.object(publish.time, "sleep"):
             self.assertEqual(publish.written("v0.1.0", []), "Better.")
 
+    def test_repeated_lost_answers_cancel_the_release_note_job(self):
+        jobs, cancelled = [], []
+
+        def run(*argv, **_):
+            if argv[1] == "factories":
+                return json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]})
+            if argv[3:5] == ("queue", "add"):
+                jobs.append(argv[argv.index("--id") + 1])
+            if argv[3:5] == ("queue", "status"):
+                raise subprocess.TimeoutExpired("spool", 60)
+            if argv[3:5] == ("queue", "cancel"):
+                cancelled.append(argv[5])
+            return "{}"
+
+        with patch.multiple(publish, ROOT=self.root, run=run), patch.object(publish.time, "sleep"):
+            self.assertIsNone(publish.written("v0.1.0", []))
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(cancelled, jobs)
+
     def test_malformed_factory_output_does_not_stop_the_release_notes(self):
         answer = json.dumps({"factories": None})
         with patch.object(publish, "run", return_value=answer):

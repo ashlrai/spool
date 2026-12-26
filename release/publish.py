@@ -512,6 +512,7 @@ def written(before, changes):
                             subprocess.SubprocessError):
                         lost += 1
                         if lost == 15:
+                            spool("--pool", pool, "queue", "cancel", job)
                             return None
                         continue
                     lost = 0
