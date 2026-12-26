@@ -159,6 +159,10 @@ def read_rows():
                 break
             raw += chunk
     if len(raw) > 512:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
         # Oversized helper output is a desktop.swift problem, not a panel problem.
         raise Failure(
             "No display reading. desktop.swift printed more than 512 bytes. "

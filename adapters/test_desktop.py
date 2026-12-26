@@ -279,6 +279,14 @@ class DesktopTests(unittest.TestCase):
             "Restore the original file or use an offline mode listed in --help.\n",
         )
 
+    def test_oversized_helper_output_stops_reader_descendants(self):
+        for failure in (None, ProcessLookupError(), PermissionError()):
+            with self.subTest(failure=failure):
+                self.killpg.reset_mock()
+                self.killpg.side_effect = failure
+                self.test_oversized_helper_output_is_named()
+                self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_unreadable_helper_output_is_named(self):
         self.read.side_effect = OSError(PRIVATE)
         out, err = io.StringIO(), io.StringIO()
