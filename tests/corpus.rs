@@ -975,6 +975,25 @@ fn odd_each_duplicate_memory_in_a_process_of_its_own() {
     assert!(failed.is_err());
     let kept = kept.load(Ordering::Relaxed);
     assert!(kept > 0 && kept < 4096 * 4096 / 10, "kept {kept} bytes");
+
+    // Each position needs a slice, but the whole run needs one fingerprint.
+    let examples = 131_072;
+    let before = LIVE.load(Ordering::Relaxed);
+    let kept = Arc::new(AtomicUsize::new(0));
+    let seen = kept.clone();
+    let failed = std::panic::catch_unwind(move || {
+        odd::each_from(vec!["x"; examples], move |_| {
+            seen.store(
+                LIVE.load(Ordering::Relaxed).saturating_sub(before),
+                Ordering::Relaxed,
+            );
+            false
+        });
+    });
+    assert!(failed.is_err());
+    let kept = kept.load(Ordering::Relaxed);
+    let slices = examples * std::mem::size_of::<&[u8]>();
+    assert!(kept > 0 && kept < slices + 1_000_000, "kept {kept} bytes");
 }
 
 #[test]

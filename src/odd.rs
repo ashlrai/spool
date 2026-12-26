@@ -224,6 +224,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     );
     let mut bytes = Vec::new();
     let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
+    let mut runs = 0usize;
     for text in valid {
         let text = text.as_ref();
         // Keep every position for seeded picks, but share consecutive copies.
@@ -233,6 +234,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 continue;
             }
         }
+        runs += 1;
         let start = bytes.len();
         bytes.extend_from_slice(text);
         ranges.push(start..bytes.len());
@@ -246,7 +248,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let valid: Vec<&[u8]> = ranges.into_iter().map(|range| &bytes[range]).collect();
-            let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
+            let mut known = HashMap::with_capacity(runs.saturating_add(MANY));
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
                 unseen(&mut known, fingerprint(text), |_| {
