@@ -414,6 +414,7 @@ func grantRows<Element: Equatable>(
         try check(field(cell,"AXRole") == "AXCell")
         try count(cell,"AXRowIndexRange",row)
         try count(cell,"AXColumnIndexRange",column)
+        try count(cell,"AXARIARowIndex",row+1)
         try count(cell,"AXARIAColumnIndex",column+1)
     }
     var accounts = 0, partial = false, tables = [Element]()
