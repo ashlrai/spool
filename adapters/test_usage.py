@@ -816,6 +816,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check(raw.encode(), *CLAUDE, short=6799)
         self.check(json.dumps(data).replace("32.001", "32.01").encode(), *CLAUDE, short=6799)
 
+    def test_google_and_agy_window_errors_never_authorize_work(self):
+        bucket = {"remaining_fraction": 1, "reset_time": STAMP, "error": PRIVATE}
+        self.reject({"quota": {"bucket": bucket}}, *GOOGLE)
+        data = agy()
+        data["command"]["data"]["groups"][-1]["buckets"][-1]["error"] = PRIVATE
+        self.reject(data, *AGY)
+
     def test_claude_window_error_never_authorizes_work(self):
         window = {"used_percentage": 0, "resets_at": RESET, "error": PRIVATE}
         self.reject({"rate_limits": {"five_hour": window}}, *CLAUDE)
