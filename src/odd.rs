@@ -188,9 +188,9 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
     let at = at.min(text.len());
     let apart = |b: &u8| b" ,:;=?&#|/\\{}[]()<>\t\r\n\x0b\x0c\x1c\x1d\x1e\x1f\0".contains(b);
     let starts = |i: usize| i == 0 || apart(&text[i - 1]) || matches!(text[i - 1], b'"' | b'\'');
-    let closes = |rest: &[u8], quote: u8| {
+    let next_quote = |rest: &[u8], quote: u8| {
         let mut escaped = false;
-        rest.iter().any(|&b| {
+        rest.iter().position(|&b| {
             if escaped {
                 escaped = false;
                 false
@@ -201,6 +201,14 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
                 b == quote
             }
         })
+    };
+    let closes = |rest: &[u8], quote: u8| {
+        let Some(i) = next_quote(rest, quote) else {
+            return false;
+        };
+        !((i == 0 || apart(&rest[i - 1]))
+            && rest.get(i + 1).is_some_and(|b| !apart(b))
+            && next_quote(&rest[i + 1..], quote).is_some())
     };
     let mut open = None;
     let mut escaped = false;
