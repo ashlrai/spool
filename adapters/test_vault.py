@@ -113,6 +113,7 @@ class Service(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Set-Cookie", "session=one; Path=/")
             self.send_header("Set-Cookie", "session=two; Path=/api.other.dev/")
+            self.send_header("Clear-Site-Data", '"*"')
             self.send_header("X-Kept", "2")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -1250,6 +1251,7 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/cookies", Authorization=TICKET)
         self.assertEqual((reply.status, reply.read()), (200, b""))
         self.assertIsNone(reply.headers.get_all("Set-Cookie"))
+        self.assertIsNone(reply.headers.get_all("Clear-Site-Data"))
         self.assertEqual(reply.headers["X-Kept"], "2")
 
     def test_an_answer_header_for_one_connection_goes_no_further(self):
