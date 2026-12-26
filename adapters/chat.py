@@ -394,8 +394,8 @@ class Slack:
             data = self.api("conversations.history", get=True, **query)
             rows.extend(data["messages"])
             meta = data.get("response_metadata") or {}
-            cursor = str(meta.get("next_cursor") or "") if data.get("has_more") is True else ""
-            if data.get("has_more") is True and (not cursor or cursor in seen):
+            cursor = str(meta.get("next_cursor") or "")
+            if (cursor and cursor in seen) or (not cursor and data.get("has_more") is True):
                 raise Trouble("offline")
         start, found = self.after, []
         after = float(self.after)

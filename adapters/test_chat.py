@@ -286,6 +286,19 @@ class ChatTests(unittest.TestCase):
         self.assertIn("cursor=PAGE2", wire.sent[1][2])
         self.assertNotIn("has_more", wire.sent[0][2])
 
+    def test_slack_follows_a_history_cursor_without_has_more(self):
+        older = dict(ts="1001.000001", user=SLACK["person"], text="older")
+        newer = dict(ts="1002.000001", user=SLACK["person"], text="newer")
+        wire, on = through(
+            (200, dict(ok=True, messages=[newer], response_metadata=dict(next_cursor="PAGE2"))),
+            (200, dict(ok=True, messages=[older])),
+        )
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        with on:
+            self.assertEqual([m["text"] for m in bot.read()], ["older", "newer"])
+        self.assertIn("cursor=PAGE2", wire.sent[1][2])
+
     def test_slack_does_not_advance_when_pagination_stalls(self):
         for cursor in ("", "PAGE2"):
             page = dict(ok=True, messages=[dict(ts="1001.000001", user=SLACK["person"], text="new")],
