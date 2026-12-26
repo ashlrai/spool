@@ -365,7 +365,11 @@ def permit(uid, preview=None):
             "use a versioned SWE model such as swe-2-1-high or a family such as swe-high",
         )
     else:
-        require(uid == preview and preview_uid(uid))
+        require(
+            uid == preview and preview_uid(uid),
+            "Devin preview selection is unsupported; "
+            "use the same exact non-SWE model ID for the model and preview, without a moving alias",
+        )
     report, modern = inventory(included_only=True)
     if alias:
         uid = newest(report, uid)

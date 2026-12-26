@@ -715,6 +715,23 @@ class DevinCatalogTests(unittest.TestCase):
                 )
             load.assert_not_called()
 
+    def test_permit_explains_invalid_preview_selections(self):
+        with patch("devin_inventory.inventory") as load:
+            for uid, preview in (
+                ("glm-5.3", "glm-5.4"),
+                ("glm-latest", "glm-latest"),
+                (HIGH, HIGH),
+            ):
+                with self.subTest(uid=uid, preview=preview):
+                    with self.assertRaises(ValueError) as stopped:
+                        devin.permit(uid, preview=preview)
+                    self.assertEqual(
+                        str(stopped.exception),
+                        "Devin preview selection is unsupported; "
+                        "use the same exact non-SWE model ID for the model and preview, without a moving alias",
+                    )
+            load.assert_not_called()
+
     def test_permit_skips_inventory_for_ineligible_model_or_preview(self):
         with patch("devin_inventory.inventory") as load:
             for uid, preview in (
