@@ -80,19 +80,20 @@ def posix_user():
         return str(os.geteuid())
 
 
-def cached(fn):
+def cached(fn, key=lambda *args: args):
     cache, lock = [], Lock()
 
     def call(*args):
+        token = key(*args)
         with lock:
-            if not cache or cache[0] != args:
-                cache[:] = [args, fn(*args)]
+            if not cache or cache[0] != token:
+                cache[:] = [token, fn(*args)]
             return cache[1]
 
     return call
 
 
-join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
+join_search_path = cached(lambda search: os.pathsep.join(map(str, search)), tuple)
 
 
 def executable(name):
