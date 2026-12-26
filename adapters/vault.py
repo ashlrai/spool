@@ -308,10 +308,8 @@ class Door(BaseHTTPRequestHandler):
             return
         while True:
             line = self.rfile.readline(100)
-            if not line.endswith(b"\r\n"):
-                raise Refused(400, "the chunked body is not valid")
             raw = line.split(b";")[0].strip()
-            if not re.fullmatch(rb"[0-9a-fA-F]+", raw):
+            if not line.endswith(b"\r\n") or not re.fullmatch(rb"[0-9a-fA-F]+", raw):
                 raise Refused(400, "the chunked body is not valid")
             size = int(raw, 16)
             if not size:
