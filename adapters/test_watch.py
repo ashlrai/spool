@@ -791,7 +791,7 @@ class WatchTests(unittest.TestCase):
             (errno.ENOMEM, StopIteration, ["inspect_failed", "queued"]),
             (errno.EMFILE, StopIteration, ["inspect_failed", "duplicate"]),
             (errno.ENFILE, StopIteration, ["inspect_failed", "duplicate"]),
-            (errno.EACCES, OSError, []),
+            (errno.EACCES, watch.Refused, []),
         ):
             with self.subTest(number=number):
                 # Fail only the first inspect.
@@ -812,6 +812,21 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(
                     [json.loads(x)["event"] for x in output.getvalue().splitlines()], expected
                 )
+
+    def test_spool_start_permission_error_is_explained(self):
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(subprocess, "run", side_effect=OSError(errno.EACCES, "PRIVATE")):
+                with self.assertRaises(watch.Refused) as raised:
+                    watch.main()
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="not_executable",
+                component="spool",
+                action="make it executable or point --spool at a spool executable, then restart watch",
+            ),
+        )
 
     def test_spool_path_drops_relative_command_directories(self):
         real = subprocess.run

@@ -319,7 +319,7 @@ class Mission:
             except subprocess.TimeoutExpired:
                 return None, 124, "spool_timeout"
             except OSError as error:
-                if error.errno in (errno.ENOEXEC, errno.ENOENT):
+                if error.errno in (errno.ENOEXEC, errno.ENOENT, errno.EACCES):
                     raise Refused("not_executable", "spool") from None
                 # Process, memory and descriptor limits are transient. The next tick can retry.
                 limits = (errno.ENOMEM, errno.EMFILE, errno.ENFILE)
