@@ -251,8 +251,15 @@ struct View {
         var groups=[AXUIElement](), promo=[AXUIElement]()
         for section in sections {
             let description=text(section,"AXDescription"), title=text(section,"AXTitle")
-            if description=="Weekly reset" || title=="Weekly reset" { groups.append(section) }
-            if description=="2x usage and a free reset" || title=="2x usage and a free reset" { promo.append(section) }
+            let names=[description,title].filter{!$0.isEmpty}
+            if names.contains("Weekly reset") {
+                try check(names.allSatisfy{$0=="Weekly reset"})
+                groups.append(section)
+            }
+            if names.contains("2x usage and a free reset") {
+                try check(names.allSatisfy{$0=="2x usage and a free reset"})
+                promo.append(section)
+            }
         }
         if !groups.isEmpty {
             let items=try inside(try only(groups),grouped)

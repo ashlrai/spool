@@ -1502,6 +1502,11 @@ nameReads = 0
 let sectionView = try View()
 precondition(sectionView.expiration == "Dec 25, 2:59 AM EST" && sectionView.boost == "Jan 3, 4 PM PT" && sectionView.deadline == "Dec 25, 2:59 AM EST" && sectionView.buttons == [sectionReset])
 precondition(nameReads == 5 + 2 * (extraSections.count + 2))
+for conflict in [node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset","AXTitle":"Other"]),
+                 node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset","AXTitle":"Other"]),
+                 node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset","AXTitle":"2x usage and a free reset"])] {
+    precondition(rows([week],[conflict]) == nil)
+}
 precondition(rows([week],[titledOffer,node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"])]) == nil)
 precondition(rows([week],[titledOffer,titledBanner,node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset"])]) == nil)
 // Confirm a free reset only if everything in its confirmation was read.
