@@ -950,9 +950,14 @@ class ServiceTests(unittest.TestCase):
 
     def test_a_malformed_service_reply_is_refused_clearly(self):
         self.replies = [(200, b"not json")]
-        said = self.say("grok", "start")
-        self.assertEqual(said["state"], "refused")
-        self.assertIn("returned invalid JSON", said["why"])
+        with self.assertRaises(hosted.Refused) as raised:
+            hosted.grok("GET", "/bc-1")
+        self.assertIn("returned invalid JSON", str(raised.exception))
+
+    def test_a_malformed_start_reply_does_not_claim_nothing_started(self):
+        self.replies = [(200, b"not json")]
+        self.assertEqual(self.say("grok", "start")["state"], "unclear")
+        self.assertEqual(len(self.asked), 1)
 
     def test_stop_accepts_a_whitespace_only_reply(self):
         self.replies = [(204, b" \n")]

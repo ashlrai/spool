@@ -256,6 +256,8 @@ def api(host, name, method, path, body=None, headers=None):
     try:
         return json.loads(raw.strip() or b"{}")
     except (ValueError, TypeError):
+        if method == "POST":
+            raise OSError(f"{host} returned invalid JSON.") from None
         raise Refused(f"{host} returned invalid JSON.") from None
 
 
