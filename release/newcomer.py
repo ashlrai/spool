@@ -100,6 +100,10 @@ AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
             '{number, body: (.body // ""), comments}')
 
 
+def visible(text):
+    return "".join(c for c in text if c in "\n\t" or unicodedata.category(c)[0] != "C")
+
+
 def start(*argv, **options):
     """Run it and show what it says. Return its exit code, its answer and its log."""
     # Files, not pipes: a process it leaves running would hold a pipe open.
@@ -118,8 +122,7 @@ def start(*argv, **options):
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
     # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
-    shown = ESCAPES.sub("", log).replace("\r\n", "\n").replace("\r", "\n")
-    shown = "".join(c for c in shown if c in "\n\t" or unicodedata.category(c)[0] != "C")
+    shown = visible(ESCAPES.sub("", log).replace("\r\n", "\n").replace("\r", "\n"))
     print(shown.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
     return code, out, log
 
@@ -279,8 +282,7 @@ def tail(log, most):
             if not match or match.end() <= start:
                 break
             start = esc
-        part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
-        part = "".join(c for c in part if c in "\n\t" or unicodedata.category(c)[0] != "C").strip()
+        part = visible(ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")).strip()
         if len(part) >= most or not start:
             break
         start = max(0, end - 2 * (end - start))
@@ -308,12 +310,11 @@ def describe(failing, link):
         parts.append("### " + names)
         for step, log in failing[systems[0]].items():
             parts.append(STEPS[step])
-            key = log
-            if key in shown:
-                part = shown[key]
+            if log in shown:
+                part = shown[log]
             else:
                 part = tail(log, most)
-                shown[key] = f"    The same log as for {names} above." if part else ""
+                shown[log] = f"    The same log as for {names} above." if part else ""
             if part:
                 parts.append(part)
     return "\n\n".join(parts)
