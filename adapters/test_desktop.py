@@ -792,6 +792,31 @@ class IncludedTests(unittest.TestCase):
             "Run again with it open and writable.\n",
         )
 
+    def test_fragmented_stdin_rejects_trailing_data(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+
+        class FragmentedInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((json.dumps(obj).encode(), b"{}", b""))
+
+            def read(self, _limit):
+                return next(self.chunks)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("not one UTF-8 JSON document", err.getvalue())
+
     def test_unreadable_stdin_is_named(self):
         class BrokenInput:
             def read(self, _limit=-1):
