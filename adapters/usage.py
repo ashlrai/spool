@@ -257,6 +257,7 @@ def agy_groups(data, wanted=None, *, inventory=False):
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
+    require(command.get("disabled", False) is False)
     require("error" not in command["data"])
     require(command["data"].get("disabled", False) is False)
     groups = command["data"]["groups"]

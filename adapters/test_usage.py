@@ -1762,6 +1762,18 @@ print(json.dumps(%r))
         self.check(data, *AGY, short=9876)
         self.assertEqual(self.inventory(data), self.inventory(agy()))
 
+    def test_agy_disabled_command_never_authorizes_work(self):
+        for disabled in (True, "false", 0, None):
+            data = agy()
+            data["command"]["disabled"] = disabled
+            with self.subTest(disabled=disabled):
+                self.reject(data, *AGY)
+                self.reject(data, *INVENTORY)
+        data = agy()
+        data["command"]["disabled"] = False
+        self.check(data, *AGY, short=9876)
+        self.assertEqual(self.inventory(data), self.inventory(agy()))
+
     def test_agy_usage_data_error_never_authorizes_work(self):
         data = agy()
         data["command"]["data"]["error"] = PRIVATE
