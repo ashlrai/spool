@@ -335,7 +335,7 @@ def inventory(included_only=False):
                         )
                     raise FailedCommand(
                         f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
-                        "check the sign-in and connection and try again"
+                        "run `devin auth status` to check sign-in, check the connection and try again"
                     )
                 try:
                     f.seek(0)

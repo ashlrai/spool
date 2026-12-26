@@ -1695,7 +1695,8 @@ class DevinCommandTests(unittest.TestCase):
                 runpy.run_path(devin.__file__, run_name="__main__")
             self.assertEqual(
                 stopped.exception.code,
-                f"`devin {failing}` failed with exit status 1; check the sign-in and connection and try again",
+                f"`devin {failing}` failed with exit status 1; "
+                "run `devin auth status` to check sign-in, check the connection and try again",
             )
 
     def test_empty_or_oversize_help_or_status_is_reported_apart_from_other_failures(self):
