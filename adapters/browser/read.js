@@ -181,7 +181,7 @@ function readDashboard(source, account, labels, offers) {
 
   function turnsPage(b, label = text(b)) {
     return [label, clean(b.getAttribute("aria-label") || "")].some(v =>
-      /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
+      /^(?:(?:go to )?(?:next|prev(?:ious)?|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
   }
 
   function matchesAccount(table) {
