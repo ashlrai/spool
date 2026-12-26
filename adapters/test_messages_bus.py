@@ -1294,6 +1294,19 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(listed.call_count, 0)
                 self.assertEqual(accessed.call_count, 0)
 
+    def test_invalid_engine_skips_pool_path_inspection(self):
+        with tempfile.TemporaryDirectory() as root:
+            pool = Path(root) / "pool.json"
+            pool.touch(mode=0o600)
+            for name, mode in [("not-spool", 0o700), ("spool", 0o600)]:
+                engine = Path(root) / name
+                engine.touch(mode=mode)
+                self.args.__dict__.update(action="preview", spool=engine, pool=pool)
+                with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_engine"):
+                        bus.bridge(self.args)
+                self.assertEqual(listed.call_count, 1)
+
 
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")
 class BridgeTests(unittest.TestCase):

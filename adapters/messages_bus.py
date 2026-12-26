@@ -127,9 +127,9 @@ def bridge(args):
         check(stat.S_ISREG(info.st_mode)
               and info.st_uid in (0, euid)
               and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH), "invalid_paths")
-        check(path != args.spool or not info.st_mode & (stat.S_ISUID | stat.S_ISGID),
-              "invalid_engine")
-    check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
+        check(path != args.spool or (path.name == "spool"
+              and not info.st_mode & (stat.S_ISUID | stat.S_ISGID)
+              and os.access(path, os.X_OK)), "invalid_engine")
     name = "Spool iMessage - " + args.target
     if args.action == "preview":
         return 0, dict(packet(args, "preview"), state="preview", shortcut=name,
