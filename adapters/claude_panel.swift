@@ -60,13 +60,9 @@ func oneChrome<T>(_ apps: [T]) throws -> T {
 var knownPatterns = [String:NSRegularExpression]()
 func regexMatches(_ value: String, _ pattern: String, cache: inout [String:NSRegularExpression],
                   compile: (String) throws -> NSRegularExpression = { try NSRegularExpression(pattern:$0) }) -> Bool {
-    let expression: NSRegularExpression
-    if let known = cache[pattern] { expression = known }
-    else {
-        guard let compiled = try? compile(pattern) else { return false }
-        cache[pattern] = compiled
-        expression = compiled
-    }
+    let cached = cache[pattern]
+    guard let expression = cached ?? (try? compile(pattern)) else { return false }
+    if cached == nil { cache[pattern] = expression }
     return expression.firstMatch(in:value,range:NSRange(value.startIndex...,in:value)) != nil
 }
 func matches(_ value: String, _ pattern: String) -> Bool { regexMatches(value,pattern,cache:&knownPatterns) }
