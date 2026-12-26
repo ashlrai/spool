@@ -240,8 +240,7 @@ def attempt(person, newest):
 def trouble(results):
     """What fails on each system. One that sent no result counts, or nobody would hear of it."""
     told = {row["system"]: row["failed"] for row in results}
-    found = {system: told.get(system, {"result": ""}) for system in SYSTEMS}
-    return {system: failed for system, failed in found.items() if failed}
+    return {system: failed for system in SYSTEMS if (failed := told.get(system, {"result": ""}))}
 
 
 def tail(log, most):
