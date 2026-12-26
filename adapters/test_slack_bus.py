@@ -596,6 +596,19 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 self.assertEqual(str(held.exception), state)
 
+    def test_rejected_tokens_name_the_credential_and_next_step(self):
+        for code in ("invalid_auth", "token_revoked", "token_expired", "account_inactive", "not_authed"):
+            with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({"ok": False, "error": code}).encode("utf8")
+                with self.assertRaises(bus.Hold) as held:
+                    bus.api(TOKEN, "auth.test", {})
+                self.assertEqual(str(held.exception),
+                                 "token_revoked" if code == "token_revoked" else "invalid_auth")
+                self.assertEqual(held.exception.details,
+                                 {"variable": "SPOOL_SLACK_TOKEN", "next": "set_token"})
+
     def test_missing_or_non_string_message_fields_hold_as_invalid_receipt(self):
         for row in (dict(text=BODY), dict(ts=1700000000, text=BODY)):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
