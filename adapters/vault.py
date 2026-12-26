@@ -694,7 +694,7 @@ def main():
     print(server.server_address[1], flush=True)
     try:
         sys.stdin.read()
-    except OSError:
+    except (OSError, UnicodeError):
         print("Spool vault: input pipe failed; the vault stopped; check the pipe and restart it", file=sys.stderr)
         raise SystemExit(1) from None
 
