@@ -80,12 +80,13 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
+    ascii_body = None
     check(isinstance(body, str) and len(body) <= 4096 and body
           and not body.isspace()
-          and (len(body) <= 1024 or body.isascii()
+          and (len(body) <= 1024 or (ascii_body := body.isascii())
                or len(body.encode("utf-8", "surrogatepass")) <= 4096)
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u17b4-\u17b5\u180b-\u180f\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U00016fe4\U0001d159\U000e0100-\U000e01ef]", body))
-    if not body.isascii():
+    if not (body.isascii() if ascii_body is None else ascii_body):
         # Printable characters need no category lookup; the rest are looked up once each.
         if not body.isprintable() and not body.translate({9: None, 10: None, 13: None}).isprintable():
             check(not any(unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")

@@ -338,6 +338,24 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(Counted.calls, [])
 
+    def test_long_body_checks_ascii_once(self):
+        class Counted(str):
+            calls = 0
+
+            def isascii(self):
+                Counted.calls += 1
+                return super().isascii()
+
+        for text in ("a" * 2048, "a" * 1024 + "é"):
+            body = Counted(text)
+            row = dict(self.row, text=body)
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+            Counted.calls = 0
+            with patch.object(bus.subprocess, "run", return_value=output), \
+                    patch.object(bus.json, "loads", return_value=row):
+                self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+            self.assertEqual(Counted.calls, 1)
+
     def test_unreadable_engine_output_is_held_before_any_claim(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
