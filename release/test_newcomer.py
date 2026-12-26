@@ -1177,6 +1177,27 @@ class PersonTests(unittest.TestCase):
         self.assertIn(changed, failed["app"])
 
 
+    def test_a_successful_repeat_install_keeps_its_log_when_inspection_fails(self):
+        self.installer = (
+            'if [ -e ~/.local/bin/spool ]; then echo "repeat install spoke"; fi; '
+            'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
+        )
+        real_look = newcomer.Person.look
+        reads = {}
+
+        def look(person, program):
+            reads[program] = reads.get(program, 0) + 1
+            if program == person.program and reads[program] == 2:
+                raise RuntimeError("inspection broke")
+            return real_look(person, program)
+
+        with patch.object(newcomer.Person, "look", look):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["again"])
+        self.assertIn("repeat install spoke", failed["again"])
+        self.assertIn("inspection broke", failed["again"])
+        self.assertIn("Fix the inspection error above, then run try again.", failed["again"])
+
     def test_successful_repeat_inspection_failure_keeps_other_checks(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
         self.verifies = 1

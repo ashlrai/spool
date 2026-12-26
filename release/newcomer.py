@@ -153,7 +153,10 @@ class Person:
 
     def install(self, line, program):
         code, _, log = start(*self.inside, *self.shell, line, **self.at)
-        return code, None if code else self.look(program), log
+        try:
+            return code, None if code else self.look(program), log
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError(f"{log}{error}\nFix the inspection error above, then run try again.") from error
 
     def spool(self, words):
         return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
