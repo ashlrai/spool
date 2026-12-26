@@ -1245,6 +1245,16 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 2)
 
+    def test_names_that_share_a_secret_build_its_encodings_once(self):
+        keys = [{"name": f"K{i}", "secret": SECRET} for i in range(20)]
+        vault.table.cache_clear()
+        with patch.object(vault, "forms", wraps=vault.forms) as encode:
+            entries = vault.table(tuple((key["name"], key["secret"]) for key in keys))
+            scrub = vault.Scrub(keys)
+        self.assertEqual(encode.call_count, 1)
+        self.assertEqual({label for _, label in entries}, {f"[K{i}]".encode() for i in range(20)})
+        self.assertEqual(scrub.feed(SECRET.encode(), True), b"[K0]")
+
     def test_basic_auth_does_not_rebuild_encodings_for_other_keys(self):
         n = 0
         real = vault.forms
