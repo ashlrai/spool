@@ -1209,6 +1209,21 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(method="POST", Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
+    def test_an_oserror_after_sending_does_not_encourage_a_retry(self):
+        class Sent(http.client.HTTPConnection):
+            def endheaders(self, *args, **kwargs):
+                super().endheaders(*args, **kwargs)
+                raise OSError(SECRET)
+
+        with patch.object(vault, "connect", lambda host: Sent(host, timeout=10)):
+            reply = self.ask(method="POST", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("may still have acted", error)
+        self.assertIn("check whether it acted before trying again", error)
+        self.assertNotIn("nothing was sent", error)
+        self.assertNotIn(SECRET, error)
+
     def test_a_failed_tls_handshake_does_not_look_like_a_sent_request(self):
         for error in (vault.ssl.SSLEOFError, ConnectionResetError):
             with self.subTest(error=error):

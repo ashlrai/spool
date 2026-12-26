@@ -345,6 +345,7 @@ class Door(BaseHTTPRequestHandler):
 
     def forward(self):
         self.started = False
+        self.sent = False
         try:
             self.through()
         except Refused as error:
@@ -357,6 +358,8 @@ class Door(BaseHTTPRequestHandler):
             if isinstance(error, socket.timeout):
                 # The request may have arrived, so asking again could repeat work.
                 self.say(504, "the service took too long, and may still have acted on the request; check whether it acted before trying again")
+            elif self.sent:
+                self.say(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again")
             else:
                 self.say(502, "the service could not be reached, so nothing was sent; check the network and try again")
 
@@ -414,6 +417,7 @@ class Door(BaseHTTPRequestHandler):
                 conn.putheader("Transfer-Encoding", "chunked")
             elif lengths:
                 conn.putheader("Content-Length", str(int(lengths[0])))
+            self.sent = True
             conn.endheaders()
 
         upstream = self.server.borrow(host)
