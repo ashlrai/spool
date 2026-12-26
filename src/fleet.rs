@@ -142,7 +142,7 @@ pub fn deliver<T: DeserializeOwned>(
             && s.len() <= 64
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(&b))),
-        "invalid inventory argument"
+        "invalid inventory argument: use 1 to 64 ASCII letters, digits or characters from _-.+"
     );
     let body = crate::transport::with_runtime_bytes(body);
     let loader = || format!("import sys;exec(sys.stdin.buffer.read({}))", body.len());

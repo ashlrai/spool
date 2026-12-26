@@ -3352,6 +3352,19 @@ fn fleet_scan_reuses_threads_for_all_machines() {
 }
 
 #[test]
+fn invalid_inventory_arguments_say_what_is_allowed() {
+    let pool = spec::Pool::default();
+    for arg in [String::new(), "a".repeat(65), "PRIVATE_value/path".to_owned()] {
+        let error = fleet_transport::invoke_script::<Value>(&pool, "local", b"", &[arg], 1_000)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("1 to 64 ASCII letters, digits"), "{error}");
+        assert!(error.contains("_-.+"), "{error}");
+        assert!(!error.contains("PRIVATE_"), "{error}");
+    }
+}
+
+#[test]
 fn plain_inventory_calls_reuse_the_prepared_script() {
     let pool = spec::Pool::default();
     transport::COPIES.set(0);
