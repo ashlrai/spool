@@ -287,9 +287,7 @@ def inventory(included_only=False):
                         timeout=remaining,
                         **detached
                     )
-                except subprocess.TimeoutExpired:
-                    raise TimeoutError(TIMEOUT_MESSAGE) from None
-                except TimeoutError:
+                except (subprocess.TimeoutExpired, TimeoutError):
                     raise TimeoutError(TIMEOUT_MESSAGE) from None
                 except OSError:
                     raise FailedCommand(
