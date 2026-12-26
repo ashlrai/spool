@@ -632,7 +632,9 @@ class Email:
         _kind, data = box.response(name)
         for item in reversed(data or []):
             try:
-                return int(item.split(None, 1)[0] if isinstance(item, (bytes, str)) else item)
+                value = int(item.split(None, 1)[0] if isinstance(item, (bytes, str)) else item)
+                if value > 0:
+                    return value
             except (IndexError, TypeError, ValueError):
                 continue
         raise Trouble("offline")

@@ -1948,7 +1948,7 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(Counted.pieces, 2)
 
     def test_malformed_mail_generation_is_offline_and_closes_the_connection(self):
-        for bad in (b"", b"   ", b"bad"):
+        for bad in (b"", b"   ", b"bad", b"0", b"-1"):
             box = chat.Email(dict(EMAIL, cursor="8:4"))
             mail = self.mailbox(8, 20, {})
             mail.left = 0
