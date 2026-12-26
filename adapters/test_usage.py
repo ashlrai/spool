@@ -1256,14 +1256,23 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.reject(data, "agy", "--map", "5h=short")
         self.reject(data, "agy", "--group", "Gemini", "--map", "5h=short", why=NO_GROUP)
         self.reject(data, *AGY, "--map", "unknown=second", why=(
-            "The configured agy window is not in the usage report. Check the "
-            "group's windows with --inventory."
+            "The configured agy window is not in the usage report. Pipe the same "
+            "snapshot into usage.py agy --inventory to list the group's windows."
         ))
         self.reject(dict(data, status="ERROR"), *AGY)
         self.reject(dict(data, num_turns=1), *AGY)
         self.reject(dict(data, num_turns=False), *AGY)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
+
+    def test_missing_agy_window_guidance_lists_available_windows(self):
+        data = agy()
+        result = self.invoke(data, *AGY, "--map", "unknown=second")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("usage.py agy --inventory", json.loads(result.stdout)["reason"])
+        group = next(row for row in self.inventory(data) if row["name"] == "Gemini Models")
+        self.assertEqual(group["5h"]["state"], "reported")
+        self.assertEqual(group["weekly"]["state"], "reported")
 
     def test_missing_agy_group_guidance_includes_the_required_provider(self):
         data = agy()
