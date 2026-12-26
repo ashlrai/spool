@@ -1311,6 +1311,27 @@ class PersonTests(unittest.TestCase):
 
 
 class LookTests(unittest.TestCase):
+    def test_each_inspection_reads_file_metadata_once(self):
+        with tempfile.TemporaryDirectory() as room:
+            program = Path(room) / "spool"
+            program.write_bytes(b"installed")
+            for path in (program, Path(room), Path(room) / "missing"):
+                with self.subTest(path=path):
+                    out = io.StringIO()
+                    with patch.object(os, "stat", wraps=os.stat) as reads, \
+                            patch.object(sys, "argv", ["look", str(path)]), \
+                            contextlib.redirect_stdout(out):
+                        exec(newcomer.LOOK, {})
+                    self.assertEqual(reads.call_count, 1)
+                    if path == program:
+                        told = json.loads(out.getvalue())
+                        meta = program.stat()
+                        self.assertEqual(told, [str(program), meta.st_mtime_ns,
+                                                hashlib.sha256(b"installed").hexdigest(),
+                                                meta.st_mode, meta.st_ctime_ns])
+                    else:
+                        self.assertEqual(out.getvalue(), "")
+
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
         data = bytes(11 * 2**16 + 1)
         with tempfile.TemporaryDirectory() as room:

@@ -66,14 +66,17 @@ PREPARE = ("if grep -q bullseye /etc/os-release; then "
            "apt-get install -y --no-install-recommends ca-certificates curl git python3; fi")
 
 LOOK = """
-import hashlib, json, os, sys
+import hashlib, json, os, stat, sys
 path = os.path.expandvars(os.path.expanduser(sys.argv[1]))
-if os.path.isfile(path):
+try:
+    meta = os.stat(path)
+except OSError:
+    meta = None
+if meta is not None and stat.S_ISREG(meta.st_mode):
     digest = hashlib.sha256()
     with open(path, "rb") as file:
         for piece in iter(lambda: file.read(2**16), b""):
             digest.update(piece)
-    meta = os.stat(path)
     print(json.dumps([path, meta.st_mtime_ns, digest.hexdigest(), meta.st_mode, meta.st_ctime_ns]))
 """
 
