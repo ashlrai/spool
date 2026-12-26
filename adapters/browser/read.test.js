@@ -391,6 +391,26 @@ test("offer capture stops measuring groups after a second visible match", () => 
   }
 });
 
+test("offer capture stops checking reset buttons after a second match", () => {
+  const p = panel();
+  let checks = 0;
+  const controls = Array.from({ length: 20 }, () => {
+    const b = button("Reset for free");
+    const matches = b.matches;
+    b.matches = function (selector) {
+      if (selector === "button") checks++;
+      return matches.call(this, selector);
+    };
+    return b;
+  });
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    controls, "Expires Dec 25, 2:59 AM EST");
+  reset.parentElement = p;
+  p.children.push(reset);
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "");
+  assert.equal(checks, 2);
+});
+
 test("offer capture ignores reset buttons inside nested dialogs", () => {
   for (const nested of [false, true]) {
     const p = panel([week]);
