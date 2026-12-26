@@ -708,6 +708,8 @@ class Email:
                     if "\r" not in piece:
                         kept.append(piece)
                         break
+            if text.startswith((">", "Sent from my "), start):
+                break
             line = text[start:cut]
             if "\r" in line:
                 line = line.replace("\r", "")
