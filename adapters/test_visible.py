@@ -618,6 +618,27 @@ if (capture("Promotional credits :") !== read) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_irrelevant_text_does_not_allocate_a_range(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let ranges = 0, next = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const nodes = Array.from({length:20}, () => ({data:"Reset soon!", parentElement:root}));
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>nodes[next++]}),
+        createRange:()=>{ ranges++; return {}; }};
+    const result = BODY;
+    return {ranges, result};
+}
+const {ranges, result} = capture();
+if (result !== "[]") process.exit(1);
+if (ranges !== 0) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_capture_reuses_one_range_across_text_nodes(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

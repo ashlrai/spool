@@ -74,7 +74,8 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     if (!document.body) return '';
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [], namePattern = /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/;
-    const range = document.createRange(), excluded = new Map();
+    let range;
+    const excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
             excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
@@ -94,6 +95,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const skip = !usable || isExcluded(el);
         // With no label waiting, skipped text changes nothing and needs no layout read.
         if (skip && !previous) continue;
+        if (!range) range = document.createRange();
         range.selectNodeContents(node);
         const rects = range.getClientRects();
         if (!rects.length) continue;
