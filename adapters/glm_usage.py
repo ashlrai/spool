@@ -210,7 +210,7 @@ def limits(raw):
     success = data.get("success", True)
     if success is False:
         raise QuotaError(NO_READING)
-    if "error" in data:
+    if data.get("error") is not None:
         raise QuotaError("The quota service reported an error. Try again later.")
     require(success is True)
     section = data.get("data")

@@ -284,6 +284,11 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
+    def test_null_error_field_is_not_a_reported_service_error(self):
+        data = dict(envelope(SHORT), error=None)
+        expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+        self.invoke(data, expected=expected)
+
     def test_error_field_in_a_successful_envelope_says_service_reported_error(self):
         data = dict(envelope(SHORT), error=PRIVATE)
         self.invoke(data, reason="service reported an error")
