@@ -465,6 +465,8 @@ def answer(args):
         if act:
             said = act(args, job)
             return said if args.action == "look" else dict(state="stopped")
+    except Refused as no:
+        return dict(state="unknown" if args.action == "look" else "by_hand", why=str(no))
     except Exception:
         pass
     return dict(state="unknown" if args.action == "look" else "by_hand")

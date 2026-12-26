@@ -880,8 +880,15 @@ class ServiceTests(unittest.TestCase):
             with self.subTest(replies):
                 self.replies = replies
                 self.assertEqual(self.say("grok", "start")["state"], state)
-        self.replies = [(401, {})]
-        self.assertEqual(self.say(*self.DEVIN, "look")["state"], "unknown")
+
+    def test_a_refused_session_check_or_stop_says_what_to_check(self):
+        for action, state in [("look", "unknown"), ("stop", "by_hand")]:
+            with self.subTest(action):
+                self.replies = [(401, {})]
+                said = self.say(*self.DEVIN, action)
+                self.assertEqual(said["state"], state)
+                self.assertIn("refused with status 401", said["why"])
+                self.assertIn("Check DEVIN_API_KEY", said["why"])
 
     def test_a_probe_checks_only_its_makers_key(self):
         with patch.object(hosted, "token", wraps=hosted.token) as checked:
