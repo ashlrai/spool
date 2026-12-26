@@ -196,7 +196,7 @@ def wait_for_the_rest(status, ours):
 
 def on_linux(folders, program, local=False):
     # An earlier command could have left a bwrap of its own where PATH looks.
-    path = [os.path.realpath(place) for place in os.environ.get("PATH", os.defpath).split(os.pathsep) if place]
+    path = [os.path.realpath(place) for place in dict.fromkeys(os.environ.get("PATH", os.defpath).split(os.pathsep)) if place]
     path = [(Path(place), Path(os.path.realpath(os.path.join(place, "bwrap")))) for place in path]
     path = [str(place) for place, target in path if not any(
         place.is_relative_to(folder) or target.is_relative_to(folder) for folder in folders)]

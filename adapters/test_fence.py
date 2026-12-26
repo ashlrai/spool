@@ -274,6 +274,19 @@ class CommandTests(unittest.TestCase):
         os.close(ours)
         self.assertEqual(sum(call.args == ("/tools/bwrap",) for call in resolve.call_args_list), 1)
 
+    def test_repeated_path_entries_are_resolved_once(self):
+        realpath = os.path.realpath
+        with patch.dict(os.environ, PATH=os.pathsep.join(["/tools"] * 100)), \
+                patch("os.path.realpath", wraps=realpath) as resolve, \
+                patch("shutil.which", return_value="/tools/bwrap") as which, patch("fence.aside") as aside:
+            fence.on_linux({}, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertEqual(sum(call.args == ("/tools",) for call in resolve.call_args_list), 1)
+        self.assertEqual(sum(call.args == ("/tools/bwrap",) for call in resolve.call_args_list), 1)
+        which.assert_called_once_with("bwrap", path="/tools")
+
     def test_empty_path_entries_do_not_take_bubblewrap_from_cwd(self):
         with tempfile.TemporaryDirectory() as place:
             room, here, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "here", "tools"))
