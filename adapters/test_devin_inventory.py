@@ -166,6 +166,15 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_plain_plan_skips_terminal_cleanup(self):
+        real = devin.re.sub
+        with patch.object(devin.re, "sub", wraps=real) as cleanup:
+            for _ in range(100):
+                self.assertEqual(devin.parse_plan("Logged in\nPlan: Max\n"), "max")
+            self.assertEqual(cleanup.call_count, 0)
+            self.assertEqual(devin.parse_plan("\x1b[32mLogged in\x1b[0m\nPlan: Max"), "max")
+            self.assertEqual(cleanup.call_count, 1)
+
     def test_plan_accepts_checkmarked_plan_lines(self):
         colored = "\x1b[32m✓\x1b[0m Logged in\n\x1b[32m✓\x1b[0m Plan: Max\n"
         self.assertEqual(devin.parse_plan(colored), "max")

@@ -60,11 +60,13 @@ def unique(pairs):
 
 
 def parse_plan(text):
-    plain = re.sub(
-        r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|$)|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|(?=\x1b)|$)|\x1b[ -/]*[@-~]",
-        "",
-        text,
-    )
+    plain = text
+    if any(char in text for char in "\x1b\x9b\x9d\x90\x98\x9e\x9f"):
+        plain = re.sub(
+            r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|$)|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|(?=\x1b)|$)|\x1b[ -/]*[@-~]",
+            "",
+            text,
+        )
     if not all(char.isprintable() or char in "\t\r\n" for char in plain):
         return "unknown"
     lines = re.split(r"\r\n?|\n", plain)
