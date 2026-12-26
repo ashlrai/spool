@@ -477,7 +477,7 @@ print(json.dumps(%r))
             stdout=Mock(read=Mock(return_value=json.dumps(agy()).encode())),
             wait=Mock(return_value=0),
         )
-        env = dict(HOME="home", PATH="path", SPOOL_MODELS="1", SYSTEMROOT="root", USERPROFILE="home")
+        env = dict(HOME="home", PATH=str(FILTER.resolve().parent), SPOOL_MODELS="1", SYSTEMROOT="root", USERPROFILE="home")
         installed = str(FILTER.resolve().with_name("agy.exe"))
 
         def fake_models(binary, cwd, model_env, timeout=10):
@@ -507,7 +507,7 @@ print(json.dumps(%r))
         with _DIRECT, patch.multiple(
             usage,
             WINDOWS=True,
-            os=Mock(environ=dict(HOME="home", PATH="path", SPOOL_MODELS="1", SYSTEMROOT="root"), path=usage.os.path),
+            os=Mock(environ=dict(HOME="home", PATH=str(FILTER.resolve().parent), SPOOL_MODELS="1", SYSTEMROOT="root"), path=usage.os.path),
             shutil=Mock(which=Mock(return_value=str(FILTER.resolve().with_name("agy.exe")))),
             spawn=Mock(return_value=Mock(
                 stdout=Mock(read=Mock(return_value=json.dumps(agy()).encode())), wait=Mock(return_value=0))),
@@ -523,7 +523,7 @@ print(json.dumps(%r))
         with _DIRECT, patch.multiple(
             usage,
             WINDOWS=True,
-            os=Mock(environ=dict(HOME="home", PATH="path", SYSTEMROOT="root"), path=usage.os.path),
+            os=Mock(environ=dict(HOME="home", PATH=str(FILTER.resolve().parent), SYSTEMROOT="root"), path=usage.os.path),
             shutil=Mock(which=Mock(return_value=installed)),
             spawn=Mock(return_value=Mock()),
             read_codex=Mock(return_value=({}, {})),
@@ -542,7 +542,7 @@ print(json.dumps(%r))
         with _DIRECT, patch.multiple(
             usage,
             WINDOWS=True,
-            os=Mock(environ=dict(HOME="home", PATH="path", SYSTEMROOT="root"), path=usage.os.path),
+            os=Mock(environ=dict(HOME="home", PATH=str(FILTER.resolve().parent), SYSTEMROOT="root"), path=usage.os.path),
             shutil=Mock(which=Mock(return_value=installed)),
             spawn=Mock(return_value=child),
             stop=Mock(),
@@ -631,7 +631,7 @@ print(json.dumps(%r))
             self.assertEqual(self.reject(PRIVATE, *args, "--fetch", why=why), 1)
 
     def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):
-        env = dict(HOME="home", PATH=".")
+        env = dict(HOME="home", PATH=str(FILTER.resolve().parent))
         installed = str(FILTER.resolve().with_name("codex"))
         for found, error in (("./codex", ValueError), (installed, RuntimeError)):
             launch = Mock(side_effect=RuntimeError)
@@ -647,7 +647,7 @@ print(json.dumps(%r))
                 self.assertEqual(launch.called, found == installed)
 
     def test_relative_cli_path_says_how_to_fix_it(self):
-        env = dict(HOME="home", PATH=".")
+        env = dict(HOME="home", PATH=str(FILTER.resolve().parent))
         with _DIRECT, patch.multiple(
             usage,
             WINDOWS=False,
@@ -660,7 +660,7 @@ print(json.dumps(%r))
                          "The CLI path is not trusted. Put its installed executable on an absolute PATH entry.")
 
     def test_windows_fetch_never_launches_a_cli_from_the_current_folder(self):
-        env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
+        env = dict(HOME="home", PATH=str(FILTER.resolve().parent), SYSTEMROOT="root", USERPROFILE="home")
         installed = str(FILTER.resolve().with_name("codex.exe"))
         for found, error in ((".\\codex.exe", ValueError), (installed, RuntimeError)):
             launch = Mock(side_effect=RuntimeError)
@@ -700,6 +700,25 @@ print(json.dumps(%r))
             with self.assertRaises(usage.Reason):
                 usage.fetch("codex", 1)
         self.assertEqual(searched, [absolute])
+
+    def test_fetch_with_only_relative_path_entries_never_searches_cwd(self):
+        searched = []
+        sep = usage.os.path.pathsep
+        env = dict(HOME="home", PATH=sep.join((".", "bin")))
+
+        def which(binary, path=None):
+            searched.append(path)
+            return None
+
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=False,
+            os=Mock(environ=env, path=usage.os.path),
+            shutil=Mock(which=which),
+        ):
+            with self.assertRaises(usage.Reason):
+                usage.fetch("codex", 1)
+        self.assertEqual(searched, [])
 
     def test_invalid_replies_fail_without_logging(self):
         for frame in (
@@ -900,7 +919,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         ):
             spoil()
             self.assertEqual(self.reject({}, *AGY, "--fetch", why=message % "agy"), 1)
-        env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
+        env = dict(HOME="home", PATH=str(FILTER.resolve().parent), SYSTEMROOT="root", USERPROFILE="home")
         with _DIRECT, patch.multiple(
             usage,
             WINDOWS=True,
@@ -925,7 +944,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         message = "SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI."
         installed = str(FILTER.resolve().with_name("codex.exe"))
         for value in (None, ""):
-            env = dict(HOME="home", PATH="path", USERPROFILE="home")
+            env = dict(HOME="home", PATH=str(FILTER.resolve().parent), USERPROFILE="home")
             if value is not None:
                 env["SYSTEMROOT"] = value
             with self.subTest(value=value), _DIRECT, patch.multiple(

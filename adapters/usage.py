@@ -651,11 +651,11 @@ def stop(child):
 def fetch(provider, timeout, *, want_models=True):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
     read = {"codex": read_codex, "muse": read_muse}.get(provider)
-    env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
-    if not env["PATH"]:
-        not_started(provider)
+    env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH") or ""}
     # A relative entry can resolve into an untrusted folder during the lookup or later.
     env["PATH"] = os.path.pathsep.join(filter(os.path.isabs, env["PATH"].split(os.path.pathsep)))
+    if not env["PATH"]:
+        not_started(provider)
     # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.
     binary = shutil.which(command[0] + (".exe" if WINDOWS else ""), path=env["PATH"])
     if binary is None:
