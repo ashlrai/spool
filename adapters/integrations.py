@@ -431,6 +431,7 @@ def server(child, found):
         # One bad row fails the whole listing, so check before asking for more.
         for row in page["data"]:
             other += merge(known, mcp(row))
+        require(len(known) <= MAX_ITEMS)
         cursor = page["nextCursor"]
         if cursor is None:
             found["codex_mcp"] = finish(known, other)
