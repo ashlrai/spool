@@ -180,7 +180,7 @@ impl Order {
 }
 
 /// An order and what came of it so far.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
     #[serde(flatten)]
@@ -341,7 +341,7 @@ impl Kept {
 }
 
 /// All that is kept going for one pool.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Book {
     version: u8,
@@ -973,8 +973,8 @@ impl<'a> Keeper<'a> {
 
     fn edit(&mut self, change: impl FnOnce(&mut Book) -> bool) -> Result<bool> {
         let _hold = hold(self.state)?;
-        let mut book = if stamp(&self.record) == self.marked {
-            std::mem::take(&mut self.book)
+        let mut book = if self.marked.is_some() && stamp(&self.record) == self.marked {
+            self.book.clone()
         } else {
             let Some(book) = self.load()? else {
                 return Ok(false);
@@ -1463,6 +1463,27 @@ mod tests {
         let book = load(dir.path()).unwrap();
         assert_eq!(book.commands["queue"].command(), "spool queue work");
         assert!(!keeps(dir.path(), "queue"));
+    }
+
+    #[test]
+    fn edits_load_without_a_stamp_and_keep_the_cache_after_a_failed_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join(RECORD);
+        let mut keeper = Keeper::new(dir.path(), dir.path());
+        assert!(keeper.edit(|_| false).unwrap());
+        assert_eq!(keeper.edit_reads, 1);
+
+        fs::write(&record, r#"{"version":1,"commands":{"usage":{"args":["usage"]}}}"#).unwrap();
+        keeper.book = keeper.load().unwrap().unwrap();
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        keeper.marked = stamp(&record);
+        assert!(keeper.marked.is_some());
+        assert!(keeper.edit(|book| {
+            book.commands.clear();
+            true
+        }).is_err());
+        assert!(keeper.book.commands.contains_key("usage"));
     }
 
     #[test]

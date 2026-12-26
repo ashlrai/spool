@@ -1979,6 +1979,15 @@ fn edits_reuse_the_unchanged_record() {
 }
 
 #[test]
+fn a_missing_record_at_start_is_not_created_by_the_supervisor() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+
+    assert!(place.run(&["service", "run"]).status.success());
+    assert!(!place.at(".spool/service.json").exists());
+}
+
+#[test]
 fn a_supervisor_does_not_reread_the_record_between_rounds() {
     let place = Place::new();
     place.start("queue work --live --for-seconds 1");
