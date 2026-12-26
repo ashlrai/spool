@@ -335,7 +335,7 @@ impl News {
             feed.url = safe_link(page.url, site.as_deref());
             // Many pages name only the day, so the last reading's own day counts too.
             let since = match feed.read_at {
-                0 => at.saturating_sub(14 * DAY),
+                last if last == 0 || last > at => at.saturating_sub(14 * DAY),
                 last => last.saturating_sub(DAY),
             };
             feed.read_at = at;

@@ -1884,6 +1884,21 @@ fn a_future_dated_entry_is_clamped_to_the_check_time() {
 
 #[cfg(unix)]
 #[test]
+fn a_future_read_time_does_not_hide_new_entries() {
+    let f = Factory::new();
+    f.arrive(&[]);
+    let mut news = saved_news(&f);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    news["sources"]["ollama"]["read_at"] = json!(now + 365 * 86_400);
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
+    assert_eq!(check_news(&f)["unread"], 1);
+    let after = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    assert!(saved_news(&f)["sources"]["ollama"]["read_at"].as_u64().unwrap() <= after);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_saved_future_dated_entry_is_clamped_on_the_next_check() {
     let f = Factory::new();
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
