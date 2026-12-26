@@ -131,6 +131,9 @@ try:
         info = os.fstat(fd)
         if info.st_nlink != 1 or info.st_size != len(expected) or info.st_mtime_ns != modified:
             mismatch()
+        info = os.lstat(path)
+        if (info.st_dev, info.st_ino) != identity:
+            mismatch()
     finally:
         os.close(fd)
 except OSError as error:
