@@ -943,23 +943,16 @@ pub fn init(options: Options) -> Result<Value> {
                 path.display()
             )
         })?;
-        let mut entries = fs::read_dir(&real).with_context(|| {
-            format!(
-                "--devin-workspace {} cannot be read; check its permissions",
-                path.display()
-            )
-        })?;
+        let first = fs::read_dir(&real)
+            .and_then(|mut entries| entries.next().transpose())
+            .with_context(|| {
+                format!(
+                    "--devin-workspace {} cannot be read; check its permissions",
+                    path.display()
+                )
+            })?;
         ensure!(
-            entries
-                .next()
-                .transpose()
-                .with_context(|| {
-                    format!(
-                        "--devin-workspace {} cannot be read; check its permissions",
-                        path.display()
-                    )
-                })?
-                .is_none(),
+            first.is_none(),
             "--devin-workspace must be empty; choose or create an empty directory trusted by Devin"
         );
         ensure!(
