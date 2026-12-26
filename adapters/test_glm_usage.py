@@ -247,6 +247,18 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_rejected_key_names_the_environment_variable_to_update(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.response.status = status
+                self.invoke(envelope(SHORT), "--fetch", reason="Set ZAI_CODING_PLAN_KEY")
+                self.response.status = 200
+                self.invoke(
+                    {"code": status, "success": False},
+                    "--summary",
+                    reason="Set ZAI_CODING_PLAN_KEY",
+                )
+
     def test_socket_timeout_is_a_timeout_where_it_is_its_own_class(self):
         class SocketTimeout(OSError):
             """As on Python 3.9, not a TimeoutError."""

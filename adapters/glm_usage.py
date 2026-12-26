@@ -86,7 +86,7 @@ def alarm_in_use():
 def refuse(status):
     """Explain a refusal, sent as the HTTP status or as the envelope code."""
     if status in (401, 403):
-        raise QuotaError("Z.ai does not take this key. Copy the one under Plan Overview of your Personal Coding Plan.")
+        raise QuotaError("Z.ai does not take this key. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again.")
     if status == 429:
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
 
