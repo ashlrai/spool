@@ -341,7 +341,10 @@ def search_path():
 
 
 def executable(name, path=None):
-    path = path or search_path()
+    if path is None:
+        path = search_path()
+    if not path:
+        return None
     if WINDOWS:
         path = next(filter(None, (
             shutil.which(os.path.join(directory, name + ".exe"), path=path)
@@ -538,7 +541,7 @@ def scan(cli, binary, keys, deadline, path=None):
                 home = pwd.getpwuid(os.getuid()).pw_dir
         require(home and os.path.isabs(home))
         # Relative or empty entries resolve against the scratch directory below.
-        env = {"HOME": home, "PATH": path or search_path()}
+        env = {"HOME": home, "PATH": path if path is not None else search_path()}
         if WINDOWS:
             systemroot = os.environ.get("SYSTEMROOT")
             require(systemroot and os.path.isabs(systemroot))

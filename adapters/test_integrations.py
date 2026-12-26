@@ -1557,6 +1557,27 @@ class Integrations(unittest.TestCase):
         self.assertEqual(lookup.call_count, 2)
         self.assertEqual(result["sources"]["node_sdks"], scan.sdks(["openai"]))
 
+    def test_empty_explicit_search_path_is_not_replaced_or_widened(self):
+        captured = {}
+
+        def fake_run(command, cwd, env, deadline, found=None):
+            captured["path"] = env["PATH"]
+            return b"not a supported command"
+
+        with (
+            patch("integrations.WINDOWS", False),
+            patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)}),
+            patch("integrations.search_path", side_effect=AssertionError) as resolve,
+            patch("integrations.shutil.which") as find,
+            patch("integrations.run_cli", side_effect=fake_run),
+        ):
+            self.assertIsNone(scan.executable("codex", ""))
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1, path="")
+        find.assert_not_called()
+        resolve.assert_not_called()
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(captured["path"], "")
+
     def test_unusable_search_path_is_not_rechecked_for_each_tool(self):
         with (
             patch.dict(os.environ, {"PATH": ""}),
