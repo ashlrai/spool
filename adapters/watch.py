@@ -179,6 +179,8 @@ class Pins:
             self.files[path] = (target, *fingerprint(target, contents, before), kind)
         except PermissionError:
             raise Refused("unreadable", kind) from None
+        except (FileNotFoundError, NotADirectoryError):
+            raise Refused("missing", kind) from None
         if contents is not None:
             self.contents[path] = bytes(contents)
         return target

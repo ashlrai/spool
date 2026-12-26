@@ -443,6 +443,26 @@ class WatchTests(unittest.TestCase):
         finally:
             self.controller.chmod(mode)
 
+    def test_startup_input_removed_while_pinning_is_named(self):
+        real_stamp = watch.stamp
+
+        def remove(path):
+            if path == self.pool:
+                self.pool.unlink()
+            return real_stamp(path)
+
+        with patch.object(watch, "stamp", remove):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Pins().pin(self.pool, "pool")
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="missing",
+                component="pool",
+                action="restore it or correct its path, then restart watch",
+            ),
+        )
+
     def test_missing_check_key_leaves_earlier_pins_unchanged(self):
         pins = watch.Pins()
         pins.pin(self.pool, "pool")
