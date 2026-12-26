@@ -1885,6 +1885,26 @@ print(json.dumps(%r))
         self.assertEqual(models, {})
         self.assertEqual(checked, 0)
 
+    def test_read_codex_rejects_non_boolean_default_flags(self):
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        for flag in (None, 0, 1, "false"):
+            rows = [valid, dict(valid, model="gpt-6.2-sol", isDefault=flag)]
+
+            def ask(method, request_id, params):
+                return {"data": rows} if method == "model/list" else {}
+
+            with self.subTest(flag=flag), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
+                limits, models = usage.read_codex(Mock())
+            self.assertEqual(limits, {})
+            self.assertEqual(models, {})
+
     def test_read_codex_rejects_more_than_one_default_model(self):
         valid = {
             "model": "gpt-6.3-astra",
