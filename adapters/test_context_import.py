@@ -281,6 +281,15 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_archive_member_unexpected_eof_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", ANS)]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with mock.patch.object(converter.zipfile.ZipExtFile, "read", side_effect=EOFError):
+            with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+                self.convert(*args)
+        self.assertFalse(self.output.exists())
+
     def test_archive_directory_count_mismatch_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])
