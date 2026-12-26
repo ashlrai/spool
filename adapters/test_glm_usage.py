@@ -724,6 +724,13 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT, WEEK), "--fetch", *MAPS, reason="cut short")
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_oversized_chunked_partial_body_says_it_is_too_large(self):
+        self.response.read.side_effect = glm_usage.http.client.IncompleteRead(
+            b" " * (glm_usage.MAX_BYTES + 1)
+        )
+        self.invoke(envelope(SHORT), "--fetch", reason="too large")
+        self.connection.close.assert_called_once_with()
+
     def test_connection_close_error_preserves_the_quota_result(self):
         self.connection.close.side_effect = OSError(PRIVATE)
         self.response.status = 401

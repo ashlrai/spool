@@ -132,7 +132,9 @@ def fetch(connections=None, *, key=None):
         require(size is None or size >= 0)
         try:
             raw = response.read(MAX_BYTES + 1)
-        except http.client.IncompleteRead:
+        except http.client.IncompleteRead as error:
+            if len(error.partial) > MAX_BYTES:
+                raise QuotaError(TOO_LARGE)
             raise QuotaError(CUT_SHORT)
         if len(raw) > MAX_BYTES:
             raise QuotaError(TOO_LARGE)
