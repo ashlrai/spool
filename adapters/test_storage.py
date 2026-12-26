@@ -1658,6 +1658,22 @@ class StorageTests(unittest.TestCase):
         settings.parent.symlink_to(self.root / "linked", target_is_directory=True)
         self.assertNotIn("Chat-4bit", self.models())
 
+    @unittest.skipUnless(POSIX, "named pipes")
+    def test_a_settings_file_replaced_by_a_pipe_does_not_block(self):
+        settings = self.file(self.home / ".lmstudio/settings.json", b"{}")
+        pipe = self.home / ".lmstudio/pipe"
+        os.mkfifo(pipe)
+        opened = os.open
+
+        def meanwhile(path, flags):
+            if path == str(settings):
+                pipe.replace(settings)
+                self.assertTrue(flags & os.O_NONBLOCK, "opening the pipe would block")
+            return opened(path, flags)
+
+        with patch.object(storage.os, "open", meanwhile):
+            self.assertEqual(storage.told(str(settings)), {})
+
     def test_malformed_settings_are_treated_as_empty(self):
         self.file(self.home / ".lmstudio/settings.json", b"not json")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
