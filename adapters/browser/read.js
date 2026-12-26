@@ -195,7 +195,7 @@ function readDashboard(source, account, labels, offers) {
         const label = text(b);
         if (table && turnsPage(b, label)) return false;
         if (label === wanted && (!table || b.matches(button)) && !b.querySelector(unsafe)) {
-          if (++count > 1) return false;
+          if (++count > 1 || b.closest(busy)) return false;
         }
       } else if (table) {
         let owner = owners.get(container);

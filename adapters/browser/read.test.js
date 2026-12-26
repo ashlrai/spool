@@ -128,6 +128,16 @@ test("billing requires one rendered exact organization button", () => {
   assert.equal(run("openai", [button(), table()], { labels: ["anything"] }), null);
 });
 
+test("billing waits for the account selector to finish updating", () => {
+  const busy = { "aria-busy": "true" };
+  for (const selector of [element("button", busy, [], org), element("div", busy, [button()])]) {
+    assert.equal(run("openai", [selector, table()]), null);
+    selector.attrs["aria-busy"] = "false";
+    assert.deepEqual(run("openai", [selector, table()]), [credit]);
+    selector.attrs["aria-busy"] = "true";
+  }
+});
+
 test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
   for (const change of [
     t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },
