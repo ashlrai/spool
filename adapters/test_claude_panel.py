@@ -1347,6 +1347,10 @@ for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
 precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
+let privateText = node("AXStaticText",["AXValue":"Private account details"])
+let privateForm = node("AXGroup",["AXSubrole":"AXLandmarkForm"],[privateText])
+precondition(!confirms([privateForm]))
+precondition(valueReads[privateText] == nil)
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))

@@ -1026,7 +1026,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             try check(!isBusy(n))
             let r = role(n)
             let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
-            try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind))
+            try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet","AXLandmarkForm"].contains(kind))
             try check(allowed.contains(r))
             items.append(n)
             if !inButton && ["AXStaticText","AXHeading"].contains(r) { proseNodes.append(n) }
