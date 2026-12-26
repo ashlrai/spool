@@ -767,7 +767,7 @@ pub(in crate::queue) fn run(
     });
     let id = format!("repair-{}", &job[5..]);
     // A known job needs only its own receipt, not a scan of the whole queue.
-    if q.path(&job).try_exists()? && (submit.is_none() || !q.stopping()? || !q.consumer_active()?) {
+    if q.path(&job).try_exists()? {
         let e = q.get(&job)?;
         ensure!(
             e.identity == campaign.snapshot(0)?.identity,

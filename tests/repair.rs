@@ -818,6 +818,10 @@ fn known_repair_after_a_dead_stopped_consumer_reads_no_other_jobs() {
     let started = r.root().join("started").exists();
     if started {
         r.call(&["stop"], 0);
+        let again = r.repair(&submit, 0);
+        assert_eq!(again["state"], "duplicate");
+        assert_eq!(again["job"], job);
+        assert_eq!(again["granted_units"], 2);
     }
     consumer.kill().unwrap();
     consumer.wait().unwrap();
