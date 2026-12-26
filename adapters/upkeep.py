@@ -336,7 +336,9 @@ def downloaded(install):
         require(
             all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
         )
-        app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
+        urls = [urlsplit(said[key]) for key in ("updateBundleURL", "targetBundleURL")]
+        require(all(url.scheme == "file" and not url.netloc and not url.query and not url.fragment for url in urls))
+        app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
             and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))

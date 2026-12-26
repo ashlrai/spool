@@ -966,6 +966,16 @@ class UpkeepTests(unittest.TestCase):
         self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261220")
         self.assertIsNone(u.downloaded(install))
 
+    def test_shipit_rejects_remote_update_urls(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        said = {"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}
+        for key in said:
+            with self.subTest(key=key):
+                order.write_text(json.dumps({**said, key: said[key].replace("file://", "https://example.com")}))
+                self.assertIsNone(u.downloaded(u.mac_app("grok-bot")))
+
     def test_shipit_state_property_list_is_read(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
