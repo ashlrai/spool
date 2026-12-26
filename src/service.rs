@@ -716,8 +716,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
         }
     }
     let said = |what, names: &[String]| {
-        let names = (!names.is_empty()).then(|| names.join(", "));
-        names.map(|names| format!("{what}: {names}"))
+        (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
     };
     let lines = [
         said("Stopped for good", &stopped),
