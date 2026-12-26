@@ -448,6 +448,23 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(PRIVATE, "agy", "--group", "Other", "--map", "5h=short", "--fetch", short=10000)
 
+    def test_another_agy_group_never_launches_the_model_list(self):
+        home = self.fake_cli("agy", """
+if sys.argv[1:] == ["models"]:
+    with (home / "models").open("a") as log:
+        log.write("x")
+    print("gemini-4-neon-low Gemini Neon (Low)")
+    sys.exit()
+assert sys.argv[1:] == ["usage", "--json"]
+print(json.dumps(%r))
+""" % agy())
+        self.env["SPOOL_MODELS"] = "1"
+        for _ in range(3):
+            self.check(PRIVATE, "agy", "--group", "Other", "--map", "5h=short", "--fetch", short=10000)
+        self.assertFalse((home / "models").exists())
+        self.invoke(PRIVATE, *AGY, "--fetch")
+        self.assertEqual((home / "models").read_text(), "x")
+
     def test_oversized_model_list_is_dropped_without_losing_limits(self):
         rows = [f"gemini-model-{i:04d}-{'a' * 40}\tLabel" for i in range(1000)]
         self.fake_cli("agy", """

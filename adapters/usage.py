@@ -792,7 +792,9 @@ def main():
     if args.require_complete:
         require_args(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
-        data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
+        # agy lists only Gemini models here. Another group's limits do not cover them.
+        data, models = fetch(args.provider, args.timeout or 30,
+                             want_models=not args.inventory and group in (None, "Gemini Models"))
     else:
         try:
             raw = sys.stdin.buffer.read(MAX_BYTES + 1)
@@ -809,8 +811,7 @@ def main():
     else:
         result = normalize(data, args.provider, mappings, selected, group, now,
                            require_complete=args.require_complete, fetched=args.fetch)
-        # agy lists only Gemini models here. Another group's limits do not cover them.
-        if models and group in (None, "Gemini Models"):
+        if models:
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
     if len(wire) + 1 > 65536 and "models" in result:
