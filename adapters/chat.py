@@ -206,7 +206,7 @@ class Telegram:
     def confirm(self, cursor):
         try:
             cursor = int(cursor)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         with self.gate:
             if self.after < cursor <= self.pending:

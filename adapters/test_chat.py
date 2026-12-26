@@ -127,6 +127,15 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(list(bot.read()), [])
         self.assertEqual(wire.sent[-1][3]["offset"], 6)
 
+    def test_telegram_ignores_an_infinite_acknowledgment(self):
+        bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
+        bot.pending = 6
+        for cursor in (float("inf"), float("-inf")):
+            bot.confirm(cursor)
+            self.assertEqual(bot.after, 5)
+        bot.confirm("6")
+        self.assertEqual(bot.after, 6)
+
     def test_telegram_converts_each_update_once(self):
         def update(n, text=None):
             row = dict(update_id=n)
