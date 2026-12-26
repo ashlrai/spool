@@ -857,6 +857,9 @@ fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
     let mut command = apart(program);
     // The app can end, and this goes on.
     command.env_remove("SPOOL_FROM_APP");
+    if more.contains(&"--copied") {
+        command.env("SPOOL_SERVICE_ORIGINAL", env::current_exe()?);
+    }
     command.arg("--pool").arg(pool).args(["service", "run"]);
     command
         .args(more)
@@ -1051,7 +1054,13 @@ impl<'a> Keeper<'a> {
             };
             self.book = book;
         }
-        self.this = absolute(env::current_exe()?)?;
+        self.this = absolute(if copied {
+            env::var_os("SPOOL_SERVICE_ORIGINAL")
+                .map(PathBuf::from)
+                .unwrap_or(env::current_exe()?)
+        } else {
+            env::current_exe()?
+        })?;
         if cfg!(windows) && !copied {
             // A program that runs cannot be replaced there. So a copy does this
             // work, and an update finds the original at rest between two rounds.

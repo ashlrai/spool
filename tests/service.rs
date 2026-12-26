@@ -2650,6 +2650,30 @@ fn a_record_without_a_program_runs_with_the_current_spool() {
 }
 
 #[test]
+fn a_copy_uses_the_original_when_the_record_has_no_program() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let original = place.tools().join("original");
+    executable(&original, "#!/bin/sh\ntouch \"${0%/*}/original-used\"\nexec \"${0%/*}/real\" \"$@\"\n");
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60"],"folder":place.pool(),
+            "pool":place.at("pool.json"),"turn":1}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+    let mut run = place
+        .command(&place.program(), &["service", "run", "--copied"])
+        .env("SPOOL_SERVICE_ORIGINAL", &original)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    place.until_status("usage", "running");
+    place.json(&["service", "stop"]);
+    assert!(run.wait().unwrap().success());
+    assert!(place.tools().join("original-used").exists());
+}
+
+#[test]
 fn a_finished_queue_is_not_checked_for_stops_while_a_round_wraps_up() {
     let place = Place::new();
     place.start("queue work --live --for-seconds 1");
