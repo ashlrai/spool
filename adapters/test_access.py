@@ -1405,6 +1405,8 @@ class Readiness(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, b"")
             self.assertIn(b"takes names of programs", proc.stdout)
+            self.assertIn(b"An unknown state means sign-in could not be verified.", proc.stdout)
+            self.assertIn(b"Run the program's own sign-in status command to diagnose it.", proc.stdout)
             for name in access.COMMANDS:
                 self.assertIn(name.encode("ascii"), proc.stdout)
 
