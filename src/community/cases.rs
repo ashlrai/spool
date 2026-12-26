@@ -473,7 +473,8 @@ impl Rule {
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
             ensure!(
                 actual == expected && planned == spent,
-                "the engine disagrees with the public control for {} ({values:?}, changed={changed})",
+                "the engine disagrees with the public control for {} ({values:?}, changed={changed}): \
+                 expected {expected:?} (shared {spent:?}), got {actual:?} (shared {planned:?})",
                 self.name(),
             );
             units[i] = planned;
@@ -1005,5 +1006,15 @@ mod tests {
     fn paused_account_after_side_stages_extra_b_calls_until_it_pauses() {
         assert_eq!(starts([2, 1, 1, 2]).unwrap(), [[301, 300], [301, 300]]);
         assert_eq!(starts([3, 2, 1, 3]).unwrap(), [[300, 300], [301, 300]]);
+    }
+
+    #[test]
+    fn engine_disagreement_reports_expected_and_actual_values() {
+        let err = Alias
+            .confirm([1, 2, 1, 4], [[9, 9], [1, 2]])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("expected [9, 9] (shared Some(27))"), "{err}");
+        assert!(err.contains("got [1, 1] (shared Some(3))"), "{err}");
     }
 }

@@ -1815,3 +1815,19 @@ fn covered_patch_reports_covered_without_creating_an_output_tempfile() {
         "challenge is already covered in this build. Run `spool community list` to find an open one."
     );
 }
+
+#[test]
+fn engine_disagreement_includes_expected_and_actual_results() {
+    let source = include_str!("../src/community/cases.rs");
+    let confirm = source
+        .split_once("fn confirm(self, values: Numbers,")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    assert!(confirm.contains("expected {expected:?}"), "{confirm}");
+    assert!(confirm.contains("got {actual:?}"), "{confirm}");
+    assert!(confirm.contains("{spent:?}"), "{confirm}");
+    assert!(confirm.contains("{planned:?}"), "{confirm}");
+}
