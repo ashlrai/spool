@@ -84,7 +84,12 @@ def read(folder, name):
     require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
             and before.st_mode & 0o400 and 0 < before.st_size <= LIMIT)
     seen = stamp(before)
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError as error:
+        if error.errno != errno.ELOOP:
+            raise
+        raise Changed() from error
     with os.fdopen(fd, "rb") as source:
         def check(info):
             unchanged(info is not None and stamp(info) == seen

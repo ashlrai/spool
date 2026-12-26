@@ -85,6 +85,29 @@ class PeerSetupTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_a_worker_replaced_by_a_symlink_during_open_is_changed(self):
+        self.prior()
+        other = self.home / "unrelated"
+        other.write_bytes(b"unrelated")
+        original = os.open
+
+        def race(path, flags, mode=0o777, *, dir_fd=None):
+            if path == peer.WORKER and dir_fd is not None:
+                self.worker.unlink()
+                self.worker.symlink_to(other)
+            return original(path, flags, mode, dir_fd=dir_fd)
+
+        with patch.object(os, "open", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertTrue(self.worker.is_symlink())
+        self.assertEqual(other.read_bytes(), b"unrelated")
+        self.assertFalse(self.backup.exists())
+        self.worker.unlink()
+        self.worker.write_bytes(OLD)
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_read_only_checks_and_exact_upgrade(self):
         self.call("missing")
         self.call("changed", BEFORE, PAYLOAD)
