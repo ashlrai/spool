@@ -112,11 +112,9 @@ def safe_text(text):
         categories = {}
         for c in text:
             if c not in "\t\n\r" and not " " <= c <= "~":
-                category = categories.get(c)
-                if category is None:
-                    category = unicodedata.category(c)
-                    categories[c] = category
-                require(category not in ("Cc", "Cf", "Cs"), "control_characters")
+                if c not in categories:
+                    categories[c] = unicodedata.category(c)
+                require(categories[c] not in ("Cc", "Cf", "Cs"), "control_characters")
     require(text.strip(), "select_nonempty_note")
     require(ascii_only or len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
