@@ -78,7 +78,7 @@ if os.path.isfile(path):
 STEPS = {
     "install": "The line that installs it fails.",
     "version": "`spool --version` is not the newest release.",
-    "origin": "`gh attestation verify` does not accept the file.",
+    "origin": "The file did not pass `gh attestation verify`.",
     "again": "The same line, run again, changes the file.",
     "demo": "`spool up spool-demo` does not end with a proven change.",
     "app": "The line that also installs the app fails, or changes it when it runs again.",
@@ -171,6 +171,8 @@ class Person:
             copy = os.path.join(self.at["cwd"], "spool")
             code, out, log = start("docker", "cp", f"{self.container}:{path}", copy)
             if code:
+                log += (f"Docker could not copy {path} out of the container, so `gh attestation verify` never ran. "
+                        "Fix the Docker error above, then run try again.\n")
                 return code, out, log
             path = copy
         return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",

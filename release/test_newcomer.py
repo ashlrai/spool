@@ -924,6 +924,8 @@ class PersonTests(unittest.TestCase):
             failed = self.tried(FEDORA)
         self.assertEqual(list(failed), ["version", "origin"])
         self.assertIn("no space left on device", failed["origin"])
+        self.assertIn("`gh attestation verify` never ran", failed["origin"])
+        self.assertIn("then run try again", failed["origin"])
 
     def test_the_same_bytes_put_there_again_are_a_change(self):
         self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/new; mv ~/new ~/.local/bin/spool'
