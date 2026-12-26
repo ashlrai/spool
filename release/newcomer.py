@@ -349,8 +349,8 @@ def received(folder):
                 path.lstat()
             except (FileNotFoundError, NotADirectoryError):
                 continue
-            if not path.resolve().is_relative_to(root / system):
-                raise ValueError("outside system folder")
+            if path.resolve() != root / system / "result.json":
+                raise ValueError("points to another file")
             if not path.is_file():
                 raise ValueError("not a regular file")
             row = json.loads(path.read_text(encoding="utf-8"))
