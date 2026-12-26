@@ -316,12 +316,7 @@ class Mission:
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
         self.cache = pins.cache
-        try:
-            self.check_dirs(seen)
-        except (OSError, ValueError, RuntimeError):
-            self.previous = None
-        else:
-            self.previous = self.sample(seen)
+        self.previous = self.sample(seen)
 
     def check_dirs(self, seen):
         for folder in self.dirs:
