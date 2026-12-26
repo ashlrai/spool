@@ -227,8 +227,7 @@ function readDashboard(source, account, labels, offers) {
   function singleRendered(nodes, label) {
     let found = null;
     for (const node of nodes) {
-      if (label && node.getAttribute("aria-label") !== label) continue;
-      if (!rendered(node)) continue;
+      if ((label && node.getAttribute("aria-label") !== label) || !rendered(node)) continue;
       if (found) return null;
       found = node;
     }
