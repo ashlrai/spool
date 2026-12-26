@@ -442,7 +442,8 @@ def html_text(raw):
         skip = {"script", "style", "head", "template", "title"}
         blocks = {"p", "div", "tr", "li", "h1", "h2", "h3", "h4", "table"}
         # These do not end. Leaving <br> on the stack would hide the rest.
-        void = {"br", "img", "hr", "meta", "link", "wbr"}
+        void = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                "link", "meta", "param", "source", "track", "wbr"}
 
         def __init__(self):
             super().__init__(convert_charrefs=True)

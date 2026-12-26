@@ -586,6 +586,12 @@ class ChatTests(unittest.TestCase):
         page = "<p>status</p><div hidden><p>stop</p></div><p>done</p>"
         self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone")
 
+    def test_html_void_elements_do_not_hide_the_following_words(self):
+        box = chat.Email(EMAIL)
+        for tag in ("area", "base", "col", "embed", "input", "param", "source", "track"):
+            page = f"<p>status</p><{tag} hidden><p>done</p>"
+            self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone", tag)
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"
