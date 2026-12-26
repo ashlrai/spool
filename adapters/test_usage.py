@@ -2026,6 +2026,28 @@ print(json.dumps(%r))
         self.assertEqual(models, {})
         self.assertEqual(checked, 0)
 
+    def test_read_codex_keeps_the_last_of_800_models(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 1,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+            }
+            for i in range(800)
+        ]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 801)
+        self.assertEqual(models["default"]["model"], "gpt-6.1-sol")
+        self.assertEqual(models["gpt-6.799-sol"]["place"], 799)
+
     def test_read_codex_reads_each_default_flag_once(self):
         reads = []
 

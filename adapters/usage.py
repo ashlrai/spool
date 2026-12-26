@@ -463,7 +463,7 @@ def read_codex(child, *, want_models=True):
             rows = ask("model/list", 3, {"modelProvider": "openai"})["data"]
             require(isinstance(rows, list) and len(rows) <= 800)
             for place, row in enumerate(rows):
-                require(len(found) < 800)
+                require(len(found) <= 800)
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
                 require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
