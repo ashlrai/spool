@@ -418,7 +418,14 @@ fn log(state: &Path, mut row: Value) {
     let Ok(mut file) = options.open(&path) else {
         return;
     };
-    let len = file.metadata().map_or(0, |file| file.len());
+    let Ok(metadata) = file.metadata() else {
+        return;
+    };
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
+        return;
+    }
+    let len = metadata.len();
     if len > LOG_BYTES {
         let mut text = vec![];
         if file

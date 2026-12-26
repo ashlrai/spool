@@ -1309,6 +1309,20 @@ fn the_log_does_not_write_through_a_link() {
 }
 
 #[test]
+fn the_log_does_not_write_through_a_hard_link() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let target = place.at("target");
+    fs::write(&target, "untouched\n").unwrap();
+    fs::hard_link(&target, place.at(".spool/service.log")).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(fs::read_to_string(&target).unwrap(), "untouched\n");
+    place.end();
+}
+
+#[test]
 fn a_rotated_log_drops_a_line_that_was_not_finished() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
