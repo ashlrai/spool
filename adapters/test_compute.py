@@ -98,6 +98,18 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(disk, dict(disk_total_bytes=1000 * m.GIB, disk_free_bytes=500 * m.GIB,
                                     disk_available_bytes=500 * m.GIB, disk_pressure="normal"))
 
+    def test_disk_only_reading_does_not_require_full_compute_support(self):
+        for platform in ("freebsd14", "cygwin"):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(m.sys, "platform", platform):
+                with patch.object(m.Path, "home", return_value=Path.cwd()):
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        self.assertEqual(m.main(["--disk-only"]), 0)
+            self.assertEqual(err.getvalue(), "")
+            self.assertEqual(json.loads(out.getvalue()), dict(
+                disk_total_bytes=1000 * m.GIB, disk_free_bytes=500 * m.GIB,
+                disk_available_bytes=500 * m.GIB, disk_pressure="normal"))
+
     def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
         with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
             row = sample(Fixture())

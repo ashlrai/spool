@@ -756,11 +756,12 @@ class Windows:
 
 
 def disk_fields(machine):
-    usage = machine.disk if machine.platform == "windows" else shutil.disk_usage
+    platform = machine.platform if machine is not None else None
+    usage = machine.disk if platform == "windows" else shutil.disk_usage
     folder = optional(home)
     disk = optional(usage, folder) if folder else None
     size, free = (disk.total, disk.free) if disk else (None, None)
-    room = optional(mac_available, folder) if disk and machine.platform == "macos" else None
+    room = optional(mac_available, folder) if disk and platform == "macos" else None
     room = min(size, max(free, room or 0)) if disk else None
     storage = disk_signal(size, free, room)
     if storage == "unknown":
@@ -836,10 +837,12 @@ def collect(disk_only=False):
     elif sys.platform.startswith("linux"):
         machine = Linux()
     else:
-        # The fixed reply looks like a failed reading, which invites a retry.
-        print(f"Compute sampling does not support the {sys.platform} system. "
-              "Retrying will not help. Use a macOS, Linux or Windows computer.", file=sys.stderr)
-        raise ExplainedError
+        if not disk_only:
+            # The fixed reply looks like a failed reading, which invites a retry.
+            print(f"Compute sampling does not support the {sys.platform} system. "
+                  "Retrying will not help. Use a macOS, Linux or Windows computer.", file=sys.stderr)
+            raise ExplainedError
+        machine = None
     try:
         return disk_fields(machine) if disk_only else sample(machine)
     finally:
