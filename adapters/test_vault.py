@@ -1315,6 +1315,16 @@ class VaultTests(unittest.TestCase):
             child.stdin.close()
             self.assertEqual(child.wait(5), 0)
 
+    def test_a_local_port_failure_exits_with_a_clear_message(self):
+        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
+            source.readline.return_value = '{"keys":[]}\n'
+            with patch.object(vault, "serve", side_effect=OSError("bind failed")):
+                with self.assertRaises(SystemExit) as stopped:
+                    vault.main()
+        self.assertEqual(stopped.exception.code, 1)
+        message = "".join(call.args[0] for call in errors.write.call_args_list)
+        self.assertIn("Spool vault: could not open a local port", message)
+
     def test_malformed_startup_config_exits_with_a_clear_message(self):
         path = Path(vault.__file__)
         for bad in ("", "not json\n", "{}\n", '{"keys": "bad"}\n', '{"keys": [{}]}\n'):

@@ -642,7 +642,11 @@ def main():
             file=sys.stderr,
         )
         raise SystemExit(1) from None
-    server = serve(keys)
+    try:
+        server = serve(keys)
+    except OSError:
+        print("Spool vault: could not open a local port", file=sys.stderr)
+        raise SystemExit(1) from None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(server.server_address[1], flush=True)
     sys.stdin.read()
