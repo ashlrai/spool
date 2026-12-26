@@ -167,18 +167,16 @@ def works():
     """Whether an agent is at work here. It reads its files as it goes."""
     name = os.fsencode(f"{FOLDER}/{WORKER}")
     try:
+        basename = name.rpartition(b"/")[2]
+        suffix = b"/" + name
         if sys.platform != "linux":
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
                                   capture_output=True, env={}, timeout=20, check=True).stdout
-            basename = name.rpartition(b"/")[2]
-            suffix = b"/" + name
             return any(arg == name or arg.endswith(suffix)
                        for arg in map(os.path.normpath, (arg for arg in args.split() if basename in arg)))
         # A small Linux has no ps.
         uid = os.geteuid()
         deadline = time.monotonic() + 20
-        suffix = b"/" + name
-        basename = name.rpartition(b"/")[2]
         cached = (None, None)
         for number in filter(str.isdecimal, os.listdir("/proc")):
             require(time.monotonic() < deadline)
