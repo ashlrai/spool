@@ -818,6 +818,25 @@ class VaultTests(unittest.TestCase):
         self.assertEqual((reply.status, b"part" in body), (502, True))
         self.assertNotIn(SECRET[4:].encode(), body)
 
+    def test_many_page_links_read_the_local_address_once(self):
+        handler = self.door.RequestHandlerClass.__new__(self.door.RequestHandlerClass)
+        handler.command, handler.request_version = "HEAD", "HTTP/1.1"
+        handler.headers = MagicMock()
+        handler.headers.__getitem__.return_value = "localhost:1234"
+        handler.send_response_only = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        answer = MagicMock()
+        answer.status, answer.reason = 200, "OK"
+        answer.headers.get_all.return_value = ()
+        answer.getheader.side_effect = lambda name, default=None: default
+        answer.getheaders.return_value = [("Link", f'</page-{i}>; rel="next"') for i in range(20)]
+        handler.back(answer, self.host)
+        self.assertEqual(handler.headers.__getitem__.call_count, 1)
+        self.assertEqual(handler.send_header.call_count, 20)
+        for i, call in enumerate(handler.send_header.call_args_list):
+            self.assertEqual(call.args, ("Link", f'<http://localhost:1234/{self.host}/page-{i}>; rel="next"'))
+
     def test_many_page_links_share_one_search(self):
         with patch.object(vault.re, "sub", wraps=vault.re.sub) as sub:
             reply = self.ask(f"/{self.host}/many-links", Authorization=TICKET)
