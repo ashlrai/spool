@@ -1488,6 +1488,28 @@ test("an event stream that fails as it closes still returns the reading", async 
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("an event stream that hangs as it closes still returns the reading", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = {};
+  let closing = false;
+  async function* data() {
+    try {
+      yield* events();
+    } finally {
+      closing = true;
+      await new Promise(() => {});
+    }
+  }
+  const reading = collect(mock([builtin], data(), state), {}, {}).catch((e) => e);
+  while (!closing) await new Promise((done) => setImmediate(done));
+  await new Promise((done) => setImmediate(done));
+  t.mock.timers.tick(30000);
+  const sample = await reading;
+  assert.ok(!(sample instanceof Error), String(sample));
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("a client that fails as it closes still returns the reading", async () => {
   const state = {};
   const query = mock([builtin], events(), state);

@@ -293,6 +293,7 @@ export async function collect(query, options, config) {
     },
   });
   let timer;
+  let finish;
   let answered;
   let sent;
   let listed;
@@ -408,13 +409,17 @@ export async function collect(query, options, config) {
       const sample = observation(report, options, observed);
       const models = names && (await Promise.race([names, undefined]));
       complete = true;
-      return models ? { ...sample, models: { claude: models } } : sample;
+      // Leaving the loop waits for the stream to end. That can hang, and must
+      // not hold back a reading that passed every check.
+      finish(models ? { ...sample, models: { claude: models } } : sample);
+      return;
     }
     const what = answered ? "finished" : "answered";
     throw late(`Claude Code closed the connection before it ${what} /usage. ` + RETRY);
   };
   try {
-    const timeout = new Promise((_, reject) => {
+    const timeout = new Promise((done, reject) => {
+      finish = done;
       timer = setTimeout(() => {
         const what = answered ? "finish /usage" : "answer";
         let why =
