@@ -1379,6 +1379,17 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(stdout.closed)
             self.assertTrue(stderr.closed)
 
+    def test_missing_output_stream_still_reports_the_outcome(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        result = {"state": "submitted", "text": "PRIVATE"}
+        with redirect_stdout(None), redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(0, result)):
+            self.assertEqual(bus.main(cmd), 2)
+        self.assertIn("state: submitted", errors.getvalue())
+        self.assertIn("Check the local receipt", errors.getvalue())
+        self.assertNotIn("PRIVATE", errors.getvalue())
+
     def test_missing_error_stream_still_returns_an_exit_status(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]

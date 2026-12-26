@@ -241,12 +241,14 @@ def main(argv=None):
                      "queue it as a new message only if no such copy is present."),
         }
     try:
+        if sys.stdout is None:  # print() silently discards output when started without stdout.
+            raise OSError
         print(json.dumps(result), flush=True)
     except (OSError, KeyboardInterrupt):
         code = 2
         try:
             sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
-        except OSError:
+        except (OSError, AttributeError):
             pass
         try:
             print("The result could not be written (state: %s). "
