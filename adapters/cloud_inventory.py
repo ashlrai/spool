@@ -449,6 +449,8 @@ def write_report(data):
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except (OSError, ValueError) as error:
+        if isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM):
+            sys.exit("cloud inventory could not write its report; choose an output destination you can write to and run it again")
         if isinstance(error, OSError) and error.errno == errno.ENOSPC:
             sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
         # Windows can report a closed pipe as an invalid argument on flush.

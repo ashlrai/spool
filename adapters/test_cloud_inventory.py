@@ -779,6 +779,16 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         close.assert_called_once_with(3)
 
+    def test_output_permission_denied_says_how_to_retry(self):
+        for code in (errno.EACCES, errno.EPERM):
+            with self.subTest(code=code):
+                stdout = Mock()
+                stdout.flush.side_effect = OSError(code, "PRIVATE_destination")
+                with patch.object(sys, "stdout", stdout):
+                    with self.assertRaisesRegex(SystemExit, "choose an output destination you can write to and run it again") as error:
+                        cloud.write_report({})
+                self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_full_output_device_says_how_to_retry(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.ENOSPC, "PRIVATE_device")
