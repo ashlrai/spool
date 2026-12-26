@@ -1129,6 +1129,21 @@ fn a_refused_example_is_named_as_refused() {
 }
 
 #[test]
+fn a_reader_panic_names_the_example_after_duplicates() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each_from(vec!["[1]", "[1]", "[2]"], |text| {
+            if text == b"[2]" {
+                panic!("broke");
+            }
+            true
+        });
+    });
+    let error = failed.expect_err("a panicking reader was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(error.contains("example 3 in the supplied list"), "{error}");
+}
+
+#[test]
 fn a_refused_example_keeps_its_position_after_duplicates() {
     let failed = std::panic::catch_unwind(|| {
         odd::each_from(vec!["[1]", "[1]", "[2]"], |text| text == b"[1]");

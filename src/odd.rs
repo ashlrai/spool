@@ -283,6 +283,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let stopped = stop.clone();
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let packed_runs = runs.clone();
+    let example = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reading_example = example.clone();
     let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let preparing = prepared.clone();
     std::thread::spawn(move || {
@@ -308,10 +310,12 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 })
             };
             for (&text, &(_, position)) in examples.iter().zip(&unique) {
+                reading_example.store(position, Ordering::Release);
                 if stopped.load(Ordering::Acquire) || give(text) == Some(false) {
                     return Err(position);
                 }
             }
+            reading_example.store(0, Ordering::Release);
             drop(unique);
             let mut odd = Odd::new(5);
             let mut text = Vec::new();
@@ -341,6 +345,10 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         }
         let runs = runs.load(Ordering::Acquire);
         let mut name = format!("input {input} ({bytes} bytes)");
+        let example = example.load(Ordering::Acquire);
+        if example > 0 {
+            name.push_str(&format!(", example {example} in the supplied list"));
+        }
         if input > runs {
             name.push_str(&format!(
                 ", odd text {} (rerun with the same examples in the same order)",
