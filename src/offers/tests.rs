@@ -1193,6 +1193,11 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
         missed.why
     );
 
+    record_missed(dir.path(), at, claude_read_failure(Some(43), None).into()).unwrap();
+    WEEK_REPORTS.with(|count| count.set(0));
+    assert_eq!(capture_view(&view).unwrap().why, missed.why);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
+
     store::change(dir.path(), |ledger| {
         ledger
             .usage
