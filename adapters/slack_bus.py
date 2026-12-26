@@ -55,6 +55,10 @@ def check(ok, why="invalid_receipt"):
         raise Hold(why)
 
 
+def _matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value)
+
+
 def decode(body):
     try:
         return decode_object(body, LIMIT, lambda: check(False), empty=True, parse_constant=False)
@@ -62,11 +66,12 @@ def decode(body):
         raise Hold("invalid_receipt")
 
 
-def _within_text_limit(text):
-    length = len(text)
+def _valid_text(text):
+    if not isinstance(text, str) or len(text) > 4096 or not text or text.isspace():
+        return False
     try:
-        return (length <= 4096 // 4 or length <= 4096 and
-                (text.isascii() or len(text.encode("utf8")) <= 4096))
+        return ((len(text) <= 4096 // 4 or text.isascii() or len(text.encode("utf8")) <= 4096)
+                and (text.isprintable() or text.translate(_PRINTABLE).isprintable()))
     except UnicodeEncodeError:
         return False
 
@@ -98,9 +103,9 @@ def _drop(connection):
 
 def _retry_details(response):
     retry = response.getheader("Retry-After")
-    if isinstance(retry, str) and re.fullmatch(r"[0-9]{1,10}", retry):
+    if _matches(r"[0-9]{1,10}", retry):
         return {"retry_after_seconds": int(retry)}
-    retry_stamp = service_time(retry) if isinstance(retry, str) else None
+    retry_stamp = service_time(retry)
     if retry_stamp is not None:
         sent_stamp = service_time(response.getheader("Date"))
         if sent_stamp is not None:
@@ -154,8 +159,8 @@ def api(token, method, params):
             if code in ("invalid_auth", "token_revoked", "missing_scope"):
                 details = {"variable": "SPOOL_SLACK_TOKEN", "next": "set_token"}
                 needed = data.get("needed")
-                if (code == "missing_scope" and isinstance(needed, str)
-                        and re.fullmatch(r"[a-z][a-z0-9:._-]{0,63}(?:,[a-z][a-z0-9:._-]{0,63}){0,15}", needed)):
+                if (code == "missing_scope"
+                        and _matches(r"[a-z][a-z0-9:._-]{0,63}(?:,[a-z][a-z0-9:._-]{0,63}){0,15}", needed)):
                     details["needed_scope"] = needed
                 raise Hold(code, **details)
             raise Hold(code if code in ("not_in_channel", "channel_not_found",
@@ -188,7 +193,7 @@ def identity(token, workspace, labels=None):
     auth = api(token, "auth.test", {})
     check(auth.get("team_id") == workspace, "different_workspace")
     user = auth.get("user_id")
-    check(isinstance(user, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
+    check(_matches(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
     _label(labels, "workspace_name", auth.get("team"))
     _label(labels, "sender_name", auth.get("user"))
     return user
@@ -225,7 +230,7 @@ def connected(token, workspace, target, labels=None, *, posting=False):
 def sender_key(packet, user):
     # Scope author comparisons to a single local thread. No Slack member ID
     # needs to travel with a receipt, inbox entry or page transaction.
-    check(isinstance(user, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
+    check(_matches(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
     parts = ["spool-slack-sender-v1", packet["pool_sha256"], packet["workspace"],
              packet["target"], packet.get("thread_root", packet["id"]), user]
     return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode("utf8")).hexdigest()
@@ -233,7 +238,7 @@ def sender_key(packet, user):
 
 def pending_sender(packet, token, labels=None):
     key = packet.get("sender_sha256")
-    check(isinstance(key, str) and re.fullmatch(SCOPE, key), "sender_unbound")
+    check(_matches(SCOPE, key), "sender_unbound")
     user = connected(token, packet["workspace"], packet["target"], labels)
     check(sender_key(packet, user) == key, "different_sender")
     return user
@@ -279,7 +284,7 @@ class Local:
                   and item.get("state") in ("mailbox_full", "page_changed", "reconcile_required"))
             if item["state"] == "reconcile_required":
                 pending = item.get("pending_id")
-                check(isinstance(pending, str) and re.fullmatch(NAME, pending) and pending != msg)
+                check(_matches(NAME, pending) and pending != msg)
                 raise Hold("reconcile_required", id=pending)
             raise Hold(item["state"])
         check(completed.returncode == 0, "local_hold")
@@ -288,10 +293,9 @@ class Local:
               and item.get("pool_sha256") == self.scope, "pool_changed")
         if action in ("preview", "claim", "thread", "pending"):
             check(item.get("id") == msg and item.get("transport") == "slack"
-                  and all(isinstance(item.get(key), str) and re.fullmatch(pattern, item[key])
-                          for key, pattern in (("workspace", r"T[A-Z0-9]{7,23}"),
-                                               ("target", r"[CG][A-Z0-9]{7,23}"),
-                                               ("expect", SCOPE))))
+                  and all(_matches(pattern, item.get(key)) for key, pattern in (
+                      ("workspace", r"T[A-Z0-9]{7,23}"), ("target", r"[CG][A-Z0-9]{7,23}"),
+                      ("expect", SCOPE))))
         return item
 
 
@@ -323,16 +327,15 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message != packet["text"] and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
-    check(isinstance(message, str) and _within_text_limit(message) and message and not message.isspace()
-          and (message.isprintable() or message.translate(_PRINTABLE).isprintable()))
+    check(_valid_text(message))
     stamp = row.get("ts")
-    check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
+    check(_matches(STAMP, stamp))
     thread = packet.get("thread")
     if reply:
         thread = packet["external_id"] if thread is None else thread
     else:
         check(message == packet["text"], "changed_body")
-    check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
+    check(thread is None or _matches(STAMP, thread))
     if thread is None:
         check(row.get("thread_ts") in (None, stamp))
     else:
@@ -355,13 +358,12 @@ def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
     text = preview.get("text")
-    check(isinstance(text, str) and _within_text_limit(text) and text and not text.isspace()
-          and (text.isprintable() or text.translate(_PRINTABLE).isprintable()))
+    check(_valid_text(text))
     text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
     thread = preview.get("thread")
-    check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
-    check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
+    check(thread is None or _matches(STAMP, thread))
+    check(_matches(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
@@ -386,14 +388,13 @@ def publish(local, token, msg, digest, sender):
 
 
 def reconcile(local, token, msg, digest, stamp, sender):
-    check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
+    check(_matches(STAMP, stamp))
     packet = local.call("pending", msg)
     check(packet["expect"] == digest, "preview_changed")
     root = packet.get("thread")
     if root is not None:
-        check(isinstance(root, str) and re.fullmatch(STAMP, root)
-              and tuple(map(int, stamp.split("."))) > tuple(map(int, root.split("."))))
-    check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
+        check(_matches(STAMP, root) and tuple(map(int, stamp.split("."))) > tuple(map(int, root.split("."))))
+    check(_matches(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     floor = packet.get("service_time")
     if floor is None:
         floor = packet.get("submitted")
@@ -419,7 +420,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
 def stamp(value):
     # These are opaque Slack IDs with exact microseconds. Floats can collapse
     # two distinct reply boundaries, especially for longer timestamps.
-    check(isinstance(value, str) and re.fullmatch(STAMP, value))
+    check(_matches(STAMP, value))
     return tuple(map(int, value.split(".")))
 
 
@@ -430,7 +431,7 @@ def receive(local, token, msg, after=None, replay=False):
     if thread is None:
         thread = root
     page_key = packet.get("page_sha256")
-    check(isinstance(page_key, str) and re.fullmatch(SCOPE, page_key) and "after" in packet)
+    check(_matches(SCOPE, page_key) and "after" in packet)
     replay = replay or after is not None
     if not replay:
         after = packet["after"]
