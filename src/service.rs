@@ -250,7 +250,7 @@ impl Kept {
         json!({
             "status":self.status(alive), "command":self.command(), "starts":self.starts,
             "since":self.since.filter(|_| alive), "ended_at":self.ended_at, "ended":self.ended,
-            "error":self.error, "next_at":self.next_at.filter(|_| alive),
+            "error":self.error, "next_at":self.next_at.filter(|_| alive && !self.stopped),
         })
     }
 

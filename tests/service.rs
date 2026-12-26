@@ -1081,6 +1081,24 @@ fn repeated_stops_leave_the_record_in_place_while_work_finishes() {
 }
 
 #[test]
+fn a_stopped_command_has_no_next_start() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60"],"next_at":123}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    assert_eq!(place.status()["commands"]["usage"]["next_at"], 123);
+    place.json(&["service", "stop", "usage"]);
+    let row = &place.status()["commands"]["usage"];
+    assert_eq!(row["status"], "stopping");
+    assert!(row["next_at"].is_null(), "{row}");
+}
+
+#[test]
 fn a_repeated_stop_says_what_was_already_stopped() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
