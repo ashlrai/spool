@@ -490,6 +490,15 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(environment["PATH"], "/bin")
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", environment)
 
+    def test_a_file_descriptor_from_the_launcher_does_not_enter_the_fence(self):
+        held = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        os.set_inheritable(held, True)
+        with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("sys.argv", ["fence.py", "--", "true"]), patch("fence.enter"):
+            fence.main()
+        self.assertFalse(os.get_inheritable(held))
+
     def test_a_command_started_without_stderr_keeps_its_error_pipe(self):
         with patch("os.pipe", return_value=(2, 3)), patch("os.fork", return_value=0), \
                 patch("os.open", return_value=2), patch("os.dup2"), patch("os.chdir"), patch("os.close") as close, \

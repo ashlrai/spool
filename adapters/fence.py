@@ -265,6 +265,20 @@ def on_linux(folders, program, local=False):
     ]
 
 
+def end_inheritance():
+    """Keep what the launcher had open from crossing an exec."""
+    try:
+        names = os.listdir("/dev/fd")
+    except OSError:
+        names = map(str, range(3, os.sysconf("SC_OPEN_MAX")))
+    for name in names:
+        with suppress(ValueError):
+            fd = int(name)
+            if fd > 2:
+                with suppress(OSError):
+                    os.set_inheritable(fd, False)
+
+
 def enter(folders, program, local, environment=None):
     """Become this program, in the fence."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -529,6 +543,7 @@ def main():
             parser.exit(69, f"A folder to write in is missing: {folder}. Create it or name an existing folder.\n")
         if not os.path.isdir(folder):
             parser.exit(69, f"A path to write in is not a folder: {folder}. Name a folder instead.\n")
+    end_inheritance()
     # Held once for all calls of a server. An agent could put a link in their place later.
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
     given = [os.path.realpath(folder) for folder in args.write]
