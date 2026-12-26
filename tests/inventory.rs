@@ -2437,6 +2437,24 @@ fn a_failed_sign_in_scan_says_how_to_recover() {
 
 #[cfg(unix)]
 #[test]
+fn an_older_sign_in_reading_stays_superseded_when_the_cache_lock_fails() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    write(&path, sign_ins(p.now).to_string());
+    fs::create_dir(path.with_extension("lock")).unwrap();
+    let mut older = sign_ins(p.now - 1);
+    older["providers"]["devin"]["state"] = json!("signed_out");
+    p.stub("ssh", &older);
+    let report = p.ok(&["access", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["fresh"], false);
+    assert_eq!(peer["observed_at"], p.now);
+    assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+}
+
+#[cfg(unix)]
+#[test]
 fn new_sign_in_readings_are_reported_when_they_cannot_be_saved() {
     let p = Pool::new();
     p.stub("ssh", &sign_ins(p.now));

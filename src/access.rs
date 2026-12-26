@@ -135,6 +135,10 @@ fn refresh_host(
                 now().abs_diff(row.observed_at) <= 300,
                 "machine clock mismatch"
             );
+            ensure!(
+                previous == u64::MAX || row.observed_at >= previous,
+                "sign-in check superseded"
+            );
             Some(format!("sign-in report could not be saved: {error}"))
         }
     };
