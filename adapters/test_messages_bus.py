@@ -840,6 +840,8 @@ class PacketTests(unittest.TestCase):
             self.assertIn("wrote no claim and sent nothing", result["next"])
             self.assertIn("64-character lowercase hex pool_sha256", result["next"])
             self.assertIn("lowercase local alias", result["next"])
+            self.assertIn("message ID of 1 to 64 ASCII letters, digits, underscores, or hyphens starting with a letter or digit", result["next"])
+            self.assertIn("local alias of 1 to 64 ASCII letters, digits, underscores, or hyphens starting with a letter", result["next"])
             runner.assert_not_called()
 
     def test_closed_output_pipe_still_reports_the_outcome(self):

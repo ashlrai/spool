@@ -196,9 +196,11 @@ def main(argv=None):
                                "run wrote no claim and sent nothing. Point --spool at that file, "
                                "make it executable if needed, then retry."),
             "invalid_scope": ("--id, --expect-pool, or --target is not a valid local scope, so this "
-                              "run wrote no claim and sent nothing. Pass a valid message ID, a "
-                              "64-character lowercase hex pool_sha256, and a lowercase local alias "
-                              "as --target, then retry."),
+                              "run wrote no claim and sent nothing. Pass a message ID of 1 to 64 "
+                              "ASCII letters, digits, underscores, or hyphens starting with a letter "
+                              "or digit; a 64-character lowercase hex pool_sha256; and a lowercase "
+                              "local alias of 1 to 64 ASCII letters, digits, underscores, or hyphens "
+                              "starting with a letter as --target, then retry."),
             "route_changed": ("The queued message no longer matches the pinned local iMessage route, "
                               "so this run wrote no claim and sent nothing. Verify the message's "
                               "binding and --expect-pool, --id, and --target, then retry."),
