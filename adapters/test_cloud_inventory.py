@@ -690,6 +690,17 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(flags, {"json"})
         self.assertEqual(commands, {"list"})
 
+    def test_repeated_help_checks_prepare_the_usage_pattern_once(self):
+        usage = "codex inventory-check"
+        with patch.object(cloud.re, "escape", wraps=cloud.re.escape) as escape:
+            for index in range(16):
+                text = (f"Usage: {usage} [OPTIONS]\nCommands:\n  task-{index}  Run\n"
+                        f"Options:\n  --flag-{index}\n")
+                flags, commands = cloud.help_fields(text, usage)
+                self.assertEqual(flags, {f"flag-{index}"})
+                self.assertEqual(commands, {f"task-{index}"})
+        self.assertEqual(escape.call_count, 2)
+
     def test_plain_help_output_skips_ansi_stripping(self):
         calls = []
         real_sub = cloud.re.sub

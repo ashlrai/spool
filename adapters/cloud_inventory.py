@@ -259,14 +259,19 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                 pass
 
 
+@lru_cache(maxsize=16)
+def usage_pattern(usage, windows):
+    tool, *rest = usage.split(" ", 1)
+    head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if windows else "")
+    tail = re.escape(" " + rest[0]) if rest else ""
+    return re.compile(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)")
+
+
 def help_fields(text, usage):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
     if "\r\n" in plain:
         plain = plain.replace("\r\n", "\n")
-    tool, *rest = usage.split(" ", 1)
-    head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
-    tail = re.escape(" " + rest[0]) if rest else ""
-    require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
+    require(usage_pattern(usage, WINDOWS).search(plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
