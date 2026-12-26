@@ -269,10 +269,12 @@ export async function collect(query, options, config) {
   let timer;
   let answered;
   let sent;
+  let listed;
   let closed = false;
   const run = async () => {
     const commands = await stream.supportedCommands();
     if (closed) return;
+    listed = true;
     check(Array.isArray(commands));
     let usage;
     for (const item of commands) {
@@ -384,8 +386,9 @@ export async function collect(query, options, config) {
         let why =
           `Claude Code did not ${what} in 30 seconds. The computer or the network may be busy. ` + RETRY;
         if (!sent) {
-          why =
-            "Claude Code did not list its commands in 30 seconds, so Spool never sent /usage. " + RETRY;
+          why = listed
+            ? "Spool did not send /usage in 30 seconds. " + RETRY
+            : "Claude Code did not list its commands in 30 seconds, so Spool never sent /usage. " + RETRY;
         }
         reject(late(why));
       }, 30000);

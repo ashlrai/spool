@@ -1109,6 +1109,30 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   assert.deepEqual(asked, { sent: "/usage", closed: true });
 });
 
+test("report unsent usage after the command list arrives", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = {};
+  let started = false;
+  const reading = collect(() => ({
+    async supportedCommands() { return [builtin]; },
+    async *[Symbol.asyncIterator]() {
+      started = true;
+      await new Promise(() => {});
+    },
+    close() { state.closed = true; },
+  }), {}, {});
+  while (!started) await new Promise((done) => setImmediate(done));
+  t.mock.timers.tick(30000);
+  const end = await reading.catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.equal(
+    end.message,
+    "Spool did not send /usage in 30 seconds. Run " +
+      "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
+  );
+  assert.deepEqual(state, { closed: true });
+});
+
 test("ignore commands that arrive after the reader times out", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let reply;
