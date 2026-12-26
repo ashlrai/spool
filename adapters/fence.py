@@ -297,11 +297,9 @@ class Call:
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
         self.size, self.kept, self.length = 0, deque(), 0
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
-        if self.output >= SELECT_FDS:
-            os.close(self.output)
-            os.close(theirs)
-            raise OSError("select cannot watch the output of another command")
         try:
+            if self.output >= SELECT_FDS:
+                raise OSError("select cannot watch the output of another command")
             self.pid = os.fork()
         except OSError:
             os.close(self.output)
