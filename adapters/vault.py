@@ -233,9 +233,9 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
                 why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
                 raise Refused(403, why)
             checked.add(id(key))
+            used.append(key)
         if id(key) not in seen[n]:
             seen[n].add(id(key))
-            used.append(key)
             last[n] = key
         return key["secret"]
 

@@ -316,6 +316,17 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(refused.exception.status, 403)
         self.assertEqual(hosts.checks, 2)
 
+    def test_a_key_in_many_headers_is_kept_once_for_noting(self):
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
+               "hosts": [self.host], "mark": str(self.mark)}
+        headers = [(f"X-Key-{i}", TICKET) for i in range(20)]
+        used = []
+        out, pairs = vault.unlock([key], self.host, headers, used_keys=used)
+        self.assertEqual(out, [(name, SECRET) for name, _ in headers])
+        self.assertEqual(pairs, [])
+        self.assertEqual(len(used), 1)
+        self.assertIs(used[0], key)
+
     def test_a_longer_stand_in_is_used_before_a_shorter_prefix(self):
         keys = [
             {"name": "SHORT", "secret": "short-secret", "ticket": "spool-key",
