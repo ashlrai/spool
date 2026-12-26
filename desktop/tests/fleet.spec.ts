@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { home, soon, visit } from './app'
 import { createFleet, test } from './native'
+import type { Snapshot } from '../src/types'
 
 function button(page:Page,name:string){
   return page.getByRole('button',{name,exact:true})
@@ -128,6 +129,35 @@ test('changed input invalidates an approved preview and pool edits revoke trust'
   await page.getByRole('banner').getByRole('button',{name:'New job'}).click()
   await expect(page.getByRole('dialog',{name:'Factory settings'})).toBeVisible()
   expect(existsSync(join(native.root,'events'))).toBe(false)
+})
+
+test('Home and Work explain the actual input rejection from the desktop bridge',async({page,native})=>{
+  createFleet(native.root)
+  // Keep only the synthetic local route. Its usual limit fits the file alone,
+  // but the serialized request also carries the mission and its metadata.
+  const pool=join(native.root,'pool.json'),{resources:{local},groups:{workstation}}=JSON.parse(readFileSync(pool,'utf8'))
+  writeFileSync(pool,JSON.stringify({version:1,default:'local',resources:{local},groups:{workstation},actions:{local:{writer:'local'}}}))
+  writeFileSync(join(native.root,'value.txt'),'x'.repeat(local.context_bytes))
+  native.cli('queue','add','mission.json','--id','big-input')
+  native.cli('queue','work')
+  const {token}=await native.trust()
+  const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
+  expect(Object.keys(s.eligible_actions)).toEqual(['local'])
+  expect(s.queue.jobs[0]).toMatchObject({id:'big-input',status:'blocked',reason:'no_eligible_route',units:0,pending:false})
+  const size=/writer minimum request (\d+) bytes, largest rejected limit (\d+) bytes/.exec(s.queue.jobs[0].why??'')
+  expect(size).not.toBeNull()
+  expect(Number(size![2])).toBe(local.context_bytes)
+  const bytes=Number(size![1]).toLocaleString('en-US')+' bytes'
+  await native.load(page)
+  const waiting=page.getByRole('region',{name:'Waiting',exact:true})
+  await expect(waiting).toContainText('1 route eligible before mission checks')
+  await expect(waiting).toContainText(bytes)
+  await expect(waiting).toContainText('Split into smaller jobs with the same checks.')
+  await nav(page,'Work').click()
+  await expect(waiting).toContainText(bytes)
+  await waiting.getByRole('button',{name:'big-input',exact:true}).click()
+  await expect(page.getByRole('dialog')).toContainText('Writer minimum request '+bytes)
+  expect(native.cli('queue','status','big-input')).toMatchObject({status:'blocked',units:0})
 })
 
 test('a command and a patch cannot look like something else',async({page,native})=>{
