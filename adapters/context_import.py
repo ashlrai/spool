@@ -188,6 +188,30 @@ def source_file(path, limit, member=None):
 def archive_entries(stream):
     stream.seek(0, os.SEEK_END)
     size = stream.tell()
+
+    def count(start, span):
+        seen, carry = 0, b""
+        stream.seek(start)
+        while span:
+            chunk = stream.read(min(65536, span))
+            if not chunk:
+                break
+            span -= len(chunk)
+            data = carry + chunk
+            seen += data.count(b"PK\x01\x02")
+            require(seen <= 4096, "archive_size")
+            carry = data[-3:]
+
+    if size >= 22:
+        stream.seek(size - 22)
+        tail = stream.read(22)
+        if (tail.startswith(b"PK\x05\x06")
+                and not int.from_bytes(tail[20:22], "little")):
+            directory = int.from_bytes(tail[12:16], "little")
+            offset = int.from_bytes(tail[16:20], "little")
+            if offset + directory == size - 22:
+                count(offset, directory)
+                return int.from_bytes(tail[10:12], "little")
     width = min(size, 65535 + 22)
     base = size - width
     stream.seek(base)
@@ -219,17 +243,7 @@ def archive_entries(stream):
                     return entries
                 break
         end = pos
-    seen, carry = 0, b""
-    stream.seek(start)
-    while span:
-        chunk = stream.read(min(65536, span))
-        if not chunk:
-            break
-        span -= len(chunk)
-        data = carry + chunk
-        seen += data.count(b"PK\x01\x02")
-        require(seen <= 4096, "archive_size")
-        carry = data[-3:]
+    count(start, span)
     return entries
 
 

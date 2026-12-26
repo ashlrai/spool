@@ -251,7 +251,8 @@ class Import(unittest.TestCase):
                 note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
         self.assertEqual(note["memories"][0]["bytes"], len(ANS.encode()))
         self.assertTrue(opened)
-        self.assertEqual(before, [min(bundle.stat().st_size, 65535 + 22)])
+        self.assertEqual(len(before), 1)
+        self.assertLessEqual(before[0] * 10, 65535 + 22)
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
 
     def test_concatenated_archive_read_skips_leading_bytes(self):
