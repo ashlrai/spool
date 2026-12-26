@@ -177,17 +177,21 @@ def works():
     try:
         basename = name.rpartition(b"/")[2]
         suffix = b"/" + name
+        cached = (None, None)
+
+        def matches(arg):
+            nonlocal cached
+            if basename not in arg:
+                return False
+            if arg != cached[0]:
+                cached = arg, os.path.normpath(arg)
+            return cached[1] == name or cached[1].endswith(suffix)
+
         if sys.platform != "linux":
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
                                   capture_output=True, env={}, timeout=20, check=True).stdout
-            cached = (None, None)
             for arg in args.split():
-                if basename not in arg:
-                    continue
-                if arg != cached[0]:
-                    cached = arg, os.path.normpath(arg)
-                arg = cached[1]
-                if arg == name or arg.endswith(suffix):
+                if matches(arg):
                     return True
             return False
         # A small Linux has no ps.
@@ -203,7 +207,6 @@ def works():
             handles.callback(signal.setitimer, signal.ITIMER_REAL, 0)
             deadline = time.monotonic() + 20
             signal.setitimer(signal.ITIMER_REAL, 20)
-            cached = (None, None)
             for number in filter(str.isdecimal, os.listdir("/proc")):
                 require(time.monotonic() < deadline)
                 with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
@@ -212,12 +215,7 @@ def works():
                         cmdline = called.read()
                         require(os.fstat(called.fileno()).st_uid == owner)
                         for arg in cmdline.split(b"\0"):
-                            if basename not in arg:
-                                continue
-                            if arg != cached[0]:
-                                cached = arg, os.path.normpath(arg)
-                            arg = cached[1]
-                            if arg == name or arg.endswith(suffix):
+                            if matches(arg):
                                 return True
             require(time.monotonic() < deadline)
     except FileNotFoundError:
