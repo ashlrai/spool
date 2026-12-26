@@ -441,6 +441,8 @@ def report():
 
 
 def write_report(data):
+    if sys.stdout is None:
+        sys.exit("cloud inventory could not write its report; run it again with an open stdout")
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()

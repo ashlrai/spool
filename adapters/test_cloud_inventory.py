@@ -723,6 +723,11 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
 
+    def test_missing_stdout_stream_reports_the_interrupted_write(self):
+        with patch.object(sys, "stdout", None):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+
     def test_closed_stdout_descriptor_reports_the_interrupted_write(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
