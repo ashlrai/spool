@@ -112,7 +112,12 @@ impl Action {
                     timestamp(ts),
                     "invalid Slack timestamp; copy the message link, take the digits after p and put a dot before the last six digits, such as 1800000000.000100"
                 );
-                (vec!["reconcile", "--timestamp", ts], review, "check --pending", "pending")
+                (
+                    vec!["reconcile", "--timestamp", ts],
+                    review,
+                    "check --pending",
+                    "pending",
+                )
             }
         };
         ensure!(
