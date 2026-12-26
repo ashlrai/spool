@@ -240,6 +240,7 @@ impl Evidence {
     pub(crate) fn free_reset(&self, pool: &str, at: u64) -> Option<Value> {
         let end = self.weekly_expires_at.filter(|end| *end > at)?;
         (self.matched
+            && self.remaining_bps < 10_000
             && self.unspent()
             && self.pool_sha256 == pool
             && self.fresh(at)

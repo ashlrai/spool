@@ -658,6 +658,17 @@ fn a_free_reset_is_shown_until_it_is_used_or_ends() {
 }
 
 #[test]
+fn a_full_weekly_balance_does_not_report_a_free_reset() {
+    let (p, mut l, mut view) = fixture();
+    view.remaining_bps = 10000;
+    l.usage.observe(&p, WEEK, 10000, 12000, 100, 100).unwrap();
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert!(e.matched);
+    assert!(!view.due(100));
+    assert_eq!(e.free_reset(&hash(&p).unwrap(), 100), None);
+}
+
+#[test]
 fn a_reader_that_closes_early_is_not_called_malformed() {
     for input in ["", "\n"] {
         assert_eq!(
