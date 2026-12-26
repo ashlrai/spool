@@ -392,6 +392,17 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(other.read_text(), "keep this")
         self.assertEqual(json.loads(hosted.codex_thread(path).read_text()), "thread-1")
 
+    def test_codex_mark_does_not_follow_a_symlink(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text('{"type": "turn.completed"}\n')
+        other = self.root / "other-job"
+        other.write_text("keep this")
+        hosted.codex_mark(path).symlink_to(other)
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(other.read_text(), "keep this")
+        self.assertTrue(json.loads(hosted.codex_mark(path).read_text())["end"])
+
     def test_codex_rejects_a_job_id_that_escapes_its_folder(self):
         (self.root / "cloud").mkdir()
         (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')

@@ -210,7 +210,9 @@ def codex_look(args, job):
         ended = any(codex_events(lines, "turn.completed", "turn.failed"))
         at += len(data)
     try:
-        mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
+        mark.unlink(missing_ok=True)
+        with mark.open("x") as file:
+            file.write(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
     except OSError:
         pass
     return dict(state="ended" if ended else "working")
