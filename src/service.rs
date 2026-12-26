@@ -296,6 +296,10 @@ impl Kept {
         }
         if self.status(alive) == "failed" {
             lines.push(format!("To try now: {}", self.retry(name)));
+            lines.push(format!(
+                "Run in: {}",
+                quote(&self.order.folder.to_string_lossy())
+            ));
         }
         if let Some(error) = self.failure() {
             let before = self

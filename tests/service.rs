@@ -2219,6 +2219,24 @@ fn a_large_turn_does_not_overwrite_the_record() {
 }
 
 #[test]
+fn a_failed_command_names_its_working_folder_for_retry() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = json!({"version":1,"commands":{
+        "improve":{"args":["improve","run","missing.json"],
+            "folder":place.pool(),"error":"cannot find missing.json"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    assert!(says(&status, "summary", "To try now:"), "{status}");
+    assert!(says(&status, "summary", "Run in:"), "{status}");
+    assert!(says(&status, "summary", "Größe"), "{status}");
+}
+
+#[test]
 fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
     let place = Place::new();
     let arg = "missing 'x' $HOME $(touch touched).json";
