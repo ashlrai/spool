@@ -609,6 +609,24 @@ fn a_command_that_cannot_do_its_work_waits_longer_each_time() {
 }
 
 #[test]
+fn status_does_not_promise_a_long_wait_after_the_clock_moves_back() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60"],"ended_at":1,"next_at":u64::MAX}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    assert!(
+        says(&status, "summary", "starts again with the next round"),
+        "{status}"
+    );
+}
+
+#[test]
 fn a_large_saved_pause_stays_bounded_after_a_failure() {
     let place = Place::new();
     let out = place.run(&["service", "start", "improve", "run", "missing.json"]);

@@ -199,10 +199,15 @@ struct Kept {
 }
 
 impl Kept {
-    fn due(&self) -> bool {
+    fn delay(&self) -> Option<u64> {
         // A clock that was set back must not keep it waiting.
-        let left = self.next_at.unwrap_or(0).saturating_sub(now());
-        left == 0 || left > LONGEST_PAUSE
+        self.next_at
+            .and_then(|at| at.checked_sub(now()))
+            .filter(|left| (1..=LONGEST_PAUSE).contains(left))
+    }
+
+    fn due(&self) -> bool {
+        self.delay().is_none()
     }
 
     /// Whoever stops the queue, from a phone for example, means it.
@@ -252,8 +257,8 @@ impl Kept {
     /// The same for a person, beside its name.
     fn text(&self, name: &str, wide: usize, alive: bool) -> String {
         let ago = |at: Option<u64>| countdown(now().saturating_sub(at.unwrap_or(0)).max(1));
-        let next = match self.next_at.filter(|at| *at > now()) {
-            Some(at) => format!("starts again in {}", countdown(at - now())),
+        let next = match self.delay() {
+            Some(left) => format!("starts again in {}", countdown(left)),
             None => "starts again with the next round".into(),
         };
         let mut lines = vec![match self.status(alive) {
