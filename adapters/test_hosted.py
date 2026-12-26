@@ -382,6 +382,16 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(sum(read), len(body))
         self.assertLessEqual(max(read), 1 << 16)
 
+    def test_codex_thread_note_does_not_follow_a_symlink(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        other = self.root / "other-job"
+        other.write_text("keep this")
+        hosted.codex_thread(path).symlink_to(other)
+        self.assertEqual(hosted.codex_note_thread(path, {"thread_id": "thread-1"}), "thread-1")
+        self.assertEqual(other.read_text(), "keep this")
+        self.assertEqual(json.loads(hosted.codex_thread(path).read_text()), "thread-1")
+
     def test_codex_rejects_a_job_id_that_escapes_its_folder(self):
         (self.root / "cloud").mkdir()
         (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')

@@ -64,7 +64,10 @@ def codex_thread(path):
 def codex_note_thread(path, event):
     thread = identity(event["thread_id"])
     try:
-        codex_thread(path).write_text(json.dumps(thread))
+        note = codex_thread(path)
+        note.unlink(missing_ok=True)
+        with note.open("x") as file:
+            file.write(json.dumps(thread))
     except OSError:
         pass
     return thread
