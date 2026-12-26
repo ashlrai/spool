@@ -347,6 +347,25 @@ class UpkeepTests(unittest.TestCase):
             timer.return_value.cancel.assert_called_once()
             http.return_value.close.assert_called_once()
 
+    def test_public_timer_ignores_a_closed_response(self):
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u, "Timer") as timer,
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = 0
+
+            def read(size):
+                response.fp = None
+                timer.call_args.args[1]()
+                return b""
+
+            response.read.side_effect = read
+            self.assertEqual(u.public("downloads.claude.ai", "/claude-code-releases/stable"), b"")
+            timer.return_value.cancel.assert_called_once()
+            http.return_value.close.assert_called_once()
+
     def test_public_refuses_a_late_end_of_response(self):
         clock = {"now": 0.0}
 

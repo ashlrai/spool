@@ -159,7 +159,7 @@ def public(host, path):
         raw = bytearray()
 
         def stop():
-            with suppress(OSError):
+            with suppress(OSError, AttributeError):
                 response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
 
         timer = Timer(max(0, deadline - time.monotonic()), stop)
