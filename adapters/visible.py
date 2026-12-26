@@ -141,6 +141,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
         if (hidden(el) || blank.get(el)) return false;
         const r = el.getBoundingClientRect();
+        if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return false;
         const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
         const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
         if (right <= left || bottom <= top) return false;

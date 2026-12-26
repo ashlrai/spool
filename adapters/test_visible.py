@@ -722,10 +722,10 @@ if (styles !== 52) process.exit(2);
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
         harness = r"""
-function capture(fill) {
+function capture(fill, left = 0) {
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100;
-    const rect = {left:0, top:0, right:90, bottom:16};
+    const rect = {left, top:0, right:left + 90, bottom:16};
     const cell = {parentElement:null, opacity:"1", innerText:"Grant",
         closest:()=>null, getBoundingClientRect:()=>rect, contains:()=>true};
     const getComputedStyle = el => Object.assign(
@@ -740,6 +740,8 @@ const row = '{"rows":[["Grant"]],"accounts":[]}';
 if (capture({}) !== row) process.exit(1);
 if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
+if (capture({}, -10) !== "") process.exit(4);
+if (capture({}, 20) !== "") process.exit(5);
 """
         self.node(harness, body)
 
