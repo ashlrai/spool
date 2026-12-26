@@ -1347,6 +1347,24 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(zone.conversions, 1)
 
+    def test_same_day_claude_resets_reuse_the_checked_instant(self):
+        calls = []
+        real_timestamp = D["timestamp"]
+
+        def counted(local, zone):
+            calls.append(local)
+            return real_timestamp(local, zone)
+
+        rows = [
+            [f"Meter {i}", "0% used", f"Resets at 1:{i:02d} PM"]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        with mock.patch.dict(D["next_reset"].__globals__, {"timestamp": counted}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(calls, [])
+
     def test_claude_normalize_reads_shared_meter_values_once(self):
         calls = []
         real_meter = D["claude_meter"]

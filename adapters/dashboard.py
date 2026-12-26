@@ -133,6 +133,7 @@ def next_reset(line, zone, now, *, today=None):
         if day and day not in (name, name[:3]):
             continue
         local = datetime.combine(date, clock)
+        real = None
         if offset == 0:
             # An earlier skipped or repeated clock time should not block
             # tomorrow's reset. Every real instant must be safely past.
@@ -163,7 +164,10 @@ def next_reset(line, zone, now, *, today=None):
                     continue
                 if hi // 60 == now // 60:
                     raise ResetDue()
-        reset = timestamp(local, zone)
+        if real and real[0] == real[-1]:
+            reset = int(real[0])
+        else:
+            reset = timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.
         if reset // 60 == now // 60:
             raise ResetDue()
