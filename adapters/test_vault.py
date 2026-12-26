@@ -461,6 +461,12 @@ class VaultTests(unittest.TestCase):
         encoded = base64.urlsafe_b64encode(secret.encode()).rstrip(b"=")
         self.assertEqual(scrub.feed(b"tok=" + encoded, True), b"tok=[KEY]")
 
+    def test_an_html_escaped_key_in_an_answer_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk&real'0123"}])
+        for encoded in (b"sk&amp;real&#x27;0123", b"sk&amp;real&#39;0123", b"sk&amp;real'0123"):
+            with self.subTest(encoded=encoded):
+                self.assertEqual(scrub.feed(b"<p>" + encoded + b"</p>", True), b"<p>[KEY]</p>")
+
     def test_a_short_key_in_an_answer_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "short"}])
         self.assertEqual(scrub.feed(b"short", True), b"[KEY]")

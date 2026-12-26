@@ -14,6 +14,7 @@ import binascii
 import functools
 import heapq
 from email.errors import MissingHeaderBodySeparatorDefect
+import html
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -76,11 +77,15 @@ def forms(secret):
     hexed = secret.hex()
     text = secret.decode()
     latin1 = text.encode("latin-1") if all(ord(c) <= 255 for c in text) else secret
+    escaped_html = html.escape(text)
     found = {secret, latin1, hexed.encode(), hexed.upper().encode(),
              standard, standard.rstrip(b"="),
              encoded, encoded.rstrip(b"="),
              upper, lower,
-             upper.replace(b"%20", b"+"), lower.replace(b"%20", b"+")}
+             upper.replace(b"%20", b"+"), lower.replace(b"%20", b"+"),
+             escaped_html.encode(),
+             escaped_html.replace("&#x27;", "&#39;").encode(),
+             html.escape(text, quote=False).encode()}
     for ascii_only in (True, False):
         escaped = json.dumps(text, ensure_ascii=ascii_only)[1:-1]
         found.update((escaped.encode(), escaped.replace("/", "\\/").encode()))
