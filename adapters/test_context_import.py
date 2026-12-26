@@ -205,6 +205,45 @@ class Import(unittest.TestCase):
         self.assertEqual(before, [min(bundle.stat().st_size, 65535 + 22)])
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
 
+    def test_concatenated_archive_read_skips_leading_bytes(self):
+        class Counted:
+            def __init__(self, stream):
+                self.stream = stream
+                self.bytes = 0
+
+            def read(self, size=-1):
+                data = self.stream.read(size)
+                self.bytes += len(data)
+                return data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+        bundle = self.root / "concatenated-export.zip"
+        bundle.write_bytes(b"x" * (2 * 1024 * 1024) + archive([("summary.md", ANS)]))
+        opened = []
+        real = converter.os.fdopen
+
+        def counting(fd, mode, *args, **kwargs):
+            stream = real(fd, mode, *args, **kwargs)
+            if mode != "rb":
+                return stream
+            counted = Counted(stream)
+            opened.append(counted)
+            return counted
+
+        with mock.patch.object(converter.os, "fdopen", side_effect=counting):
+            note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
+        self.assertEqual(note["memories"][0]["bytes"], len(ANS.encode()))
+        self.assertTrue(opened)
+        self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
+
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("note.md", ANS)]))

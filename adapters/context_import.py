@@ -193,12 +193,20 @@ def archive_entries(stream):
             directory = int.from_bytes(tail[pos + 12:pos + 16], "little")
             offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
             comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
-            if pos + 22 + comment == len(tail) and offset + directory == base + pos:
-                entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
-                if offset >= base:
-                    require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
+            if pos + 22 + comment == len(tail):
+                finish = base + pos
+                if offset + directory == finish:
+                    entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
+                    start = offset
+                else:
+                    entries = None
+                    if pos < 20 or tail[pos - 20:pos].startswith(b"PK\x06\x07"):
+                        break
+                    start = max(0, finish - directory)
+                span = finish - start
+                if start >= base:
+                    require(tail.count(b"PK\x01\x02", start - base, pos) <= 4096, "archive_size")
                     return entries
-                start, span = offset, directory
                 break
         end = pos
     seen, carry = 0, b""
