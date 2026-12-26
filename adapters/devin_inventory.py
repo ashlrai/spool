@@ -309,7 +309,7 @@ def inventory(included_only=False):
                 try:
                     f.seek(0)
                     raw = f.read(LIMIT + 1)
-                except OSError:
+                except (OSError, ValueError):
                     raise FailedCommand(
                         "Could not read temporary storage for Devin output; "
                         "check the temporary directory and free disk space and try again"
