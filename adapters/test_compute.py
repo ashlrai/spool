@@ -378,6 +378,13 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
 
+    def test_overflowing_program_cpu_time_does_not_hide_valid_servers(self):
+        text = (b"1048576 0:1e308 ollama serve\n"
+                b"1048576 0:01.00 omlx-server\n")
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(m.model_servers(m.running()),
+                             [dict(name="oMLX", memory_bytes=m.GIB, cpu_ms=1000)])
+
     def test_a_long_command_is_not_cut_before_the_name_of_its_model_server(self):
         line = ("/opt/homebrew/Cellar/python@3.12/3.12.4/Frameworks/Python.framework/Versions/3.12/"
                 "Resources/Python.app/Contents/MacOS/Python -m mlx_lm.server")

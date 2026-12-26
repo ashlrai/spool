@@ -350,7 +350,7 @@ def running():
                         seconds += int(days.decode("ascii")) * 86400
                 except (ValueError, OverflowError):
                     continue
-                if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
+                if memory_bytes < 0 or not math.isfinite(seconds * 1000) or seconds < 0:
                     continue
                 yield memory_bytes, seconds, command
     finally:
