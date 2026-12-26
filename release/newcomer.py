@@ -388,7 +388,7 @@ def thread(row):
     return [row["body"]]
 
 
-def received(folder):
+def received(folder, errors=None):
     """Each result that can be read. A system whose file was cut short counts as one without a result."""
     root = Path(folder).resolve()
     for system in SYSTEMS:
@@ -413,7 +413,11 @@ def received(folder):
                 raise ValueError("not a result")
             yield row
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"Cannot read {path}: {error}".replace("::", ":\u200b:").replace("##[", "##\u200b["))
+            message = (f"Cannot read {path}: {error}\n"
+                       "Fix the cause above, then run the workflow again.")
+            if errors is not None:
+                errors[system] = message
+            print(message.replace("::", ":\u200b:").replace("##[", "##\u200b["))
 
 
 def threads(rows, failing):
@@ -435,7 +439,10 @@ def report(folder):
         return "GITHUB_RUN_ID must be digits only. Set it to the numeric GitHub Actions run ID, then run report again."
     if not Path(folder).is_dir():
         return f"{folder} is not a directory. Pass the directory with the result.json files."
-    failing = trouble(received(folder))
+    errors = {}
+    failing = trouble(received(folder, errors))
+    for system, message in errors.items():
+        failing[system]["result"] = message
     link = f"https://github.com/{REPO}/actions/runs/{run_id}"
     try:
         issues = threads(written(f"issues?state=open&direction=asc&creator={quote(BOT, safe='')}&"), failing)

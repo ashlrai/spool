@@ -429,6 +429,8 @@ class IssueTests(unittest.TestCase):
                 self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
                 self.assertEqual(issue["body"].count("### "), 1)
                 self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+                self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", issue["body"])
+                self.assertIn("Fix the cause above, then run the workflow again.", issue["body"])
 
     def test_a_result_file_that_cannot_be_read_does_not_silence_the_report(self):
         calls, log = [], io.StringIO()
