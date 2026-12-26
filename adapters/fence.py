@@ -212,8 +212,8 @@ def wait_for_the_rest(status, ours):
     if pidfd is not None:
         try:
             select.select([pidfd], [], [])
-        except ValueError:
-            pass  # A high descriptor cannot be watched by select; use /proc below.
+        except (OSError, ValueError):
+            pass  # If select cannot watch this descriptor, use /proc below.
         else:
             return
         finally:
