@@ -377,7 +377,8 @@ impl Challenge {
         let rule = match self.rule {
             Alias => format!(
                 "A inherits the shared limit and names it again. Each call spends shared units only once. \
-                 A is cheaper than B (a < b). A spends first, making exactly {n} {calls} from c. \
+                 A is cheaper than B (a < b). A spends first and makes as many whole calls as c allows. \
+                 That must be exactly {n} {calls} from c. \
                  B makes at least one call with the remaining shared units. Adding one unit to \
                  s must enable exactly one more B call while leaving A unchanged."
             ),

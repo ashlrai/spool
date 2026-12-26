@@ -1050,6 +1050,10 @@ fn alias_prompts_explain_why_the_shared_limit_counts_once() {
         prompt.contains("Each call spends shared units only once."),
         "{prompt}"
     );
+    assert!(
+        prompt.contains("A spends first and makes as many whole calls as c allows."),
+        "{prompt}"
+    );
 }
 
 #[test]
