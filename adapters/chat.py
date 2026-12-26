@@ -507,8 +507,10 @@ class Email:
     }
 
     def __init__(self, setup):
-        self.me = field(setup, "person", r"[a-z0-9._%-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", "bad_person", str.lower)
+        if not isinstance(setup.get("person"), str):
+            raise Trouble("bad_person")
         self.secret = field(setup, "secret", r"[!-~]+", "bad_secret", lambda s: s.replace(" ", ""))
+        self.me = field(setup, "person", r"[a-z0-9._%-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", "bad_person", str.lower)
         name, domain = self.me.split("@")
         hosts = self.known.get(domain, (None, None))
         self.imap, self.smtp = setup.get("imap") or hosts[0], setup.get("smtp") or hosts[1]

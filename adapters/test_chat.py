@@ -394,6 +394,15 @@ class ChatTests(unittest.TestCase):
                      self.letter(box))
         self.assertIsNone(box.parse(raw))
 
+    def test_mail_setup_reports_secret_before_malformed_address(self):
+        for secret in (None, 123, "", "bad\tsecret"):
+            self.trouble("bad_secret", lambda: chat.Email(dict(EMAIL, person="malformed", secret=secret)))
+        setup = dict(EMAIL, person="malformed")
+        del setup["secret"]
+        self.trouble("bad_secret", lambda: chat.Email(setup))
+        self.trouble("bad_person", lambda: chat.Email(dict(EMAIL, person=None, secret=None)))
+        self.trouble("bad_person", lambda: chat.Email(dict(EMAIL, person="malformed")))
+
     def test_a_mail_secret_cannot_carry_imap_commands(self):
         for secret in ("pass\r\nNOOP\r\n", "pass\nlogin x y", "pass\t"):
             self.trouble("bad_secret", lambda: chat.Email(dict(EMAIL, secret=secret)))
