@@ -297,6 +297,17 @@ fn quoted_text_is_one_word() {
 }
 
 #[test]
+fn single_quoted_text_is_one_word() {
+    let text = br#"xx 'a b' yy"#;
+    assert_eq!(odd::word(text, 4), 3..8);
+    assert_eq!(odd::word(text, 8), 3..8);
+    assert_eq!(odd::word(br#"'a b'"#, 2), 0..5);
+    assert_eq!(odd::word(br#"xx 'a \'b\' c' 'd'"#, 4), 3..14);
+    assert_eq!(odd::word(br#"xx 'say "hi"' yy"#, 5), 3..13);
+    assert_eq!(odd::word(br#"xx don't yy"#, 7), 3..8);
+}
+
+#[test]
 fn unfinished_quoted_text_is_one_word() {
     let text = br#"xx "a b"#;
     assert_eq!(odd::word(text, 4), 3..7);

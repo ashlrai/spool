@@ -187,6 +187,7 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
 pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> Range<usize> {
     let at = at.min(text.len());
     let apart = |b: &u8| b" ,:;=?&#|/\\{}[]()<>\t\r\n\x0b\x0c\x1c\x1d\x1e\x1f\0".contains(b);
+    let starts = |i: usize| i == 0 || apart(&text[i - 1]) || matches!(text[i - 1], b'"' | b'\'');
     let mut open = None;
     let mut escaped = false;
     for (i, &b) in text.iter().enumerate() {
@@ -198,18 +199,19 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
             escaped = false;
         } else if open.is_some() && b == b'\\' {
             escaped = true;
-        } else if b == b'"' {
-            if let Some(from) = open.take() {
+        } else if let Some((from, quote)) = open {
+            if b == quote {
+                open = None;
                 let end = at == i + 1 && (at == text.len() || apart(&text[at]));
                 if at >= from && (at <= i || end) {
                     return from..i + 1;
                 }
-            } else {
-                open = Some(i);
             }
+        } else if b == b'"' || (b == b'\'' && starts(i)) {
+            open = Some((i, b));
         }
     }
-    if let Some(from) = open
+    if let Some((from, _)) = open
         && at >= from
     {
         return from..text.len();
