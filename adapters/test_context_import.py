@@ -1559,6 +1559,18 @@ class Import(unittest.TestCase):
         self.note.write_text("Read the password from the keychain.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_secret_in_a_labeled_xml_tag_is_refused(self):
+        args = self.args("markdown", self.note)
+        for tag in ("token", "apiKey", "clientSecret", "passphrase", "github_token"):
+            self.note.write_text("<" + tag + ">PRIVATE</" + tag + ">", encoding="utf-8")
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("Run login <token> before the check.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_netrc_password_is_refused(self):
         args = self.args("markdown", self.note)
         for gap in (" ", "\n  "):
