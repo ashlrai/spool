@@ -394,6 +394,206 @@ test('Home counts only observed working calls, not connected or configured worke
   }finally{await close();await server.stop()}
 })
 
+test('a persistent agent that its owner reports is on Home, apart from observed work, and unknown once the line is gone',async({browser,native})=>{
+  createFleet(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8')),left=join(native.root,'left.txt')
+  pool.teammates={duet:{kind:'claude-duet',file:left},dot:{kind:'chatgpt-dot',file:left}}
+  writeFileSync(file,JSON.stringify(pool))
+  // What a dot left. Its words, titles and links stay on the computer.
+  const at=Math.floor(Date.now()/1000)-7200,dot=/^OpenAI DotWork unconfirmed, last sign 2h \d+m ago$/
+  mkdirSync(join(native.root,'.spool'),{recursive:true})
+  writeFileSync(join(native.root,'.spool','teammates.json'),JSON.stringify({dot:{of:pool.teammates.dot,last:{at,what:'PRIVATE',url:'PRIVATE'},
+    open:[{number:1,title:'PRIVATE',url:'PRIVATE'}],checked_at:at+60,failed:'PRIVATE'}}))
+  const server=await serve(native.root),{page,close}=await phone(browser),sent:string[]=[]
+  page.on('response',response=>{if(response.url().endsWith('/api/state'))void response.text().then(text=>sent.push(text),()=>{})})
+  try{
+    await paired(page,server.address,native)
+    const mates=page.getByRole('region',{name:'Persistent agents'}),own=page.locator('.home-bead.reported')
+    await expect(page.getByRole('heading',{name:'No work observed'})).toBeVisible()
+    await expect(mates.getByRole('listitem')).toHaveText([dot,'Claude DuetNot looked for yet'])
+    await expect(mates).toContainText('Known by a last sign or a report, not by a live connection.')
+    await expect(own).toHaveCount(0)
+
+    // The same command that moves a mark on the desktop.
+    const scope=native.cli('status').pool_sha256
+    native.cli('teammates','--active','duet','--expect-pool',scope)
+    await soon(page,expect=>expect(page.getByRole('heading',{name:'Local activity'})).toBeVisible())
+    await expect(page.getByText('Your computer reports 1 persistent agent working.')).toBeVisible()
+    await expect(page.getByRole('img',{name:'Factory loop, 0 agents observed working, 1 persistent agent reported working'})).toBeVisible()
+    await expect(page.getByText('Dashed marks: reports from your computer, not observed jobs.')).toBeVisible()
+    await expect(mates.getByRole('listitem')).toHaveText([/^Claude DuetReported working (just now|1m ago), not confirmed by its provider$/,dot])
+    await expect(own.locator('image')).toHaveAttribute('href','/brands/claude-duet.svg')
+    await expect.poll(()=>mates.locator('img').evaluateAll(images=>images.every(image=>(image as HTMLImageElement).naturalWidth>0))).toBe(true)
+    // It is no call, no agent of this factory and nothing that the queue does.
+    await expect(page.locator('header .state')).toHaveText('Idle')
+    await expect(page.getByLabel('Working now')).toHaveCount(0)
+    await expect(page.getByRole('list',{name:'Agents observed working'})).toHaveCount(0)
+    await page.emulateMedia({reducedMotion:'no-preference'})
+    await expect(page.locator('.home-loop')).toHaveClass(/moving/)
+    await expect.poll(()=>own.evaluate(el=>getComputedStyle(el).animationName)).toBe('home-orbit')
+
+    // Without a line nobody knows what it does now, so nothing moves.
+    await page.route('**/api/state',route=>route.abort())
+    await soon(page,expect=>expect(page.locator('header')).toContainText('OfflineCan’t reach your computer. What you see is'))
+    await expect(page.getByRole('heading',{name:'Last observed work'})).toBeVisible()
+    await expect(page.getByText('Current work is unknown. Last seen: 0 agents on 0 calls. Last reported: 1 persistent agent.')).toBeVisible()
+    await expect(mates).toContainText('From the last reading. What they do now is unknown.')
+    await expect(mates.getByRole('listitem').first()).toHaveText(/^Claude DuetLast reported working at \d{1,2}:\d\d/)
+    await expect(page.locator('.home-loop')).not.toHaveClass(/moving/)
+    expect(await own.evaluate(el=>getComputedStyle(el).animationName)).toBe('none')
+
+    // The line is back, and the owner has ended the report.
+    native.cli('teammates','--inactive','duet','--expect-pool',scope)
+    await page.unroute('**/api/state')
+    await soon(page,expect=>expect(page.getByRole('heading',{name:'No work observed'})).toBeVisible())
+    await expect(own).toHaveCount(0)
+    await expect(mates.getByRole('listitem')).toHaveText([dot,'Claude DuetNot looked for yet'])
+    expect(sent.at(-1)).toContain('"OpenAI Dot"')
+    expect(sent.join()).not.toContain('PRIVATE')
+  }finally{await close();await server.stop()}
+})
+
+test('a persistent agent whose own worker is observed at work is on the loop once',async({browser,native})=>{
+  createFleet(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8')),left=join(native.root,'left.txt')
+  pool.teammates={duet:{kind:'claude-duet',file:left},dot:{kind:'chatgpt-dot',file:left}}
+  pool.groups['claude-duet']={billing:'subscription',limit:10000,slots:2,windows:[]}
+  pool.resources.credit={...pool.resources.claude,group:'claude-duet'}
+  writeFileSync(file,JSON.stringify(pool))
+  const scope=native.cli('status').pool_sha256
+  for(const name of ['duet','dot'])native.cli('teammates','--active',name,'--expect-pool',scope)
+  const server=await serve(native.root),{page,close}=await phone(browser)
+  // Only the call is made up. Which worker is whose comes from the engine.
+  let busy=['claude'],ends=0
+  await page.route('**/api/state',async route=>{
+    const response=await route.fetch(),all=await response.json(),at=all.as_of
+    if(ends)all.teammates.duet.activity={source:'owner_local',at:at+ends-120,until:at+ends}
+    const runs=busy.map(worker=>({run:worker,job:worker,marks:[],calls:[{worker,outcome:'working',role:'writer',step:1,start:at-1,end:null}]}))
+    await route.fulfill({response,json:{...all,runs}})
+  })
+  try{
+    await paired(page,server.address,native)
+    const own=page.locator('.home-bead.reported title'),duet=page.getByRole('region',{name:'Persistent agents'}).getByRole('listitem').filter({hasText:'Claude Duet'})
+    // Work of somebody else says nothing about either.
+    await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible()
+    await expect(own).toHaveText(['OpenAI Dot: reported working','Claude Duet: reported working'])
+
+    // Its own work is observed, which says more than a report does.
+    busy=['credit']
+    await soon(page,expect=>expect(own).toHaveText(['OpenAI Dot: reported working']))
+    await expect(page.locator('.home-bead')).toHaveCount(2)
+    await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible()
+    await expect(page.getByText('Your computer also reports 1 persistent agent working.')).toBeVisible()
+    await expect(page.getByRole('img',{name:'Factory loop, 1 agent observed working, 1 persistent agent reported working'})).toBeVisible()
+    // The report still stands where each has one line.
+    await expect(duet).toHaveText(/^Claude DuetReported working (just now|1m ago), not confirmed by its provider$/)
+
+    // The call is over and the report is not.
+    busy=[]
+    await soon(page,expect=>expect(page.getByRole('heading',{name:'Local activity'})).toBeVisible())
+    await expect(own).toHaveText(['OpenAI Dot: reported working','Claude Duet: reported working'])
+
+    // A report without a mark ends on time too, also between two looks.
+    busy=['credit'];ends=3
+    await soon(page,expect=>expect(own).toHaveText(['OpenAI Dot: reported working']))
+    await page.route('**/api/state',()=>{})
+    await page.clock.fastForward(4000)
+    await expect(duet).toHaveText('Claude DuetNot looked for yet')
+    await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible()
+
+    // Nobody knows what either does now, and the last call still counts once.
+    await page.clock.fastForward(20_000)
+    await expect(page.getByText('Current work is unknown. Last seen: 1 agent on 1 call. Also last reported: 1 persistent agent.')).toBeVisible()
+    await expect(own).toHaveText(['OpenAI Dot: last reported working'])
+  }finally{await close();await server.stop()}
+})
+
+test('a report ends on time between two looks, and old signs of a persistent agent never move a mark',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root),long='The night shift that reads what others wrote and answers it'
+  let left=60,busy=['claude','codex','gemini','grok','devin']
+  const sample=async(route:Route)=>{
+    const response=await route.fetch(),all=await response.json(),at=all.as_of
+    const mate=(name:string,mark:string|undefined,state:string,more={})=>({name,mark,state,seen_at:at-7200,checked_at:at-60,failed:false,workers:[],...more})
+    const report={source:'owner_local',at:at+left-120,until:at+left}
+    const runs=busy.map(worker=>({run:worker,job:worker,marks:[],calls:[{worker,outcome:'working',role:'writer',step:1,start:at-1,end:null}]}))
+    await route.fulfill({response,json:{...all,runs,teammates:{
+      a:mate('Devin Bot','devin-bot','unseen',{seen_at:at-9*86400}),
+      b:mate('Instinct','instinct','idle'),
+      c:mate('OpenAI Dot','chatgpt-dot','working'),
+      d:mate('Grok Bot','grokbot','working',{failed:true}),
+      e:mate('Claude Duet','claude-duet','waits'),
+      f:mate(long,undefined,'unseen',{seen_at:undefined,activity:report}),
+      g:mate('OpenClaw','openclaw','unseen',{seen_at:undefined,checked_at:undefined}),
+    }}})
+  }
+  try{
+    for(const scheme of ['light','dark'] as const){
+      const {page,close}=await phone(browser,scheme)
+      left=60;busy=['claude','codex','gemini','grok','devin']
+      await page.route('**/api/state',sample)
+      await paired(page,server.address,native)
+      const rows=page.getByRole('region',{name:'Persistent agents'}).getByRole('listitem'),own=page.locator('.home-bead.reported')
+      // What matters now comes first. Only the report of right now is on the loop, and it always has a place there.
+      await expect(page.getByRole('heading',{name:'5 agents working'})).toBeVisible()
+      await expect(rows).toHaveText([long+'Reported working 1m ago, not confirmed by its provider','Claude DuetWaits for you, last sign 2h 0m ago','OpenAI DotReported work, last sign 2h 0m ago',
+        'Grok BotWork unconfirmed, last sign 2h 0m ago','InstinctConnected, last sign 2h 0m ago','Devin BotNot seen for a week, last sign 9d 0h ago','OpenClawNot looked for yet'])
+      await expect(own).toHaveCount(1)
+      await expect(page.locator('.home-bead')).toHaveCount(4)
+      await expect(page.getByText('The loop shows four marks. All are listed below.')).toBeVisible()
+      await expect(page.getByRole('list',{name:'Agents observed working'}).getByRole('listitem')).toHaveCount(5)
+      await fits(page,'mates',scheme)
+      await page.setViewportSize({width:1280,height:900})
+      expect(await flaws(page),'mates on a desktop in '+scheme).toEqual([])
+      await shot(page,'phone-mates-1280-'+scheme)
+
+      // No answer comes in time, and none is needed: the report says itself when it is over.
+      left=3;busy=[]
+      await soon(page,expect=>expect(page.getByRole('heading',{name:'Local activity'})).toBeVisible())
+      await page.route('**/api/state',()=>{})
+      await page.clock.fastForward(4000)
+      await expect(page.getByRole('heading',{name:'No work observed'})).toBeVisible()
+      await expect(page.locator('header .notice')).toHaveCount(0)
+      await expect(own).toHaveCount(0)
+      await expect(page.locator('.home-loop')).not.toHaveClass(/moving/)
+      await expect(rows.last()).toHaveText('OpenClawNot looked for yet')
+      await expect(rows.filter({hasText:long})).toHaveText(long+'Not seen for a week')
+      await close()
+    }
+  }finally{await server.stop()}
+})
+
+test('older phone state and invalid or duplicate persistent receipts cannot manufacture observed work',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root),{page,close}=await phone(browser)
+  let include=false
+  await page.route('**/api/state',async route=>{
+    const response=await route.fetch(),all=await response.json(),at=all.as_of
+    if(!include)delete all.teammates
+    else{
+      const receipt={source:'owner_local',at:at-10,until:at+110}
+      const mate=(name:string,activity:object,workers:unknown[]=[])=>({name,state:'unseen',activity,workers})
+      all.teammates={good:mate('Valid',receipt),dup:mate('Linked',receipt,['claude','claude',{hidden:'PRIVATE'}]),
+        forged:mate('Forged',{...receipt,source:'provider'}),future:mate('Future',{...receipt,at:at+3600,until:at+3720}),
+        long:mate('Long',{...receipt,until:at+1000}),expired:mate('Expired',{...receipt,at:at-120,until:at}),
+        string:mate('String',{...receipt,at:String(at-10)})}
+      all.runs=[{run:'observed',job:'observed',marks:[],calls:[{worker:'claude',outcome:'working',role:'writer',step:1,start:at-1,end:null}]}]
+    }
+    await route.fulfill({response,json:all})
+  })
+  try{
+    await paired(page,server.address,native)
+    await expect(page.getByRole('heading',{name:'No work observed'})).toBeVisible()
+    await expect(page.getByRole('region',{name:'Persistent agents'})).toHaveCount(0)
+    include=true
+    await soon(page,expect=>expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible())
+    await expect(page.getByRole('img',{name:'Factory loop, 1 agent observed working, 1 persistent agent reported working'})).toBeVisible()
+    await expect(page.locator('.home-bead.reported title')).toHaveText(['Valid: reported working'])
+    await expect(page.getByRole('region',{name:'Persistent agents'}).getByRole('listitem')).toHaveCount(7)
+    await expect(page.getByLabel('Working now').locator('article')).toHaveCount(1)
+  }finally{await close();await server.stop()}
+})
+
 test('Jobs distinguishes the listed pool rows from eligible queue totals and a stale reading',async({browser,native})=>{
   createFleet(native.root)
   const server=await serve(native.root),{page,close}=await phone(browser)

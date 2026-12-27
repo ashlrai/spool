@@ -71,6 +71,11 @@ how old everything is. It goes on by itself once there is a connection again.
   what is working now. Coming back to the page keeps the view you chose.
 - The host groups describe worker configuration, not where a call ran. Jobs lists up to 60
   jobs belonging to this pool; Home queue totals can include other eligible work.
+- **Persistent agents** have a list of their own, with the age of the last sign of each. A dashed
+  mark in the loop is a [report from your computer](team.md#current-activity-reported-by-the-owner)
+  that one works now. It ends after two minutes unless it is renewed, also between two looks, and
+  counts as no agent or call of this factory. While a worker of its own account has a call, the loop
+  shows that call and not the report too. The phone gets no words, titles or links of theirs here.
 - It can [tell you when something waits](inbox.md#be-told-while-you-look-elsewhere) while it
   is closed. That is off until you turn it on in **Inbox**.
 - What you type stays on the phone until it has arrived, even if you close the page.

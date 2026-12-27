@@ -98,7 +98,8 @@ function brand(id) {
   const base = id.split('-')[0], name = id.includes('qwen') ? 'qwen' : brands[base] ?? base
   return ['qwen', 'ollama', ...makers.flat()].find(n => n === name)
 }
-const mark = (id, size) => brand(id) ? h('img.mark.' + brand(id), { src: '/brands/' + brand(id) + '.svg', width: size, height: size, alt: '' }) : icon('chip', size)
+const logo = (name, size) => name ? h('img.mark.' + name, { src: '/brands/' + name + '.svg', width: size, height: size, alt: '' }) : icon('chip', size)
+const mark = (id, size) => logo(brand(id), size)
 function meter(id) {
   const [first, ...rest] = id.split('-'), last = rest.pop()
   const owner = { duet: 'Claude Duet', local: 'Local models' }[first] ?? names[first] ?? pretty(first)
@@ -270,8 +271,9 @@ setInterval(() => {
   const old = app.classList.contains('offline')
   drawHead()
   // A delayed request crosses the freshness boundary before it replies. Home must
-  // stop presenting its last snapshot as current even in that interval.
-  if (data && old !== app.classList.contains('offline')) {
+  // stop presenting its last snapshot as current even in that interval. The report on
+  // a persistent agent can end there too.
+  if (data && (old !== app.classList.contains('offline') || tab === 'now' && mates().filter(m => m.on).length !== reports)) {
     if (tab === 'now') put(view, drawNow())
     if (tab === 'jobs') put(view, drawJobs())
     if (tab === 'leader') paint?.()
@@ -502,6 +504,26 @@ function homeWork(live) {
   }
   return { agents: workers.size, calls: live.length, brands: [...by.values()] }
 }
+// A persistent agent has a computer of its own. What it left is history. Only the report of its
+// owner is about now, and it says itself when it ends. Neither is a call, so neither counts as one.
+// While a worker of its own is observed at work, that is what the loop shows of it.
+const moods = { waits: 'Waits for you', working: 'Reported work', idle: 'Connected', unseen: 'Not seen for a week' }
+let reports = 0
+function mates() {
+  const rank = m => m.on ? -1 : m.checked_at ? Object.keys(moods).indexOf(m.state) : 9
+  const valid = m => { const r = m.activity; return r?.source === 'owner_local' && Number.isSafeInteger(r.at) && Number.isSafeInteger(r.until) && Number.isSafeInteger(data.as_of) && r.at > 0 && r.at <= data.as_of && data.as_of < r.until && r.until === r.at + 120 && now() < r.until }
+  const timeInReading = at => Number.isSafeInteger(at) && at > 0 && at <= data.as_of ? at : undefined
+  const entries = data.teammates && typeof data.teammates === 'object' && !Array.isArray(data.teammates) ? Object.entries(data.teammates) : []
+  return entries.filter(([, m]) => m && typeof m === 'object' && !Array.isArray(m)).map(([id, m]) => ({ ...m, id, seen_at: timeInReading(m.seen_at), checked_at: timeInReading(m.checked_at), name: typeof m.name === 'string' ? m.name : pretty(id), mark: typeof m.mark === 'string' && /^[a-z0-9-]+$/.test(m.mark) ? m.mark : undefined, workers: Array.isArray(m.workers) ? [...new Set(m.workers.filter(w => typeof w === 'string'))] : [], on: valid(m) })).sort((a, b) => rank(a) - rank(b))
+}
+function homeMates(all, stale) {
+  // An age would stand still with the page, a time of day stays true.
+  const words = m => m.on ? stale ? 'Last reported working at ' + time(m.activity.at) : 'Reported working ' + ago(m.activity.at) + ', not confirmed by its provider' :
+    !m.checked_at ? 'Not looked for yet' : (m.state === 'working' && (m.failed || !Number.isSafeInteger(m.seen_at) || m.seen_at <= 0 || m.seen_at > data.as_of || now() - m.seen_at >= 86400) ? 'Work unconfirmed' : moods[m.state] ?? 'Status unknown') + (Number.isSafeInteger(m.seen_at) && m.seen_at > 0 && m.seen_at <= data.as_of ? ', last sign ' + ago(m.seen_at) : '')
+  return all.length > 0 && h('section', { key: 'home-mates', 'aria-label': 'Persistent agents' }, h('h2', 'Persistent agents'),
+    h('p.soft.home-host-note', stale ? 'From the last reading. What they do now is unknown.' : 'Known by a last sign or a report, not by a live connection.'),
+    h('ul.panel.home-mates', all.map(m => h('li', { key: m.id }, logo(m.mark, 24), h('div', h('b', m.name), h('p', { class: m.on && !stale ? 'live' : 'soft' }, words(m)))))))
+}
 // The two o’s of the official wordmark, with its exact crossing and colors.
 // The marks are complete vector assets, not crops or a second usage data source.
 const HOME_FRONT = 'M242 63A39 39 0 1 0 274.36 123.77L303.64 80.23A39 39 0 1 1 336 141'
@@ -509,26 +531,29 @@ const HOME_BACK = 'M242 63A39 39 0 0 1 274.36 80.23L303.64 123.77A39 39 0 0 0 33
 const HOME_BEADS = [[242,63], [221.15,134.96], [296.89,90.27], [373.46,91.15]]
 // This preference controls only the illustration, never the factory or its work.
 let homeMotionPaused = false
-function homeLoop({ agents, brands }, stale) {
-  const mayMove = !stale && agents > 0
+function homeLoop({ agents, brands }, own, stale) {
+  const mayMove = !stale && agents + own.length > 0
+  // A report always has a place, and never takes all of them from observed work.
+  const seats = own.slice(0, Math.max(1, HOME_BEADS.length - brands.length)), beads = [...brands.slice(0, HOME_BEADS.length - seats.length), ...seats]
   return h('div.home-loop', { key: 'home-loop', class: mayMove && !homeMotionPaused ? 'moving' : '' },
-    s('svg.home-thread', { viewBox: '190 50 198 104', role: 'img', 'aria-label': stale ? 'Factory loop, last observed work' : 'Factory loop, ' + count(agents, 'agent') + ' observed working' },
+    s('svg.home-thread', { viewBox: '190 50 198 104', role: 'img', 'aria-label': stale ? 'Factory loop, last observed work' : 'Factory loop, ' + count(agents, 'agent') + ' observed working' + (own.length ? ', ' + count(own.length, 'persistent agent') + ' reported working' : '') },
       s('defs', s('mask', { id: 'home-crossing', maskUnits: 'userSpaceOnUse', x: 190, y: 50, width: 198, height: 104 },
         s('path', { fill: '#fff', d: 'M190 50h198v104H190Z' }), s('path', { d: HOME_FRONT, fill: 'none', stroke: '#000', 'stroke-width': 35 }))),
       s('path.home-rear', { d: HOME_BACK, mask: 'url(#home-crossing)', fill: 'none', 'stroke-width': 26 }),
       s('path.home-front', { d: HOME_FRONT, fill: 'none', 'stroke-width': 26 }),
       s('path.home-motion', { d: HOME_BACK, mask: 'url(#home-crossing)', fill: 'none', 'stroke-width': 26 }),
       s('path.home-motion.front', { d: HOME_FRONT, fill: 'none', 'stroke-width': 26 }),
-      brands.slice(0, HOME_BEADS.length).map(({ id, maker, name, workers }, n) => {
-        const [x, y] = HOME_BEADS[n]
-        return s('g.home-bead.bead-' + n, { key: id, transform: `translate(${x} ${y})` },
-          s('title', name + ': ' + count(workers, 'agent') + (stale ? ' last observed' : ' observed working')),
+      beads.map(({ id, maker, mark = maker, name, workers, on }, n) => {
+        const [x, y] = HOME_BEADS[n], left = on ? -5 : -10
+        return s('g.home-bead.bead-' + n, { key: on ? 'mate ' + id : id, class: on && 'reported', transform: `translate(${x} ${y})` },
+          s('title', name + ': ' + (on ? stale ? 'last reported working' : 'reported working' : count(workers, 'agent') + (stale ? ' last observed' : ' observed working'))),
           s('rect', { x: -13, y: -8, width: 26, height: 16, rx: 8 }),
-          maker ? s('image.mark.' + maker, { href: '/brands/' + maker + '.svg', x: -10, y: -5, width: 10, height: 10 })
-            : s('svg', { x: -10, y: -5, width: 10, height: 10, viewBox: '0 0 24 24' }, s('path.icon', { d: paths.chip })),
-          s('text', { x: 6, y: 3, 'text-anchor': 'middle', 'font-size': workers > 9 ? 7 : 8, 'font-weight': 650 }, workers > 99 ? '99+' : String(workers)))
+          mark ? s('image.mark.' + mark, { href: '/brands/' + mark + '.svg', x: left, y: -5, width: 10, height: 10 })
+            : s('svg', { x: left, y: -5, width: 10, height: 10, viewBox: '0 0 24 24' }, s('path.icon', { d: paths.chip })),
+          !on && s('text', { x: 6, y: 3, 'text-anchor': 'middle', 'font-size': workers > 9 ? 7 : 8, 'font-weight': 650 }, workers > 99 ? '99+' : String(workers)))
       })),
-    brands.length > HOME_BEADS.length && h('p.soft.home-loop-note', 'The loop shows four groups; every observed group is listed below.'),
+    own.length > 0 && h('p.soft.home-loop-note', { key: 'reported' }, 'Dashed marks: reports from your computer, not observed jobs.'),
+    brands.length + own.length > HOME_BEADS.length && h('p.soft.home-loop-note', { key: 'more' }, 'The loop shows four marks. All are listed below.'),
     brands.length > 0 && h('ul.home-marks', { 'aria-label': stale ? 'Agents last observed working' : 'Agents observed working' },
       brands.map(({ id, name, workers, calls }) => h('li', { key: id }, mark(id, 20), h('span', name), h('b', workers === calls ? String(workers) : count(workers, 'agent') + ', ' + count(calls, 'call'))))),
     mayMove && h('button.home-motion-toggle', { key: 'home-motion', type: 'button', onclick() {
@@ -590,8 +615,9 @@ function homeInbox(stale) {
 }
 function drawNow() {
   const q = data.queue, live = open(), sum = name => groups[name].reduce((n, state) => n + (q.counts[state] ?? 0), 0)
-  const waiting = sum('Waiting'), done = q.counts.verified, stale = late() > LATE, work = homeWork(live)
-  const title = stale ? 'Last observed work' : work.agents ? count(work.agents, 'agent') + ' working' : q.consumer_active ? 'Listening for work' : q.paused ? 'Paused' : 'No work observed'
+  const waiting = sum('Waiting'), done = q.counts.verified, stale = late() > LATE, work = homeWork(live), others = mates(), own = others.filter(m => m.on && !live.some(({ call }) => m.workers.includes(call.worker)))
+  reports = others.filter(m => m.on).length
+  const title = stale ? 'Last observed work' : work.agents ? count(work.agents, 'agent') + ' working' : own.length ? 'Local activity' : q.consumer_active ? 'Listening for work' : q.paused ? 'Paused' : 'No work observed'
   const facts = [done && count(done, 'verified change'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') ||
     (live.length || data.jobs.length ? 'No verified changes yet' : 'Add a job from your computer to begin')
   // Once Spool cannot help itself, it is in the inbox.
@@ -599,16 +625,17 @@ function drawNow() {
   return [
     data.still?.length > 0 && h('p.notice', { key: 'still' }, data.still.map(row => row.says).join(' ')),
     h('section.hero', h('h1', title), h('p', facts),
-      stale ? h('p.warn', 'Current work is unknown. Last seen: ' + count(work.agents, 'agent') + ' on ' + count(work.calls, 'call') + '.') :
+      stale ? h('p.warn', 'Current work is unknown. Last seen: ' + count(work.agents, 'agent') + ' on ' + count(work.calls, 'call') + '.' + (own.length ? (work.agents ? ' Also last' : ' Last') + ' reported: ' + count(own.length, 'persistent agent') + '.' : '')) :
         work.agents !== work.calls && h('p', count(work.calls, 'call') + ' observed working.'),
-      homeInbox(stale), homeLoop(work, stale), controls()),
+      !stale && own.length > 0 && h('p', 'Your computer ' + (work.agents ? 'also ' : '') + 'reports ' + count(own.length, 'persistent agent') + ' working.'),
+      homeInbox(stale), homeLoop(work, own, stale), controls()),
     data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
     disks && h('p.notice', { key: 'disks' }, disks),
     live.length > 0 && h('section.cards', { key: 'live', 'aria-label': stale ? 'Last observed calls' : 'Working now' }, live.map(({ run, call }) => h('article.panel', { key: run.run }, mark(call.worker, 32),
       h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.run.startsWith('lead-') ? 'a leader reply' : jobName(run.job ?? run.run))),
         h('time', { 'data-since': call.start }, since(call.start))),
       run.job && h('button', { key: run.job, 'aria-label': 'Steer ' + jobName(run.job), onclick: e => job(e, run.job) }, icon('note', 16), 'Steer')))),
-    homeHosts(stale), shipping(), lanes(), q.awake && awake(q.awake), story(),
+    homeMates(others, stale), homeHosts(stale), shipping(), lanes(), q.awake && awake(q.awake), story(),
   ]
 }
 function awake({ here, hosts }) {
