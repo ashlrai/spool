@@ -141,7 +141,7 @@ def codex_note_thread(path, event):
 def codex_escaped(line, need):
     at, seen = 0, set()
     while True:
-        at = line.find(b"\\u", at)
+        at = line.find(b"\\u00", at)  # Only these can be ASCII.
         if at < 0:
             return False
         digits = line[at + 2:at + 6]

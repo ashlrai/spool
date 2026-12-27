@@ -1501,6 +1501,16 @@ class CodexTests(unittest.TestCase):
             self.assertTrue(hosted.codex_escaped(noise + b"\\u0074", need))
         self.assertEqual(converted.call_count, 3)
 
+    def test_codex_converts_no_unicode_escape_that_cannot_be_ascii(self):
+        noise = json.dumps("".join(map(chr, range(0x4E00, 0x4E00 + 400))) * 10).encode()
+        need = (b"type", b"turn.completed", b"turn.failed")
+        with patch.object(hosted, "int", wraps=int, create=True) as converted:
+            self.assertFalse(hosted.codex_escaped(noise, need))
+        self.assertEqual(converted.call_count, 0)
+        with patch.object(hosted, "int", wraps=int, create=True) as converted:
+            self.assertTrue(hosted.codex_escaped(noise + b"\\u0074", need))
+        self.assertEqual(converted.call_count, 1)
+
     def test_codex_skips_unrelated_lines_with_unicode_escapes(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
