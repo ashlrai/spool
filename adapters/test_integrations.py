@@ -320,6 +320,22 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(()))
                 entries.assert_not_called()
 
+    def test_python_sdks_reject_windows_site_roots_without_a_drive(self):
+        def legacy_isabs(entry):
+            return ntpath.splitdrive(entry)[1].replace("\\", "/").startswith("/")
+
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.os", SimpleNamespace(path=ntpath)),
+            patch.object(ntpath, "isabs", side_effect=legacy_isabs),
+            patch("integrations.sysconfig.get_path", return_value="/site"),
+            patch("integrations.site.getusersitepackages", return_value=None),
+            patch("integrations.site.getsitepackages", return_value=[]),
+            patch("integrations.real_directory", return_value=False) as check,
+        ):
+            self.assertEqual(scan.python_sdks(), scan.sdks(()))
+        check.assert_not_called()
+
     def test_python_sdks_recover_when_site_enumeration_disappears(self):
         for error in (FileNotFoundError, NotADirectoryError):
             with (

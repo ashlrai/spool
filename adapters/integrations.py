@@ -304,7 +304,7 @@ def python_sdks():
             site.getusersitepackages(),
             *(site.getsitepackages() or ()),
         )
-        if root and os.path.isabs(root)
+        if root and absolute_entry(root)
     }
 
     prefixes = {name.split("_")[0] for name in PYTHON}
