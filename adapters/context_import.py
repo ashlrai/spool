@@ -438,8 +438,9 @@ def section(lines, title):
               and (1 if stripped[0] == "=" else 2) <= depth):
             # An underlined heading also ends a section, but has no selectable title.
             underline = len(line) - len(stripped) <= 3 and not stripped.rstrip(" \t").strip(stripped[0])
+            # An equals-sign line that did not end the section is plain text.
             text = (r" {0,3}(?!(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$"
-                    r"|#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|`{3}|~{3})[^ \t]")
+                    r"|#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]|-+[ \t]*$|`{3}|~{3})[^ \t]")
             # Only the first line of a heading is limited to three spaces of indentation.
             wrap = r"[ \t]*" + text
             if underline and re.match(wrap, lines[i - 1]):

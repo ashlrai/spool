@@ -741,6 +741,20 @@ class Import(unittest.TestCase):
                     self.assertEqual(self.convert(*args)["memories"][0]["sha256"],
                                      converter.digest(expected.encode()))
 
+    def test_equals_line_that_underlines_no_heading_is_text(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        start = "## Summary\n" + ANS
+        more = "\n===\nMore text\n---\nStill in this section."
+        for chosen, rest in (
+            (start + "\n\n- First point\n  wrapped text" + more, "\n## Other\nPRIVATE_OTHER\n"),
+            (start + "\n\n> Quoted line\nwrapped text" + more, "\n## Other\nPRIVATE_OTHER\n"),
+            (start, "\n\n===\nNext section\n---\nPRIVATE_BODY\n"),
+        ):
+            self.note.write_text(chosen + rest, encoding="utf-8")
+            with self.subTest(chosen=chosen, rest=rest):
+                self.assertEqual(self.convert(*args)["memories"][0]["sha256"],
+                                 converter.digest(chosen.encode()))
+
     def test_heading_closing_marks_are_not_part_of_the_title(self):
         chosen = "## Summary ##\n" + ANS
         self.note.write_text(chosen + "\n## Other ##\nPRIVATE_OTHER\n", encoding="utf-8")
