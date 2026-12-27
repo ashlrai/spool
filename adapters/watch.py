@@ -395,6 +395,8 @@ class Mission:
                 except (FileNotFoundError, NotADirectoryError):
                     self.missing = path
                     raise
+        except PermissionError:
+            marks, self.unstable_reason = None, "input_unreadable"
         except (OSError, ValueError, RuntimeError):
             marks = None
         # Keep what was read even if a later file failed, or every tick reads it again.
@@ -573,6 +575,8 @@ def main():
                     action = "free process, memory or file descriptor capacity, then run watch again"
                 if reason == "input_hardlinked":
                     action = "remove extra hard links to source files" + (", then " if app.once else "; ") + action
+                if reason == "input_unreadable":
+                    action = "make source files readable" + (", then " if app.once else "; ") + action
                 if reason == "input_too_large":
                     action = f"reduce source files to {MAX} bytes or fewer" + (", then " if app.once else "; ") + action
                 if reason in ("input_unstable", "spool_timeout"):
