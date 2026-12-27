@@ -3,6 +3,7 @@ import base64
 import gzip
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -1276,6 +1277,21 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/no-content", Authorization=TICKET)
         self.assertEqual((reply.status, reply.read()), (204, b""))
         self.assertIsNone(reply.headers["Content-Length"])
+
+    def test_a_304_with_chunked_metadata_has_no_chunks_to_read(self):
+        wire = io.BytesIO(b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n")
+        answer = http.client.HTTPResponse(MagicMock(makefile=MagicMock(return_value=wire)), method="GET")
+        self.addCleanup(answer.close)
+        answer.begin()
+        handler = self.door.RequestHandlerClass.__new__(self.door.RequestHandlerClass)
+        handler.command, handler.request_version = "GET", "HTTP/1.1"
+        handler.send_response_only = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        handler.back(answer, self.host)
+        handler.send_response_only.assert_called_once_with(304, "Not Modified")
+        handler.send_header.assert_not_called()
+        self.assertTrue(answer.isclosed())
 
     def test_an_empty_answer_with_repeated_body_length_sends_one_length(self):
         reply = self.ask(f"/{self.host}/same-lengths", "HEAD", Authorization=TICKET)

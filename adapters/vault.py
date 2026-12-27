@@ -687,7 +687,7 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
         self.end_headers()
         if empty:
-            answer.read()
+            answer.close()
             return
         if whole is not None:
             self.wfile.write(whole)
