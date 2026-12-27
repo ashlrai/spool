@@ -202,9 +202,13 @@ def publish(folder, name, payload, previous, guard):
                 move(folder, name, stage, swap)
                 os.fsync(folder)
                 item = lookup(folder, stage)
-                if item and identity(item) == staged[0][:2] and stamp(item) != staged[0]:
-                    move(folder, stage, stage + ".changed", False)
-                    os.fsync(folder)
+                if item and identity(item) == staged[0][:2]:
+                    recovered = None
+                    with suppress(Changed, OSError, ValueError):
+                        recovered = read(folder, stage)
+                    if recovered != staged:
+                        move(folder, stage, stage + ".changed", False)
+                        os.fsync(folder)
             raise
         if swap:
             cleanup = previous[0]

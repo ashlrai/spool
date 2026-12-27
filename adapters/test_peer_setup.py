@@ -1108,6 +1108,26 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(stages[0].read_bytes(), b"concurrent edit")
         self.assertEqual(self.worker.read_bytes(), NEW)
 
+    def test_worker_changed_without_a_stamp_change_is_kept_in_rollback(self):
+        self.prior()
+        edited = b"x" * len(NEW)
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                before = self.worker.stat()
+                self.worker.write_bytes(edited)
+                os.utime(self.worker, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        with patch.object(peer, "move", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        stages = [path for path in self.folder.iterdir() if path.name.startswith(".worker-stage-")]
+        self.assertEqual(len(stages), 1)
+        self.assertEqual(stages[0].read_bytes(), edited)
+
     def test_racing_creation_and_last_instant_swap_preserve_other_writer(self):
         self.folder.mkdir()
         original = peer.move
