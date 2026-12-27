@@ -85,15 +85,10 @@ def parse_plan(text):
     for line in re.finditer(STATUS_LINE, plain):
         line = line[0]
         head = line.lstrip(" \t✓✔").casefold()
-        sign_in = head.startswith(("signed in", "logged in")) or (
-            head.startswith("status:") and ("signed in" in head or "logged in" in head)
-        )
-        if sign_in:
+        if not head.startswith("plan"):
             if not SIGN_IN.match(line.casefold()):
                 return "unknown"
             positive = True
-            continue
-        if not head.startswith("plan"):
             continue
         match = re.match(
             r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))",
