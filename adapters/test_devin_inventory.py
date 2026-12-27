@@ -1863,7 +1863,7 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(
                 str(stopped.exception),
                 f"Devin reports the {plan.lower()} plan, which is not an included plan; "
-                "sign in with a Pro, Max, or Team plan and try again",
+                "run `devin auth login`, sign in with a Pro, Max, or Team plan and try again",
             )
 
     def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):

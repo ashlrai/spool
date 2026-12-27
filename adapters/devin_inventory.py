@@ -404,7 +404,7 @@ def inventory(included_only=False):
             "run `devin auth login`, sign in with a Pro, Max, or Team plan and try again"
             if plan == "unknown"
             else f"Devin reports the {plan} plan, which is not an included plan; "
-            "sign in with a Pro, Max, or Team plan and try again",
+            "run `devin auth login`, sign in with a Pro, Max, or Team plan and try again",
         )
         try:
             return project(call("models", "list", "--format", "json", *mode), plan), modern
