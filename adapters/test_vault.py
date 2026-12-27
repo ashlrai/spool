@@ -2200,6 +2200,19 @@ class VaultTests(unittest.TestCase):
         self.assertIn(self.host, error)
         self.assertIn("nothing was sent; send its stand-in only on a path that starts with an allowed host", error)
 
+    def test_a_door_without_any_allowed_host_says_what_to_do(self):
+        door = vault.serve([])
+        threading.Thread(target=door.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(door.server_close)
+        self.addCleanup(door.shutdown)
+        conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api.other.dev/v1/x")
+        reply = conn.getresponse()
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 404)
+        self.assertIn("nothing was sent; ask the operator to save a key with one and restart the vault", error)
+
     def test_a_key_with_no_allowed_hosts_says_what_to_do(self):
         key = {"name": "KEY", "secret": SECRET, "ticket": TICKET, "hosts": [], "mark": str(self.mark)}
         with self.assertRaises(vault.Refused) as refused:

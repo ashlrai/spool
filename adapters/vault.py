@@ -445,7 +445,7 @@ class Door(BaseHTTPRequestHandler):
         host = host.lower()
         if host not in self.hosts:
             allowed = ", ".join(sorted(self.hosts))
-            why = f"start the path with an allowed host: {allowed}" if allowed else "no keys are available"
+            why = f"start the path with an allowed host: {allowed}" if allowed else "no key has an allowed host, so nothing was sent; ask the operator to save a key with one and restart the vault"
             raise Refused(404, why)
         # In a part of an answer, half a key would pass unseen.
         drop = HOP | {"range"} | {n.strip().lower() for v in self.headers.get_all("Connection", ()) for n in v.split(",")}
