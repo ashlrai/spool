@@ -72,7 +72,7 @@ def full(home, path):
 
 
 def absolute(path):
-    return path if isinstance(path, str) and os.path.isabs(path) else None
+    return path if isinstance(path, str) and "\0" not in path and os.path.isabs(path) else None
 
 
 def within(path, paths):

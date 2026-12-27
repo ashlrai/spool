@@ -2429,7 +2429,7 @@ class StorageTests(unittest.TestCase):
     def test_malformed_download_folders_hide_no_lm_studio_models(self):
         base = self.home / ".lmstudio"
         self.file(base / "models/maker/Chat-4bit/model.safetensors")
-        for root in (["models"], {"path": "models"}, 1, True):
+        for root in (["models"], {"path": "models"}, 1, True, str(base / "bad\0")):
             with self.subTest(root=root):
                 self.file(base / "settings.json", json.dumps({"downloadsFolder": root}).encode())
                 report = self.sweep("--free", 0)
