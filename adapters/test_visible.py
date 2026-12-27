@@ -2155,6 +2155,8 @@ class VisibleTests(unittest.TestCase):
             ("firefox", "claude", None, "^Unsupported browser\\. Use 'chrome' or 'safari'\\.$"),
             ("chrome", "unknown", None,
              "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
+            ("chrome", ["claude"], None,
+             "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
             ("chrome", URL, None,
              "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
             ("chrome", "claude", "Sample",

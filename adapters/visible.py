@@ -458,7 +458,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
     """
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
-    if source not in _PROFILES:
+    if not isinstance(source, str) or source not in _PROFILES:
         raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
