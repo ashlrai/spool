@@ -1049,6 +1049,9 @@ def serve(setup):
             opened.wait()
             if failed:
                 return
+            # A typing mark with more behind it would be replaced at once.
+            if row.get("typing") and not outbox.empty():
+                continue
             deliver(link, row, ended)
 
     if not setup.get("check"):
