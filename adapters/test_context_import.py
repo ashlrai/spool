@@ -560,6 +560,13 @@ class Import(unittest.TestCase):
         self.assertEqual(match.call_count, 0)
         self.assertEqual(fullmatch.call_count, 2)
 
+    def test_heading_scan_skips_html_block_regex_on_plain_lines(self):
+        lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
+        with mock.patch.object(converter.re, "search", wraps=converter.re.search) as search:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[:-2])
+        self.assertEqual(search.call_count, 0)
+
     def test_heading_scan_skips_closing_mark_regex_without_trailing_hash(self):
         lines = ["# Summary", ANS, *(f"# Section {i}" for i in range(50))]
         with mock.patch.object(converter.re, "sub", wraps=converter.re.sub) as sub:
