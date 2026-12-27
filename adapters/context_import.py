@@ -510,7 +510,8 @@ def selected_text(args, raw, bounds=None):
 
 def check_output(path):
     require(path.suffix == ".json" and "\x00" not in path.name
-            and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
+            and all(piece.lower() not in (".spool", ".git") for piece in path.parts),
+            "output_path_use_json_file_name_outside_spool_and_git_folders")
     resolve_exact(path.parent, "output_path")
     require(path.parent.is_dir(), "output_path")
 

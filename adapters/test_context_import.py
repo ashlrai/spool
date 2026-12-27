@@ -2261,6 +2261,20 @@ class Import(unittest.TestCase):
                     self.convert(*save)
                 self.assertEqual(self.run_adapter(save, ok=False)["reason"], "output_path")
 
+    def test_wrong_output_name_or_folder_reason_says_what_to_use(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        reason = "output_path_use_json_file_name_outside_spool_and_git_folders"
+        for out in (self.root / "packet.txt", self.root / ".spool" / "packet.json",
+                    self.root / ".git" / "packet.json"):
+            save = [*args, "--expect", key, "--out", str(out)]
+            with self.subTest(out=str(out)):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*save)
+                self.assertEqual(self.run_adapter(save, ok=False)["reason"], reason)
+                self.assertFalse(out.exists())
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_expect_without_output_reason_says_to_add_out(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
