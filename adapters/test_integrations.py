@@ -1534,6 +1534,22 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.main([]), 1)
         self.assertIn("Integration inventory was not written.", err.getvalue())
 
+    def test_closed_output_object_is_reported_instead_of_crashing(self):
+        out, err = io.StringIO(), io.StringIO()
+        out.close()
+        with (
+            patch("integrations.inventory", return_value={}),
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(scan.main([]), 1)
+        self.assertTrue(out.closed)
+        self.assertEqual(
+            err.getvalue(),
+            "Integration inventory was not written. Check the output pipe or disk, "
+            "then run integrations.py again.\n",
+        )
+
     def test_closed_error_stream_keeps_messages_off_the_report_output(self):
         out = io.StringIO()
         with (
