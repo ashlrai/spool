@@ -1090,10 +1090,8 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             if !inButton && ["AXStaticText","AXHeading"].contains(r) { proseNodes.append(n) }
             // A failed read is not an empty group: a charge could be in it.
             // Check the very list that is walked, so it is read only once.
-            let read = attr(n,"AXChildren") as? [AXUIElement]
-            try check(read != nil)
-            let kids = read ?? []
-            try check(kids.count <= 512 && kids.count + todo.count <= 1800)
+            let kids = try children(n)
+            try check(kids.count + todo.count <= 1800)
             todo.append(contentsOf: kids.map { ($0, inButton || r == "AXButton") })
         }
         try check(todo.isEmpty)
