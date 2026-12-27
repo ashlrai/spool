@@ -2014,6 +2014,22 @@ class Dashboard(unittest.TestCase):
                 "claude", [unused, other, unused], ZONE, NOW, ["Unused=main"]
             )
 
+    def test_recurring_tuple_validation_survives_new_rows(self):
+        unused = ("Unused", "0% used", "Resets Thursday 6:00 PM")
+        rows = [unused]
+        for batch in range(38):
+            rows.extend(
+                (f"Other {batch}_{i}", "0% used", "Resets Thursday 6:00 PM")
+                for i in range(31)
+            )
+            rows.append(unused)
+        rows.append(["This week", "0% used", "Resets Thursday 6:00 PM"])
+        checked = mock.Mock(wraps=D["meter_row"])
+        with mock.patch.dict(D["normalize"].__globals__, {"meter_row": checked}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        self.assertEqual(checked.call_args_list.count(mock.call(unused, mock.ANY)), 1)
+
     def test_claude_normalize_scans_rows_once_for_multiple_mappings(self):
         scans = 0
 
