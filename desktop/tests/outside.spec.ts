@@ -125,20 +125,20 @@ test('the pool shows outside sessions beside what Spool may use, even for an acc
 
 test('the fleet map shows what the person does with an account beside what Spool may do with it',async({page})=>{
   const [claude,codex]=beside.sessions,own=page.locator('.tpMap .tpYou')
-  const card=(name:string)=>page.locator('.tpSpot').filter({has:page.locator('b',{hasText:name})}).first()
+  const card=(name:string)=>page.locator('.tpSpot').filter({has:page.getByText(name,{exact:true})}).first()
   await page.setViewportSize({width:1280,height:1400})
   await demo(page,{outside:{...beside,sessions:[claude,{...codex,seen:claude.seen,working:true,agents:2}]}})
   // Spool cannot use Codex now, and the person works there all the same. Both can be read.
-  await expect(card('Codex').locator('small')).toHaveText('LimitedYou2')
-  await expect(card('Codex')).toHaveAttribute('title',/Limited until .*, You work here, shop, Codex in a terminal, For 1h 0m, last sign .*, 2 agents of its own at work/)
+  await expect(card('Codex subscription').locator('small')).toHaveText('LimitedYou2')
+  await expect(card('Codex subscription')).toHaveAttribute('title',/Limited until .*, You work here, shop, Codex in a terminal, For 1h 0m, last sign .*, 2 agents of its own at work/)
   await expect(own).toHaveCount(1)
   // Where a job of Spool runs, its thread is there already, and the card names both.
-  await expect(card('Claude').locator('small')).toHaveText('WorkingYou3')
-  await expect(card('Grok').locator('small')).not.toContainText('You')
+  await expect(card('Claude subscription').locator('small')).toHaveText('WorkingYou3')
+  await expect(card('Grok subscription').locator('small')).not.toContainText('You')
   // Nothing of it is cut off, neither here nor in a narrow window.
   const cut=()=>page.locator('.tpSpot small').filter({hasText:'You'}).evaluateAll(all=>all.filter(e=>e.scrollWidth>e.clientWidth).length)
   expect(await cut()).toBe(0)
-  const parts=await card('Codex').locator('small em').evaluateAll(all=>all.map(e=>{const {left,right,top}=e.getBoundingClientRect();return {left,right,top}}))
+  const parts=await card('Codex subscription').locator('small em').evaluateAll(all=>all.map(e=>{const {left,right,top}=e.getBoundingClientRect();return {left,right,top}}))
   expect(parts.slice(1).map((p,i)=>Math.round(p.left-parts[i].right))).toEqual([8,8])
   expect(new Set(parts.map(p=>Math.round(p.top))).size).toBe(1)
   await page.setViewportSize({width:820,height:1400})
@@ -147,10 +147,10 @@ test('the fleet map shows what the person does with an account beside what Spool
 
 test('a session without a sign of life leaves the account on the map as it is',async({page})=>{
   await demo(page,{outside:beside})
-  const card=(name:string)=>page.locator('.tpSpot').filter({has:page.locator('b',{hasText:name})})
+  const card=(name:string)=>page.locator('.tpSpot').filter({has:page.getByText(name,{exact:true})})
   // Claude still has a sign of life, so every card of that account says so. Codex has none.
-  await expect(card('Claude').locator('small').filter({hasText:'You'})).not.toHaveCount(0)
-  await expect(card('Codex').locator('small')).not.toContainText('You')
+  await expect(card('Claude subscription').locator('small').filter({hasText:'You'})).not.toHaveCount(0)
+  await expect(card('Codex subscription').locator('small')).not.toContainText('You')
   await expect(page.locator('.tpMap .tpYou')).toHaveCount(0)
 })
 
