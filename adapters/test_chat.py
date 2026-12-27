@@ -1198,6 +1198,18 @@ class ChatTests(unittest.TestCase):
             text = end.join((full, rule, "From: Spool", "stop"))
             self.assertEqual(chat.Email.fresh(text), full)
 
+    def test_an_outlook_header_block_without_a_rule_ends_new_mail(self):
+        box = chat.Email(EMAIL)
+        for second in ("Sent", "Date"):
+            text = f"pause\r\n\r\nFrom: Other <other@x>\r\n{second}: Monday\r\n\r\nstop"
+            self.assertEqual(chat.Email.fresh(text), "pause")
+            self.assertEqual(box.parse(self.letter(box, body=text))["text"], "pause")
+            page = (f"<p>pause</p><div><p><b>From:</b> Other<br>\n<b>{second}:</b> Monday<br>\n"
+                    "<b>Subject:</b> Fix</p></div><p>stop</p>")
+            self.assertEqual(box.parse(self.html(box, page))["text"], "pause")
+        words = "From: now on\nrun at night"
+        self.assertEqual(chat.Email.fresh(words), words)
+
     def test_indented_signature_separators_end_new_mail(self):
         box = chat.Email(EMAIL)
         for separator in ("  -- ", "\t-- "):

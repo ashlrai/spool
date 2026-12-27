@@ -893,7 +893,7 @@ class Email:
             if text.startswith((">", "Sent from my "), lead):
                 break
             # An ordinary line needs no search beyond the words we can keep.
-            if not text.startswith(("On ", "-", "________"), lead):
+            if not text.startswith(("On ", "-", "________", "From:"), lead):
                 base = lead if not kept else start
                 stop = base + left
                 if stop <= end and text.find("\n", start, stop) < 0:
@@ -927,7 +927,10 @@ class Email:
             # Outlook's plain part draws a line, then names who wrote the copied thread.
             ruled = (stripped.startswith("________") and not stripped.rstrip().strip("_")
                      and text.startswith("From:", cut + 1))
-            if stripped.startswith((">", "Sent from my ")) or stripped.rstrip() == "--" or intro or copied or ruled:
+            # Desktop Outlook draws no line in text. Its header block starts the thread.
+            headed = stripped.startswith("From:") and bool(
+                re.compile(r"\s*(?:Sent|Date):").match(text, cut + 1))
+            if stripped.startswith((">", "Sent from my ")) or stripped.rstrip() == "--" or intro or copied or ruled or headed:
                 break
             if not kept:
                 line = line.lstrip()
