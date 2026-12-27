@@ -466,6 +466,15 @@ _NO_OBSERVATION = (
 )
 
 
+_DOLLARS = r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?"
+
+
+def _percentage(value):
+    """The number and direction of a shown percentage up to 100, or None."""
+    match = re.fullmatch(r"((?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,9})?)%(?: (used|remaining))?", value)
+    return (Fraction(match[1]), match[2]) if match and Fraction(match[1]) <= 100 else None
+
+
 def read_visible(browser, url, label):
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
@@ -476,11 +485,7 @@ def read_visible(browser, url, label):
     try:
         # The page reads runs of spaces as one, so the label must too.
         value = _read(browser, _SCRIPT, url, 64, " ".join(label.split()))
-        require(re.fullmatch(
-            r"(?:\$(?:0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.[0-9]{2})?"
-            r"|(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,9})?%(?: (?:used|remaining))?)", value))
-        if "%" in value:
-            require(Fraction(value.split("%", 1)[0]) <= 100)
+        require(re.fullmatch(_DOLLARS, value) or _percentage(value))
         return value
     except Exception as error:
         message = _problem(error, "--url page", _NO_OBSERVATION)
@@ -515,8 +520,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
                 require(row[0] in _LABELS and row[2].startswith("Resets ") and row[2][7:].strip())
-                match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
-                require(match and Fraction(match[1] + (match[2] or "")) <= 100)
+                require(_percentage(row[1]))
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
@@ -528,10 +532,8 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 
 def remaining(value, args):
-    dollars = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
-    percentage = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
-    if percentage and Fraction(percentage[1] + (percentage[2] or "")) > 100:
-        percentage = None
+    dollars = re.fullmatch(_DOLLARS, value)
+    percentage = _percentage(value)
     if args.limit_cents is not None:
         if percentage:
             raise _Problem("The visible value is a percentage. Check --label, or use "
@@ -546,11 +548,11 @@ def remaining(value, args):
         raise _Problem("The visible value is a dollar amount. Check --label, or use "
                        "--limit-cents, then retry.")
     require(percentage)
+    percent, shown = percentage
     direction = "used" if args.percent_used else "remaining"
-    if percentage[3] not in (None, direction):
-        raise _Problem(f"The visible percentage says {percentage[3]}, but --percent-{direction} "
+    if shown not in (None, direction):
+        raise _Problem(f"The visible percentage says {shown}, but --percent-{direction} "
                        "was selected. Check --label and the percentage direction, then retry.")
-    percent = Fraction(percentage[1] + (percentage[2] or ""))
     return int((100 - percent if args.percent_used else percent) * 100)
 
 
