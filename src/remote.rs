@@ -1457,28 +1457,21 @@ const SVG: &str = "image/svg+xml";
 
 /// The desktop app's marks. Their sources and terms are in NOTICE.txt there.
 fn brand(name: &str) -> Option<&'static [u8]> {
-    Some(match name {
-        "anthropic.svg" => include_bytes!("../desktop/public/brands/anthropic.svg"),
-        "antigravity.svg" => include_bytes!("../desktop/public/brands/antigravity.svg"),
-        "chatgpt-dot.svg" => include_bytes!("../desktop/public/brands/chatgpt-dot.svg"),
-        "claude.svg" => include_bytes!("../desktop/public/brands/claude.svg"),
-        "claude-duet.svg" => include_bytes!("../desktop/public/brands/claude-duet.svg"),
-        "codex.svg" => include_bytes!("../desktop/public/brands/codex.svg"),
-        "devin.svg" => include_bytes!("../desktop/public/brands/devin.svg"),
-        "devin-bot.svg" => include_bytes!("../desktop/public/brands/devin-bot.svg"),
-        "gemini.svg" => include_bytes!("../desktop/public/brands/gemini.svg"),
-        "grok.svg" => include_bytes!("../desktop/public/brands/grok.svg"),
-        "grokbot.svg" => include_bytes!("../desktop/public/brands/grokbot.svg"),
-        "instinct.svg" => include_bytes!("../desktop/public/brands/instinct.svg"),
-        "muse.svg" => include_bytes!("../desktop/public/brands/muse.svg"),
-        "ollama.svg" => include_bytes!("../desktop/public/brands/ollama.svg"),
-        "openai.svg" => include_bytes!("../desktop/public/brands/openai.svg"),
-        "openclaw.svg" => include_bytes!("../desktop/public/brands/openclaw.svg"),
-        "qwen.svg" => include_bytes!("../desktop/public/brands/qwen.svg"),
-        "xai.svg" => include_bytes!("../desktop/public/brands/xai.svg"),
-        "zai.svg" => include_bytes!("../desktop/public/brands/zai.svg"),
-        _ => return None,
-    })
+    // Each name is also the name of its file.
+    macro_rules! marks {
+        ($($mark:literal)*) => {
+            match name {
+                $($mark => include_bytes!(concat!("../desktop/public/brands/", $mark)),)*
+                _ => return None,
+            }
+        };
+    }
+    Some(marks!(
+        "anthropic.svg" "antigravity.svg" "chatgpt-dot.svg" "claude.svg" "claude-duet.svg"
+        "codex.svg" "devin.svg" "devin-bot.svg" "gemini.svg" "grok.svg" "grokbot.svg"
+        "instinct.svg" "muse.svg" "ollama.svg" "openai.svg" "openclaw.svg" "qwen.svg"
+        "xai.svg" "zai.svg"
+    ))
 }
 
 fn asset(path: &str) -> Option<Reply> {
