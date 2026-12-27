@@ -516,9 +516,9 @@ async function main() {
   }
   const windows = process.platform === "win32";
   const { PATH, SYSTEMROOT } = process.env;
-  const HOME = process.env.HOME || (windows && process.env.USERPROFILE);
+  const HOME = [process.env.HOME, windows && process.env.USERPROFILE].find((dir) => dir && isAbsolute(dir));
   const name = windows ? "HOME or USERPROFILE" : "HOME";
-  if (!HOME || !isAbsolute(HOME)) {
+  if (!HOME) {
     throw told(
       `Claude Code needs a full path in ${name} to find your sign-in. Set ${name}, ` +
         "and include it in env for this collector in pool.json.",

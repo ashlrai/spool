@@ -339,6 +339,29 @@ test("without a full HOME or PATH it says what is missing instead of blaming Cla
   assert.match(JSON.parse(end.stdout).reason, /full path in SYSTEMROOT.*pool\.json/);
 });
 
+test("a full USERPROFILE is enough on Windows when HOME is not a full path", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-profile-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(root, "claude.exe"), "", { mode: 0o700 });
+  const asWindows = "data:text/javascript,Object.defineProperty(process,'platform',{value:'win32'})";
+  const env = {
+    PATH: root,
+    HOME: "relative",
+    USERPROFILE: root,
+    TMPDIR: root,
+    TEMP: root,
+    SYSTEMROOT: process.env.SYSTEMROOT || root,
+    USERNAME: "someone",
+  };
+  const end = spawnSync(process.execPath, ["--import", asWindows, join(root, "read.mjs")], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 1, end.stderr);
+  // The collector goes on to what is really missing.
+  assert.match(JSON.parse(end.stdout).reason, /npm ci --prefix/);
+});
+
 test("pass the private temporary folder to Claude Code in its environment", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-tmp-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
