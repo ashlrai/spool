@@ -399,7 +399,7 @@ def setup(worker_sha256, expected, payload_hex):
             unchanged(saved is None or saved[1] == previous[1])
         if stale and fence_data is None:
             fence_data = unhex(fence_hex, sha256)
-        if not created and works():
+        if works():
             return "busy", None, None
         # A killed install leaves its stage file, and earlier upgrades leave old backups.
         def prune():

@@ -1419,15 +1419,21 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(older_backup.read_bytes(), b"older")
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, older_backup})
 
-    def test_first_install_checks_workers_before_creating_the_folder_once(self):
+    def test_first_install_checks_workers_before_and_after_creating_the_folder(self):
         def idle():
-            self.assertFalse(self.folder.exists())
+            self.assertEqual(self.folder.exists(), self.at_work.call_count == 2)
             return False
 
         self.at_work.side_effect = idle
         self.call("installed", "absent", PAYLOAD, current=AFTER)
-        self.at_work.assert_called_once_with()
+        self.assertEqual(self.at_work.call_count, 2)
         self.assertEqual(self.worker.read_bytes(), NEW)
+
+    def test_worker_starting_after_folder_creation_stops_first_install(self):
+        self.at_work.side_effect = [False, True]
+        self.call("busy", "absent", PAYLOAD)
+        self.assertEqual(self.at_work.call_count, 2)
+        self.assertEqual(list(self.folder.iterdir()), [])
 
     def test_busy_first_install_does_not_create_folder(self):
         self.at_work.return_value = True
