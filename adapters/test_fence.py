@@ -1767,6 +1767,22 @@ class CommandTests(unittest.TestCase):
             rules.index('(allow mach-lookup (global-name "com.apple.FSEvents")'),
         )
 
+    def test_macos_checks_certificates_only_when_the_network_is_allowed(self):
+        only_ours = subprocess.CompletedProcess([], 0, b"tcp4 127.0.0.1:5000<->*:*,Listen,\n")
+        trust = '(allow mach-lookup (global-name "com.apple.trustd.agent"))'
+        for local in False, True:
+            with self.subTest(local=local), patch("socket.create_server") as server, \
+                    patch("subprocess.run", return_value=only_ours), \
+                    patch("os.open", side_effect=OSError(errno.ENXIO, "no terminal")), patch("fence.aside"):
+                server.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 5000)
+                argv = fence.on_mac({}, ["true"], local)
+                rules = argv[argv.index("-p") + 1]
+                if local:
+                    self.assertNotIn("com.apple.trustd", rules)
+                else:
+                    self.assertIn(trust, rules)
+                    self.assertLess(rules.index("(deny mach-lookup)"), rules.index(trust))
+
     def test_macos_rules_are_not_copied_again_for_every_folder(self):
         copied = [0]
 
@@ -2115,7 +2131,7 @@ attempt("", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x"
         needed = [("mach-lookup", 2, name) for name in ("com.apple.FSEvents", "com.apple.system.opendirectoryd.libinfo", meet)]
         others = [("mach-lookup", 2, name) for name in (
             "com.apple.nsurlsessiond", "com.apple.dnssd.service", "com.apple.SystemConfiguration.configd",
-            "com.apple.SecurityServer", "com.apple.pasteboard.1", "com.example.other")]
+            "com.apple.SecurityServer", "com.apple.trustd.agent", "com.apple.pasteboard.1", "com.example.other")]
         others.append(("mach-register", 2, "com.example.own"))
         self.assertEqual(self.refused(*needed, ("mach-register", 2, meet), *others), others)
 

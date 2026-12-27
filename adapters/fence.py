@@ -193,6 +193,8 @@ def on_mac(folders, program, local=False):
             raise OSError(f"nettop did not list this computer's own test server. {retry}")
         others = " ".join(f'(remote {kind}{ip} "localhost:{port}")' for kind, port in taken for ip in "46")
         rules.append(LOCAL.format(others and f"(deny network-outbound {others})"))  # Without a port, it would refuse all.
+    else:  # It checks the certificates of https for programs such as gh.
+        rules.append('(allow mach-lookup (global-name "com.apple.trustd.agent"))\n')
     for number, folder in enumerate(folders):
         rules.append(FOLDER.format(f"FOLDER{number}"))
         settings += ["-D", f"FOLDER{number}={folder}"]
