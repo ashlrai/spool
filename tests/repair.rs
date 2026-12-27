@@ -486,10 +486,26 @@ fn one_refusal_names_all_verifier_directories_without_worker_files() {
         fs::create_dir(r.root().join(dir)).unwrap();
     }
     let mut args = vec![
-        "repair", "--root", "repo in space", "--write", "src/quota.py",
-        "--pin", "check script.py", "--failure-line", "FAIL",
-        "--resource", "rule", "--budget", "2", "--goal", "Fix quota",
-        "--", PYTHON, "-I", "-S", "check script.py",
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/quota.py",
+        "--pin",
+        "check script.py",
+        "--failure-line",
+        "FAIL",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Fix quota",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
     ];
     args.extend(dirs.iter().map(String::as_str));
     let refused = r.call(&args, 2);
