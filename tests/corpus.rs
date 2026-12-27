@@ -1216,6 +1216,39 @@ fn reader_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn a_replaced_panic_hook_does_not_print_the_next_readers_input() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "replaced_panic_hook_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-hook-text"), "{log}");
+    assert!(
+        log.contains("the reader panicked before answering input 1"),
+        "{log}"
+    );
+}
+
+#[test]
+#[ignore]
+fn replaced_panic_hook_in_a_process_of_its_own() {
+    odd::each(vec!["[1]".to_string()], |_| true);
+    drop(std::panic::take_hook());
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["private-hook-text".to_string()], |text| {
+            panic!("invalid input: {}", String::from_utf8_lossy(text));
+        });
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn a_panic_in_a_readers_own_thread_does_not_print_the_input() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

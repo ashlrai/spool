@@ -345,6 +345,7 @@ fn fingerprint(text: &[u8]) -> [u64; 2] {
 static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 type Outcome = Option<Result<usize, usize>>;
+type Hook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync>;
 
 thread_local! {
     static REPORTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -383,26 +384,25 @@ fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
     thread_local! {
         static READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
-    static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if READER.try_with(|reader| reader.get()).unwrap_or(false) {
-                return;
-            }
-            if READING.load(Ordering::Acquire) > 0
-                && !REPORTING
-                    .try_with(|reporting| reporting.get())
-                    .unwrap_or(false)
-            {
-                eprintln!(
-                    "a thread panicked; its message is hidden because it may contain reader input; fix the reader and run again"
-                );
-            } else {
-                previous(info);
-            }
-        }));
-    });
+    static PREVIOUS: std::sync::OnceLock<Hook> = std::sync::OnceLock::new();
+    let previous = PREVIOUS.get_or_init(std::panic::take_hook);
+    // Set it for every reader. Others may have replaced it since the last one.
+    std::panic::set_hook(Box::new(move |info| {
+        if READER.try_with(|reader| reader.get()).unwrap_or(false) {
+            return;
+        }
+        if READING.load(Ordering::Acquire) > 0
+            && !REPORTING
+                .try_with(|reporting| reporting.get())
+                .unwrap_or(false)
+        {
+            eprintln!(
+                "a thread panicked; its message is hidden because it may contain reader input; fix the reader and run again"
+            );
+        } else {
+            previous(info);
+        }
+    }));
     READER.with(|reader| reader.set(true));
     READING.store(1, Ordering::Release);
     FINISH.with(|finish| {
