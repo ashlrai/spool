@@ -1083,6 +1083,15 @@ class InventoryTests(unittest.TestCase):
         stdout.close.assert_called_once_with()
         self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_disconnected_output_device_says_how_to_retry(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.ENXIO, "PRIVATE_device")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "choose another output destination and run it again") as error:
+                cloud.write_report({})
+        stdout.close.assert_called_once_with()
+        self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_refused_report_is_not_written_again_at_exit(self):
         class Full(io.RawIOBase):
             def writable(self):
