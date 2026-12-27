@@ -1407,6 +1407,28 @@ fn looking_at_the_leader_while_it_answers_starts_no_process() {
 }
 
 #[test]
+fn a_phone_sees_a_turn_recorded_on_the_computer() {
+    let factory = Factory::new(&["--leader", "solo", "--live"]);
+    let token = factory.join();
+    let look = || factory.get("/api/leader", &token).1;
+    assert_eq!(look()["turns"], json!([]));
+
+    let mut lead = factory
+        .command(&["lead", "--id", "lead-local", "--resource", "solo", "--live"])
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = json!({"version":1,"message":"What is ready?","history":[]});
+    write!(lead.stdin.take().unwrap(), "{input}").unwrap();
+    assert!(lead.wait().unwrap().success());
+    factory.until("turn from the computer", || {
+        look()["turns"][0]["message"] == "What is ready?"
+    });
+}
+
+#[test]
 fn a_phone_hears_how_to_enable_remote_shifts() {
     let factory = Factory::new(&[]);
     let token = factory.join();

@@ -639,7 +639,7 @@ struct Server {
     shift: Mutex<()>,
     asking: Mutex<Option<Question>>,
     /// The leader's turns as they were last read.
-    history: Mutex<Option<Value>>,
+    history: Mutex<Option<(Instant, Value)>>,
     /// The chat services that are connected now.
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
@@ -1384,15 +1384,21 @@ impl Server {
             return Ok(turns.clone());
         }
         let mut history = self.history.lock().expect("remote history");
-        if let Some(turns) = &*history {
+        if let Some((at, turns)) = &*history
+            && at.elapsed() < FRESH
+        {
             return Ok(turns.clone());
         }
+        let turns = self.read_turns()?;
+        *history = Some((Instant::now(), turns.clone()));
+        Ok(turns)
+    }
+
+    fn read_turns(&self) -> Result<Value> {
         let command = self.spool(&["lead", "--history", "--include-text", "--limit", "20"])?;
         let out = transport::run(command, b"", 10_000, 4 << 20)?;
         let report: Value = transport::object(&out.stdout).context("Leader history unavailable")?;
-        let turns = report["turns"].clone();
-        *history = Some(turns.clone());
-        Ok(turns)
+        Ok(report["turns"].clone())
     }
 
     fn leader(&self) -> Result<Value> {
@@ -1430,7 +1436,7 @@ impl Server {
             });
         }
         // Read after taking the place, so the answer before this one is in it.
-        let result = self.turns().and_then(|earlier| {
+        let result = self.read_turns().and_then(|earlier| {
             if let Some(question) = &mut *self.asking.lock().expect("remote leader") {
                 question.turns = Some(earlier.clone());
             }
