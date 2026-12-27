@@ -1479,6 +1479,17 @@ class Import(unittest.TestCase):
         converter.write_packet(self.output, converter.encode({"version": 1}))
         self.assertEqual(self.output.read_bytes(), converter.encode({"version": 1}) + b"\n")
 
+    def test_exceeded_disk_quota_says_to_free_space_and_retry(self):
+        packet = converter.encode({"version": 1})
+        for call in ("open", "fsync"):
+            failure = OSError(errno.EDQUOT, "quota exceeded")
+            with self.subTest(call=call), mock.patch.object(converter.os, call, side_effect=failure):
+                with self.assertRaisesRegex(converter.Refused, "^output_full_free_space_and_retry$"):
+                    converter.write_packet(self.output, packet)
+            self.assertFalse(self.output.exists())
+        converter.write_packet(self.output, packet)
+        self.assertEqual(self.output.read_bytes(), packet + b"\n")
+
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]

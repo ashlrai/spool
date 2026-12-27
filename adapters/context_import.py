@@ -477,7 +477,7 @@ def write_packet(path, packet):
     except PermissionError:
         raise Refused("output_not_writable_check_permissions")
     except OSError as exc:
-        if exc.errno == errno.ENOSPC:
+        if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
             raise Refused("output_full_free_space_and_retry")
         raise
     try:
@@ -496,7 +496,7 @@ def write_packet(path, packet):
             os.unlink(path)
         except OSError:
             pass
-        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
             raise Refused("output_full_free_space_and_retry")
         raise
 
