@@ -485,10 +485,12 @@ def observe(argv):
                 raise QuotaError("A quota period is disabled. " + LOOK + found)
             unused = "unused" in refused.values()
             elapsed = "reset_elapsed" in refused.values()
+            invalid = "reset_invalid" in refused.values()
             raise QuotaError(
                 "A selected period or future reset is missing. " + LOOK
                 + (" An unused period has no reset yet: use the plan once, then try again." if unused else "")
                 + (" A reset time has already passed: pipe in a fresh quota response or try again with --fetch." if elapsed else "")
+                + (" A reset time is invalid for its quota period: pipe in a fresh quota response or try again with --fetch." if invalid else "")
                 + found
             )
         return dict(sample, windows=selected)

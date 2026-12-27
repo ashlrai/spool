@@ -208,6 +208,14 @@ class GlmTests(unittest.TestCase):
             reason="A reset time has already passed: pipe in a fresh quota response or try again with --fetch.",
         )
 
+    def test_refused_map_with_an_invalid_reset_says_to_use_a_fresh_response(self):
+        invalid = dict(SHORT, nextResetTime=(NOW + 5 * 3600 + 1) * 1000)
+        self.invoke(
+            envelope(invalid, WEEK),
+            *MAPS,
+            reason="A reset time is invalid for its quota period: pipe in a fresh quota response or try again with --fetch.",
+        )
+
     def test_disabled_unselected_period_does_not_block_a_selected_window(self):
         self.invoke(
             envelope(dict(SHORT, disabled=True), WEEK),
