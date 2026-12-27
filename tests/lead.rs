@@ -888,6 +888,25 @@ fn attacks() -> [(&'static str, &'static str, Fixture, Value); 4] {
 }
 
 #[test]
+fn a_leader_reads_the_earlier_answers_that_fit_in_one_round() {
+    let f = roomy();
+    let long = "x".repeat(8192);
+    let turn = json!({"version":1,"message":"What did you say?","history":[
+        {"role":"assistant","text":ATTACK,"quoted":true},
+        {"role":"assistant","text":long,"quoted":true}
+    ]});
+    f.write("primary", "ask 1");
+    f.write("questions", r#"["earlier"]"#);
+    f.write("steps", PAUSE);
+    let result = f.cli(&acting("turn"), &turn.to_string(), 0);
+    let told = f.read("primary.input")["feedback"].to_string();
+    assert!(told.contains(ATTACK) && !told.contains(&long));
+    assert_eq!(result["quoted"], true);
+    assert_eq!(result["steps"][0]["state"], "offered");
+    assert!(!paused(&f));
+}
+
+#[test]
 fn what_others_wrote_is_never_the_reason_for_a_step() {
     for (place, word, f, turn) in attacks() {
         f.write("steps", PAUSE);
