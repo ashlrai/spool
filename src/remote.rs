@@ -1268,16 +1268,11 @@ impl Server {
 
     /// Pausing the loop stops new requests. What was accepted still goes out.
     fn improve(&self, paused: bool, device: &Device) -> Result<Value> {
-        let pool = if paused {
-            spec::read(&self.pool)?
-        } else {
-            self.reviewed()?
-        };
         let id = LOOP.to_owned();
-        let (name, action) = if paused {
-            ("improve-pause", improve::Action::Pause { id })
+        let (pool, name, action) = if paused {
+            (spec::read(&self.pool)?, "improve-pause", improve::Action::Pause { id })
         } else {
-            ("improve-continue", improve::Action::Continue { id })
+            (self.reviewed()?, "improve-continue", improve::Action::Continue { id })
         };
         improve::run(&pool, &self.state, action)?;
         self.log(&device.id, name, None);
