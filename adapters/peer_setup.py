@@ -222,8 +222,6 @@ def works():
         cached = {}
 
         def matches(arg):
-            if basename not in arg:
-                return False
             if arg not in cached:
                 cached[arg] = os.path.normpath(arg)
             return cached[arg] == name or cached[arg].endswith(suffix)
@@ -232,7 +230,7 @@ def works():
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
                                   capture_output=True, env={}, timeout=20, check=True).stdout
             if basename in args:
-                for arg in re.finditer(rb"\S+", args):
+                for arg in re.finditer(rb"(?<!\S)\S*" + re.escape(basename) + rb"\S*", args):
                     if matches(arg.group()):
                         return True
             return False
@@ -258,7 +256,7 @@ def works():
                         require(len(cmdline) <= LIMIT)
                         require(os.fstat(called.fileno()).st_uid == owner)
                         if basename in cmdline:
-                            for arg in re.finditer(b"[^\0]+", cmdline):
+                            for arg in re.finditer(rb"(?<![^\0])[^\0]*" + re.escape(basename) + rb"[^\0]*", cmdline):
                                 if matches(arg.group()):
                                     return True
             require(time.monotonic() < deadline)
