@@ -881,7 +881,7 @@ pub(in crate::queue) fn run(
                 Ok(meta) => {
                     ensure!(meta.is_file(), "discovery profile changed");
                     // A torn pin funded nothing: this job has no receipt yet.
-                    serde_json::from_slice::<String>(&std::fs::read(&pin_path)?).ok()
+                    serde_json::from_slice::<Value>(&std::fs::read(&pin_path)?).ok()
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),

@@ -312,10 +312,13 @@ fn torn_repair_pin_is_restored_on_submit_but_a_different_pin_is_refused() {
         }
     }
     assert_eq!(pins.len(), 1);
-    fs::write(&pins[0], "\"other\"").unwrap();
-    let refused = r.repair(&submit, 2);
-    let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("discovery profile changed"), "{error}");
+    for pin in ["\"other\"", "42", "{}", "[]", "true", "null"] {
+        fs::write(&pins[0], pin).unwrap();
+        let refused = r.repair(&submit, 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("discovery profile changed"), "{error}");
+        assert_eq!(fs::read_to_string(&pins[0]).unwrap(), pin);
+    }
     fs::write(&pins[0], "").unwrap();
     assert_eq!(r.repair(&submit, 0)["state"], "queued");
     let report = r.call(&["work", "--live"], 0);
