@@ -1830,6 +1830,46 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(left.wait(5))
         self.assertEqual(calls, ["send"])
 
+    def test_another_chat_or_an_ack_is_not_skipped_as_a_typing_mark(self):
+        calls = []
+        queued, sent, left = (chat.threading.Event() for _ in range(3))
+
+        class Fake:
+            pause = 0.01
+
+            def open(self):
+                queued.wait(5)
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                return []
+
+            def confirm(self, _cursor):
+                calls.append("ack")
+
+            def typing(self, _chat):
+                calls.append("typing")
+
+            def send(self, *_):
+                calls.append("send")
+                sent.set()
+
+        class Engine:
+            def __iter__(self):
+                yield '{"chat": "1", "typing": true}\n'
+                yield '{"ack": "5", "typing": true}\n'
+                yield '{"chat": "2", "text": "hi"}\n'
+                queued.set()
+                sent.wait(5)
+
+        with patch.dict(chat.SERVICES, fake=lambda _setup: Fake()), \
+             patch.object(chat.sys, "stdin", Engine()), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.serve(dict(service="fake"))
+            self.assertTrue(left.wait(5))
+        self.assertEqual(calls, ["typing", "ack", "send"])
+
     def test_input_waits_until_the_link_is_open(self):
         calls, sent, left = [], chat.threading.Event(), chat.threading.Event()
 

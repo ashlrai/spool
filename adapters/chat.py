@@ -1053,9 +1053,13 @@ def serve(setup):
             opened.wait()
             if failed:
                 return
-            # A typing mark with more behind it would be replaced at once.
-            if row.get("typing") and not outbox.empty():
-                continue
+            # A typing mark with more for its chat behind it is replaced at once.
+            if row.get("typing") and "ack" not in row:
+                with outbox.mutex:
+                    replaced = any(later and "ack" not in later and later.get("chat") == row.get("chat")
+                                   for later in outbox.queue)
+                if replaced:
+                    continue
             deliver(link, row, ended)
 
     if not setup.get("check"):
