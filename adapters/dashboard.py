@@ -692,6 +692,12 @@ if __name__ == "__main__":
                 "The file descriptor limit was reached. "
                 "Close unused files or programs, then run again."
             )
+        elif isinstance(error, OSError):
+            # Only discard_output() lets any other system error through.
+            message = (
+                "Output from the page reader could not be suppressed. "
+                f"Check that {os.devnull} exists and is readable and writable, then run again."
+            )
         else:
             templates = {
                 ReaderUnavailable: (

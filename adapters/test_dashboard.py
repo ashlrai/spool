@@ -2962,6 +2962,31 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(output.getvalue(), "")
             load.assert_not_called()
 
+    def test_command_explains_a_missing_null_device(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        real_open = os.open
+
+        def missing(name, *args, **kwargs):
+            if name == os.devnull:
+                raise FileNotFoundError(D["errno"].ENOENT, "missing")
+            return real_open(name, *args, **kwargs)
+
+        load = mock.Mock()
+        with mock.patch.object(D["os"], "open", side_effect=missing), \
+                mock.patch.object(D["runpy"], "run_path", load), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("page reader could not be suppressed", raised.exception.code)
+        self.assertIn(f"Check that {os.devnull} exists", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+        load.assert_not_called()
+
     def test_command_explains_file_descriptor_limits_during_capture(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
