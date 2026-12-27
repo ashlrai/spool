@@ -259,6 +259,30 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
                               env=dict(HOME=str(self.home), PATH=str(self.bin), SPOOL_APPS='["spool"]'))
         self.assertEqual((done.returncode, done.stderr), (1, "using apps needs --project\n"))
 
+    def test_a_credit_balance_error_has_no_rate_limit_reset_time(self):
+        said = "Your credit balance is too low to access the Anthropic API."
+        zero = {"input_tokens": 0, "output_tokens": 0}
+        events = [
+            dict(type="system", subtype="init", session_id="s", tools=[], mcp_servers=[]),
+            dict(type="rate_limit_event", session_id="s",
+                 rate_limit_info=dict(status="rejected", rateLimitType="five_hour", resetsAt=2000000000)),
+            dict(type="assistant", session_id="s", parent_tool_use_id=None,
+                 message=dict(content=[dict(type="text", text=said)], stop_reason="stop_sequence", usage=zero)),
+            dict(type="result", subtype="success", is_error=True, session_id="s", num_turns=1, result=said,
+                 api_error_status=400, terminal_reason="api_error", stop_reason="stop_sequence",
+                 total_cost_usd=0, modelUsage={}, usage=zero),
+        ]
+        lines = "\n".join(map(json.dumps, events))
+        (self.bin / "claude").write_text(f"#!{sys.executable}\nimport sys\nprint({lines!r})\nsys.exit(1)\n")
+        request = dict(version=1, role="writer", goal="Fix it.", files={"sum.py": "a - b\n"},
+                       briefs=[], writable=["sum.py"], feedback="")
+        done = subprocess.run(
+            [sys.executable, "-I", WORKER, "claude", "--allow-remote", "--console", str(self.home), "--model", "claude-test"],
+            input=json.dumps(request), env=dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}"),
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 75)
+        self.assertEqual(json.loads(done.stdout), {"version": 1, "status": "quota_paused"})
+
     def test_a_retry_shows_only_what_the_rejected_attempt_changed(self):
         old = "".join(f"line {n}\n" for n in range(3000))
         new = old.replace("line 500\n", "other\n")
