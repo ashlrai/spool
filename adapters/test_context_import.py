@@ -393,6 +393,24 @@ class Import(unittest.TestCase):
                 self.assertEqual(converter.archive_entries(stream), size)
                 self.assertEqual(stream.total, 22 + 65536 + 22)
 
+    def test_oversized_claimed_archive_count_is_refused_without_reading_the_directory(self):
+        class Counted(io.BytesIO):
+            total = 0
+
+            def read(self, size=-1):
+                data = super().read(size)
+                self.total += len(data)
+                return data
+
+        for size in (4097, 6000):
+            raw = archive([(f"{i}.md", "") for i in range(size)])
+            for data, total in ((raw, 22 + 4), (raw[:-2] + b"\x01\x00x", 22 + 65536 + 22)):
+                stream = Counted(data)
+                with self.subTest(size=size, total=total):
+                    with self.assertRaisesRegex(converter.Refused, "^archive_size$"):
+                        converter.archive_entries(stream)
+                    self.assertEqual(stream.total, total)
+
     def test_cut_off_archive_is_not_scanned_from_the_start(self):
         class Counted(io.BytesIO):
             total = 0

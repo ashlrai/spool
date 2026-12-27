@@ -235,10 +235,12 @@ def archive_entries(stream):
             # zipfile follows a ZIP64 record instead of these fields.
             stream.seek(max(0, size - 42))
             if offset + directory == size - 22 and stream.read(4) != b"PK\x06\x07":
+                entries = int.from_bytes(tail[10:12], "little")
+                require(entries <= 4096, "archive_size")
                 # An entry takes at least 46 bytes, so a shorter directory cannot exceed the cap.
                 if directory >= 4097 * 46:
                     count(offset, directory)
-                return int.from_bytes(tail[10:12], "little")
+                return entries
     width = min(size, 65536 + 22)
     base = size - width
     stream.seek(base)
@@ -258,6 +260,7 @@ def archive_entries(stream):
         finish = base + pos
         if offset + directory == finish:
             entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
+            require(entries <= 4096, "archive_size")
             start = offset
         else:
             start = max(0, finish - directory)
@@ -276,7 +279,6 @@ def archive_member(stream, name, limit):
     # follow a link or interpret member names as local paths.
     # Cap directory entries before constructing Python ZipInfo objects.
     expected = archive_entries(stream)
-    require(expected is None or expected <= 4096, "archive_size")
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")
