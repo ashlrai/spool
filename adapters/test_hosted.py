@@ -819,6 +819,15 @@ class CodexTests(unittest.TestCase):
                     self.assertNotIn(KEY, said["why"])
                     self.assertIn("[hidden]", said["why"])
 
+    def test_a_refused_codex_start_hides_keys_after_removing_invisible_characters(self):
+        for name in ("OPENAI_API_KEY", "CODEX_API_KEY"):
+            key = KEY[:10] + chr(0x200B) + KEY[10:]
+            with self.subTest(name=name), patch.dict(self.env, {name: key}):
+                said = self.say(f"Key {key} failed", "codex", "--environment", ENVIRONMENT, "start")
+                self.assertEqual(said["state"], "refused")
+                self.assertNotIn(KEY, said["why"])
+                self.assertIn("It said: Key [hidden] failed.", said["why"])
+
     def test_a_refused_codex_start_does_not_pass_on_terminal_controls(self):
         said = self.say("\x1b[2KThe model does not exist.", "codex", "--environment", ENVIRONMENT, "start")
         self.assertEqual(said["state"], "refused")

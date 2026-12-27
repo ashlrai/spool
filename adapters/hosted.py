@@ -328,7 +328,8 @@ def codex_start(args, job):
                 break
         errors.close()
         # The longer first: one key can be the start of the other.
-        for key in sorted((env.get("OPENAI_API_KEY", "").strip(), env.get("CODEX_API_KEY", "").strip()), key=len, reverse=True):
+        for key in sorted(("".join(ch for ch in env.get(name, "").strip() if ch.isprintable())
+                           for name in ("OPENAI_API_KEY", "CODEX_API_KEY")), key=len, reverse=True):
             if key:
                 last = last.replace(key, "[hidden]")
         last = re.sub(r"://[^/\s]*@", "://[hidden]@", last)
