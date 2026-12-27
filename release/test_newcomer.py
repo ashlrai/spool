@@ -1590,6 +1590,23 @@ class MainTests(unittest.TestCase):
         self.assertEqual(newcomer.describe({FEDORA: json.loads(kept)["failed"]}, LINK),
                          newcomer.describe({FEDORA: {"demo": log}}, LINK))
 
+    def test_saving_a_shared_log_shortens_it_once(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(room.name)
+        log = "".join(f"line {i}\n" for i in range(10000))
+        expected = newcomer.ending(log, newcomer.MOST)
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person"), \
+                patch.object(newcomer, "attempt", return_value={"version": log, "demo": log}), \
+                patch.object(newcomer, "ending", wraps=newcomer.ending) as ending:
+            self.assertEqual(newcomer.main(["try", FEDORA]), "It fails: version, demo")
+        ending.assert_called_once_with(log, newcomer.MOST)
+        self.assertEqual(json.loads(Path("result.json").read_bytes()),
+                         {"system": FEDORA, "failed": {"version": expected, "demo": expected}})
+
     def test_an_interrupted_result_write_keeps_the_file_unchanged(self):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)

@@ -599,7 +599,8 @@ def main(argv):
         os.close(fd)
         try:
             # The run log has the whole of each log.
-            kept = {step: ending(log, MOST) for step, log in failed.items()}
+            kept = {log: ending(log, MOST) for log in set(failed.values())}
+            kept = {step: kept[log] for step, log in failed.items()}
             Path(temp).write_text(json.dumps({"system": options.system, "failed": kept}), encoding="utf-8")
             os.replace(temp, "result.json")
         except OSError:
