@@ -40,7 +40,7 @@ MAX_ROWS = 1024
 MAX_PAGES = 16
 LIVE_TIMEOUT = 72
 LOCAL_TIMEOUT = 18
-running = set()  # One kill function for each CLI still being read.
+running = {}  # Each CLI's kill function maps to its inventory deadline.
 launching = threading.Lock()  # Held until a new CLI is in running.
 stopped = set()  # The deadline of each interrupted inventory.
 
@@ -548,7 +548,7 @@ def run_cli(command, cwd, env, deadline, found=None):
             with child:
                 kill()
             raise
-        running.add(kill)
+        running[kill] = deadline
 
     def read():
         # The reader closes the pipes. Closing from another thread can hang
@@ -567,7 +567,7 @@ def run_cli(command, cwd, env, deadline, found=None):
         # Without a reader, leaving the block closes the pipes.
         with child:
             kill()
-        running.discard(kill)
+        running.pop(kill, None)
         raise
     try:
         # A helper can hold the output open after its CLI has answered and exited.
@@ -581,7 +581,7 @@ def run_cli(command, cwd, env, deadline, found=None):
                 exited.result(timeout=0.5)
         # Helpers can outlive a CLI that has answered and exited cleanly.
         kill()
-        running.discard(kill)
+        running.pop(kill, None)
         exited.result(timeout=1)
         wait([job], timeout=0.25)
 
@@ -688,8 +688,9 @@ def inventory(refresh):
         # The lock waits for a launch under way.
         with launching:
             stopped.add(deadline)
-            for kill in list(running):
-                kill()
+            for kill, owner in list(running.items()):
+                if owner == deadline:
+                    kill()
         raise
 
 

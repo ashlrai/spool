@@ -2402,6 +2402,29 @@ class Integrations(unittest.TestCase):
                     child.kill()
                     child.wait()
 
+    def test_failed_inventory_does_not_stop_another_inventory(self):
+        killed = []
+
+        def own():
+            killed.append("own")
+
+        def other():
+            killed.append("other")
+
+        def fail(refresh, deadline):
+            scan.running[own] = deadline
+            scan.running[other] = deadline + 1
+            raise RuntimeError(PRIVATE)
+
+        with (
+            patch("integrations.running", {}),
+            patch("integrations.stopped", set()),
+            patch("integrations.gather", side_effect=fail),
+        ):
+            with self.assertRaises(RuntimeError):
+                scan.inventory(True)
+        self.assertEqual(killed, ["own"])
+
     def test_cli_is_stopped_when_a_thread_cannot_start(self):
         command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
         real_popen, real_background = subprocess.Popen, scan.background
