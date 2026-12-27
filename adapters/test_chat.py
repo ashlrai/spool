@@ -2100,6 +2100,19 @@ class ChatTests(unittest.TestCase):
                 30,
             )
 
+    def test_a_reply_recovers_when_https_setup_fails_before_sending(self):
+        wire = Wire((200, dict(ok=True, result={})))
+        wire.host = "api.telegram.org"
+        ended = chat.threading.Event()
+        with patch.object(chat.http.client, "HTTPSConnection",
+                          side_effect=[OSError("unavailable"), wire]) as make, \
+             patch.object(ended, "wait", return_value=False), \
+             patch.object(chat, "say") as said:
+            chat.deliver(chat.Telegram(TELEGRAM), dict(chat="70", text="hi"), ended)
+        self.assertEqual(make.call_count, 2)
+        self.assertEqual([row[3]["text"] for row in wire.sent], ["hi"])
+        said.assert_not_called()
+
     def test_a_failed_https_connection_is_offline_and_the_next_request_works(self):
         with patch.object(chat.http.client, "HTTPSConnection", side_effect=OSError("unavailable")):
             self.trouble("offline", lambda: chat.call("discord.com", "GET", "/api/v10/x", {}))

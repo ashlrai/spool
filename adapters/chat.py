@@ -101,7 +101,9 @@ def call(host, method, path, headers, body=None, timeout=20):
             try:
                 conn, reused = factory(host, 443, timeout=timeout, context=trust()), False
             except (OSError, http.client.HTTPException):
-                raise Trouble("offline") from None
+                e = Trouble("offline")
+                e.unsent = True
+                raise e from None
         sent = False
         try:
             # Connect on its own, so a failure here is known to have sent nothing.
