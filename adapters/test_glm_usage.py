@@ -1029,6 +1029,30 @@ class GlmTests(unittest.TestCase):
                 glm_usage.windows_fetch(10)
         self.connection.close.assert_called_once_with()
 
+    def test_wait_ended_by_a_signal_handler_closes_a_connected_fetch(self):
+        def fetching(connections=None, *, key=None):
+            connections.append(self.connection)
+
+        for ending in (SystemExit, glm_usage.Deadline):
+
+            class Pending:
+                def result(self, timeout):
+                    raise ending(PRIVATE)
+
+            def start(work):
+                work()
+                return Pending()
+
+            self.connection.close.reset_mock()
+            self.connection.auto_open = 1
+            with self.subTest(ending=ending), patch.object(
+                glm_usage, "fetch", fetching
+            ), patch.object(glm_usage, "background", start):
+                with self.assertRaises(ending):
+                    glm_usage.windows_fetch(10)
+                self.assertEqual(self.connection.auto_open, 0)
+                self.connection.close.assert_called_once_with()
+
     def test_interrupted_wait_closes_a_connected_fetch(self):
         class Pending:
             def result(self, timeout):
