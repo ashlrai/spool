@@ -458,6 +458,19 @@ pathlib.Path('new.py').write_text('x')
         # The original has another tool.py by now, and new.py only the request.
         self.assertEqual((self.home / "older").read_text(), ".gitignore sum.py")
 
+    def test_a_carried_folder_is_searched_for_links_without_a_look_at_each_file(self):
+        folder, room = self.repo / "packages", self.home / "room"
+        folder.mkdir()
+        room.mkdir()
+        for n in range(50):
+            (folder / str(n)).write_text("x")
+        (folder / "link").symlink_to("0")
+        args = mock.Mock(project=self.repo, carry=["packages"], setup=None)
+        with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=Path.is_symlink) as looked:
+            worker.prepare(args, {"files": {}}, room, {})
+        self.assertEqual(looked.call_count, 1)
+        self.assertTrue((room / "packages/link").is_symlink())
+
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "SPOOL_KEYS": "2"}
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'

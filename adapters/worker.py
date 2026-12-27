@@ -1917,6 +1917,16 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
 SETUP = 'exec 3<&0 </dev/null; { read -r line <&3; kill -s KILL 0; } & /bin/sh -c "$1" 3<&-; exit $?'
 
 
+def links_in(folder):
+    """The links in a folder. Its listing says which, without a look at each file."""
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_symlink():
+                yield Path(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                yield from links_in(entry.path)
+
+
 def prepare(args, request, room, env):
     """Carry over what the pool named and run its setup command. A failure here
     is no wrong answer. The agent never starts."""
@@ -1941,7 +1951,7 @@ def prepare(args, request, room, env):
             subprocess.run(["cp", "-RPpc" if share else "-RPp", source, target], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         # Links can lead to each other, so look when all of them are here.
         for path in [room / name for name in args.carry]:
-            links = [path] if path.is_symlink() else [p for p in path.rglob("*") if p.is_symlink()]
+            links = [path] if path.is_symlink() else links_in(path) if path.is_dir() else []
             inside = path.exists() and all(p.resolve().is_relative_to(room) for p in links)
             require(inside, "a carried link leads out of the copy")
         if args.setup:
