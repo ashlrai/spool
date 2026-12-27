@@ -592,7 +592,7 @@ def main(argv):
             raise Failure(
                 "No output. The report could not be written to standard output. "
                 "Run again with it open and writable."
-            )
+            ) from None
         return 0
     except Exception as exc:
         if sys.stderr is not None:

@@ -1327,6 +1327,26 @@ class DesktopTests(unittest.TestCase):
             "Run again with it open and writable.\n",
         )
 
+    def test_unwritable_stdout_does_not_chain_system_error_details(self):
+        import traceback
+
+        failures = []
+
+        def write(text, file=None, flush=False):
+            if file is None:
+                raise OSError(PRIVATE)
+            failures.append(text)
+
+        with redirect_stdout(io.StringIO()), patch("builtins.print", side_effect=write):
+            self.assertEqual(desktop.main(["--help"]), 1)
+        self.assertEqual(len(failures), 1)
+        failure = failures[0]
+        self.assertIsInstance(failure, desktop.Failure)
+        details = "".join(
+            traceback.format_exception(type(failure), failure, failure.__traceback__)
+        )
+        self.assertNotIn(PRIVATE, details)
+
     def test_missing_stdout_is_named(self):
         err = io.StringIO()
         with patch("desktop.sys.stdout", None), redirect_stderr(err):
