@@ -569,8 +569,9 @@ def html_text(raw):
                 if not self.hidden and tag in ("br", "hr"):
                     self.parts.append("\n")
                 return
-            # HTML lets a mail leave `</head>` out. The body ends it.
-            if self.hidden[-1:] == ["head"] and (tag == "body" or tag in self.blocks):
+            # HTML lets a mail leave `</head>` out. The body ends it, and so
+            # does any tag that cannot be in a head.
+            if self.hidden[-1:] == ["head"] and tag not in self.skip and tag != "noscript":
                 self.unhide()
             if (self.hidden or tag in self.skip or tag == "blockquote"
                     or any(key == "hidden" for key, _ in attrs)

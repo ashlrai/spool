@@ -899,6 +899,13 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(text, "status", page)
             self.assertNotIn("unlink", text)
 
+    def test_any_body_tag_ends_a_head_left_open(self):
+        box = chat.Email(EMAIL)
+        for tag in ("span", "b", "a", "center", "section"):
+            page = ("<html><head><title>unlink</title><noscript><i>stop</i></noscript>"
+                    f"<style>pause {{}}</style><{tag}>status</{tag}></html>")
+            self.assertEqual(box.parse(self.html(box, page))["text"], "status", tag)
+
     def test_html_the_parser_rejects_does_not_hold_back_later_mail(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         mail = self.mailbox(8, 7, {5: self.html(box, "<p>broken</p>"), 6: self.letter(box)})
