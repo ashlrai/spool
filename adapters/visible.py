@@ -407,23 +407,18 @@ def _read(browser, script, url, limit, *extra):
             reader = threading.Thread(target=drain, args=(process.stdout,), daemon=True)
             reader.start()
 
-            def leave_pipe():
-                # Closing a pipe still being read would let another file take its number.
-                if reader.is_alive():
-                    process.stdout = None
-
             try:
                 status = process.wait(timeout=max(0, deadline - time.monotonic()))
+                reader.join(max(0, deadline - time.monotonic()))
+                if reader.is_alive():
+                    raise subprocess.TimeoutExpired(argv, 5)
             except subprocess.TimeoutExpired:
                 stop()
                 reader.join(0.1)
-                leave_pipe()
+                # Closing a pipe still being read would let another file take its number.
+                if reader.is_alive():
+                    process.stdout = None
                 raise
-            reader.join(max(0, deadline - time.monotonic()))
-            if reader.is_alive():
-                stop()
-                leave_pipe()
-                raise subprocess.TimeoutExpired(argv, 5)
             if errors:
                 raise errors[0]
             if status != 0 and len(data) <= utf8_limit:
