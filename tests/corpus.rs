@@ -550,6 +550,14 @@ fn pipes_separate_words_in_odd_text() {
 }
 
 #[test]
+fn at_signs_separate_words_in_odd_text() {
+    let text = b"user@host";
+    assert_eq!(odd::word(text, 2), 0..4);
+    assert_eq!(odd::word(text, 7), 5..9);
+    assert_eq!(odd::word(br#""a@b""#, 3), 0..5);
+}
+
+#[test]
 fn angle_brackets_separate_words_in_odd_text() {
     let text = b"<count>123</count>";
     assert_eq!(odd::word(text, 2), 1..6);
