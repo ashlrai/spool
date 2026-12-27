@@ -60,10 +60,10 @@ def decode(body):
 
 
 def _valid_text(text):
-    if not isinstance(text, str) or len(text) > 4096 or not text or text.isspace():
+    if not isinstance(text, str) or (size := len(text)) > 4096 or not size or text.isspace():
         return False
     # A lone surrogate is never printable, so it only has to survive the length count.
-    return ((len(text) <= 4096 // 4 or text.isascii() or len(text.encode("utf8", "surrogatepass")) <= 4096)
+    return ((size <= 4096 // 4 or text.isascii() or len(text.encode("utf8", "surrogatepass")) <= 4096)
             and (text.isprintable() or text.translate(_PRINTABLE).isprintable()))
 
 

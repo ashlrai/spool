@@ -1208,6 +1208,23 @@ class SlackTests(unittest.TestCase):
             connected.assert_not_called()
             api.assert_not_called()
 
+    def test_text_validation_reads_length_once_including_empty_text(self):
+        reads = []
+
+        class Text(str):
+            def __len__(self):
+                reads.append(1)
+                return super().__len__()
+
+        for value, valid in (("", False), (" \n", False), ("answer", True),
+                             ("x" * 4096, True), ("π" * 2048, True),
+                             ("x" * 4097, False)):
+            with self.subTest(value=value[:10]):
+                reads.clear()
+                for _ in range(15):
+                    self.assertEqual(bus._valid_text(Text(value)), valid)
+                self.assertEqual(reads, [1] * 15)
+
     def test_plain_text_lengths_do_not_copy_utf8_bytes(self):
         copied = []
 
