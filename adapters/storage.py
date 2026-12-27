@@ -905,8 +905,8 @@ def main():
 
     models = Models(storage.home)  # Before the sweep, which leaves what holds a model.
     own = [*storage.work(), *storage.checks(), *storage.peer_builds()]
-    # One that was taken since it was listed is not dead. It counts with the others.
-    sweep(lambda: [row for row in map(storage.look, [row for row in own if row.dead]) if row and row.dead])
+    # One that was taken since it was listed is not dead. It counts with the others, if they are looked at.
+    sweep(lambda: [row for row in map(storage.look, [row for row in own if row.dead]) if row and (row.dead or want == 0)])
     if want != 0:
         sweep(lambda: [*map(storage.look, [row for row in own if not row.dead]), *storage.caches(models)])
         # When all that was not enough, at least tell what else takes the room.

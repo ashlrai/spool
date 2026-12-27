@@ -326,7 +326,9 @@ class StorageTests(unittest.TestCase):
             return look(told, row)
 
         with patch.object(storage.Storage, "look", meanwhile):
-            self.assertEqual(self.sweep(hours=3)["kinds"]["checks"]["items"], 2)
+            for args, items in (((), 2), (("--free", 0), 1)):
+                os.utime(unit / "1.json")  # It is listed as dead again.
+                self.assertEqual(self.sweep(*args, hours=3)["kinds"]["checks"]["items"], items)
 
     def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
         (self.root / "clones/app").mkdir(parents=True)
