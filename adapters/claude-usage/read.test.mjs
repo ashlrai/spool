@@ -1297,6 +1297,10 @@ test("hooks, tools, tasks, persisted files and streamed replies are never skippe
     { type: "system", subtype: "task_started", session_id: "s" },
     { type: "system", subtype: "task_progress", session_id: "s" },
     { type: "system", subtype: "task_notification", session_id: "s" },
+    // Names that the reader does not know still show what they did.
+    { type: "system", subtype: "task_updated", task_id: "t", session_id: "s" },
+    { type: "system", subtype: "permission_denied", tool_name: "shell", session_id: "s" },
+    { type: "another", tool_use_id: "t", session_id: "s" },
     { type: "tool_progress", session_id: "s" },
     { type: "tool_use_summary", session_id: "s" },
     { type: "stream_event", session_id: "s" },
