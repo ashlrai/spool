@@ -205,6 +205,17 @@ def codex_heard(lines, signed_out, last):
     return signed_out, last
 
 
+def codex_lines(pending, chunk):
+    # The lines that are whole now, and the rest. An empty chunk means that nothing more comes.
+    if RARE_ENDS.search(chunk):
+        chunk = chunk.translate(NEWLINES)
+    pending += chunk
+    if chunk and not LINE_ENDS.search(chunk):
+        return [], pending
+    lines = pending.splitlines(True)
+    return lines, lines.pop() if chunk and not LINE_ENDS.search(lines[-1][-1:]) else bytearray()
+
+
 def codex_start(args, job):
     """Codex stays connected until the session has answered. So it goes on by
     itself, and what it says is read from a file."""
@@ -273,8 +284,6 @@ def codex_start(args, job):
             over, got = run.poll() is not None, False
             while True:
                 chunk = log.read(1 << 16)
-                if RARE_ENDS.search(chunk):
-                    chunk = chunk.translate(NEWLINES)
                 if not chunk:
                     if not over:
                         over = run.poll() is not None
@@ -284,12 +293,7 @@ def codex_start(args, job):
                     if not pending:
                         break
                 got = True
-                ending = pending.endswith((b"\r", b"\v", b"\f", b"\x1c", b"\x1d", b"\x1e"))
-                pending += chunk
-                scan = ending or (over and not chunk) or LINE_ENDS.search(chunk)
-                lines = pending.splitlines(True) if scan else []
-                if lines:
-                    pending = bytearray() if over and not chunk or LINE_ENDS.search(lines[-1][-1:]) else lines.pop()
+                lines, pending = codex_lines(pending, chunk)
                 signed_out, last = codex_heard(lines, signed_out, last)
                 for event in codex_events(lines, "thread.started"):
                     errors.close()
@@ -310,14 +314,9 @@ def codex_start(args, job):
         pending = bytearray()
         while True:
             chunk = errors.read(1 << 16)
-            if RARE_ENDS.search(chunk):
-                chunk = chunk.translate(NEWLINES)
             if not chunk and not pending:
                 break
-            pending += chunk
-            lines = pending.splitlines(True) if not chunk or LINE_ENDS.search(chunk) else []
-            if lines:
-                pending = bytearray() if not chunk or LINE_ENDS.search(lines[-1][-1:]) else lines.pop()
+            lines, pending = codex_lines(pending, chunk)
             signed_out, last = codex_heard(lines, signed_out, last)
             if not chunk:
                 break
