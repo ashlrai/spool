@@ -410,7 +410,10 @@ def inventory(included_only=False):
             "run `devin auth login`, sign in with a Pro, Max, or Team plan and try again",
         )
         try:
-            return project(call("models", "list", "--format", "json", *mode), plan), modern
+            report = project(call("models", "list", "--format", "json", *mode), plan)
+            if time.monotonic() >= deadline:
+                raise TimeoutError(TIMEOUT_MESSAGE)
+            return report, modern
         except FailedCommand:
             raise
         except (ValueError, RecursionError):

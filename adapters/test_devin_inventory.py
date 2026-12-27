@@ -2151,6 +2151,24 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(str(stopped.exception), devin.TIMEOUT_MESSAGE)
         self.assertEqual(len(self.args), 3)
 
+    def test_catalog_parsing_cannot_exceed_the_inventory_deadline(self):
+        elapsed = [0]
+        real = devin.project
+
+        def project(raw, plan):
+            report = real(raw, plan)
+            elapsed[0] = 21
+            return report
+
+        with (
+            patch("devin_inventory.time.monotonic", side_effect=lambda: elapsed[0]),
+            patch.object(devin, "project", side_effect=project),
+            self.assertRaises(TimeoutError) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(str(stopped.exception), devin.TIMEOUT_MESSAGE)
+        self.assertEqual(len(self.args), 3)
+
     def test_expired_inventory_command_is_reported_as_a_deadline(self):
         message = (
             "Devin did not answer within 20 seconds; check the connection and try again"
