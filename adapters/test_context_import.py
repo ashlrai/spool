@@ -1632,6 +1632,16 @@ class Import(unittest.TestCase):
                 self.convert(*args)
         self.assertFalse(self.output.exists())
 
+    def test_source_descriptor_is_closed_if_stream_creation_fails(self):
+        args = self.args("markdown", self.note)
+        with mock.patch.object(converter.os, "fdopen", side_effect=OSError("stream failed")), \
+                mock.patch.object(converter.os, "close", wraps=converter.os.close) as close:
+            with self.assertRaisesRegex(OSError, "stream failed"):
+                self.convert(*args)
+        close.assert_called_once()
+        with self.assertRaises(OSError):
+            os.fstat(close.call_args[0][0])
+
     def test_source_disappearing_before_open_reports_source_changed(self):
         args = self.args("markdown", self.note)
         with mock.patch.object(converter.os, "open", side_effect=FileNotFoundError) as opening:

@@ -163,7 +163,11 @@ def open_source(path, limit):
         if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", None)):
             raise Refused("source_changed")
         raise
-    stream = os.fdopen(fd, "rb")
+    try:
+        stream = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
     try:
         current = os.fstat(stream.fileno())
         # On Windows, path stat can expose creation time as ctime while
