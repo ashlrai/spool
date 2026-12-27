@@ -528,6 +528,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None)
         item["text"] = item["text"].replace(escaped_token, "[redacted]")
         if escaped_token != token:
             item["text"] = item["text"].replace(token, "[redacted]")
+        check(token not in item["text"] and escaped_token not in item["text"])
         receipts.append(item)
     metadata = data.get("response_metadata", {})
     check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)

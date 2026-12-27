@@ -588,6 +588,20 @@ class SlackTests(unittest.TestCase):
         self.assertEqual((result["imported"], result["after"]), (1, answer))
         self.assertEqual(pages[0]["rows"][0]["text"], "key: [redacted] again: [redacted]")
 
+    def test_a_redaction_marker_holding_the_token_never_enters_local_mail(self):
+        root, answer = "1700000000.000001", "1700000000.000002"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        local = Mock()
+        local.call.return_value = packet
+        rows = [dict(ts=root, text=BODY),
+                dict(ts=answer, thread_ts=root, text="key: redacted")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(local, "redacted", "issue")
+        local.call.assert_called_once_with("thread", "issue")
+
     def test_an_entity_escaped_slack_token_is_saved_without_it(self):
         root, answer = (f"1700000000.00000{n}" for n in "12")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
