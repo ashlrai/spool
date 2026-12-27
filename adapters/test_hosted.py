@@ -1926,6 +1926,15 @@ class ServiceTests(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(hosted.Refused):
                 hosted.repository(bad)
 
+    def test_refused_start_checks_settings_once(self):
+        with patch.dict(os.environ, {hosted.GROK_KEY: ""}), \
+                patch.object(hosted, "missing_settings", wraps=hosted.missing_settings) as checked:
+            said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn(hosted.GROK_KEY, said["why"])
+        self.assertEqual(checked.call_count, 1)
+        self.assertEqual(self.asked, [])
+
     def test_refused_start_names_the_missing_or_invalid_setting(self):
         with patch.dict(os.environ, {hosted.GROK_KEY: ""}):
             self.assertIn(hosted.GROK_KEY, self.say("grok", "start")["why"])

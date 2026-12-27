@@ -627,7 +627,7 @@ def missing_settings(args):
     return [name for ok, name in checks[args.maker]() if not ok]
 
 
-def lacks(args):
+def lacks(args, missing=None):
     """What is missing for a start. A missing sign-in shows only there, because
     to ask for it can take longer than a probe may."""
     if args.maker == "codex":
@@ -635,7 +635,10 @@ def lacks(args):
         if not found:
             return "cli_missing"
         args.cli = os.path.abspath(found)
-    return "settings_missing" if missing_settings(args) else None
+    settings = missing_settings(args)
+    if missing is not None:
+        missing.extend(settings)
+    return "settings_missing" if settings else None
 
 
 def answer(args):
@@ -676,11 +679,12 @@ def answer(args):
                         why="The job identity is not a safe file name.")
     if args.action == "start":
         try:
-            missing = lacks(args)
+            settings = []
+            missing = lacks(args, settings)
             if missing:
                 raise Refused(
                     f"`{args.maker}` was not found on PATH. Install it and see docs/hosted.md." if missing == "cli_missing" else
-                    f"Missing or invalid {args.maker} setting: {', '.join(missing_settings(args))}. "
+                    f"Missing or invalid {args.maker} setting: {', '.join(settings)}. "
                     "See docs/hosted.md."
                 )
             for key in {"claude": ("remote", "task"), "codex": ("folder", "job", "remote", "task"),
