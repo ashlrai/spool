@@ -90,8 +90,10 @@ def packet(args, action, reviewed=None):
     if not body.isprintable() and not body.isascii() and not (
             ("\t" in body or "\n" in body or "\r" in body)
             and body.translate({9: None, 10: None, 13: None}).isprintable()):
+        seen = set()
         check(not any(unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
-                      for char in dict.fromkeys(body) if not char.isascii() and not char.isprintable()))
+                      for char in body if char not in seen and not seen.add(char)
+                      and not char.isascii() and not char.isprintable()))
     return row
 
 

@@ -313,6 +313,23 @@ class PacketTests(unittest.TestCase):
                 bus.packet(self.args, "preview")
         self.assertEqual(calls, ["\u200b"])
 
+    def test_rejected_body_is_not_read_past_the_first_hidden_character(self):
+        read = []
+
+        class Body(str):
+            def __iter__(self):
+                for char in str.__iter__(self):
+                    read.append(char)
+                    yield char
+
+        row = dict(self.row, text=Body("\u200b" + "".join(chr(0xAC00 + index) for index in range(1000))))
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus.json, "loads", return_value=row):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                bus.packet(self.args, "preview")
+        self.assertEqual(read, ["\u200b"])
+
     def test_category_checks_collect_only_non_ascii_characters(self):
         text = "".join(chr(index) for index in range(32, 127)) + "\u00a0" * 10
         data = json.dumps(dict(self.row, text=text)).encode()
