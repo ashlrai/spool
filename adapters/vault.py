@@ -489,8 +489,8 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(400, "the Transfer-Encoding header is not valid; use chunked once as the final coding, or omit the header")
         chunked = "chunked" in codings
         lengths = self.headers.get_all("Content-Length", ())
-        if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]+", v) for v in lengths):
-            raise Refused(400, "the Content-Length header is not valid; send one nonnegative byte count")
+        if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]{1,18}", v) for v in lengths):
+            raise Refused(400, "the Content-Length header is not valid, so nothing was sent; send one nonnegative byte count of at most 18 digits")
         if lengths and codings:
             raise Refused(400, "the request cannot have both Content-Length and Transfer-Encoding; send only one of them")
         # The keys are noted only after they are sent.

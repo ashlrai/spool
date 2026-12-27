@@ -1078,6 +1078,15 @@ class VaultTests(unittest.TestCase):
         # The key went nowhere, so it was not used.
         self.assertFalse(self.mark.exists())
 
+    def test_a_body_length_too_long_to_be_real_is_not_called_a_network_failure(self):
+        reply = self.ask(content_length="9" * 5000, Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 400)
+        self.assertIn("the Content-Length header is not valid, so nothing was sent", error)
+        self.assertNotIn("check the network", error)
+        self.assertFalse(self.mark.exists())
+        self.assertFalse(hasattr(self.service, "seen"))
+
     def test_an_upload_that_ends_early_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (
