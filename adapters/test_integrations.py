@@ -1988,6 +1988,25 @@ class Integrations(unittest.TestCase):
             self.assertEqual(captured["env"][key], captured["cwd"])
             self.assertNotIn(PRIVATE, captured["env"][key])
 
+    def test_relative_temp_setting_keeps_cli_scratch_out_of_the_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            home, project = root / "home", root / "project"
+            home.mkdir()
+            project.mkdir()
+            old_cwd = os.getcwd()
+            os.chdir(project)
+            try:
+                with (
+                    patch.dict(os.environ, {"HOME": str(home), "TMPDIR": "."}),
+                    patch("integrations.tempfile.tempdir", None),
+                    patch("integrations.run_cli", return_value=b"unsupported") as cli,
+                ):
+                    scan.scan("codex", "/binary", ["codex_plugins"], 1)
+            finally:
+                os.chdir(old_cwd)
+        self.assertEqual(Path(cli.call_args[0][1]).parent, home)
+
     @unittest.skipIf(os.name == "nt", "test executables use Unix shebangs")
     def test_isolated_stdin_invocation_with_fake_clis(self):
         with tempfile.TemporaryDirectory() as directory:
