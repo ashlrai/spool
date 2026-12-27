@@ -848,6 +848,14 @@ class Email:
                 raise Trouble("offline") from None
             raise
 
+    @staticmethod
+    def content(part):
+        try:
+            return part.get_content()
+        except LookupError:
+            # The mail names a character set Python does not know.
+            return part.get_payload(decode=True).decode("utf-8", "replace")
+
     def parse(self, raw):
         try:
             m = email.message_from_bytes(raw, policy=email.policy.default)
@@ -872,11 +880,11 @@ class Email:
                     del part["Content-Disposition"]
                     part["Content-Disposition"] = "attachment"
             part = m.get_body(("plain",))
-            text = part.get_content() if part is not None else ""
+            text = self.content(part) if part is not None else ""
             if not text or text.isspace():
                 part = m.get_body(("html",))
                 if part is not None:
-                    text = html_text(part.get_content())
+                    text = html_text(self.content(part))
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
         # HTMLParser raises the last two on some malformed `<![` sections.
         except STRANGE + (LookupError, OverflowError, RecursionError, OSError,

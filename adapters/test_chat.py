@@ -754,6 +754,15 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(box.subjects, {})
         self.assertEqual(box.parse(raw)["text"], "status")
 
+    def test_mail_in_an_unknown_character_set_keeps_its_words(self):
+        box = chat.Email(EMAIL)
+        for raw in (self.letter(box, body="prüf pause\n"),
+                    self.html(box, "<p>prüf pause</p>")):
+            self.assertIn(b'"utf-8"', raw)
+            got = box.parse(raw.replace(b'"utf-8"', b'"x-unknown"'))
+            self.assertIsNotNone(got)
+            self.assertEqual(got["text"], "prüf pause")
+
     def test_mail_too_deep_to_parse_is_ignored(self):
         box = chat.Email(EMAIL)
         with patch.object(chat.email, "message_from_bytes", side_effect=RecursionError):
