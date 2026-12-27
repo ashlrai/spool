@@ -31,7 +31,18 @@ import time
 
 if not globals().get("READY"):
     import runpy
-    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    try:
+        _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    except OSError as error:
+        if sys.stderr is not None:
+            with suppress(OSError, ValueError):
+                print(
+                    f"Integration inventory unavailable ({type(error).__name__}). "
+                    "Restore runtime.py beside integrations.py, then run integrations.py again.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        raise SystemExit(1)
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 16 * 1024 * 1024

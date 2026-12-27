@@ -3175,6 +3175,28 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_missing_runtime_is_reported_instead_of_a_traceback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            copy = Path(temp) / "integrations.py"
+            copy.write_bytes((ROOT / "integrations.py").read_bytes())
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(copy)],
+                capture_output=True,
+                cwd=temp,
+                check=False,
+                timeout=12,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertEqual(
+            result.stderr.decode("utf-8").splitlines(),
+            [
+                "Integration inventory unavailable (FileNotFoundError). "
+                "Restore runtime.py beside integrations.py, then run integrations.py again."
+            ],
+        )
+
 
 FAKE = (
     "#!"
