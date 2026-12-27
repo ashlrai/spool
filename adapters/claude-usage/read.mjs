@@ -147,9 +147,10 @@ function efforts(row) {
   const levels = row?.supportedEffortLevels;
   if (levels === undefined) return levels;
   check(Array.isArray(levels) && levels.length <= EFFORTS.size);
-  const copy = [...levels];
-  check(copy.every((level) => EFFORTS.has(level)));
-  return copy;
+  return Array.from(levels, (level) => {
+    check(EFFORTS.has(level));
+    return level;
+  });
 }
 
 const MODEL_ALIASES = new Set(["opus", "sonnet", "fable", "haiku", "default"]);

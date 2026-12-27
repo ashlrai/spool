@@ -762,6 +762,28 @@ test("a model that offers xhigh effort keeps the model list", async () => {
   assert.deepEqual(sample.models?.claude.opus.efforts, levels);
 });
 
+test("copy effort levels without a second scan", async () => {
+  const levels = ["low", "high", "max"];
+  const rows = Array.from({ length: 256 }, (_, i) => ({
+    value: `claude-sonnet-${i}`,
+    supportedEffortLevels: levels,
+  }));
+  const original = Array.prototype.every;
+  let scanned = 0;
+  Array.prototype.every = function (...args) {
+    scanned += this.length;
+    return original.apply(this, args);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    Array.prototype.every = original;
+  }
+  assert.deepEqual(sample.models.claude["claude-sonnet-255"].efforts, levels);
+  assert.equal(scanned, 0);
+});
+
 test("a slow model inventory never holds back the reading", async () => {
   const rows = [{ value: "opus", resolvedModel: "claude-opus-5-6" }];
   const query = (spec) => {
