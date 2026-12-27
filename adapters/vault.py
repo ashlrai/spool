@@ -286,7 +286,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
                 encoded = rest.strip()
                 if encoded not in decoded:
                     value = base64.b64decode(encoded, validate=True).decode()
-                    if (value and ":" not in value) or re.search(r"[\x00-\x08\x0a-\x1f\x7f]", value):
+                    if (value and ":" not in value) or re.search(r"[\x00-\x1f\x7f]", value):
                         raise Refused(400, "the Authorization header is not valid; send Basic followed by base64-encoded UTF-8 username:password with the stand-in where the key belongs")
                     decoded[encoded] = value
                 value = decoded[encoded]

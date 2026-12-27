@@ -933,13 +933,15 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(hasattr(self.service, "seen"))
 
     def test_control_bytes_in_basic_credentials_are_refused(self):
-        pair = base64.b64encode(f"user\nname:{TICKET}".encode()).decode()
-        reply = self.ask(Authorization=f"Basic {pair}")
-        error = json.loads(reply.read())["error"]
-        self.assertEqual(reply.status, 400)
-        self.assertIn("send Basic followed by base64-encoded UTF-8 username:password", error)
-        self.assertFalse(self.mark.exists())
-        self.assertFalse(hasattr(self.service, "seen"))
+        for control in ("\n", "\t"):
+            with self.subTest(control=control):
+                pair = base64.b64encode(f"user{control}name:{TICKET}".encode()).decode()
+                reply = self.ask(Authorization=f"Basic {pair}")
+                error = json.loads(reply.read())["error"]
+                self.assertEqual(reply.status, 400)
+                self.assertIn("send Basic followed by base64-encoded UTF-8 username:password", error)
+                self.assertFalse(self.mark.exists())
+                self.assertFalse(hasattr(self.service, "seen"))
 
     def test_an_unrelated_basic_header_is_not_treated_as_a_key(self):
         reply = self.ask(x_api_key=TICKET, Authorization="Basic ")
