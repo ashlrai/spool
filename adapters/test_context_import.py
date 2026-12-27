@@ -2027,6 +2027,19 @@ class Import(unittest.TestCase):
         converter.write_packet(self.output, packet)
         self.assertEqual(self.output.read_bytes(), packet + b"\n")
 
+    def test_too_long_output_name_says_to_use_a_shorter_one(self):
+        reason = "output_path_too_long_use_shorter_file_name"
+        failure = OSError(errno.ENAMETOOLONG, "name too long")
+        with mock.patch.object(converter.os, "open", side_effect=failure):
+            with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                converter.write_packet(self.output, converter.encode({"version": 1}))
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        if os.name != "nt":
+            key = self.convert(*args)["preview_sha256"]
+            save = [*args, "--expect", key, "--out", str(self.root / ("x" * 300 + ".json"))]
+            self.assertEqual(self.run_adapter(save, ok=False)["reason"], reason)
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_exceeded_disk_quota_says_to_free_space_and_retry(self):
         packet = converter.encode({"version": 1})
         for call in ("open", "fsync"):

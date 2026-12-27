@@ -525,6 +525,7 @@ def write_packet(path, packet):
         raise Refused("output_not_writable_check_permissions")
     except OSError as exc:
         require(exc.errno != errno.EROFS, "output_read_only_choose_writable_folder")
+        require(exc.errno != errno.ENAMETOOLONG, "output_path_too_long_use_shorter_file_name")
         if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
             raise Refused("output_full_free_space_and_retry")
         raise
