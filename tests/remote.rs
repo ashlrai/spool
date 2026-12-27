@@ -825,7 +825,10 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
 fn a_header_at_the_limit_can_end_in_separate_reads() {
     let factory = Factory::new(&[]);
     let mut stream = TcpStream::connect(("127.0.0.1", factory.port)).unwrap();
-    let head = format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Pad: ", factory.port);
+    let head = format!(
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Pad: ",
+        factory.port
+    );
     let head = format!("{head}{}", "a".repeat(16 * 1024 - head.len()));
     stream.write_all(head.as_bytes()).unwrap();
     stream.write_all(b"\r").unwrap();
