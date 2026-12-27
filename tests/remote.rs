@@ -1328,7 +1328,11 @@ fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
     assert_eq!(factory.get("/api/state", &token).0, 200);
     let pause = json!({"action":"pause","id":null});
     assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
+    let resume = || factory.post("/api/queue", &token, json!({"action":"resume"}));
+    assert_eq!(resume().0, 409);
+    assert_eq!(factory.get("/api/state", &token).1["queue"]["paused"], true);
     fs::write(&path, reviewed).unwrap();
+    assert_eq!(resume().0, 200);
     assert_eq!(start().0, 200);
 }
 

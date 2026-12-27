@@ -1207,7 +1207,10 @@ impl Server {
         };
         let command = match action {
             "pause" => queue::Command::Pause,
-            "resume" => queue::Command::Resume,
+            "resume" => {
+                self.reviewed()?;
+                queue::Command::Resume
+            }
             "checkpoint" => queue::Command::Stop {
                 checkpoint: true,
                 hand_over: false,
