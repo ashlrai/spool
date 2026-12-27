@@ -136,23 +136,22 @@ def start(*argv, **options):
     """Run it and show what it says. Return its exit code, its answer and its log."""
     # Files, not pipes: a process it leaves running would hold a pipe open.
     with tempfile.TemporaryFile() as said, tempfile.TemporaryFile() as complained:
-        note = b""
+        note = ""
         try:
             code = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=said, stderr=complained,
                                   timeout=SECONDS, **options).returncode
         except subprocess.TimeoutExpired:
-            code, note = 1, (b"\nIt took more than %d seconds. "
-                             b"Check the command and output above for the cause of the delay, then run try again.") % SECONDS
+            code, note = 1, (f"\nIt took more than {SECONDS} seconds. "
+                             "Check the command and output above for the cause of the delay, then run try again.")
         except OSError as error:
-            code, note = 1, (f"{error}\nFix the command error above, then run try again.\n").encode("utf-8")
+            code, note = 1, f"{error}\nFix the command error above, then run try again.\n"
         said.seek(0)
         complained.seek(0)
-        out, err = said.read(), complained.read() + note
-    out, err = (text.decode("utf-8", "replace") for text in (out, err))
-    if code and not (out or err):
-        err = (f"It exited {code} without output. "
-               "Fix what made it fail, then run try again.\n")
-    log = f"$ {' '.join(argv)}\n{out}{err}\n"
+        out, err = (file.read().decode("utf-8", "replace") for file in (said, complained))
+    if code and not (out or err or note):
+        note = (f"It exited {code} without output. "
+                "Fix what made it fail, then run try again.\n")
+    log = f"$ {' '.join(argv)}\n{out}{err}{note}\n"
     print(inert(log), flush=True)
     return code, out, log
 
