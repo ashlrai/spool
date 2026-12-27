@@ -10,6 +10,7 @@ Reads one line of JSON, prints its port, and ends when its input closes.
 """
 
 import base64
+import bisect
 import functools
 import heapq
 from email.errors import MissingHeaderBodySeparatorDefect
@@ -157,13 +158,31 @@ class Whole:
         return b"".join(out)
 
 
+class Part:
+    """Find the earliest ending that may start a form. Only the forms are kept:
+    a pattern of all their beginnings grew with the square of a key's length."""
+
+    def __init__(self, found):
+        self.forms = sorted(found)
+        firsts = b"".join(re.escape(bytes((n,))) for n in {form[0] for form in self.forms})
+        self.starts = re.compile(b"[" + firsts + b"]" if firsts else b"(?!)").finditer
+
+    def search(self, data, at=0):
+        for hit in self.starts(data, at):
+            tail = data[hit.start():]
+            # A longer form that begins with this ending sorts right after it.
+            n = bisect.bisect_right(self.forms, tail)
+            if n < len(self.forms) and self.forms[n].startswith(tail):
+                return hit
+        return None
+
+
 @functools.lru_cache(maxsize=128)
 def passes(entries):
     """The two searches over a chunk, however many forms. A reply used to go over each
     chunk once per form, and compare its ending with the start of every form."""
     whole = Whole(entries)
-    prefixes = dict.fromkeys(form[:n] for form in whole.rank for n in range(len(form) - 1, 0, -1))
-    part = re.compile(b"(?:" + b"|".join(map(re.escape, prefixes)) + b")\\Z")
+    part = Part(whole.rank)
     # A form that two keys share keeps the name of the first, as before.
     return whole, part, dict(reversed(entries))
 

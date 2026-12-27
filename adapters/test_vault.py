@@ -680,27 +680,20 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(spans.call_count, 2)
             self.assertEqual(part.search.call_count, 1)
 
-    def test_shared_key_beginnings_are_not_searched_for_once_per_key(self):
-        keys = [{"name": f"K{i}", "secret": f"secret-number-{i}"} for i in range(20)]
-        entries = vault.table(tuple((key["name"], key["secret"]) for key in keys))
-        scrub = vault.Scrub(keys)
-        prefixes = {form[:n] for form, _ in entries for n in range(len(form) - 1, 0, -1)}
-        self.assertEqual(scrub.part.pattern.count(b"|") + 1, len(prefixes))
+    def test_the_end_search_keeps_each_form_once(self):
+        secret = "".join(f"{i:02d}" for i in range(50))
+        scrub = vault.Scrub([{"name": "KEY", "secret": secret}])
+        kept = len(getattr(scrub.part, "pattern", b"")) + sum(map(len, getattr(scrub.part, "forms", ())))
+        self.assertLess(kept, 2 * sum(map(len, vault.forms(secret.encode()))))
+        data = secret.encode()
+        for at in range(1, len(data)):
+            self.assertEqual(scrub.feed(data[:at]) + scrub.feed(data[at:], True), b"[KEY]")
 
-    def test_duplicate_forms_build_their_prefixes_once(self):
-        class Form(bytes):
-            slices = 0
-
-            def __getitem__(self, index):
-                if isinstance(index, slice):
-                    type(self).slices += 1
-                return super().__getitem__(index)
-
-        form = Form(b"ab")
-        entries = tuple((form, f"[K{i}]".encode()) for i in range(20))
+    def test_duplicate_forms_are_kept_once(self):
+        entries = tuple((b"ab", f"[K{i}]".encode()) for i in range(20))
         vault.passes.cache_clear()
         whole, part, names = vault.passes(entries)
-        self.assertEqual(Form.slices, 1)
+        self.assertEqual(part.forms, [b"ab"])
         self.assertEqual(whole.sub(names.__getitem__, b"ab"), b"[K0]")
         self.assertIsNotNone(part.search(b"a"))
 
