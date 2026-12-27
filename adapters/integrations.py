@@ -159,7 +159,15 @@ def merge(known, record):
     key = record["id"]
     if key not in known:
         known[key] = record
-    elif known[key] != record and known[key] != item(key):
+    elif known[key] != record and (
+        len(known[key]) != 6
+        or known[key]["id"] != key
+        or known[key]["enabled"] is not None
+        or known[key]["reachable"] is not None
+        or known[key]["callable"] is not None
+        or known[key]["auth"] != "unknown"
+        or known[key]["tools"] is not None
+    ):
         # Multiple scopes may disagree. Never mix positive evidence from
         # distinct installations to invent a single working connection.
         for field, value in record.items():

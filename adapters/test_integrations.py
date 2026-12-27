@@ -732,6 +732,15 @@ class Integrations(unittest.TestCase):
         self.assertEqual(passes, [1])
         self.assertEqual(known, {"github": scan.item("github")})
 
+    def test_conflicting_records_do_not_allocate_neutral_comparison_items(self):
+        known = {"github": scan.item("github", enabled=True)}
+        rows = [scan.item("github", enabled=False) for _ in range(32)]
+        with patch("integrations.item", wraps=scan.item) as build:
+            for row in rows:
+                self.assertEqual(scan.merge(known, row), 0)
+        self.assertEqual(build.call_count, 0)
+        self.assertEqual(known, {"github": scan.item("github")})
+
     def test_collect_stops_at_the_first_excess_label(self):
         rows = [{"name": name} for name in ("github", "slack", "canva")]
         with (
