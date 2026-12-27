@@ -232,10 +232,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
         let next_at = pos + i;
         let answer = if i > 0 && !apart(&rest[i - 1]) {
             // Inside a word it is an apostrophe.
-            quote == b'"'
-                || rest
-                    .get(i + 1)
-                    .is_none_or(|b| !b.is_ascii_alphanumeric())
+            quote == b'"' || rest.get(i + 1).is_none_or(|b| !b.is_ascii_alphanumeric())
         } else {
             // This quote may open the next field instead. See where that would end.
             let next = &rest[i + 1..];
