@@ -1944,15 +1944,25 @@ class VisibleTests(unittest.TestCase):
         self.spawn.assert_not_called()
 
     def test_reject_bad_options_before_automation(self):
-        for mode in ([], AMOUNT + ["--percent-used"], ["--limit-cents", "0"],
+        for mode in (AMOUNT + ["--percent-used"], ["--limit-cents", "0"],
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
-                     ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
+                     ["--limit-cents", PRIVATE], AMOUNT + ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
         for index, value in ((1, "CHROME"), (7, "../private")):
             previous = self.args[index]
             self.args[index] = value
             self.observe(error=INVALID_OPTIONS)
             self.args[index] = previous
+        self.spawn.assert_not_called()
+
+    def test_missing_options_are_named(self):
+        group = ("The browser was not read: one of the arguments --limit-cents --percent-used "
+                 "--percent-remaining is required. Add what is missing and retry.\n")
+        self.observe([], error=group)
+        self.observe(["--unknown", PRIVATE], error=group)
+        self.args = self.args[:8]
+        self.observe(error=("The browser was not read: the following arguments are required: "
+                            "--reset-at. Add what is missing and retry.\n"))
         self.spawn.assert_not_called()
 
     def test_invalid_label_option_says_what_to_correct(self):
