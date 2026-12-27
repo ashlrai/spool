@@ -1145,6 +1145,11 @@ for extra in [table,button,Node("AXTable",[row([openAI ? "Received" : "Name"])])
 main.items.append(Node("AXButton",[]," Export  CSV "))
 precondition(capture() == expected)
 main.items.removeLast()
+for pageControl in [Node("AXButton",[],"First"),Node("AXButton",[],"Last")] {
+    main.items.append(pageControl)
+    precondition(capture() == nil)
+    main.items.removeLast()
+}
 for extra in [Node("AXTextField"),Node("AXButton"),Node("AXProgressIndicator"),leaf("extra")] {
     active.items[0].items.append(extra)
     precondition(capture() == nil)
