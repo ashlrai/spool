@@ -47,12 +47,12 @@ SYSTEMS = {
 
 # The line from the README, how to put Spool in the path as the installer says,
 # where the installer puts it, and the line that also brings the app.
-UNIX = ("curl -fsSL https://spool.ashlr.ai/install.sh | sh",
+UNIX = ("curl -fsSL https://spoolsf.com/install.sh | sh",
         'export PATH="$HOME/.local/bin:$PATH"', "~/.local/bin/spool",
-        "curl -fsSL https://spool.ashlr.ai/install.sh | sh -s -- --app")
-WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
+        "curl -fsSL https://spoolsf.com/install.sh | sh -s -- --app")
+WINDOWS = ("irm https://spoolsf.com/install.ps1 | iex",
            r'$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"', r"%LOCALAPPDATA%\Programs\Spool\spool.exe",
-           "$env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex")
+           "$env:SPOOL_APP = 1; irm https://spoolsf.com/install.ps1 | iex")
 
 # A bare image lacks what the README asks for, Git and Python, and some lack what
 # the line itself needs, curl and certificates. The images with dnf have those two.

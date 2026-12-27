@@ -13,7 +13,7 @@ const told = (why) => new Told(why);
 const late = (why) => Object.assign(told(why), { exitCode: 75 });
 const UNKNOWN =
   "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
-  "and the install line on https://spool.ashlr.ai again.";
+  "and the install line on https://spoolsf.com again.";
 // Signed out, too old, or signed in with something that shows no limits. Its
 // answer is the same.
 const NO_PLAN =

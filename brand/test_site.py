@@ -755,12 +755,13 @@ class Site(unittest.TestCase):
             lines = re.findall(r"(?:curl|irm|\$env:SPOOL_APP)[^`<\n]*/install\.[^`<\n]*", (ROOT / name).read_text())
             self.assertTrue({newcomer.UNIX[0], newcomer.WINDOWS[0]} <= set(lines) <= tried, (name, lines))
 
-    def test_only_the_install_scripts_are_still_fetched_from_the_old_address(self):
-        # The install lines stay as release/newcomer.py tries them. Every other link names the site.
+    def test_public_install_instructions_use_the_canonical_address(self):
+        # Published install commands must match the canonical address the newcomer tests exercise.
         for name in ("README.md", "site/index.html", "site/llms.txt", "site/agents.md", "docs/start.md",
-                     "docs/releases.md", "docs/numbers.md", "site/install.sh"):
-            old = re.findall(r"https://spool\.ashlr\.ai(?!/install\.(?:sh|ps1)\b)[^\s)`\"'<]*", (ROOT / name).read_text())
-            self.assertEqual(old, [], name)
+                     "docs/releases.md", "docs/numbers.md", "site/install.sh", "site/install.ps1"):
+            source = (ROOT / name).read_text()
+            self.assertNotIn("https://spool.ashlr.ai", source, name)
+            self.assertRegex(source, r"https://spoolsf\.com/install\.(?:sh|ps1)\b", name)
 
     def test_it_loads_at_once(self):
         # Script and styles have their content in their name. So no page gets those of another version.
