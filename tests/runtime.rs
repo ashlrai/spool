@@ -69,6 +69,30 @@ impl Project {
 }
 
 #[test]
+fn queued_notes_keep_the_oldest_that_fit() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"]["context_bytes"] = json!(1024);
+    let request = p.root().join("request");
+    p.pool["resources"]["a"]["command"] = json!([
+        "python3", "-I", "-c",
+        r#"import json,sys
+req=json.load(sys.stdin)
+open(sys.argv[1], 'w').write(req['goal'])
+print(json.dumps(dict(brief='fixed', edits=dict(code='new'))))"#,
+        request
+    ]);
+    p.out(&["queue", "add", "m.json", "--id", "notes"], 0);
+    let oldest = format!("oldest {}", "a".repeat(400));
+    let newest = format!("newest {}", "b".repeat(400));
+    p.out(&["queue", "note", "notes", &oldest], 0);
+    p.out(&["queue", "note", "notes", &newest], 0);
+    p.out(&["queue", "work"], 0);
+    let goal = fs::read_to_string(request).unwrap();
+    assert!(goal.contains(&oldest));
+    assert!(!goal.contains(&newest));
+}
+
+#[test]
 fn directory_in_place_of_pool_returns_a_structured_error() {
     let p = Project::new();
     for path in ["/", "."] {

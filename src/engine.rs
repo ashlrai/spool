@@ -152,12 +152,14 @@ fn with_extra<T>(
             Ok(request) => {
                 let delivery = Delivery {
                     sent: ids(extra.notes),
-                    omitted: ids(&notes[..notes.len() - extra.notes.len()]),
+                    omitted: ids(&notes[extra.notes.len()..]),
                     patch: patch.then_some(extra.patch),
                 };
                 return Ok((request, delivery));
             }
-            Err(_) if !extra.notes.is_empty() => extra.notes = &extra.notes[1..],
+            Err(_) if !extra.notes.is_empty() => {
+                extra.notes = &extra.notes[..extra.notes.len().saturating_sub(1)];
+            }
             Err(_) if extra.patch => {
                 extra = Extra {
                     notes,
