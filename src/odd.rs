@@ -625,7 +625,11 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                         };
                         panic!(
                             "reader did not finish cleaning up within {limit} after {}; make reader cleanup return{reason}",
-                            last()
+                            if reason.is_empty() {
+                                "answering every input".to_string()
+                            } else {
+                                last()
+                            }
                         );
                     }
                     if now.0 == 0 {

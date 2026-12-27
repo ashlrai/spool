@@ -1085,6 +1085,9 @@ fn cleanup_timeout_says_cleanup_hung_and_what_to_do() {
     );
     assert!(message.contains("within 200ms"), "{message}");
     assert!(message.contains("make reader cleanup return"), "{message}");
+    // Every input was answered, so none of them is worth saving.
+    assert!(message.contains("after answering every input"), "{message}");
+    assert!(!message.contains("save what the reader gets"), "{message}");
 }
 
 #[test]
