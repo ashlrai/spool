@@ -1684,6 +1684,18 @@ class CommandTests(unittest.TestCase):
             read.assert_not_called()
             self.assertEqual(drain.call_count, 2)
 
+    def test_a_last_process_that_is_already_gone_is_not_looked_up_in_proc(self):
+        status = io.StringIO('{"child-pid": 7}\n{"exit-code": 0}\n')
+        gone = ProcessLookupError(errno.ESRCH, "No such process")
+        with patch("builtins.open", return_value=status), patch("os.close"), \
+                patch.object(os, "pidfd_open", side_effect=gone, create=True) as opened, \
+                patch.object(Path, "read_text", return_value="7 (stranger) Z 0") as read, \
+                patch.object(status, "read", wraps=status.read) as drain:
+            fence.wait_for_the_rest(10, 11)
+        opened.assert_called_once_with(7)
+        read.assert_not_called()
+        self.assertEqual(drain.call_count, 2)
+
     def test_a_child_pid_too_large_for_pidfd_falls_back_to_proc(self):
         status = io.StringIO('{"child-pid": 999999999999999999999}\n')
         with patch("builtins.open", return_value=status), patch("os.close"), \

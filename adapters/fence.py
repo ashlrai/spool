@@ -224,8 +224,12 @@ def wait_for_the_rest(status, ours):
             first = None
         pidfd = None  # Opened while bubblewrap runs. Later, the number could belong to another process.
         if type(first) is int and first > 0:
-            with suppress(AttributeError, OSError, OverflowError, TypeError):
+            try:
                 pidfd = os.pidfd_open(first)
+            except ProcessLookupError:
+                first = None  # It is gone already. In /proc, its number could soon name another process.
+            except (AttributeError, OSError, OverflowError):
+                pass  # Without a pidfd, use /proc below.
         while said.read(1 << 16):
             pass
     if type(first) is not int or first < 1:
