@@ -4,7 +4,7 @@ function readDashboard(source, account, labels, offers) {
   const dialog = '[role="dialog"]';
   const modal = 'dialog,[role="dialog"],[role="alertdialog"]';
   const meter = 'div[role="meter"]';
-  const unsafe = 'input,textarea,select,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],form,table,iframe';
+  const unsafe = 'input,textarea,select,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],[role="listbox"],form,table,iframe';
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const busy = '[aria-busy="true"]';
   // Nothing inside these belongs to the page around them.
@@ -325,7 +325,7 @@ function readDashboard(source, account, labels, offers) {
     const tables = [];
     for (const table of document.querySelectorAll("table")) {
       if (table.tHead?.rows.length !== 1 || table.tHead.rows[0].cells.length !== headers.length) continue;
-      if (!rendered(table) || table.matches(modal + ',[role="textbox"],[role="searchbox"],[role="combobox"],[role="progressbar"]') ||
+      if (!rendered(table) || table.matches(modal + ',[role="textbox"],[role="searchbox"],[role="combobox"],[role="listbox"],[role="progressbar"]') ||
           table.parentElement?.closest(foreign)) continue;
       const cells = [...table.tHead.rows[0].cells];
       if (cells.every((cell, i) =>

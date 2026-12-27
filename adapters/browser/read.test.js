@@ -442,8 +442,8 @@ test("reject grant names supplied by a custom text box", () => {
   assert.equal(run("anthropic", [button(), t]), null);
 });
 
-test("reject grant names supplied by a combo or search box", () => {
-  for (const role of ["combobox", "searchbox"]) {
+test("reject grant names supplied by a combo, search or list box", () => {
+  for (const role of ["combobox", "searchbox", "listbox"]) {
     const t = table([promo], true);
     const name = t.tBodies[0].rows[0].cells[0];
     const control = element("div", { role }, [], name.innerText);
