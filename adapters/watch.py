@@ -355,9 +355,10 @@ class Mission:
             self.check_dirs(seen)
             marks = []
             remaining = MAX
+            last_path = None
             for path in self.sources:
                 try:
-                    entry = seen.get(path) or updates.get(path)
+                    entry = entry if path == last_path else seen.get(path) or updates.get(path)
                     if entry is None:
                         mark = stamp(path)
                         require(mark[2] <= remaining)
@@ -375,6 +376,7 @@ class Mission:
                         self.unstable_reason = "input_hardlinked"
                         raise ValueError()
                     marks.append(entry)
+                    last_path = path
                 except (FileNotFoundError, NotADirectoryError):
                     self.missing = path
                     raise
