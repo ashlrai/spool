@@ -1190,6 +1190,8 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(SystemExit) as raised:
             run(path, run_name="__main__")
         self.assertIn("it has no rows (the page may still be loading)", raised.exception.code)
+        self.assertIn("Refresh the page and let it finish loading, then run again.", raised.exception.code)
+        self.assertNotIn("Select an account", raised.exception.code)
         self.assertNotIn("spent", raised.exception.code)
 
     def test_command_explains_current_grants_sharing_an_expiration(self):

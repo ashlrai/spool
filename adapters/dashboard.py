@@ -408,8 +408,10 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         raise GrantMissing(grant)
     if first is None:
         raise NoEligibleGrant(
-            "every matching grant is spent, inactive or expired" if rows
-            else "it has no rows (the page may still be loading)"
+            "every matching grant is spent, inactive or expired. "
+            "Select an account or grant with available credit" if rows
+            else "it has no rows (the page may still be loading). "
+            "Refresh the page and let it finish loading"
         )
     left, _, total, _ = issued[first]
     bps = left * 10000 // total
@@ -719,8 +721,7 @@ if __name__ == "__main__":
                     "Select the right account or correct --grant."
                 ),
                 NoEligibleGrant: (
-                    "The grant table was read, but {0}. "
-                    "Select an account or grant with available credit, then run again."
+                    "The grant table was read, but {0}, then run again."
                 ),
                 AmbiguousGrant: (
                     "The grant table was read, but two or more current grants share an expiration time, "
