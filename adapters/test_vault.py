@@ -201,6 +201,12 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/to-door":
+            self.send_response(307)
+            self.send_header("Location", self.server.location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/escape":
             self.send_response(302)
             self.send_header("Location", "../api.other.dev/v1/x")
@@ -1244,6 +1250,14 @@ class VaultTests(unittest.TestCase):
         here = f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}"
         self.assertEqual(reply.headers.get_all("Link"), [f'<{here}/page-{i}>; rel="next"' for i in range(20)])
         self.assertEqual(sub.call_count, 1)
+
+    def test_a_moved_page_that_names_the_door_is_refused(self):
+        port = self.door.server_address[1]
+        for start in (f"http://127.0.0.1:{port}", f"//user@localhost:{port}"):
+            with self.subTest(start=start):
+                self.service.location = f"{start}/api.other.dev/v1/x"
+                reply = self.ask(f"/{self.host}/to-door", Authorization=TICKET)
+                self.assertEqual((reply.status, b"the door itself" in reply.read()), (502, True))
 
     def test_a_moved_page_that_could_leave_its_host_is_refused(self):
         reply = self.ask(f"/{self.host}/escape", Authorization=TICKET)

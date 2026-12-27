@@ -608,9 +608,13 @@ class Door(BaseHTTPRequestHandler):
                     raise Refused(502, "the service sent a link target with .. path segments, which could reach another service behind the door; configure the service to send plain paths")
                 # Stay on this path while the service moves or continues a page.
                 if there is None:
-                    here = f"http://{self.headers['Host']}/{host}"
+                    door = self.headers['Host']
+                    here = f"http://{door}/{host}"
+                    own = re.compile(rf"(?:http:)?//(?:[^/\\?#]*@)?(?:127\.0\.0\.1|localhost):0*{door.rpartition(':')[2]}(?![0-9])", re.I)
                     escaped = re.escape(host)
                     there = re.compile(rf"(^|<)(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped}(?::(?:80|443))?)(?=[/?#>]|$)|(?=/(?!/)))", re.I)
+                if any(own.match(target.replace("\t", "").strip()) for target in targets):
+                    raise Refused(502, "the service sent a link to the door itself, which could reach another service behind it; configure the service to send plain paths")
                 value = there.sub(rf"\g<1>{here}", value)
             kept.append((name, value))
         raw = [
