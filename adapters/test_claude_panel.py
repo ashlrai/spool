@@ -1051,6 +1051,23 @@ let counted = try grantRows(area,site:site,account:label,field:{ node, key in
 })
 precondition(counted.rows == expected && headerReads == 1 && headerValueReads == 1 && headerRoleReads == 1)
 precondition(rowCountReads == ["AXRowCount":1,"AXARIARowCount":1])
+let originalRows = table.items
+let repeatName = openAI ? "Active" : "Trial"
+let repeatedRows = (1...30).map { day in
+    let expires = "Mar " + String(day) + ", 2030"
+    return row(openAI ? ["Jan 1, 2030","Active","$1.00 / $2.00",expires] :
+                        ["Trial","$1.00 of $2.00","API",expires,"Jan 1, 2030"])
+}
+table.items.append(contentsOf:repeatedRows)
+table.visible = table.items
+var repeatedNormalizations = 0
+let repeatedReading = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ $0.nodes($1) },normalize:{ value in
+    if value == repeatName { repeatedNormalizations += 1 }
+    return text(value)
+})
+precondition(repeatedReading.rows.count == 32 && repeatedNormalizations == 1)
+table.items = originalRows
+table.visible = table.items
 precondition(capture() == expected && capture("Other") == nil)
 do {
     _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })

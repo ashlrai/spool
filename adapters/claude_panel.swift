@@ -459,7 +459,8 @@ func hasControls(_ value: String, cache: inout [String:Bool],
 // before reading any rows. Never descend into forms, inputs or invoice bodies.
 func grantRows<Element: Equatable>(
     _ area: Element, site: UsageSite, account: String,
-    field: (Element,String) -> String?, list: (Element,String) throws -> [Element]?
+    field: (Element,String) -> String?, list: (Element,String) throws -> [Element]?,
+    normalize: (String) -> String = { text($0) }
 ) throws -> (panel: Element, rows: [[String]]) {
     try check(site.grants && field(area,"AXRole") == "AXWebArea")
     let openAI = site == .openai
@@ -528,12 +529,15 @@ func grantRows<Element: Equatable>(
     try check(accounts == 1, .accountMismatch)
     try check(!partial, .partialGrants)
 
-    var controlCache = [String:Bool]()
+    var controlCache = [String:Bool](), textCache = [String:String]()
     func value(_ node: Element) throws -> String {
         try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
         let raw = try field(node,"AXValue").unwrap()
         try check(raw.utf8.count <= 1024 && !hasControls(raw,cache:&controlCache))
-        return text(raw)
+        if let known = textCache[raw] { return known }
+        let normalized = normalize(raw)
+        textCache[raw] = normalized
+        return normalized
     }
     var candidates = [(Element,[Element])]()
     for table in tables {
