@@ -161,6 +161,36 @@ for (const style of [{opacity:"0"}, {visibility:"hidden"}, {color:"rgba(0, 0, 0,
 """
         self.node(harness, body)
 
+    def test_known_hidden_amounts_do_not_measure_their_labels(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let reads = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, opacity:"1", closest:()=>null};
+    const faded = {parentElement:root, opacity:"0", closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const node = (data, parentElement) => ({data, length:data.length, parentElement});
+    const nodes = [];
+    for (let i = 0; i < 20; i++) nodes.push(node("Grant " + i, root), node("$" + i, faded));
+    nodes.push(node("Promotional credits", root), node("$5", root));
+    const getComputedStyle = el => ({visibility:"visible", opacity:el.opacity, color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null,
+            getClientRects:()=>{ reads++; return [rect]; }}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {reads, result};
+}
+const {reads, result} = capture();
+if (result !== '[["Promotional credits","$5"]]') process.exit(1);
+// The first hidden pair, 19 hidden amounts, and the visible pair.
+if (reads !== 23) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_faded_branch_skips_hit_testing(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

@@ -121,13 +121,13 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         // Any other text may be the real label of the next amount, even if it
         // is wrapped, covered or faded and cannot be read itself.
         let prior = null;
-        while (r && !match[1] && !prior && waiting.length) {
+        while (r && !known && !match[1] && !prior && waiting.length) {
             const last = waiting[waiting.length - 1], found = measure(last.node);
             if (found.length) prior = {label:last.label, el:last.el, rect:box(found)};
             else waiting.pop();
         }
         waiting.length = 0;
-        if (!r) continue;
+        if (!r || known) continue;
         // On a lower line, an amount outside the label's column belongs to another label.
         const paired = prior && prior.label && prior.rect &&
             r.right > prior.rect.left &&
