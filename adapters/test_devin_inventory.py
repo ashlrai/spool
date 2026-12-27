@@ -2487,11 +2487,25 @@ class DevinCommandTests(unittest.TestCase):
         )
         with (
             patch.object(sys, "argv", [devin.__file__]),
-            patch("subprocess.run", side_effect=PermissionError(PRIVATE)),
+            patch("subprocess.run", side_effect=FileNotFoundError(PRIVATE)),
             self.assertRaises(SystemExit) as stopped,
         ):
             runpy.run_path(devin.__file__, run_name="__main__")
         self.assertEqual(stopped.exception.code, message)
+        self.assertNotIn(PRIVATE, str(stopped.exception.code))
+
+    def test_execution_denied_explains_how_to_recover(self):
+        with (
+            patch.object(sys, "argv", [devin.__file__]),
+            patch("subprocess.run", side_effect=PermissionError(PRIVATE)),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(devin.__file__, run_name="__main__")
+        self.assertEqual(
+            stopped.exception.code,
+            "Permission denied when starting the Devin CLI; "
+            "check its file permissions, allow execution and try again",
+        )
         self.assertNotIn(PRIVATE, str(stopped.exception.code))
 
     def test_os_failure_details_do_not_follow_inventory_errors_into_logs(self):

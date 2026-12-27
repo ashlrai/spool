@@ -355,6 +355,11 @@ def inventory(included_only=False):
                     )
                 except (subprocess.TimeoutExpired, TimeoutError):
                     raise TimeoutError(TIMEOUT_MESSAGE) from None
+                except PermissionError:
+                    raise FailedCommand(
+                        "Permission denied when starting the Devin CLI; "
+                        "check its file permissions, allow execution and try again"
+                    ) from None
                 except OSError:
                     raise FailedCommand(
                         "Could not start the Devin CLI; "
