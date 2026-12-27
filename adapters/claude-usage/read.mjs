@@ -526,17 +526,22 @@ async function main() {
   }
   const windows = process.platform === "win32";
   const { PATH, SYSTEMROOT } = process.env;
-  const HOME = [process.env.HOME, windows && process.env.USERPROFILE].find((dir) => dir && isAbsolute(dir));
+  const homes = [process.env.HOME, windows && process.env.USERPROFILE].filter((dir) => dir && isAbsolute(dir));
   const name = windows ? "HOME or USERPROFILE" : "HOME";
-  if (!HOME) {
+  if (!homes.length) {
     throw told(
       `Claude Code needs a full path in ${name} to find your sign-in. Set ${name}, ` +
         "and include it in env for this collector in pool.json.",
     );
   }
-  try {
-    check(statSync(HOME).isDirectory());
-  } catch {
+  const HOME = homes.find((dir) => {
+    try {
+      return statSync(dir).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+  if (!HOME) {
     throw told(
       `Claude Code cannot find your sign-in because ${name} does not name an existing folder. ` +
         `Set ${name} to a full path of an existing folder, ` +

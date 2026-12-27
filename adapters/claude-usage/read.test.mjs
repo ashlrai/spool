@@ -364,6 +364,33 @@ test("a full USERPROFILE is enough on Windows when HOME is not a full path", (t)
   assert.match(JSON.parse(end.stdout).reason, /npm ci --prefix/);
 });
 
+test("an existing USERPROFILE is enough on Windows when HOME names no folder", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-stale-home-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(root, "claude.exe"), "", { mode: 0o700 });
+  const fileHome = join(root, "file-home");
+  writeFileSync(fileHome, "");
+  const asWindows = "data:text/javascript,Object.defineProperty(process,'platform',{value:'win32'})";
+  for (const home of [join(root, "missing-home"), fileHome]) {
+    const env = {
+      PATH: root,
+      HOME: home,
+      USERPROFILE: root,
+      TMPDIR: root,
+      TEMP: root,
+      SYSTEMROOT: process.env.SYSTEMROOT || root,
+      USERNAME: "someone",
+    };
+    const end = spawnSync(process.execPath, ["--import", asWindows, join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 1, end.stderr);
+    // The collector goes on to what is really missing.
+    assert.match(JSON.parse(end.stdout).reason, /npm ci --prefix/);
+  }
+});
+
 test("pass the private temporary folder to Claude Code in its environment", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-tmp-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
