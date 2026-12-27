@@ -343,9 +343,6 @@ def run(exe, tool, args, folder, deadline):
                 body = b"".join(pieces)
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
-        if not WINDOWS:
-            with suppress(OSError):
-                os.killpg(child.pid, signal.SIGKILL)
         require(status or code == 0)
         text = body.decode("utf8")
         if "\x1b" in text:
@@ -353,6 +350,10 @@ def run(exe, tool, args, folder, deadline):
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         if text.endswith("\n") and not text.endswith("\n\n"):
             text = text[:-1]
+        # After the checks: a rejected answer ends the group below, and must not signal its freed number again.
+        if not WINDOWS:
+            with suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
         return code, text
     except Exception:
         if child.returncode is None or not WINDOWS:

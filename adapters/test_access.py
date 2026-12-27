@@ -528,6 +528,19 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(access.Unavailable):
             access.classify("codex", 1, "\nNot logged in")
 
+    @unittest.skipIf(access.WINDOWS, "POSIX process group")
+    def test_a_rejected_probe_signals_its_process_group_once(self):
+        for code, body in ((1, b"PRIVATE"), (0, b"\xff")):
+            self.killpg.reset_mock()
+            fake = Mock(pid=4321, returncode=code, stdout=io.BytesIO(body))
+            fake.poll.return_value = code
+            fake.wait.return_value = code
+            with patch.object(access, "MAC", False), \
+                    patch.object(access.subprocess, "Popen", return_value=fake):
+                with self.assertRaises((access.Unavailable, UnicodeDecodeError)):
+                    access.run(self.root, "codex", ("--version",), self.root, time.monotonic()+2)
+            self.killpg.assert_called_once_with(4321, access.signal.SIGKILL)
+
     def test_extra_blank_lines_after_a_status_are_not_hidden(self):
         fake = Mock(returncode=1, stdout=io.BytesIO(b"Not logged in\n\n"))
         fake.wait.return_value = 1
