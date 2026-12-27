@@ -2784,10 +2784,11 @@ class Dashboard(unittest.TestCase):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
         for row in (
+            None,
             ["Elsewhere", "$40 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"],
             ["Promo", "$40 of $100", "Batch API", "Jan 5, 2030", "Dec 1, 2029"],
         ):
-            visible = {"capture_dashboard": lambda *args, row=row: [row]}
+            visible = {"capture_dashboard": lambda *args, row=row: [] if row is None else [row]}
             with self.subTest(row=row), \
                     mock.patch.object(D["runpy"], "run_path", return_value=visible), \
                     mock.patch.object(D["time"], "time", lambda: NOW), \
@@ -2796,6 +2797,10 @@ class Dashboard(unittest.TestCase):
                 run(path, run_name="__main__")
             self.assertIn("no API grant named 'Promo' is visible", raised.exception.code)
             self.assertIn("correct --grant", raised.exception.code)
+            self.assertIn(
+                "Refresh the page and let it finish loading, then run again.",
+                raised.exception.code,
+            )
             self.assertNotIn("Check the focused page", raised.exception.code)
 
     def test_grok_meter_errors_offer_another_label_only_for_claude(self):

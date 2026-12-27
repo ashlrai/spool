@@ -735,7 +735,8 @@ if __name__ == "__main__":
                 ),
                 GrantMissing: (
                     "The grant table was read, but no API grant named {0!r} is visible. "
-                    "Select the right account or correct --grant."
+                    "Select the right account or correct --grant. "
+                    "Refresh the page and let it finish loading, then run again."
                 ),
                 NoEligibleGrant: (
                     "The grant table was read, but {0}, then run again."
