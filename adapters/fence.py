@@ -283,7 +283,10 @@ def on_linux(folders, program, local=False, bwrap=None):
     places = "/tmp", "/run" if local else "/run/user"
     hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]
     temporary = os.environ.get("TMPDIR", "")  # A program counts on this one being there.
-    hidden += [word for place in (*places, "/dev/shm") if Path(os.path.normpath(temporary)).is_relative_to(place) for word in ("--dir", temporary)]
+    # Bubblewrap also makes what is missing on the way there. Outside a hidden place, it cannot.
+    above = [os.path.normpath(folder) for folder in Path(temporary).parents]
+    hidden += [word for place in (*places, "/dev/shm") if Path(os.path.normpath(temporary)).is_relative_to(place)
+               and all(Path(folder).is_relative_to(place) or os.path.isdir(folder) for folder in above) for word in ("--dir", temporary)]
     binds = ["--unshare-net"] * local
     # By its name, a folder could be another one by the next call of a server.
     # Bubblewrap closes what is open here before the program starts.

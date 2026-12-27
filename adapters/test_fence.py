@@ -428,6 +428,15 @@ class CommandTests(unittest.TestCase):
         os.close(ours)
         self.assertEqual(argv[argv.index("--dir") + 1], "/tmp/a/../b")
 
+    def test_a_temporary_folder_makes_nothing_outside_on_the_way(self):
+        for given, made in ("/tmp/../etc/spool-missing/../../tmp/b", False), ("/tmp/../etc/../tmp/b", True):
+            with self.subTest(given), patch.dict(os.environ, TMPDIR=given), patch("fence.aside") as aside:
+                argv = fence.on_linux({}, ["true"], bwrap="/usr/bin/bwrap")
+                _, status, ours = aside.call_args[0]
+                os.close(status)
+                os.close(ours)
+                self.assertEqual("--dir" in argv, made)
+
     def test_a_temporary_folder_that_leaves_tmp_is_not_made(self):
         with patch.dict(os.environ, TMPDIR="/tmp/../outside"), patch("fence.aside") as aside:
             argv = fence.on_linux({}, ["true"], bwrap="/usr/bin/bwrap")
