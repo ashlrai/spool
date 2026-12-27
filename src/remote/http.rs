@@ -75,7 +75,7 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
             }
             break at;
         }
-        if raw.len() > MAX_HEAD {
+        if raw.len() > MAX_HEAD + 3 {
             return Err(Some(431));
         }
         more(&mut raw)?;
