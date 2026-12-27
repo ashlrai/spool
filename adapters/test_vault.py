@@ -2147,6 +2147,40 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(look.call_count, 1)
         self.assertEqual([i for i, conn in enumerate(conns) if conn.close.called], [7])
 
+    def hung_up(self, live_at):
+        """A door with 30 idle connections the service closed, and one it did not."""
+        door = vault.serve([])
+        self.addCleanup(door.server_close)
+        pairs = [socket.socketpair() for _ in range(31)]
+        for left, right in pairs:
+            self.addCleanup(left.close)
+            self.addCleanup(right.close)
+        conns = [MagicMock(sock=left) for left, _ in pairs]
+        for conn in conns:
+            door.give_back(self.host, conn)
+        live = conns.pop(live_at)
+        pairs.pop(live_at)
+        for _, right in pairs:
+            right.close()
+        return door, conns, live
+
+    def test_borrowing_after_many_hang_ups_does_not_ask_about_each(self):
+        door, dead, live = self.hung_up(0)
+        with patch.object(vault.select, "select", wraps=vault.select.select) as look:
+            self.assertIs(door.borrow(self.host), live)
+        self.assertLessEqual(look.call_count, 3)
+        self.assertTrue(all(conn.close.called for conn in dead))
+        self.assertFalse(live.close.called)
+
+    def test_clearing_many_hang_ups_of_one_host_does_not_ask_about_each(self):
+        door, dead, live = self.hung_up(30)
+        with patch.object(vault.select, "select", wraps=vault.select.select) as look:
+            door.service_actions()
+        self.assertLessEqual(look.call_count, 2)
+        self.assertTrue(all(conn.close.called for conn in dead))
+        self.assertFalse(live.close.called)
+        self.assertEqual(door.pool[self.host], [live])
+
     def test_a_stale_pooled_connection_is_replaced_with_a_fresh_one(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)

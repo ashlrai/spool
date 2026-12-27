@@ -709,12 +709,24 @@ class Door(BaseHTTPRequestHandler):
 
 def quiet(*conns):
     """The idle connections that are still open, with nothing left over to read."""
+    if not conns:
+        return []
     try:
         ready = set(select.select([conn.sock for conn in conns], [], [], 0)[0])
         return [conn for conn in conns if conn.sock not in ready and not getattr(conn.sock, "pending", lambda: 0)()]
     except (OSError, TypeError, ValueError):
         # One bad connection fails the call for all, so ask about each alone.
         return [conn for conn in conns if len(conns) > 1 and quiet(conn)]
+
+
+def prune(*idles):
+    """Close every connection in these lists that is no longer quiet, with one look at them all."""
+    still = set(quiet(*(conn for idle in idles for conn in idle)))
+    for idle in idles:
+        for conn in idle:
+            if conn not in still:
+                conn.close()
+        idle[:] = [conn for conn in idle if conn in still]
 
 
 # HTTPServer would first look this computer's name up, for seconds on some Macs.
@@ -743,19 +755,21 @@ class Server(socketserver.ThreadingTCPServer):
                 if quiet(conn):
                     return conn
                 conn.close()
+                # A service often hangs up on many at once. Each used to cost a system call here.
+                prune(idle)
         return connect(host)
 
     def service_actions(self):
         # The server loop calls this, even when no file is left to accept a program with.
         # The longest idle come first, and a service hangs up on those first.
         with self.pool_lock:
-            # One hang-up used to ask the system once per host. Look again only where one was closed.
-            idles = self.pool.values()
-            while first := {idle[0]: idle for idle in idles if idle}:
-                still = set(quiet(*first))
-                idles = [idle for conn, idle in first.items() if conn not in still]
-                for idle in idles:
-                    idle.pop(0).close()
+            # Look again only where one was closed, and there at all the rest in one call.
+            first = {idle[0]: idle for idle in self.pool.values() if idle}
+            still = set(quiet(*first))
+            idles = [idle for conn, idle in first.items() if conn not in still]
+            for idle in idles:
+                idle.pop(0).close()
+            prune(*idles)
 
     def give_back(self, host, conn):
         if conn.sock is not None:
