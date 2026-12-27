@@ -2042,6 +2042,28 @@ fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
 }
 
 #[test]
+fn an_action_that_was_refused_is_not_recorded_as_done() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    let note = |id: &str| {
+        let body = json!({"id":id,"text":"Keep the newline."});
+        factory.post("/api/note", &token, body).0
+    };
+    let retry = json!({"action":"retry","id":"missing"});
+    assert_eq!(factory.post("/api/queue", &token, retry).0, 409);
+    assert_eq!(note("missing"), 409);
+    assert_eq!(note("job"), 200);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    let rows = log.lines().map(|row| {
+        let row: Value = serde_json::from_str(row).unwrap();
+        json!([row["action"], row["job"]])
+    });
+    let rows: Vec<_> = rows.collect();
+    assert_eq!(rows, [json!(["paired", null]), json!(["note", "job"])]);
+}
+
+#[test]
 fn a_record_cut_short_does_not_spoil_the_next_one() {
     let factory = Factory::new(&[]);
     let token = factory.join();

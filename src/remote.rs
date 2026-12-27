@@ -1183,11 +1183,12 @@ impl Server {
 
     fn note(&self, id: String, text: String, device: &Device) -> Result<Value> {
         identifier(&id)?;
-        self.log(&device.id, "note", Some(&id));
-        self.queue(queue::Command::Note {
-            id,
+        let told = self.queue(queue::Command::Note {
+            id: id.clone(),
             text: Some(text),
-        })
+        })?;
+        self.log(&device.id, "note", Some(&id));
+        Ok(told)
     }
 
     fn control(&self, action: &str, id: Option<String>, device: &Device) -> Result<Value> {
@@ -1209,11 +1210,11 @@ impl Server {
         };
         // Only an ID that was checked goes into the record.
         let target = match &command {
-            queue::Command::Cancel { id } | queue::Command::Retry { id } => Some(id.as_str()),
+            queue::Command::Cancel { id } | queue::Command::Retry { id } => Some(id.clone()),
             _ => None,
         };
-        self.log(&device.id, action, target);
         let told = self.queue(command)?;
+        self.log(&device.id, action, target.as_deref());
         // An agent at work has to end first.
         Ok(json!({"done":action, "soon":told["cancels"].is_string()}))
     }
@@ -1231,8 +1232,8 @@ impl Server {
         } else {
             ("improve-continue", improve::Action::Continue { id })
         };
-        self.log(&device.id, name, None);
         improve::run(&pool, &self.state, action)?;
+        self.log(&device.id, name, None);
         Ok(json!({"paused":paused}))
     }
 
