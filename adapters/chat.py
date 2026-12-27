@@ -753,7 +753,9 @@ class Email:
                 continue
             match = re.search(rb"\bUID\s+([0-9]+)\b", head, re.I)
             if match and raw is not None:
-                found[int(match.group(1))] = raw
+                uid = int(match.group(1))
+                if uid in uids:
+                    found[uid] = raw
                 raw = None
         return found
 

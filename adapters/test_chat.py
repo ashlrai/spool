@@ -949,6 +949,14 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(box.misses, {})
         self.assertEqual(box.after, 6)
 
+    def test_mail_fetch_ignores_unrequested_uids(self):
+        box = chat.Email(EMAIL)
+        mail = self.mailbox(8, 7, {})
+        mail.uid = lambda *_args: ("OK", [
+            (b"1 (UID 5 BODY[]<0> {1}", b"requested"),
+            (b"2 (UID 6 BODY[]<0> {1}", b"unsolicited")])
+        self.assertEqual(box.fetch(mail, [5]), {5: b"requested"})
+
     def test_mail_parse_failure_does_not_advance_the_cursor(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         mail = self.mailbox(8, 6, {5: self.letter(box)})
