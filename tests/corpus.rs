@@ -459,6 +459,20 @@ fn closed_quotes_can_contain_control_separators() {
 }
 
 #[test]
+fn a_long_quote_with_many_lines_does_not_hang() {
+    use std::{sync::mpsc, time::Duration};
+    let mut text = vec![b'\n'; 400_000];
+    text[0] = b'"';
+    text[399_999] = b'"';
+    let (done, end) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(odd::word(&text, 1));
+    });
+    let found = end.recv_timeout(Duration::from_secs(10));
+    assert_eq!(found.ok(), Some(0..400_000));
+}
+
+#[test]
 fn unfinished_quote_does_not_consume_the_next_quoted_field() {
     for separator in [b'\n', b'\0'] {
         let text = [

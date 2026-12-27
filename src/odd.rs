@@ -246,14 +246,20 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
     let mut open = None;
     let mut escaped = false;
     let mut boundary = 0;
+    // Every control byte before the same closing quote has the same answer.
+    let mut closing = false;
     for (i, &b) in text.iter().enumerate() {
         if i > at && open.is_none() {
             break;
         }
         inspected();
         if let Some((from, quote)) = open
+            && !closing
             && b.is_ascii_control()
-            && !closes(&text[i + 1..], quote)
+            && {
+                closing = closes(&text[i + 1..], quote);
+                !closing
+            }
         {
             if at >= from && at <= i {
                 return from..i;
@@ -266,6 +272,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
             escaped = true;
         } else if let Some((from, quote)) = open {
             if b == quote {
+                closing = false;
                 open = None;
                 boundary = i + 1;
                 let end = at == i + 1 && (at == text.len() || apart(&text[at]));
