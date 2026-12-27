@@ -60,10 +60,9 @@ def search_entries(entries):
 @lru_cache(maxsize=None)
 def folder_entries(folder, windows):
     try:
-        found = (name.casefold() if windows else name for name in os.listdir(folder))
+        found = (name.casefold() for name in os.listdir(folder))
         return frozenset(name for name in found
-                         if (name.partition(".")[0] if windows
-                             else name.partition(".")[0].casefold()) in NAMES)
+                         if name.partition(".")[0] in NAMES)
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return frozenset()
     except OSError:

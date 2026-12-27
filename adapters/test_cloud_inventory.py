@@ -1515,6 +1515,19 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(cloud.executable("codex"), path)
         self.assertEqual(checked, [path])
 
+    def test_capitalized_executable_is_found_on_case_insensitive_filesystems(self):
+        path = self.root / "codex"
+
+        def is_file(file):
+            return file == path
+
+        with patch.object(cloud, "SEARCH", (self.root,)), \
+                patch.object(cloud, "WINDOWS", False), \
+                patch.object(os, "listdir", return_value=["Codex"]), \
+                patch.object(Path, "is_file", is_file), \
+                patch.object(os, "access", return_value=True):
+            self.assertEqual(cloud.executable("codex"), path)
+
     def test_missing_executable_lookups_read_each_path_folder_once(self):
         folder = self.root / "bin"
         folder.mkdir()
