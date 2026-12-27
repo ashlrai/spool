@@ -272,6 +272,12 @@ class DevinCatalogTests(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertEqual(devin.parse_plan(text), "unknown")
 
+    def test_cursor_moves_cannot_join_words_and_hide_signout_evidence(self):
+        for status in ("Signed\x1b[1Cout", "Not\x1b[5Gsigned in", "Session\x9b2Cexpired"):
+            with self.subTest(status=status):
+                self.assertEqual(devin.parse_plan(f"Logged in\nPlan: Max\n{status}"), "unknown")
+        self.assertEqual(devin.parse_plan("Logged\x1b[1Cin\nPlan:\x1b[9GMax"), "max")
+
     def test_plan_ignores_two_byte_terminal_codes(self):
         for code in ("\x1b7", "\x1b8", "\x1b=", "\x1b>", "\x1b(0"):
             with self.subTest(code=code):
