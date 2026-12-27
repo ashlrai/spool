@@ -482,6 +482,11 @@ class Storage:
         """A part of the work that has its own time."""
         self.end = time.monotonic() + self.seconds
 
+    def refuse(self, path, why):
+        """Say why a path was not dealt with in full. The sweep is then not complete."""
+        self.complete = False
+        self.refused[path] = why
+
     def measure(self, row, path, busy, moved=False, since=None):
         """What it holds and when it was last used. An error unless all of it
         can be read, belongs to this user and lies on one disk."""
@@ -548,16 +553,14 @@ class Storage:
         try:
             self.measure(row, row.path, self.open)
         except TimeoutError:
-            self.complete = False
-            self.refused[row.path] = (
+            self.refuse(row.path,
                 "was still being measured when time ran out, so it was left alone, "
                 "clean again with more seconds")
             return None
         except FileNotFoundError:
             return None
         except OSError:
-            self.complete = False
-            self.refused[row.path] = (
+            self.refuse(row.path,
                 "was not measured in full, so it was left alone, check that it and everything inside belong to this user, "
                 "can be read and lie on one disk, and clean again")
             return None
@@ -654,8 +657,7 @@ class Storage:
                 continue
             while stack:
                 if time.monotonic() >= self.end:
-                    self.complete = False
-                    self.refused[root] = "was not scanned in full before time ran out, clean again with more seconds"
+                    self.refuse(root, "was not scanned in full before time ran out, clean again with more seconds")
                     break
                 path, inside = stack.pop()
                 marker = os.path.normcase(path)
@@ -664,8 +666,7 @@ class Storage:
                     with os.scandir(path) as items:
                         items = list(items)
                 except OSError as error:
-                    self.complete = False
-                    self.refused[path] = (
+                    self.refuse(path,
                         f"cannot be read ({error.strerror}), "
                         "check that this cache folder is yours and can be read")
                     continue
@@ -720,8 +721,7 @@ class Storage:
                     except FileNotFoundError:
                         continue
                     except OSError as error:
-                        self.complete = False
-                        self.refused[item.path] = (
+                        self.refuse(item.path,
                             f"cannot be read ({error.strerror}), "
                             "check that it is yours and can be read")
                         continue
@@ -732,8 +732,7 @@ class Storage:
                         rows.append(Row("leftovers", item.path, quiet=12 * HOUR))
         except OSError as error:
             # What went before this still has to be reported.
-            self.complete = False
-            self.refused[base] = f"cannot be read ({error.strerror}), check that this temp folder exists and is yours"
+            self.refuse(base, f"cannot be read ({error.strerror}), check that this temp folder exists and is yours")
             return
         with ThreadPoolExecutor(8) as pool:
             for row in filter(None, pool.map(self.look, rows)):
@@ -802,8 +801,7 @@ class Storage:
                     raise PermissionError(name)
             except OSError as error:
                 if isinstance(error, TimeoutError):
-                    self.complete = False
-                    self.refused[row.path] = (
+                    self.refuse(row.path,
                         "was still being measured again when time ran out, so its removal was stopped, "
                         "clean again with more seconds")
                 if not os.path.lexists(name):
@@ -814,8 +812,7 @@ class Storage:
             try:
                 clear(aside)
             except OSError as error:
-                self.complete = False
-                self.refused[row.path] = (
+                self.refuse(row.path,
                     f"was not removed in full ({error.strerror}), what is left is in {os.path.join(parent, aside)}, "
                     "check that it can be removed and clean again")
                 return 0
