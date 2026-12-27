@@ -420,28 +420,26 @@ def normalize(data, provider, mappings, limit_id, group, now, *,
                          "source names.")
         window = limits[source]
         require(isinstance(window, dict))
-        if provider in ("agy", "antigravity"):
+        if provider != "codex":  # codex_window checks its own.
             require("error" not in window)
-        if provider == "agy" and window.get("disabled") is True:
-            # When weekly quota is gone the CLI can omit the shorter
-            # reset and still show a positive, unusable fraction.
-            disabled.append(target)
-            continue
+            if provider == "agy" and window.get("disabled") is True:
+                # When weekly quota is gone the CLI can omit the shorter
+                # reset and still show a positive, unusable fraction.
+                disabled.append(target)
+                continue
+            require(window.get("disabled", False) is False)
         if provider == "claude":
-            require("error" not in window and window.get("disabled", False) is False)
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
         elif provider == "codex":
             remaining, reset, _ = codex_reading(limits, alias, source, now)
         elif provider == "muse":
-            require("error" not in window and window.get("disabled", False) is False)
             used, reset = window["usedPercent"], window["resetsAtMs"]
             require(type(used) is int and type(reset) is int)
             remaining = remaining_bps(min(used, 100))  # It counts on beyond the plan.
             reset //= 1000
         else:
             # remaining_amount alone gives no denominator for a percentage.
-            require(window.get("disabled", False) is False)
             fraction = window["remaining_fraction"]
             remaining = remaining_bps(fraction, fraction=True)
             exhausted = exhausted or fraction == 0
