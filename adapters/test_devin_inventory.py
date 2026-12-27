@@ -1075,6 +1075,23 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertTrue(devin.eligible(report, HIGH, None))
         self.assertEqual(report["families"].reads, 0)
 
+    def test_indexed_report_checks_each_preview_family_once(self):
+        uid = "glm-5.3"
+        report = devin.project(payload(family("glm", model(uid))), "max")
+        calls = 0
+        real = devin.re.match
+
+        def match(pattern, text, *args, **kwargs):
+            nonlocal calls
+            if text == "glm":
+                calls += 1
+            return real(pattern, text, *args, **kwargs)
+
+        with patch.object(devin.re, "match", side_effect=match):
+            for _ in range(100):
+                self.assertTrue(devin.eligible(report, uid, uid))
+        self.assertEqual(calls, 1)
+
     def test_eligible_stops_at_a_forbidden_preview_family_in_plain_dict_reports(self):
         class CountingList(list):
             def __init__(self, items):

@@ -232,7 +232,15 @@ def eligible(report, uid, preview):
     free = getattr(report, "_free", None)
     if free is not None:
         family = free.get(uid)
-        return family is not None and (preview is None or not re.match(r"swe(?:$|[._-])", family))
+        if family is None or preview is None:
+            return family is not None
+        cached = getattr(report, "_swe_families", None)
+        if cached is None:
+            cached = report._swe_families = {}
+        forbidden = cached.get(family)
+        if forbidden is None:
+            forbidden = cached[family] = bool(re.match(r"swe(?:$|[._-])", family))
+        return not forbidden
     family = None
     for entry in report["families"]:
         for tier, names in entry["tiers"].items():
