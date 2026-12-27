@@ -2730,6 +2730,35 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(()))
 
+    def test_unwritable_default_temp_falls_back_to_home(self):
+        real_tempdir = scan.tempfile.TemporaryDirectory
+        attempts = []
+        with tempfile.TemporaryDirectory() as temp:
+            home = os.path.join(temp, "home")
+            os.mkdir(home)
+
+            def scratch_in_place(*args, **kwargs):
+                attempts.append(kwargs["dir"])
+                if kwargs["dir"] is None:
+                    raise PermissionError(PRIVATE)
+                return real_tempdir(*args, **kwargs)
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {"HOME": home, "TMPDIR": "", "TEMP": "", "TMP": ""},
+                ),
+                patch(
+                    "integrations.tempfile.TemporaryDirectory",
+                    side_effect=scratch_in_place,
+                ),
+                patch("integrations.run_cli", return_value=b"not a supported command"),
+            ):
+                result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(attempts, [None, home])
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_cleanup_failure_does_not_discard_a_completed_scan(self):
         real_tempdir = scan.tempfile.TemporaryDirectory
