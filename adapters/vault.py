@@ -506,7 +506,6 @@ class Door(BaseHTTPRequestHandler):
                     raise
                 upstream.close()
                 upstream = connect(host)
-                reused = False
                 upstream.connect()
                 send_head(upstream)
             for key in {k["mark"]: k for k in used}.values():
