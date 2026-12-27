@@ -216,8 +216,8 @@ def open_on_mac():
             pid, disk = line[1:].decode("ascii", "replace"), None
         elif line.startswith(b"D"):
             disk = int(line[1:], 16)
-        elif line.startswith(b"i") and line[1:].isdigit():
-            if pid is None or disk is None:
+        elif line.startswith(b"i"):
+            if not line[1:].isdigit() or pid is None or disk is None:
                 raise ValueError("lsof omitted a process or disk")
             yield pid, (disk, int(line[1:]))
 

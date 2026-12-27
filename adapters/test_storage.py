@@ -1729,6 +1729,16 @@ class StorageTests(unittest.TestCase):
                     patch.object(storage.subprocess, "run", return_value=run):
                 self.assertIsNone(self.opened())
 
+    def test_a_malformed_inode_after_a_valid_lsof_entry_is_unknown(self):
+        disk, inode = storage.key(os.stat("."))
+        for invalid in (b"i", b"inot-an-inode", b"i-1"):
+            with self.subTest(invalid=invalid):
+                output = f"p{os.getpid()}\nD{disk:x}\ni{inode}\np999999\nD{disk:x}\n".encode()
+                run = storage.subprocess.CompletedProcess([], 0, stdout=output + invalid + b"\n")
+                with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", True), \
+                        patch.object(storage.subprocess, "run", return_value=run):
+                    self.assertIsNone(self.opened())
+
     def test_an_lsof_inode_without_a_disk_is_treated_as_unknown(self):
         disk, inode = storage.key(os.stat("."))
         output = f"p{os.getpid()}\nD{disk:x}\ni{inode}\np999999\ni123\n".encode()
