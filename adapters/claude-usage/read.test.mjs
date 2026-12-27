@@ -664,6 +664,19 @@ test("send only the negotiated built-in command and retain just mapped limits", 
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("a claude that cannot start says to install it again", async () => {
+  const query = () => {
+    throw Object.assign(new Error("spawn PRIVATE"), { code: "ENOEXEC" });
+  };
+  const end = await collect(query, {}, {}).catch((e) => e);
+  assert.deepEqual([end.constructor.name, end.exitCode], ["Told", undefined]);
+  assert.equal(
+    end.message,
+    "Could not start claude. Its file may be incomplete or made for another kind of computer. " +
+      "Install Claude Code again, then run spool usage --refresh.",
+  );
+});
+
 test("reject a usage report if the command was never sent", async () => {
   const state = {};
   const query = () => ({

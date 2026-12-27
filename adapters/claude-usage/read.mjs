@@ -270,18 +270,27 @@ export async function collect(query, options, config) {
       };
     }
   }
-  const stream = query({
-    prompt: input(),
-    options: {
-      ...config,
-      persistSession: false,
-      settingSources: [],
-      tools: [],
-      strictMcpConfig: true,
-      permissionMode: "dontAsk",
-      extraArgs: { "safe-mode": null, restricted: null, "no-chrome": null },
-    },
-  });
+  let stream;
+  try {
+    stream = query({
+      prompt: input(),
+      options: {
+        ...config,
+        persistSession: false,
+        settingSources: [],
+        tools: [],
+        strictMcpConfig: true,
+        permissionMode: "dontAsk",
+        extraArgs: { "safe-mode": null, restricted: null, "no-chrome": null },
+      },
+    });
+  } catch {
+    // The system can refuse the file at once, before there is a stream.
+    throw told(
+      "Could not start claude. Its file may be incomplete or made for another kind of computer. " +
+        "Install Claude Code again, then run spool usage --refresh.",
+    );
+  }
   let timer;
   let finish;
   let answered;
