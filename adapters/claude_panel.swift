@@ -841,6 +841,7 @@ private func stableUsage<Element: Equatable>(
         catch { return nil }
     }
     var last: RenderedUsage<Element>?
+    var lastTab: UsageTab?
     var failure: PanelError?
     for _ in 0..<attempts {
         if waitFirst && !pause() { break }
@@ -851,6 +852,8 @@ private func stableUsage<Element: Equatable>(
             continue
         }
         try check(sameTab(current))
+        if lastTab != current { last = nil }
+        lastTab = current
         var next: RenderedUsage<Element>?
         failure = nil
         if !current.loading {
