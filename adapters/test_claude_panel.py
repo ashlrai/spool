@@ -1333,6 +1333,19 @@ if openAI {
     table.items.removeLast()
     precondition(capture() == expected)
 }
+// A landmark or toolbar is asked once whether it is busy.
+let marks = [Node("AXToolbar"),Node("AXGroup"),Node("AXGroup")]
+marks[1].fields["AXSubrole"] = "AXLandmarkNavigation"
+marks[2].fields["AXSubrole"] = "AXLandmarkRegion"
+main.items.append(contentsOf:marks)
+var markReads = 0
+let marked = try grantRows(area,site:site,account:label,field:{ node, key in
+    if key == kAXElementBusyAttribute && marks.contains(node) { markReads += 1 }
+    return node.field(key)
+},list:{ $0.nodes($1) })
+precondition(marked.rows == expected && markReads == marks.count)
+for mark in marks { invalid(mark,kAXElementBusyAttribute,["busy"]) }
+main.items.removeLast(marks.count)
 let result = try panelData(try capture().unwrap())
 precondition((try? panelData([[String(repeating:"a",count:8192)]])) == nil)
 FileHandle.standardOutput.write(result)
