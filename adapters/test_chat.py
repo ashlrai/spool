@@ -2804,6 +2804,18 @@ class ChatTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in got], ["status"])
         self.assertEqual(got[0]["cursor"], "1002.000001")
 
+    def test_slack_reads_a_thread_reply_also_sent_to_the_chat(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        rows = [dict(ts="1001.000001", user=SLACK["person"], subtype="thread_broadcast",
+                     thread_ts="999.000001", text="status"),
+                dict(ts="1002.000001", user=SLACK["person"], subtype="thread_broadcast",
+                     thread_ts="999.000001", app_id="A00000001", text="stop")]
+        with patch.object(bot, "api", return_value=dict(messages=rows)):
+            got = list(bot.read())
+        self.assertEqual([m.get("text") for m in got], ["status"])
+        self.assertEqual(got[0]["cursor"], "1002.000001")
+
     def test_a_malformed_cursor_falls_back_to_a_fresh_start(self):
         for bad in ("bad", "nan", "inf", [], -1, "-1"):
             self.assertEqual(chat.Telegram(dict(TELEGRAM, cursor=bad)).after, 0)

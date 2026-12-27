@@ -500,7 +500,7 @@ class Slack:
             latest = m["ts"]
             after = ts
             if (m.get("user") == self.person
-                    and m.get("subtype") in (None, "", "file_share")
+                    and m.get("subtype") in (None, "", "file_share", "thread_broadcast")
                     and not m.get("bot_id") and not m.get("app_id")
                     and m.get("text")):
                 # Slack escapes exactly these three.
