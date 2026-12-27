@@ -591,3 +591,341 @@ fn status_says_what_runs_and_when_and_what_both_hours_gave() {
         commit
     );
 }
+
+#[test]
+fn a_proved_loop_ready_transition_does_not_launch_delivery_follow_up_first() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+
+    let mut config = f.read("improve.json");
+    config["ship"]["then"] = json!(["sh", "-c", "touch \"$TEST_ROOT/sentinel\" && sleep 5"]);
+    f.save("improve.json", config);
+
+    let main = f.git(&["rev-parse", "main"]);
+    let mut progress = f.read(".spool/improve/main/progress.json");
+    progress["delivery"]["then"] = json!(main);
+    f.save(".spool/improve/main/progress.json", progress);
+
+    success(f.run("3"));
+    assert!(
+        !f.root().join("sentinel").exists(),
+        "old loop launched delivery follow-up before switching to proved loop_ready program"
+    );
+    assert_eq!(f.newest()["stage"], "loop");
+    assert_eq!(f.changed(), "queue work\nimprove run\n");
+    assert_eq!(
+        f.read(".spool/improve/main/progress.json")["delivery"]["then"],
+        json!(main)
+    );
+}
+
+#[test]
+fn an_early_stop_and_expired_deadline_preserve_stop_generation_and_do_not_switch() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+
+    let mut config = f.read("improve.json");
+    config["ship"]["then"] = json!(["sh", "-c", "touch \"$TEST_ROOT/sentinel\""]);
+    f.save("improve.json", config);
+
+    let main = f.git(&["rev-parse", "main"]);
+    let mut progress = f.read(".spool/improve/main/progress.json");
+    progress["delivery"]["then"] = json!(main);
+    f.save(".spool/improve/main/progress.json", progress);
+
+    // A stop that arrived since generation 0 stops the loop before any switch or launch.
+    f.json(&["queue", "stop"]);
+    let stopped: Value = serde_json::from_str(&success(f.spool(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "5",
+        "--interval-seconds",
+        "1",
+        "--stops-before",
+        "0",
+    ])))
+    .unwrap();
+    assert_eq!(stopped["status"], "stopped");
+    assert!(stopped.get("goes_on").is_none());
+    assert_eq!(f.newest()["stage"], "loop_ready");
+    assert!(!f.root().join("sentinel").exists());
+    assert_eq!(f.changed(), "queue work\n");
+
+    // With zero time left (--for-seconds 0), the loop respects its deadline and does not switch.
+    let mut progress = f.read(".spool/improve/main/progress.json");
+    progress["delivery"]["then"] = Value::Null;
+    f.save(".spool/improve/main/progress.json", progress);
+    let single: Value = serde_json::from_str(&success(f.run("0"))).unwrap();
+    assert!(single.get("goes_on").is_none());
+    assert_ne!(single["status"], "changes");
+    assert_eq!(f.newest()["stage"], "loop_ready");
+    assert_eq!(f.changed(), "queue work\n");
+}
+
+#[test]
+fn ongoing_delivery_work_is_joined_and_recorded_before_switching() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    assert_eq!(f.newest()["stage"], "shift");
+
+    let script = r#"#!/bin/sh
+set -eu
+printf '%s\n' "$SPOOL_COMMIT" >> "$TEST_ROOT/followups"
+touch "$TEST_ROOT/started"
+i=0
+while [ ! -f "$TEST_ROOT/release" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+"#;
+    executable(&f.root().join("bin/followup"), script);
+    let mut config = f.read("improve.json");
+    config["ship"]["then"] = json!(["followup"]);
+    f.save("improve.json", config);
+
+    let main = f.git(&["rev-parse", "main"]);
+    let mut progress = f.read(".spool/improve/main/progress.json");
+    progress["delivery"]["then"] = json!(main);
+    f.save(".spool/improve/main/progress.json", progress);
+
+    let mut loop_ = f
+        .tool(SPOOL)
+        .args([
+            "improve",
+            "run",
+            "improve.json",
+            "--for-seconds",
+            "15",
+            "--interval-seconds",
+            "1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let began = Instant::now();
+    while !f.root().join("started").exists() {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "ongoing follow-up never started"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // Prove loop_ready while the already-started follow-up is still running.
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+    assert!(loop_.try_wait().unwrap().is_none());
+
+    // Release the already-started follow-up; the old loop joins it, saves the receipt, and switches.
+    fs::write(f.root().join("release"), "").unwrap();
+    success(loop_.wait_with_output().unwrap());
+
+    assert_eq!(
+        fs::read_to_string(f.root().join("followups")).unwrap(),
+        format!("{main}\n")
+    );
+    let progress = f.read(".spool/improve/main/progress.json");
+    assert_eq!(progress["delivery"]["released"], json!(main));
+    assert!(progress["delivery"]["then"].is_null());
+    assert_eq!(progress["delivery"]["last"][0], json!(main));
+    assert_eq!(f.newest()["stage"], "loop");
+    assert_eq!(f.changed(), "queue work\nimprove run\n");
+}
+
+#[test]
+fn mixed_version_handoff_runs_deferred_delivery_follow_up_in_new_program() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+
+    let next = f.root().join("next");
+    fs::copy(SPOOL, &next).unwrap();
+    let wrapper = "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$TEST_ROOT/handoff_args\"\nexec \"$TEST_ROOT/next\" \"$@\"\n";
+    executable(&f.candidate(), wrapper);
+
+    let mut config = f.read("improve.json");
+    config["ship"]["then"] = json!([
+        "sh",
+        "-c",
+        "printf '%s\\n%s\\n' \"$SPOOL_BIN\" \"$SPOOL_COMMIT\" > \"$TEST_ROOT/ran_by\""
+    ]);
+    f.save("improve.json", config);
+
+    let main = f.git(&["rev-parse", "main"]);
+    let mut progress = f.read(".spool/improve/main/progress.json");
+    progress["delivery"]["then"] = json!(main);
+    f.save(".spool/improve/main/progress.json", progress);
+
+    let out = success(f.run("6"));
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_ne!(report["status"], "changes");
+    assert_eq!(f.newest()["stage"], "loop");
+
+    let args = fs::read_to_string(f.root().join("handoff_args")).unwrap();
+    assert!(args.contains("--for-seconds"), "{args}");
+    assert!(args.contains("--stops-before 1"), "{args}");
+
+    let ran_by = fs::read_to_string(f.root().join("ran_by")).unwrap();
+    let mut lines = ran_by.lines();
+    let bin = PathBuf::from(lines.next().unwrap()).canonicalize().unwrap();
+    assert_eq!(bin, next.canonicalize().unwrap());
+    assert_eq!(lines.next().unwrap(), main);
+
+    let progress = f.read(".spool/improve/main/progress.json");
+    assert_eq!(progress["delivery"]["released"], json!(main));
+    assert!(progress["delivery"]["then"].is_null());
+    assert_eq!(progress["delivery"]["last"][0], json!(main));
+}
+
+#[test]
+fn early_handoff_preserves_persisted_issue_linked_idea_and_teammate() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+
+    let mut progress = f.read(".spool/improve/main/progress.json");
+    progress["areas"]["shift"] = json!({
+        "source": "",
+        "next": 0,
+        "tried": 0,
+        "asked_at": 0,
+        "ideas": [{
+            "text": "Fix issue 42",
+            "judge": false,
+            "issue": 42,
+            "urgent": false
+        }]
+    });
+    progress["tracker"]["offers"]["jobs"] = json!({
+        "42": {
+            "job": "offer-42",
+            "area": "shift",
+            "angle": "correctness",
+            "idea": null,
+            "source": "",
+            "at": 1,
+            "title": "Fix issue 42",
+            "comment": null,
+            "teammate": "agent-a",
+            "heard": 1,
+            "session": null,
+            "pulls": {},
+            "over": null,
+            "withdrawn": false,
+            "done": null,
+            "merged": null,
+            "judged": 0
+        }
+    });
+    f.save(".spool/improve/main/progress.json", progress);
+
+    success(f.run("3"));
+    assert_eq!(f.newest()["stage"], "loop");
+    assert_eq!(f.changed(), "queue work\nimprove run\n");
+
+    let after = f.read(".spool/improve/main/progress.json");
+    let ideas = after["areas"]["shift"]["ideas"].as_array().unwrap();
+    assert_eq!(ideas.len(), 1);
+    assert_eq!(ideas[0]["issue"], json!(42));
+    assert_eq!(ideas[0]["text"], json!("Fix issue 42"));
+    assert_eq!(
+        after["tracker"]["offers"]["jobs"]["42"]["teammate"],
+        json!("agent-a")
+    );
+}
+
+#[test]
+fn stop_during_drain_exits_stopped_without_blocking_on_running_work() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    assert_eq!(f.newest()["stage"], "shift");
+
+    let script = r#"#!/bin/sh
+set -eu
+touch "$TEST_ROOT/started"
+i=0
+while [ ! -f "$TEST_ROOT/release" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+"#;
+    executable(&f.root().join("bin/followup"), script);
+    let mut config = f.read("improve.json");
+    config["ship"]["then"] = json!(["followup"]);
+    f.save("improve.json", config);
+
+    let main = f.git(&["rev-parse", "main"]);
+    let mut progress = f.read(".spool/improve/main/progress.json");
+    progress["delivery"]["then"] = json!(main);
+    f.save(".spool/improve/main/progress.json", progress);
+
+    let loop_ = f
+        .tool(SPOOL)
+        .args([
+            "improve",
+            "run",
+            "improve.json",
+            "--for-seconds",
+            "15",
+            "--interval-seconds",
+            "1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let began = Instant::now();
+    while !f.root().join("started").exists() {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "ongoing follow-up never started"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // Prove loop_ready while the follow-up is still running, then request stop.
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+
+    let stopped_at = Instant::now();
+    f.json(&["queue", "stop"]);
+    let out = success(loop_.wait_with_output().unwrap());
+    let elapsed = stopped_at.elapsed();
+    fs::write(f.root().join("release"), "").unwrap();
+
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["status"], "stopped");
+    assert!(report.get("goes_on").is_none());
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "stop during drain blocked on unfinished follow-up for {elapsed:?}"
+    );
+    assert_eq!(f.newest()["stage"], "loop_ready");
+    assert_eq!(
+        f.read(".spool/improve/main/progress.json")["delivery"]["then"],
+        json!(main)
+    );
+}
