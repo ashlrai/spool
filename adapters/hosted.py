@@ -234,7 +234,8 @@ def codex_start(args, job):
                    if key in ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG",
                               "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                               "OPENAI_API_KEY", "CODEX_API_KEY", "HTTPS_PROXY", "HTTP_PROXY",
-                              "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS")
+                              "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+                              "https_proxy", "http_proxy", "no_proxy", "ALL_PROXY", "all_proxy")
                    or key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY",
                               "LC_NUMERIC", "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION",
                               "LC_MEASUREMENT", "LC_NAME", "LC_PAPER", "LC_TELEPHONE")}

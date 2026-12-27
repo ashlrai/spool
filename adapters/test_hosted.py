@@ -1070,6 +1070,27 @@ class CodexTests(unittest.TestCase):
         for name in keys:
             self.assertNotIn(name, environment)
 
+    def test_codex_start_passes_on_every_proxy_setting(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        environments = []
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            environments.append(options["env"])
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            return FakeRun()
+
+        proxies = dict.fromkeys(["https_proxy", "http_proxy", "no_proxy", "ALL_PROXY", "all_proxy"],
+                                "proxy.example:8080")
+        with patch.dict(os.environ, proxies), patch.object(hosted.subprocess, "Popen", start):
+            hosted.codex_start(args, self.job)
+        [environment] = environments
+        for name, value in proxies.items():
+            self.assertEqual(environment.get(name), value, name)
+
     def test_codex_look_explains_a_missing_log(self):
         for folder_exists in (False, True):
             with self.subTest(folder_exists=folder_exists):
