@@ -231,7 +231,7 @@ test("billing stops inspecting tables after a second matching table", () => {
 });
 
 test("reject grant tables nested in unsafe containers", () => {
-  for (const tag of ["form", "table"]) {
+  for (const tag of ["form", "table", "button", "a"]) {
     assert.equal(run("openai", [button(), element(tag, {}, [table()])]), null);
   }
   assert.deepEqual(run("openai", [button(), table()]), [credit]);
@@ -1589,8 +1589,15 @@ test("reject grant tables inside progress bars", () => {
     { labels: [] }), null);
 });
 
-test("reject grant tables marked as text boxes or progress bars", () => {
-  for (const role of ["textbox", "progressbar"]) {
+test("reject grant tables inside ARIA buttons or links", () => {
+  for (const role of ["button", "link"]) {
+    const wrapped = element("div", { role }, [table([promo], true)]);
+    assert.equal(run("anthropic", [button(), wrapped]), null);
+  }
+});
+
+test("reject grant tables marked as controls or progress bars", () => {
+  for (const role of ["textbox", "progressbar", "button", "link"]) {
     const fake = table();
     fake.attrs.role = role;
     assert.equal(run("openai", [button(), fake]), null);
