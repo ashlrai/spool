@@ -2351,6 +2351,22 @@ class PeerSetupTests(unittest.TestCase):
             self.assertFalse(self.works())
         self.assertEqual(geteuid.call_count, 1)
 
+    def test_linux_process_scan_checks_the_owner_again_only_for_a_possible_worker(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        args = [b"python\0other.py\0"] * 20
+        args.append(b"python\0/home/me/spool-home/worker.py\0")
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=[str(pid) for pid in range(21)]), \
+                patch.object(peer.os, "fstat", return_value=info) as fstat, \
+                patch("builtins.open", side_effect=[Cmdline(data) for data in args]):
+            self.assertTrue(self.works())
+        # Once for every process, and once more for the one that names the worker.
+        self.assertEqual(fstat.call_count, len(args) + 1)
+
     def test_linux_process_scan_interrupts_blocked_operations(self):
         import signal
 

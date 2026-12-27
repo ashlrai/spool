@@ -288,8 +288,8 @@ def works():
                     if owner == uid:
                         cmdline = called.read(LIMIT + 1)
                         require(len(cmdline) <= LIMIT)
-                        require(os.fstat(called.fileno()).st_uid == owner)
                         if basename in cmdline:
+                            require(os.fstat(called.fileno()).st_uid == owner)
                             if pattern is None:
                                 pattern = re.compile(rb"(?<![^\0])[^\0]*" + re.escape(basename) + rb"[^\0]*")
                             for arg in re.finditer(pattern, cmdline):
