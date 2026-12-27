@@ -254,6 +254,11 @@ def put(title, name, text, current=None):
     return commit(title, [name], lambda: path.write_text(text, encoding="utf-8"))
 
 
+def withdraw(tag):
+    """A public release is never changed, so a bad one makes way for the next."""
+    return f"Run `gh release edit {tag} --prerelease`, then run this again."
+
+
 def checksums(tag):
     """SHA-256 of every file of a public release, from its SHA256SUMS."""
     require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
@@ -262,8 +267,8 @@ def checksums(tag):
     found = {}
     for line in text.splitlines():
         digest, _, name = line.partition("  ")
-        require(re.fullmatch(r"[0-9a-f]{64}", digest) and name, f"{tag} has an unreadable SHA256SUMS.")
-        require(name not in found, f"{tag} lists {name} twice in SHA256SUMS.")
+        require(re.fullmatch(r"[0-9a-f]{64}", digest) and name, f"{tag} has an unreadable SHA256SUMS. {withdraw(tag)}")
+        require(name not in found, f"{tag} lists {name} twice in SHA256SUMS. {withdraw(tag)}")
         found[name] = digest
     return found
 
@@ -278,7 +283,7 @@ def formula_text(tag, sums):
             if os_name != system:
                 continue
             name = names(tag, target)[0]
-            require(name in sums, f"{tag} has no checksum for {name}.")
+            require(name in sums, f"{tag} has no checksum for {name}. {withdraw(tag)}")
             digest = sums[name]
             require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
                     f"{tag} has an invalid checksum for {name}.")

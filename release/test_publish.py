@@ -1801,6 +1801,18 @@ class PublishTests(unittest.TestCase):
                 self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_bad_checksums_of_a_public_release_say_how_to_go_on(self):
+        advice = "Run `gh release edit v1.2.3 --prerelease`, then run this again."
+        line = "a" * 64 + "  spool\n"
+        for text in ("unreadable\n", line + line):
+            with self.subTest(text=text), patch.object(publish, "run", return_value=text):
+                with self.assertRaises(publish.ReleaseError) as stopped:
+                    publish.checksums("v1.2.3")
+                self.assertIn(advice, str(stopped.exception))
+        with self.assertRaises(publish.ReleaseError) as stopped:
+            publish.formula_text("v1.2.3", {})
+        self.assertIn(advice, str(stopped.exception))
+
     def test_a_checksum_listed_twice_is_rejected(self):
         first, second = "a" * 64, "b" * 64
         text = f"{first}  spool\n{second}  spool\n"
