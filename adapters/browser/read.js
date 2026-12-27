@@ -175,7 +175,7 @@ function readDashboard(source, account, labels, offers) {
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || counts.get(p) !== bar) break;
+        if (!p || p === panel || counts.get(p) !== bar || p.matches(clickable)) break;
         if (!rendered(p)) continue;
         const lines = (p.innerText ?? "").split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
