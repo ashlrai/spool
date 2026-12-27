@@ -2180,6 +2180,26 @@ fn an_empty_range_names_the_bound_to_correct() {
 }
 
 #[test]
+fn odd_text_has_numbers_at_each_limit_and_just_past_it() {
+    let texts: std::collections::HashSet<Vec<u8>> = (0..8192)
+        .map(|seed| odd::Odd::new(seed).text(&["1"]))
+        .collect();
+    for limit in [
+        u8::MAX as u128,
+        u32::MAX as u128,
+        i64::MAX as u128,
+        u64::MAX as u128,
+    ] {
+        for number in [limit, limit + 1] {
+            assert!(
+                texts.contains(number.to_string().as_bytes()),
+                "no odd text was {number}"
+            );
+        }
+    }
+}
+
+#[test]
 fn odd_text_generates_pieces_when_given_no_valid_examples() {
     let empty: &[&[u8]] = &[];
     for seed in 0..64 {
