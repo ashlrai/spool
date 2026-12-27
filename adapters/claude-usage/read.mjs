@@ -11,12 +11,13 @@ class Told extends Error {}
 const told = (why) => new Told(why);
 // Spool then goes on with the last reading until that is too old.
 const late = (why) => Object.assign(told(why), { exitCode: 75 });
-const UNKNOWN =
-  "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
-  "and the install line on https://spoolsf.com again.";
 const OWN_LIMIT =
   "If that does not help, set a limit of your own: " +
   "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
+const UNKNOWN =
+  "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
+  "and the install line on https://spoolsf.com again, then run spool usage --refresh. " +
+  OWN_LIMIT;
 // Signed out, too old, or signed in with something that shows no limits. Its
 // answer is the same.
 const NO_PLAN =

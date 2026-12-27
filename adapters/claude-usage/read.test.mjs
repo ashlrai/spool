@@ -2614,6 +2614,43 @@ test("an inherited Fable property is not a plan limit", () => {
   }
 });
 
+test("an answer that no update repairs still names a way to go on", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-unknown-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  const data = events();
+  data[1].usage_report.rate_limits.limits = [week, { ...week, kind: "PRIVATE" }];
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query({prompt}) {
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(data)} },
+        close() {},
+      };
+    }
+  `);
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root, USER: "someone" };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 1, end.stdout + end.stderr);
+  assert.deepEqual(JSON.parse(end.stdout), {
+    version: 1,
+    reason:
+      "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
+      "and the install line on https://spoolsf.com again, then run spool usage --refresh. If that " +
+      "does not help, set a limit of your own: " +
+      "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own",
+  });
+  assert.ok(!(end.stdout + end.stderr).includes("PRIVATE"));
+});
+
 test("a weekly limit for an unknown model says what to do", async () => {
   const data = events();
   const other = { ...scoped, scope: { model: { display_name: "PRIVATE" }, surface: null } };
