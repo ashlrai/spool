@@ -2101,6 +2101,46 @@ if (checks !== 4) process.exit(2);
 """
         self.node(harness, visible._METERS)
 
+    def test_meter_wrappers_without_a_name_and_reset_skip_visibility_checks(self):
+        harness = r"""
+function project() {
+    let checks = 0;
+    const all = e => [e, ...e.kids.flatMap(all)];
+    const node = (text, ...kids) => {
+        const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+            closest(s) {
+                if (s.includes("busy")) return null;
+                for (let e = self; e; e = e.parentElement) if (e.dialog) return e;
+                return null;
+            },
+            querySelector:() => null,
+            get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+        for (const kid of kids) kid.parentElement = self;
+        return self;
+    };
+    const cards = Array.from({length:20}, () => {
+        const bar = Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+        const wrapped = node("", node("", node("", bar)));
+        return node("", node("This week"), wrapped, node("Resets Monday 3:30 PM"));
+    });
+    const heading = node("Usage");
+    const panel = node("", heading, ...cards);
+    panel.dialog = true;
+    const meters = panel.querySelectorAll;
+    panel.querySelectorAll = s => s.startsWith("h1") ? [heading] : meters();
+    const visible = () => { checks++; return true; };
+    const clean = s => s.trim(), text = e => e.text, rows = [];
+    const document = {querySelectorAll:() => [panel]};
+    BODY
+    return {checks, count:rows.length};
+}
+const {checks, count} = project();
+if (count !== 20) process.exit(1);
+// 1 heading, 1 dialog, 20 meters and 20 cards, but none of the 60 wrappers.
+if (checks !== 42) process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
     def test_meter_card_with_form_or_iframe_is_ignored(self):
         harness = r"""
 const all = e => [e, ...e.kids.flatMap(all)];

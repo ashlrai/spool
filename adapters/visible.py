@@ -279,8 +279,7 @@ _METERS = r"""
             const resets = lines.filter(line => /^Resets\s/.test(line));
             // A known name counts even if its card is cut off, or its meter would go missing.
             if (names.length) known = true;
-            if (!visible(p)) continue;
-            if (names.length === 1 && resets.length === 1) {
+            if (names.length === 1 && resets.length === 1 && visible(p)) {
                 found = true;
                 if (!percent) return '';
                 rows.push([names[0], percent, resets[0]]);
