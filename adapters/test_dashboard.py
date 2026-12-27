@@ -1831,6 +1831,18 @@ class Dashboard(unittest.TestCase):
             D["main"]()
         self.assertIn("'America/New_York/x' is not a valid IANA time zone", str(raised.exception))
 
+    def test_missing_time_zone_database_is_not_an_invalid_command(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        # ZoneInfoNotFoundError is a KeyError.
+        missing = mock.Mock(side_effect=KeyError("No time zone found"))
+        with mock.patch.dict(D["main"].__globals__, {"ZoneInfo": missing}), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(D["TimeZoneUnreadable"]):
+            D["main"]()
+
     def test_corrupt_time_zone_data_is_not_an_invalid_command(self):
         argv = [
             "dashboard.py", "claude", "--browser", "safari",

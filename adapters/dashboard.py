@@ -604,6 +604,11 @@ def main():
             raise
         raise TimeZoneUnreadable()
     except Exception:
+        try:
+            # Every database has UTC. Without it, no name could be found.
+            ZoneInfo("UTC")
+        except Exception:
+            raise TimeZoneUnreadable()
         raise InvalidCommand(invalid)
     try:
         # A mapping that can never be accepted must not cost a capture on every run.
