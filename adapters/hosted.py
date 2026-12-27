@@ -29,7 +29,7 @@ PAGES = {"claude": "https://claude.ai/code", "codex": "https://chatgpt.com/codex
 CLAUDE, CLAUDE_KEY = "api.anthropic.com", "CLAUDE_ROUTINE_TOKEN"
 DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
-LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e\x85]")
+LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e]")
 RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e]")
 # bytes.splitlines passes these by. \x85 can be part of a UTF-8 character, so it stays.
 NEWLINES = bytes.maketrans(b"\v\f\x1c\x1d\x1e", b"\n" * 5)
@@ -264,7 +264,7 @@ def codex_start(args, job):
                     if not pending:
                         break
                 got = True
-                ending = pending.endswith((b"\r", b"\v", b"\f", b"\x1c", b"\x1d", b"\x1e", b"\x85"))
+                ending = pending.endswith((b"\r", b"\v", b"\f", b"\x1c", b"\x1d", b"\x1e"))
                 pending += chunk
                 scan = ending or (over and not chunk) or LINE_ENDS.search(chunk)
                 lines = pending.splitlines(True) if scan else []

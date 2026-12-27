@@ -638,6 +638,30 @@ class CodexTests(unittest.TestCase):
             said = hosted.codex_start(args, self.job)
         self.assertEqual(said["id"], "0199-synthetic")
 
+    def test_codex_start_does_not_end_a_line_inside_a_utf_8_character(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
+        prefix = (b'{"type":"thread.started","thread_id":"0199-synthetic","text":"'
+                  + chr(0xC5).encode())
+        noise = b"x" * ((1 << 16) - len(prefix) - 1) + b"\n"
+        now = [0.0]
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(noise + prefix + b'"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        def wait(seconds):
+            now[0] += seconds
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+
     def test_codex_reads_an_event_before_a_rare_line_end_and_an_unfinished_line(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
