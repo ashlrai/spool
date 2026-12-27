@@ -1003,6 +1003,24 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "swe-high"), HIGH)
         self.assertEqual(calls, 1)
 
+    def test_newest_skips_regex_for_other_families_in_plain_dict_reports(self):
+        models = [model(f"swe-{i}-flash-high") for i in range(1, 101)] + [model(HIGH), model("swe-3")]
+        report = json.loads(json.dumps(devin.project(payload(family("swe", *models)), "max")))
+        calls = 0
+        real = devin.SWE
+
+        def fullmatch(uid):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(uid)
+
+        with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
+            for name, newest in (("swe", "swe-3"), ("swe-high", HIGH)):
+                calls = 0
+                self.assertEqual(devin.newest(report, name), newest)
+                self.assertEqual(calls, 1, name)
+            self.assertEqual(devin.newest(report, "swe-flash-high"), "swe-100-flash-high")
+
     def test_newest_skips_empty_suffix_checks_in_plain_dict_reports(self):
         class Counted(str):
             calls = 0

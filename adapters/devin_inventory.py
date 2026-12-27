@@ -436,6 +436,8 @@ def newest(report, name):
         return best[1] if best else name
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
     candidates = (uid for uid in free if uid.startswith("swe-") and (not suffix or uid.endswith(suffix)))
+    # The version ends right before the suffix. Without a digit there, the model is of another family.
+    candidates = (uid for uid in candidates if uid[len(uid) - len(suffix) - 1].isdigit())
     same = (m for m in map(SWE.fullmatch, candidates) if m and m[3] == suffix)
     best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
     return best[0] if best else name
