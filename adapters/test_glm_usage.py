@@ -164,6 +164,14 @@ class GlmTests(unittest.TestCase):
                 self.invoke(envelope(*rows), "--fetch", *MAPS, reason=found)
         self.assertEqual(self.connection.request.call_count, 3)
 
+    def test_refused_map_offers_first_use_only_for_an_unused_period(self):
+        for rows in ((dict(SHORT, nextResetTime=NOW), WEEK), (WEEK,)):
+            self.stdin.buffer.read.return_value = json.dumps(envelope(*rows)).encode()
+            out = io.StringIO()
+            with self.subTest(rows=rows), redirect_stdout(out):
+                self.assertEqual(glm_usage.main(list(MAPS)), 1)
+                self.assertNotIn("use the plan once", out.getvalue())
+
     def test_disabled_unselected_period_does_not_block_a_selected_window(self):
         self.invoke(
             envelope(dict(SHORT, disabled=True), WEEK),

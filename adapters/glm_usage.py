@@ -434,9 +434,11 @@ def observe(argv):
             found = " This reading: " + ", ".join(p + " " + states[p]["state"] for p in refused) + "."
             if any(window.get("state") == "disabled" for window in selected.values()):
                 raise QuotaError("A quota period is disabled. " + LOOK + found)
+            unused = any(states[p]["state"] == "unused" for p in refused)
             raise QuotaError(
                 "A selected period or future reset is missing. " + LOOK
-                + " An unused period has no reset yet: use the plan once, then try again." + found
+                + (" An unused period has no reset yet: use the plan once, then try again." if unused else "")
+                + found
             )
         return dict(sample, windows=selected)
     # A disabled period has no reading. Leave it out, like a missing one.
