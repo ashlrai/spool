@@ -394,6 +394,12 @@ def chatgpt(raw, args):
 def section(lines, title):
     start = depth = end = None
     fence, inset = None, 0
+    # An equals-sign line that did not end the section is plain text.
+    text = (r" {0,3}(?!(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$"
+            r"|#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]|-+[ \t]*$|`{3}|~{3})[^ \t]")
+    # Only the first line of a heading is limited to three spaces of indentation.
+    wrap = r"[ \t]*" + text
+    item = r" {0,3}(?:>|[-+*][ \t]|[0-9]{1,9}[.)][ \t])" + text
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
         if "<" in line:
@@ -439,18 +445,12 @@ def section(lines, title):
               and (1 if stripped[0] == "=" else 2) <= depth):
             # An underlined heading also ends a section, but has no selectable title.
             underline = len(line) - len(stripped) <= 3 and not stripped.rstrip(" \t").strip(stripped[0])
-            # An equals-sign line that did not end the section is plain text.
-            text = (r" {0,3}(?!(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$"
-                    r"|#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]|-+[ \t]*$|`{3}|~{3})[^ \t]")
-            # Only the first line of a heading is limited to three spaces of indentation.
-            wrap = r"[ \t]*" + text
             if underline and re.match(wrap, lines[i - 1]):
                 first = i - 1
                 while first and lines[first - 1] and re.match(wrap, lines[first - 1]):
                     first -= 1
                 # Text that continues a list item or quote is no heading, so the line is a divider.
-                item = r" {0,3}(?:>|[-+*][ \t]|[0-9]{1,9}[.)][ \t])"
-                if not lines[first - 1] or not re.match(item + text, lines[first - 1]):
+                if not lines[first - 1] or not re.match(item, lines[first - 1]):
                     # Indented code before the text is not part of the heading.
                     end = next((n for n in range(first, i) if re.match(text, lines[n])), None)
     require(start is not None, "select_one_heading")

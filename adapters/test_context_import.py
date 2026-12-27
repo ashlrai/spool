@@ -838,6 +838,18 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen, lines[:-2])
         self.assertEqual(fullmatch.call_count, 2)
 
+    def test_heading_scan_builds_one_wrap_pattern_for_all_dividers(self):
+        for size in (20, 200):
+            chosen = ["## Summary", ANS, *(["- item", "  wrapped text", "---"] * size)]
+            with self.subTest(size=size), \
+                    mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
+                self.assertEqual(converter.section([*chosen, "## Other"], "Summary"), chosen)
+            # Mock calls retain the patterns, so object identities count allocations.
+            patterns = [call.args[0] for call in match.call_args_list
+                        if call.args[0].startswith(r"[ \t]*")]
+            self.assertGreaterEqual(len(patterns), size)
+            self.assertEqual(len({id(pattern) for pattern in patterns}), 1)
+
     def test_heading_scan_skips_underlines_outside_the_selected_section(self):
         before = [line for i in range(50) for line in (f"Before {i}", "---")]
         after = [line for i in range(50) for line in (f"After {i}", "===")]
