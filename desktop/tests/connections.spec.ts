@@ -15,8 +15,8 @@ function machine():Machine{
       codex_mcp:list({id:'playwright',reachable:true,tools:21},{id:'supabase',auth:'signed_out'}),claude_plugins:none,node_sdks:list(),python_sdks:list()}}} as unknown as Machine
 }
 
-async function connections(page:Page,machines:Record<string,Machine>){
-  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
+async function connections(page:Page,machines:Record<string,Machine>,as_of=now){
+  const snapshot={pool_sha256:hash,as_of,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]}} as Snapshot
   const errors:string[]=[],calls:Operation[]=[]
@@ -28,7 +28,7 @@ async function connections(page:Page,machines:Record<string,Machine>){
     if(r.op==='outside')return {on:false,sessions:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
-    if(r.op==='integrations')return {version:1,pool_sha256:hash,as_of:now,machines}
+    if(r.op==='integrations')return {version:1,pool_sha256:hash,as_of,machines}
     if(r.op==='accessReport')return {version:1,pool_sha256:hash,as_of:now,machines:Object.fromEntries(Object.keys(machines).map(id=>[id,{scan_failed:false,fresh:false,providers:{}}]))}
     errors.push(r.op);return null
   })
@@ -107,6 +107,115 @@ test('one computer needs no column for it, and what was not read is said',async(
   await expect(page.locator('.cnEntry').first()).not.toContainText('This computer')
   await view.getByText('Not everything was read').click()
   await expect(view.locator('.cnUnread')).toContainText('Codex MCP: could not be read.')
+  expect(errors).toEqual([])
+})
+
+test('a reading of a day or more does not show that a tool works now',async({page})=>{
+  const aged=(age:number)=>{const host=machine();host.connectors!.observed_at=now-age;return host}
+  const {view,errors,calls}=await connections(page,{local:aged(600),studio:aged(3*86400)})
+  // The oldest reading counts, so that studio does not look as new as this computer.
+  await expect(view.locator('.intro')).toContainText('read 3d 0h ago')
+  const github=page.locator('.cnEntry').filter({hasText:'GitHub'})
+  await expect(github).toHaveText([/This computer.*Ready$/,/studio.*ReadyOlder reading$/])
+  await expect(github.locator('.status')).toHaveClass(['status good','status dim'])
+  // A fault is not forgotten because it is old.
+  await expect(view.getByRole('region',{name:'Needs you'}).locator('.status')).toHaveClass(['status warn','status warn'])
+  await github.filter({hasText:'studio'}).click()
+  await expect(page.getByRole('dialog')).toContainText('This was read more than a day ago. This is an older reading.')
+  await page.getByRole('dialog').getByRole('button',{name:/This computer/}).click()
+  await expect(page.getByRole('dialog').locator('.hint')).toHaveCount(0)
+  await expect(page.getByRole('dialog').getByRole('button',{name:/studio/})).toContainText('studio, older reading')
+  expect(calls.filter(r=>'refresh' in r&&r.refresh)).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('when every reading is old, nothing is said to be fine now',async({page})=>{
+  const local=machine()
+  local.connectors!.observed_at=now-86400
+  local.connectors!.sources.codex_mcp.items=[]
+  const {view,errors}=await connections(page,{local})
+  await expect(view.locator('.lead')).toHaveText('No current tool reading')
+  await expect(view.locator('.intro')).toContainText('read 1d 0h ago')
+  await expect(view.locator('.cnEntry .status')).toHaveClass(['status dim','status dim'])
+  expect(errors).toEqual([])
+})
+
+test('a computer that lists no tool still counts by the age of its reading',async({page})=>{
+  const bare=(age:number)=>{
+    const host=machine()
+    host.connectors!.observed_at=now-age
+    for(const source of Object.values(host.connectors!.sources))source.items=[]
+    return host
+  }
+  const local=machine()
+  local.connectors!.observed_at=now-86400
+  local.connectors!.sources.codex_mcp.items=[]
+  const machines:Record<string,Machine>={local:bare(86400)}
+  const {view,errors}=await connections(page,machines)
+  await expect(view.locator('.lead')).toHaveText('No current tool reading')
+  // A fresh empty list is a current reading beside old tools elsewhere.
+  Object.assign(machines,{local,studio:bare(600)})
+  await page.reload()
+  await visit(page,'Connections')
+  await expect(view.locator('.intro')).toContainText('2 tools on 2 computers')
+  await expect(view.locator('.lead')).toHaveText('No tool needs you')
+  expect(errors).toEqual([])
+})
+
+test('a reading from the future or without a time is not current',async({page})=>{
+  const at=(observed_at:number|null)=>{
+    const host=machine()
+    host.connectors!.observed_at=observed_at as number
+    host.connectors!.sources.codex_mcp.items.pop()
+    return host
+  }
+  const {view,errors}=await connections(page,{local:at(now+3600),studio:at(null)},now+3600)
+  await expect(view.locator('.lead')).toHaveText('No current tool reading')
+  await expect(view.locator('.intro')).toContainText('3 tools on 2 computers.')
+  const github=page.locator('.cnEntry').filter({hasText:'GitHub'})
+  await expect(github).toHaveText(/ReadyTime not trusted$/)
+  await expect(github.locator('.status')).toHaveClass('status dim')
+  await github.click()
+  const sheet=page.getByRole('dialog')
+  await expect(sheet.locator('.hint')).toHaveText('The time of this reading is missing or in the future, so it does not show what works now.')
+  await expect(sheet.getByRole('button',{name:/studio/})).toContainText('studio, time not trusted')
+  await sheet.getByRole('button',{name:/studio/}).click()
+  await expect(sheet).toContainText('ReadUnknown')
+  expect(errors).toEqual([])
+})
+
+test('a fault stays when the time is not trusted, and one such time hides the age of all',async({page})=>{
+  const studio=machine()
+  studio.connectors!.observed_at=now+3600
+  studio.scan_failed=true
+  const {view,errors}=await connections(page,{local:machine(),studio})
+  await expect(view.locator('.intro')).toContainText('8 tools on 2 computers.')
+  const fault=view.getByRole('region',{name:'Needs you'}).locator('.cnEntry').filter({hasText:'studio'})
+  await expect(fault.locator('.status')).toHaveClass('status warn')
+  await fault.click()
+  await expect(page.getByRole('dialog').locator('.hint')).toHaveText(/^The last check failed\. The time of this reading is missing or in the future/)
+  expect(errors).toEqual([])
+})
+
+test('a report dated in the future does not age what was just read',async({page})=>{
+  const {view,errors}=await connections(page,{local:machine()},now+3*86400)
+  await expect(view.locator('.intro')).toContainText('read 10m ago.')
+  await expect(page.locator('.cnEntry').filter({hasText:'GitHub'}).locator('.status')).toHaveClass('status good')
+  await expect(view).not.toContainText('Older reading')
+  expect(errors).toEqual([])
+})
+
+test('a reading taken between two ticks of the page is not from the future',async({page})=>{
+  await page.clock.install()
+  const machines={local:machine()}
+  const {view,errors}=await connections(page,machines)
+  const intro=view.locator('.intro')
+  await expect(intro).toContainText('read 10m ago.')
+  await page.clock.fastForward(5000)
+  machines.local.connectors!.observed_at=await page.evaluate(()=>Math.floor(Date.now()/1000))
+  await view.getByRole('button',{name:'Check tools'}).click()
+  await expect(intro).toContainText('read Just now.')
+  await expect(page.locator('.cnEntry').filter({hasText:'GitHub'}).locator('.status')).toHaveClass('status good')
   expect(errors).toEqual([])
 })
 

@@ -43,6 +43,10 @@ their own services.
 | `unsupported` | This version of the program cannot list them. |
 | `failed` | The answer was not complete. Run the program yourself, then try again. |
 
+In the app a reading of a day or more, or one that the last check could not replace, is
+marked **Older reading** and no longer shows in green that a tool works. So is one whose time
+is missing or in the future by this computer's clock, marked **Time not trusted**.
+
 A connector that Spool does not know is only counted, under `other`. Descriptions,
 addresses and paths are dropped. The answer also names your workers, models and
 computers, so look at it before you share it.
