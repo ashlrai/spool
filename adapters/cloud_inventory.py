@@ -199,7 +199,7 @@ def environment_for(folder, entries, windows, root):
         "HOME USERPROFILE TMPDIR TMP TEMP APPDATA LOCALAPPDATA XDG_CONFIG_HOME"
         " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), str(folder))
     if windows and validated_system_root(root):
-        clean["SystemRoot"] = root
+        clean["SystemRoot"] = str(system_directory().parent)
     clean.update(PATH=search_path(entries),
                  LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
