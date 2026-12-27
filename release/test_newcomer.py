@@ -1315,6 +1315,25 @@ class MainTests(unittest.TestCase):
         self.assertIn(str(error), log)
         self.assertIn("Fix the command error above, then run try again.", log)
 
+    def test_a_full_temporary_directory_keeps_the_failures_found_before(self):
+        def spool(words):
+            if words == "--version":
+                return 0, "spool 9.8.6", "old version\n"
+            return newcomer.start("spool", words)
+
+        person = unittest.mock.Mock(app=None)
+        person.install.return_value = (0, ["spool"], "")
+        person.verify.return_value = (0, "", "")
+        person.spool.side_effect = spool
+        with patch.object(tempfile, "TemporaryFile", side_effect=OSError("No space left on device")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            failed = newcomer.attempt(person, "v9.8.7")
+        self.assertEqual(list(failed), ["version", "demo"])
+        self.assertIn("old version", failed["version"])
+        self.assertIn("$ spool up spool-demo\n", failed["demo"])
+        self.assertIn("No space left on device", failed["demo"])
+        self.assertIn("Fix the temporary directory, then run try again.", failed["demo"])
+
     def test_a_failed_prerequisite_command_says_how_to_retry(self):
         with patch.object(newcomer, "start", return_value=(1, "", "$ gh api\nNo such file or directory: gh\n")):
             with self.assertRaises(RuntimeError) as raised:

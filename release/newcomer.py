@@ -137,7 +137,15 @@ def inert(text):
 def start(*argv, **options):
     """Run it and show what it says. Return its exit code, its answer and its log."""
     # Files, not pipes: a process it leaves running would hold a pipe open.
-    with tempfile.TemporaryFile() as said, tempfile.TemporaryFile() as complained:
+    try:
+        said, complained = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    except OSError as error:
+        # Raised, it would discard the failures that earlier steps found.
+        log = (f"$ {' '.join(argv)}\nCannot make a temporary file for its output: {error}\n"
+               "Fix the temporary directory, then run try again.\n")
+        print(inert(log), flush=True)
+        return 1, "", log
+    with said, complained:
         note = ""
         try:
             code = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=said, stderr=complained,
