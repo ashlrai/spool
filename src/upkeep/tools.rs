@@ -57,7 +57,7 @@ pub fn version(s: &str) -> bool {
 }
 
 /// Compares release numbers alone. Versions it cannot order are not newer.
-fn newer(a: &str, b: &str) -> bool {
+pub(crate) fn newer(a: &str, b: &str) -> bool {
     let parts = |s: &str| -> Option<Vec<u64>> {
         s.split(['-', '+'])
             .next()?
@@ -75,7 +75,7 @@ pub struct Tool {
     pub available: Option<String>,
     manager: String,
     pub state: String,
-    detail: String,
+    pub(crate) detail: String,
     /// Since when a newer version is known, or lies ready beside the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     since: Option<u64>,
@@ -84,6 +84,10 @@ pub struct Tool {
 }
 
 impl Tool {
+    pub(super) fn fresh_at(&self, at: u64) -> bool {
+        self.observed_at != 0 && self.observed_at <= at && at - self.observed_at < 3600
+    }
+
     /// The app itself brought the new version. It takes its place once the app ends.
     pub fn restarts(&self) -> bool {
         // The detail says so, or why the last try was no good moment.
@@ -258,7 +262,7 @@ pub fn inventory(state: &Path, pool: &Pool, host: &str, refresh: bool) -> Value 
     // A collector runs alongside the connector pass only if there's no
     // recent complete software check. Preserve more informative versions.
     if refresh
-        && !matches!(&cached,Ok(Some(v)) if v.tools.len()==TOOLS.len() && v.tools.values().all(|t| now().saturating_sub(t.observed_at)<3600))
+        && !matches!(&cached,Ok(Some(v)) if v.tools.len()==TOOLS.len() && v.tools.values().all(|t| t.fresh_at(now())))
     {
         match inspect(state, pool, host, &[], Probe::Local) {
             Ok(v) => return json!(v),
