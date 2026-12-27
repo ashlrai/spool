@@ -469,6 +469,8 @@ def api(host, name, method, path, body=None, headers=None):
     finally:
         line.close()
     # A timeout or conflict does not prove that no session started.
+    if reply.status == 429:
+        raise Refused(f"{host} is limiting requests. Try again later.")
     if 400 <= reply.status < 500 and reply.status not in (408, 409):
         raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
                       "plan has left.")

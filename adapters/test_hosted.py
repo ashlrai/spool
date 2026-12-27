@@ -1887,6 +1887,15 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("Check the network connection and try again", said["why"])
         self.assertEqual(self.asked, [])
 
+    def test_a_rate_limited_start_says_to_try_again_later(self):
+        self.replies = [(429, {})]
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("limiting requests", said["why"])
+        self.assertIn("Try again later", said["why"])
+        self.assertNotIn(f"Check {hosted.GROK_KEY}", said["why"])
+        self.assertEqual(len(self.asked), 1)
+
     def test_other_timeouts_do_not_claim_a_codex_start_deadline(self):
         self.job["folder"] = "unused"
         for maker in hosted.ACTIONS:
