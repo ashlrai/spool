@@ -417,18 +417,23 @@ def node_sdks(path=None):
     dirs = dict.fromkeys((root if WINDOWS else root.parent) / prefix for root in roots)
     scope_directory = lru_cache(maxsize=None)(real_directory)
 
+    # A linked parent can name one folder twice.
+    modules = {
+        directory if WINDOWS else os.path.realpath(directory): directory
+        for directory in dirs
+        if real_directory(directory.parent) and real_directory(directory)
+    }.values()
+
     return sdks(
         label
-        # A linked parent can name one folder twice.
-        for directory in {
-            directory if WINDOWS else os.path.realpath(directory): directory
-            for directory in dirs
-            if real_directory(directory.parent) and real_directory(directory)
-        }.values()
         for package, label in NODE.items()
-        if ("/" not in package or scope_directory((directory / package).parent))
-        and real_directory(directory / package)
-        and real_file(directory / package / "package.json")
+        # One folder is enough to report a package.
+        if any(
+            ("/" not in package or scope_directory((directory / package).parent))
+            and real_directory(directory / package)
+            and real_file(directory / package / "package.json")
+            for directory in modules
+        )
     )
 
 

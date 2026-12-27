@@ -2694,6 +2694,27 @@ class Integrations(unittest.TestCase):
                 self.assertNotIn(os.fspath(appdata / "npm"), checked)
                 self.assertNotIn(os.fspath(appdata / "npm" / "node_modules"), checked)
 
+    def test_node_sdks_stop_checking_a_package_once_found(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            binary = root / "nodejs" / "node.exe"
+            appdata = root / "AppData"
+            for package in (
+                root / "nodejs" / "node_modules" / "openai",
+                appdata / "npm" / "node_modules" / "openai",
+                appdata / "npm" / "node_modules" / "ollama",
+            ):
+                package.mkdir(parents=True)
+                (package / "package.json").write_text(PRIVATE)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", True),
+                patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                patch("integrations.real_file", wraps=scan.real_file) as check,
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(["openai", "ollama"]))
+            self.assertEqual(check.call_count, 2)
+
     def test_unreadable_node_sdk_paths_are_failed_not_empty(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
