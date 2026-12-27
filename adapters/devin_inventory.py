@@ -141,7 +141,11 @@ def project(raw, plan):
 
     def project_object(pairs):
         obj = unique_pairs(pairs, lambda: require(False))
-        return {key: obj[key] for key in ("families", "slug", "variants", "model_uid", "cost_tier") if key in obj}
+        kept = {key: obj[key] for key in ("families", "slug", "variants", "model_uid", "cost_tier") if key in obj}
+        # The same few tiers repeat for every model, so keep one copy of each.
+        if isinstance(kept.get("cost_tier"), str):
+            kept["cost_tier"] = sys.intern(kept["cost_tier"])
+        return kept
 
     families = field(
         json.loads(

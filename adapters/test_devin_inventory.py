@@ -535,6 +535,25 @@ class DevinCatalogTests(unittest.TestCase):
             devin.project(CATALOG, "max")
         self.assertEqual(kept, 0)
 
+    def test_project_keeps_one_copy_of_each_cost_tier(self):
+        tiers = []
+        loads = devin.json.loads
+
+        def keep(raw, object_pairs_hook, parse_constant=None):
+            def kept(pairs):
+                obj = object_pairs_hook(pairs)
+                if "cost_tier" in obj:
+                    tiers.append(obj["cost_tier"])
+                return obj
+
+            return loads(raw, object_pairs_hook=kept, parse_constant=parse_constant)
+
+        models = [model(f"glm-{i}", ("Free", "Low cost")[i % 2]) for i in range(200)]
+        with patch.object(devin.json, "loads", side_effect=keep):
+            devin.project(payload(family("glm", *models)), "max")
+        self.assertEqual(len(tiers), 200)
+        self.assertEqual(len({id(tier) for tier in tiers}), 2)
+
     def test_project_rejects_non_json_constants_in_model_fields(self):
         raw = (
             '{"families":[{"slug":"swe","variants":[{"model_uid":"swe-2-1-high",'
