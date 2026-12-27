@@ -1590,6 +1590,25 @@ test("a client that fails as it closes still returns the reading", async () => {
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("an asynchronously failing close still returns the reading", async () => {
+  const state = {};
+  const query = mock([builtin], events(), state);
+  let handled = false;
+  const sample = await collect((spec) => {
+    const stream = query(spec);
+    stream.close = () => ({
+      then(resolve, reject) {
+        handled = true;
+        reject(new Error("PRIVATE"));
+      },
+    });
+    return stream;
+  }, {}, {});
+  await new Promise((done) => setImmediate(done));
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(handled, true);
+});
+
 test("limits that could not be fetched are late too, a paid or missing plan is not", async () => {
   const ends = async (edit) => {
     const data = events();
