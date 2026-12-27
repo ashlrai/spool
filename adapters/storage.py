@@ -165,7 +165,9 @@ def gone(path, name):
             above = os.path.dirname(repository)
         while not os.path.lexists(above) and os.path.dirname(above) != above:
             above = os.path.dirname(above)
-        top = os.path.dirname(above) == above or above in ("/Volumes", "/mnt", "/media")
+        parent = os.path.dirname(above)
+        # Linux mounts the disks of each user in a folder of that user.
+        top = parent in (above, "/media", "/run/media") or above in ("/Volumes", "/mnt", "/media", "/run", "/run/media")
         try:
             with os.scandir(above) as items:
                 return not top and next(items, None) is not None

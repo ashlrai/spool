@@ -192,6 +192,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0, hours=1), set())
         self.assertTrue(all(path.exists() for path in kept))
 
+    @unittest.skipUnless(POSIX, "where disks are mounted")
+    def test_a_repository_on_an_unplugged_disk_keeps_its_cache(self):
+        for user in ("/media/alice", "/run/media/alice"):
+            with self.subTest(user=user):
+                cache = self.cache(user + "/disk/app/.git/objects")
+                # Another disk of the same user is still there.
+                with patch.object(storage.os.path, "lexists", lambda path: user.startswith(path)), \
+                        patch.object(storage.os, "scandir", lambda path: contextlib.nullcontext(iter([1]))):
+                    self.assertFalse(storage.gone(str(cache), cache.name))
+
     def test_a_file_in_the_place_of_a_repository_proves_it_is_gone(self):
         objects = self.root / "clones/app/.git/objects"
         objects.mkdir(parents=True)
