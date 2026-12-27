@@ -99,6 +99,8 @@ fn share(text: &str) -> Result<(usize, usize), String> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Choice<'a> {
     pub(crate) again: bool,
+    /// Confirm a named check's own pass once, on the same files, without retries.
+    pub(crate) confirm: bool,
     pub(crate) list: bool,
     pub(crate) only: &'a [String],
     pub(crate) except: &'a [String],
@@ -1699,7 +1701,15 @@ fn run_on(
             check.known |= room.pass(&key).exists();
         }
     }
-    if choice.again {
+    if choice.confirm {
+        // Two names can share a key. Only the check that earned the pass counts.
+        checks.retain(|c| {
+            only.contains(&c.id)
+                && fs::read_to_string(room.pass(&c.key))
+                    .is_ok_and(|name| name == format!("{}\n", c.id))
+        });
+    }
+    if choice.again || choice.confirm {
         checks.iter_mut().for_each(|c| c.known = false);
     }
     for check in checks.iter().filter(|c| c.known) {
@@ -1764,7 +1774,9 @@ fn run_on(
         let mut wide = check.all.is_none();
         // With no other file to add, it would only repeat the same run.
         let more = check.all.as_ref().filter(|all| **all != check.files);
-        if let (false, Some(all)) = (passed, more) {
+        if !choice.confirm
+            && let (false, Some(all)) = (passed, more)
+        {
             (passed, late) = run(check, all, kept, check.limit)?;
             key = room.key(check, all)?;
             wide = passed;
@@ -1861,7 +1873,7 @@ fn run_on(
                     };
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
                         Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
-                            if o.passed || hear.is_some() {
+                            if o.passed || hear.is_some() || choice.confirm {
                                 if !o.passed {
                                     room.forget(check, kept.as_deref());
                                 }

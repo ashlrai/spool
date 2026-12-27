@@ -3272,6 +3272,166 @@ fn what_github_checks_waits_here_only_for_what_is_quick() {
 
 #[cfg(unix)]
 #[test]
+fn a_change_cannot_break_a_passing_test_from_another_area() {
+    let f = Factory::new();
+    // Both areas change the same function but prove it with different tests.
+    edit(&f.root().join("app/checks.json"), |plan| {
+        let check = json!({"id":"mean","run":[PYTHON,"-B","check.py"],
+            "needs":["check.py","code_.py"]});
+        plan["groups"].as_array_mut().unwrap().push(check);
+    });
+    f.commit("Check both areas together");
+    f.connect();
+    f.ci("PENDING");
+    f.program(json!({"ship":{}, "areas":[
+        {"id":"mean","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]},
+        {"id":"other","files":["code_.py"],"tests":["whole.py"],"test":[PYTHON,"-B","whole.py"]}
+    ]}));
+    assert_eq!(count(&f.round()), [1, 0, 0]);
+    let first = f.git(&["rev-parse", "spool/improve"]);
+
+    let revert = |id: &str, file: &str| {
+        let reason = "Raise on an empty list. Zero would hide a missing reading.";
+        f.json(&["improve", "idea", id, reason]);
+        let quote = "TestCase().assertRaises(ZeroDivisionError, mean, [])";
+        let test = format!("{TEST}from unittest import TestCase\n{quote}\n");
+        let answer = json!({"brief":reason,"edits":{"code_.py":CODE,(file):test}});
+        fs::write(f.root().join("change"), answer.to_string()).unwrap();
+        let said = json!({"verdict":"land","reason":reason,"quote":quote});
+        let verdict = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+        fs::write(f.root().join("verdict"), verdict.to_string()).unwrap();
+        f.round()
+    };
+
+    // The new test passes. The older one fails without pointing at a new line.
+    let done = revert("other", "whole.py");
+    assert_eq!(count(&done), [1, 1, 0], "{done}");
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), first);
+    let done = f.pass();
+    assert_eq!(count(&done), [1, 0, 1], "{done}");
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), first);
+    let broke = &done["recent"][0];
+    assert_eq!(broke["area"], "other");
+    assert!(broke["judged_by"].is_string() && broke["by"] != broke["judged_by"]);
+    let why = broke["why"].as_str().unwrap();
+    assert!(
+        why.contains("mean passed before") && why.contains("check.py"),
+        "{why}"
+    );
+
+    // The same reversion can land when the expectation changes with it.
+    assert_eq!(count(&revert("mean", "check.py")), [2, 0, 1]);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+}
+
+#[cfg(unix)]
+fn leave_for_github(f: &Factory) {
+    f.connect();
+    f.ci("PENDING");
+    f.program(json!({"ship":{}}));
+
+    let done = f.round();
+    assert_eq!(count(&done), [1, 0, 0], "{done}");
+    assert_eq!(done["delivery"]["stage"], "checking");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pass_on_different_files_does_not_count_against_a_change() {
+    let f = Factory::new();
+    assert_eq!(f.json(&["check", "app"])["ran"], 1);
+    fs::write(f.root().join("app/whole.py"), "assert False\n").unwrap();
+    f.commit("The check already fails here");
+    leave_for_github(&f);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failure_only_after_tidy_does_not_blame_the_change() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/whole.py"), TEST).unwrap();
+    edit(&f.root().join("app/checks.json"), |plan| {
+        let fix = "echo 'def mean(rows): return 9' >> code_.py";
+        plan["groups"][0]["fix"] = json!(["sh", "-c", fix]);
+    });
+    f.commit("The formatter changes the answer");
+    assert_eq!(f.json(&["check", "app"])["ran"], 1);
+    leave_for_github(&f);
+    let head = "spool/improve";
+    assert_eq!(
+        f.git(&["log", "-1", "--format=%s", head]),
+        "Put the latest changes in order"
+    );
+    let parent = f.json(&["check", "app", "--all", "--commit", "spool/improve^"]);
+    assert_eq!(parent["ran"], 1);
+    assert_eq!(parent["status"], "passed");
+    let out = f.run(&["check", "app", "--all", "--commit", head]);
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["failed"][0]["id"], "whole");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_remembered_pass_is_not_enough_when_the_base_now_fails() {
+    let f = Factory::new();
+    let flag = f.root().join("broken");
+    let test = format!("from pathlib import Path\nassert not Path({flag:?}).exists()\n");
+    fs::write(f.root().join("app/whole.py"), test).unwrap();
+    f.commit("The check depends on the machine too");
+    assert_eq!(f.json(&["check", "app"])["ran"], 1);
+    assert_eq!(f.json(&["check", "app", "--list"])["known"], 1);
+    fs::write(flag, "").unwrap();
+    assert!(!f.run(&["check", "app", "--all"]).status.success());
+    leave_for_github(&f);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pass_under_another_name_is_not_a_pass_for_this_check() {
+    let f = Factory::new();
+    let test = "from code_ import mean\nfrom unittest import TestCase\n\
+                TestCase().assertRaises(ZeroDivisionError, mean, [])\n";
+    fs::write(f.root().join("app/whole.py"), test).unwrap();
+    f.commit("Check the old answer");
+    assert_eq!(f.json(&["check", "app"])["ran"], 1);
+
+    // The command and files still have the same cache key.
+    edit(&f.root().join("app/checks.json"), |plan| {
+        plan["groups"][0]["id"] = json!("renamed");
+    });
+    f.commit("Rename the check");
+    leave_for_github(&f);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pass_with_more_files_does_not_confirm_the_old_one() {
+    let f = Factory::new();
+    let flag = f.root().join("need-extra");
+    let test = format!(
+        r#"from code_ import mean
+from pathlib import Path
+from unittest import TestCase
+TestCase().assertRaises(ZeroDivisionError, mean, [])
+if Path({flag:?}).exists():
+    assert Path("".join(["extra", ".txt"])).exists()
+"#
+    );
+    fs::write(f.root().join("app/whole.py"), test).unwrap();
+    fs::write(f.root().join("app/extra.txt"), "").unwrap();
+    edit(&f.root().join("app/checks.json"), |plan| {
+        plan["groups"][0] = json!({"id":"each","each":"{name}.py",
+            "run":[PYTHON,"-B","{name}.py"],"needs":["*.py","extra.txt"]});
+    });
+    f.commit("A check can need more files on a second run");
+    assert_eq!(f.json(&["check", "app", "--only", "each/whole"])["ran"], 1);
+    fs::write(flag, "").unwrap();
+    leave_for_github(&f);
+}
+
+#[cfg(unix)]
+#[test]
 fn only_a_change_that_a_log_here_points_at_is_taken_out() {
     // It names a file of one change, and a word that is new there.
     let named = "assert c.value() == 0, 'check_c.py: case_of_c'";
