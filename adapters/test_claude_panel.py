@@ -212,6 +212,8 @@ precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("t
 // macOS asks for Automation once. After a denial only System Settings can grant it.
 let deniedAutomation = panelFailure(["--reload"], PanelError.automation)
 precondition(deniedAutomation.contains("System Settings > Privacy & Security > Automation") && deniedAutomation.contains("then try again"))
+let deniedAccessibility = panelFailure(["--reload"], PanelError.accessibility)
+precondition(deniedAccessibility.contains("System Settings > Privacy & Security > Accessibility") && deniedAccessibility.contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
 precondition((try? oneChrome([7])) == 7)
 precondition((try? windowList(Optional<[Int]>.none)) == nil)
