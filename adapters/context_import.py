@@ -390,7 +390,7 @@ def section(lines, title):
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
         if "<" in line:
-            require(not re.search(r"<(?:script|pre|style|textarea)(?:\s|>|$)", line, re.IGNORECASE),
+            require(not re.search(r"<(?:script|pre|style|textarea)(?:\s|/?>|$)", line, re.IGNORECASE),
                     "unsupported_format")
         stripped = line.lstrip(" ")
         # A line left of its list item ends that item and the fence inside it.
