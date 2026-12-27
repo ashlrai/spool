@@ -375,6 +375,14 @@ impl Collected {
         }
         .apply(pool, ledger, at, Some(before))?;
         for (tool, models) in self.models {
+            // Different windows can report the same tool. In a tie, only replace
+            // the list if this poll saw it when it started.
+            if ledger.listed.get(&tool).is_some_and(|old| {
+                old.at > self.observed_at
+                    || old.at == self.observed_at && before.listed.get(&tool) != Some(old)
+            }) {
+                continue;
+            }
             let plain = |offer: name::Offer| offer.shown(|text| trace::shown(text, &[]));
             let models = models.into_iter().map(|(id, offer)| (id, plain(offer)));
             let (at, models) = (self.observed_at, models.collect());
