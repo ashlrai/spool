@@ -264,6 +264,27 @@ class IssueTests(unittest.TestCase):
         for step in failing[FEDORA]:
             self.assertIn(newcomer.STEPS[step], visible)
 
+    def test_a_comment_does_not_repeat_the_logs_its_issue_has(self):
+        failing = {system: {"demo": f"{system}\n" + "%" * 2000} for system in newcomer.SYSTEMS}
+        before = {system: failed for system, failed in failing.items() if system != FEDORA}
+        whole = newcomer.describe(failing, LINK)
+        said = [newcomer.describe(before, LINK)]
+        ((_, route, comment),) = newcomer.decide(failing, [(3, said)], LINK)
+        self.assertEqual(route, "issues/3/comments")
+        body = comment["body"]
+        self.assertLessEqual(10 * body.count("%"), whole.count("%"))
+        # What is new keeps its log, and every failure is still named.
+        self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['demo']}\n\n    %%%", body)
+        self.assertEqual(newcomer.latest([body]), newcomer.state(failing))
+        visible = body.split("-->\n", 1)[1]
+        for system in newcomer.SYSTEMS:
+            self.assertIn(system, visible)
+        # A state that cannot be read hides nothing.
+        for last in ("old", "[]", '{"Fedora on Arm": 1}'):
+            with self.subTest(last=last):
+                ((_, _, comment),) = newcomer.decide(failing, [(3, [f"<!-- newcomer {last} -->"])], LINK)
+                self.assertEqual(comment["body"], whole)
+
     def test_an_empty_log_is_not_referenced_as_shown_above(self):
         failing = {
             FEDORA: {"demo": "", "install": "no curl"},

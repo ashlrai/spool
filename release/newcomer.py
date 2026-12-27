@@ -101,6 +101,8 @@ STEPS = {
 TITLE = "What people install does not work on every system"
 # The issue shows no more characters of one log, so result.json keeps no more.
 MOST = 2000
+# Stands in a comment for a log that its issue has already.
+SEEN = "This is not new. Its log is further up or in the run."
 # What an issue or a comment said last, for the next run to compare with. Nothing
 # in a log can look like it, because every line of a log is indented.
 STATE = re.compile(r"^<!-- newcomer (.*) -->\r?$", re.M)
@@ -383,7 +385,7 @@ def describe(failing, link):
     grouped = {}
     for system, failed in failing.items():
         grouped.setdefault(tuple(sorted(failed.items())), []).append(system)
-    shown = {}
+    shown = {SEEN: SEEN}
     for systems in grouped.values():
         names = ", ".join(systems)
         parts.append("### " + names)
@@ -396,6 +398,17 @@ def describe(failing, link):
             if part:
                 parts.append(part)
     return "\n\n".join(parts)
+
+
+def news(failing, last):
+    """The same failures, without the logs of those that the last state names."""
+    try:
+        known = {(system, step) for system, steps in json.loads(last).items() for step in steps}
+    except (ValueError, AttributeError, TypeError):
+        # A state that cannot be read must not hide a log.
+        known = set()
+    return {system: {step: SEEN if log and (system, step) in known else log for step, log in failed.items()}
+            for system, failed in failing.items()}
 
 
 def latest(said):
@@ -429,7 +442,7 @@ def decide(failing, issues, link):
     if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
     if last != state(failing):
-        calls.append(("POST", f"issues/{number}/comments", {"body": describe(failing, link)}))
+        calls.append(("POST", f"issues/{number}/comments", {"body": describe(news(failing, last), link)}))
     for extra, _ in ours:
         calls.append(("PATCH", f"issues/{extra}", {"state": "closed", "state_reason": "duplicate"}))
     return calls
