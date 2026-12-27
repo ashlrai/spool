@@ -141,8 +141,7 @@ def api(token, method, params):
         data = decode(body)
         if data.get("ok") is not True:
             code = data.get("error")
-            if not isinstance(code, str):
-                raise Hold("invalid_receipt")
+            check(isinstance(code, str))
             # Each of these needs a new token, so name the credential as the cause.
             if code in ("token_expired", "account_inactive", "not_authed"):
                 code = "invalid_auth"
