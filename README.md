@@ -212,4 +212,19 @@ offers such issues, [`spool contribute OWNER/REPO`](docs/contribute.md) does the
 what would run out unused. [CONTRIBUTING.md](CONTRIBUTING.md) is for people, and on
 [Discord](https://discord.gg/rtBcPuDJxG) we talk about what comes next.
 
+## Star history
+
+If Spool helps your work, [star it on GitHub](https://github.com/ashlrai/spool)
+so others can find it.
+
+<a href="https://github.com/ashlrai/spool">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/stars-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/stars.svg" alt="GitHub star count and growth over time, sampled from dated public repository counts.">
+</picture>
+</a>
+
+The chart keeps the latest observed count from each UTC day, including decreases
+when stars are removed. Unmeasured days are gaps. [How Spool counts](docs/numbers.md).
+
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)
