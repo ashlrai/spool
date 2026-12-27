@@ -72,7 +72,7 @@ def full(home, path):
 
 
 def absolute(path):
-    return path if path and os.path.isabs(path) else None
+    return path if isinstance(path, str) and os.path.isabs(path) else None
 
 
 def within(path, paths):
@@ -421,8 +421,7 @@ class Models:
                     named[model["name"]].update(memory_bytes=model["size"], used_at=int(time.time()))
 
     def lm_studio(self, base):
-        root = told(os.path.join(base, "settings.json")).get("downloadsFolder")
-        root = root if isinstance(root, str) and absolute(root) else os.path.join(base, "models")
+        root = absolute(told(os.path.join(base, "settings.json")).get("downloadsFolder")) or os.path.join(base, "models")
         for maker in folders(os.path.realpath(root)):
             for model in folders(maker.path):
                 self.add(model.path, model.name, "LM Studio", weigh(model.path), "LM Studio")
@@ -478,8 +477,7 @@ class Models:
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         cache = settings.get("cache", {})
-        kept = cache.get("ssd_cache_dir") if isinstance(cache, dict) else None
-        kept = kept if isinstance(kept, str) and absolute(kept) else os.path.join(base, "kvcache")
+        kept = absolute(cache.get("ssd_cache_dir") if isinstance(cache, dict) else None) or os.path.join(base, "kvcache")
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 
