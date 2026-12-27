@@ -150,6 +150,25 @@ fn a_failed_reset_submission_keeps_the_accessibility_repair_instructions() {
 }
 
 #[test]
+fn unconfirmed_reset_submissions_ask_for_review_before_retrying() {
+    for output in ["", "unexpected"] {
+        assert_eq!(
+            confirm_submission(Ok(output.as_bytes().to_vec()))
+                .unwrap_err()
+                .to_string(),
+            "free reset submission was not confirmed; review the prior reset before retrying"
+        );
+    }
+    assert_eq!(
+        confirm_submission(Err(anyhow::anyhow!("reader closed")))
+            .unwrap_err()
+            .to_string(),
+        "could not confirm free reset submission; review the prior reset before retrying"
+    );
+    assert!(confirm_submission(Ok(b"submitted\n".to_vec())).is_ok());
+}
+
+#[test]
 fn failed_reads_classify_arguments_once() {
     SWIFT_CLASSIFICATIONS.with(|count| count.set(0));
     for _ in 0..20 {

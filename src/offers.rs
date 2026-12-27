@@ -562,6 +562,17 @@ fn missed_reason(error: &anyhow::Error, obstacle: impl FnOnce() -> Option<String
     })
 }
 
+fn confirm_submission(result: Result<Vec<u8>>) -> Result<()> {
+    let output = result.context(
+        "could not confirm free reset submission; review the prior reset before retrying",
+    )?;
+    ensure!(
+        output.trim_ascii() == b"submitted",
+        "free reset submission was not confirmed; review the prior reset before retrying"
+    );
+    Ok(())
+}
+
 fn swift(args: &[&str]) -> Result<Vec<u8>> {
     ensure!(
         cfg!(target_os = "macos"),
@@ -1012,23 +1023,19 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 &end.to_string(),
                 &p.remaining_bps.to_string(),
             ]);
-            if result
-                .as_deref()
-                .is_ok_and(|b| b.trim_ascii() == b"submitted")
-            {
-                change_ledger(state, |ledger| {
-                    let c = ledger
-                        .claude_offer
-                        .as_mut()
-                        .and_then(|e| e.claim.as_mut())
-                        .filter(|c| c.expires_at == end)
-                        .context("review prior reset")?;
-                    c.status = "submitted".into();
-                    save(&receipt(state, end), c)?;
-                    saved = ledger.claude_offer.clone();
-                    Ok(())
-                })?;
-            }
+            confirm_submission(result)?;
+            change_ledger(state, |ledger| {
+                let c = ledger
+                    .claude_offer
+                    .as_mut()
+                    .and_then(|e| e.claim.as_mut())
+                    .filter(|c| c.expires_at == end)
+                    .context("review prior reset")?;
+                c.status = "submitted".into();
+                save(&receipt(state, end), c)?;
+                saved = ledger.claude_offer.clone();
+                Ok(())
+            })?;
         }
         saved
     } else if supported {
