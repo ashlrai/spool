@@ -1136,6 +1136,25 @@ class MainTests(unittest.TestCase):
         self.assertEqual(newcomer.visible(text), text)
         self.assertEqual(steps, [])
 
+    def test_plain_output_needs_no_escape_or_line_end_scans(self):
+        scans = []
+        real_escapes = newcomer.ESCAPES
+
+        class Counted(str):
+            def replace(self, old, new, count=-1):
+                scans.append(len(self))
+                return Counted(super().replace(old, new, count))
+
+        class Escapes:
+            def sub(self, replacement, text):
+                scans.append(len(text))
+                return Counted(real_escapes.sub(replacement, text))
+
+        text = "plain output\n" * 1000
+        with patch.object(newcomer, "ESCAPES", Escapes()):
+            self.assertEqual(newcomer.plain(text), text)
+        self.assertEqual(scans, [])
+
     def test_visible_only_drops_control_characters(self):
         self.assertEqual(newcomer.visible("a\rb"), "ab")
         self.assertEqual(newcomer.visible("\x1b[31mhi"), "[31mhi")

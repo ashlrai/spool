@@ -113,6 +113,8 @@ def visible(text):
 
 # Without escape sequences and control characters, and with plain line ends.
 def plain(text):
+    if PLAIN_ASCII.fullmatch(text):
+        return text
     return visible(ESCAPES.sub("", text).replace("\r\n", "\n").replace("\r", "\n"))
 
 
