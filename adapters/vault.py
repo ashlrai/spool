@@ -512,10 +512,11 @@ class Door(BaseHTTPRequestHandler):
             for key in {k["mark"]: k for k in used}.values():
                 try:
                     mark = Path(key["mark"])
-                    if mark.is_symlink():
+                    try:
                         os.utime(mark, None, follow_symlinks=False)
-                    else:
-                        mark.touch()
+                    except (FileNotFoundError, NotImplementedError):
+                        if not mark.is_symlink():
+                            mark.touch()
                 except (OSError, ValueError, NotImplementedError):
                     pass
             gone = False

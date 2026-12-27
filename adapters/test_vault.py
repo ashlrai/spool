@@ -382,6 +382,17 @@ class VaultTests(unittest.TestCase):
             reply.read()
         self.assertEqual(touch.call_count, 1)
 
+    def test_an_existing_mark_is_not_checked_for_a_link_at_every_use(self):
+        self.mark.write_bytes(b"")
+        with patch.object(vault.Path, "is_symlink", autospec=True, return_value=False) as check:
+            for _ in range(10):
+                os.utime(self.mark, (1, 1))
+                reply = self.ask(Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                reply.read()
+                self.assertGreater(self.mark.stat().st_mtime, 1)
+        self.assertEqual(check.call_count, 0)
+
     def test_every_stand_in_in_a_header_is_found_in_one_pass(self):
         keys = [
             {"name": f"K{i:02d}", "secret": f"secret-{i:02d}", "ticket": f"stand-in-{i:02d}",
