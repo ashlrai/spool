@@ -288,8 +288,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
                     && i > from
                     && text[i - 1].is_ascii_alphanumeric()
                     && text.get(i + 1).is_some_and(u8::is_ascii_alphanumeric)
-                    && next_quote(&text[i + 1..], quote)
-                        .is_some_and(|next| next > 0 && text[i + next].is_ascii_alphanumeric()))
+                    && closes(&text[i + 1..], quote))
             {
                 closing = false;
                 open = None;

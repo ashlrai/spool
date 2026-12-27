@@ -400,6 +400,13 @@ fn apostrophe_inside_a_single_quoted_field_stays_inside() {
 }
 
 #[test]
+fn punctuation_after_a_contraction_keeps_the_quoted_field_whole() {
+    let text = b"'say don't stop.'";
+    assert_eq!(odd::word(text, 7), 0..17);
+    assert_eq!(odd::word(text, 12), 0..17);
+}
+
+#[test]
 fn unfinished_quoted_text_is_one_word() {
     let text = br#"xx "a b"#;
     assert_eq!(odd::word(text, 4), 3..7);
