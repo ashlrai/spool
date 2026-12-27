@@ -1554,6 +1554,42 @@ fn captures_without_a_claude_subscription_do_not_hash_the_pool() {
 }
 
 #[test]
+fn nonhex_browser_pins_do_not_hash_the_pool() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let check = |pin: String| {
+        let options = Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(pin),
+            all_in: false,
+        };
+        run_with(&p, dir.path(), options, &b""[..]).unwrap_err()
+    };
+
+    POOL_HASHES.with(|count| count.set(0));
+    for i in 0..20 {
+        let mut pin = "0".repeat(64);
+        pin.replace_range(i..=i, "g");
+        assert_eq!(
+            check(pin).to_string(),
+            "pool changed since this browser reading started; review the pool and take a new reading"
+        );
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
+    assert!(!dir.path().join("offers.lock").exists());
+
+    assert_eq!(
+        check(hash(&p).unwrap()).to_string(),
+        "browser reader closed without a reading; run it again"
+    );
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 1);
+}
+
+#[test]
 fn wrong_length_browser_pins_do_not_hash_the_pool() {
     let (p, _, _) = fixture();
     let dir = tempfile::tempdir().unwrap();
