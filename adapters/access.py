@@ -310,13 +310,13 @@ def run(exe, tool, args, folder, deadline):
 
     reader = None
     try:
-        selectable = False
+        selector = None
         if not WINDOWS:
             with suppress(AttributeError, OSError):
                 child.stdout.fileno()
-                selectable = True
-        if selectable:
-            with child.stdout as stream, selectors.DefaultSelector() as selector:
+                selector = selectors.DefaultSelector()
+        if selector is not None:
+            with child.stdout as stream, selector:
                 selector.register(stream, selectors.EVENT_READ)
                 pieces, received, delay = [], 0, 0.1
                 while received <= limit:
