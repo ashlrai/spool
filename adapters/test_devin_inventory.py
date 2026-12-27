@@ -2076,7 +2076,10 @@ class DevinCommandTests(unittest.TestCase):
 
     def test_failed_command_is_named_with_its_exit_status(self):
         real = self.command
-        for failing in ("auth status", "models list"):
+        for failing, step in (
+            ("auth status", "`devin auth login` to sign in"),
+            ("models list", "`devin auth status` to check sign-in"),
+        ):
 
             def cli(argv, **options):
                 done = real(argv, **options)
@@ -2091,7 +2094,7 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(
                 stopped.exception.code,
                 f"`devin {failing}` failed with exit status 1; "
-                "run `devin auth status` to check sign-in, check the connection and try again",
+                f"run {step}, check the connection and try again",
             )
 
     def test_empty_or_oversize_help_or_status_is_reported_apart_from_other_failures(self):

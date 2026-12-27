@@ -352,9 +352,11 @@ def inventory(included_only=False):
                         "check why the Devin CLI was stopped and try again"
                     )
                 if result.returncode and args != ("--help",):
+                    # Never send anyone back to the command that just failed.
+                    step = "login` to sign in" if args[:2] == ("auth", "status") else "status` to check sign-in"
                     raise failed(
                         f"failed with exit status {result.returncode}; "
-                        "run `devin auth status` to check sign-in, check the connection and try again"
+                        f"run `devin auth {step}, check the connection and try again"
                     )
                 try:
                     size = f.seek(0, 2)
