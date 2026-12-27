@@ -1004,6 +1004,18 @@ class SlackTests(unittest.TestCase):
                              {"variable": "SPOOL_SLACK_TOKEN", "next": "set_token",
                               "needed_scope": "chat:write"})
 
+    def test_missing_scope_does_not_expose_the_token(self):
+        token = "chat:write"
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps(
+                {"ok": False, "error": "missing_scope", "needed": token}).encode("utf8")
+            with self.assertRaisesRegex(bus.Hold, "missing_scope") as held:
+                bus.api(token, "auth.test", {})
+        self.assertEqual(held.exception.details,
+                         {"variable": "SPOOL_SLACK_TOKEN", "next": "set_token"})
+
     def test_missing_scope_lists_name_every_required_permission(self):
         needed = "channels:read,groups:read"
         with patch.object(bus.http.client, "HTTPSConnection") as http:
