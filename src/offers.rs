@@ -1212,14 +1212,15 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
 /// The report for a person. The reset that Claude can offer comes first, if there is one.
 pub(crate) fn text(report: &Value) -> String {
     let rows = report["more"].as_array().map_or(&[][..], Vec::as_slice);
-    let more = show::plain(&table::text(rows, report["as_of"].as_u64().unwrap_or(0)));
+    let at = report["as_of"].as_u64().unwrap_or(0);
+    let more = show::plain(&table::text(rows, at));
     let more = show::wrap(&more);
     if report["offer"].is_null()
         || matches!(report["state"].as_str(), Some("none" | "expired" | "stale"))
         || (report["state"] == "unmatched"
             && ["weekly_expires_at", "boost_until"]
                 .iter()
-                .all(|key| report["offer"][*key].is_null()))
+                .all(|key| report["offer"][*key].as_u64().is_none_or(|end| end <= at)))
     {
         return more.trim_end().into();
     }
