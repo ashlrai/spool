@@ -249,7 +249,6 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
         inspected();
         if let Some((from, quote)) = open
             && b.is_ascii_control()
-            && apart(&b)
             && !closes(&text[i + 1..], quote)
         {
             if at >= from && at <= i {
