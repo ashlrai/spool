@@ -889,6 +889,25 @@ class GlmTests(unittest.TestCase):
             jobs[0]()
         self.connection.request.assert_not_called()
 
+    def test_keyboard_interrupt_closes_a_connected_fetch(self):
+        class Pending:
+            def result(self, timeout):
+                raise KeyboardInterrupt(PRIVATE)
+
+        def fetching(connections=None, *, key=None):
+            connections.append(self.connection)
+
+        def start(work):
+            work()
+            return Pending()
+
+        with patch.object(glm_usage, "fetch", fetching), patch.object(
+            glm_usage, "background", start
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                glm_usage.windows_fetch(10)
+        self.connection.close.assert_called_once_with()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
