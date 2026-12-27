@@ -240,6 +240,16 @@ def publish(folder, name, payload, previous, guard):
                 if stamp(item) == cleanup[0] and (not item.st_size or read(folder, stage) == cleanup):
                     os.unlink(stage, dir_fd=folder)
                 else:
+                    # Other accounts must not read these bytes through a loose copy.
+                    with suppress(OSError):
+                        fd = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                        try:
+                            info = os.fstat(fd)
+                            # Another link would be a file elsewhere. Leave its mode alone.
+                            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                                os.fchmod(fd, 0o600)
+                        finally:
+                            os.close(fd)
                     # Pruning removes stage names, so bytes that stay need another one.
                     move(folder, stage, stage + ".changed", False)
 

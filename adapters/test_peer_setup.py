@@ -1718,6 +1718,24 @@ class PeerSetupTests(unittest.TestCase):
         kept = [path.read_bytes() for path in self.folder.glob(".worker-stage-*.changed")]
         self.assertEqual(kept, [b"late edit"])
 
+    def test_a_late_edit_of_a_loose_worker_is_kept_private(self):
+        self.prior()
+        original = os.fsync
+        folder = self.folder.stat()
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), folder) and self.worker.read_bytes() == NEW:
+                stage = next(self.folder.glob(".worker-stage-*"))
+                self.assertEqual(stat.S_IMODE(stage.stat().st_mode), 0o755)
+                stage.write_bytes(b"late edit")
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        kept = [(path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                for path in self.folder.glob(".worker-stage-*.changed")]
+        self.assertEqual(kept, [(b"late edit", 0o600)])
+
     def test_an_incomplete_stage_file_is_removed(self):
         self.prior()
         original = os.fdopen
