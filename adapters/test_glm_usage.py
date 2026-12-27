@@ -306,6 +306,18 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_http_timeout_status_says_to_retry_without_reading_the_body(self):
+        for status in (408, 504):
+            with self.subTest(status=status):
+                self.response.status = status
+                self.invoke(
+                    envelope(SHORT),
+                    "--fetch",
+                    reason="The quota service timed out. Try again later.",
+                )
+        self.response.read.assert_not_called()
+        self.assertEqual(self.connection.close.call_count, 2)
+
     def test_rejected_key_names_the_environment_variable_to_update(self):
         for status in (401, 403):
             with self.subTest(status=status):

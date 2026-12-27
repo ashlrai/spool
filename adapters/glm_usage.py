@@ -140,6 +140,8 @@ def refuse(status):
         raise QuotaError("Z.ai does not take this key. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again.")
     if status == 429:
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
+    if status in (408, 504):
+        raise QuotaError("The quota service timed out. Try again later.")
 
 
 def fetch(connections=None, *, key=None):
