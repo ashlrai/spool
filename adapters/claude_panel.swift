@@ -270,9 +270,13 @@ struct View {
         let bars=nodes.filter{role($0)=="AXLevelIndicator" && text($0,"AXSubrole")=="AXMeter"}
         let sections=nodes.filter{role($0)=="AXGroup" && subrole($0)=="AXApplicationGroup"}
         try check(bars.count <= 32)
-        rows=try bars.compactMap{try meter($0,panel,grouped)}
-        try check(rows.filter{$0[0]=="This week"}.count==1)
-        try check(Set(rows.map{$0[0]}).count==rows.count)
+        var labels = Set<String>()
+        rows=try bars.compactMap { bar in
+            guard let row = try meter(bar,panel,grouped) else { return nil }
+            try check(labels.insert(row[0]).inserted)
+            return row
+        }
+        try check(labels.contains("This week"))
         var groups=[AXUIElement](), promo=[AXUIElement]()
         for section in sections {
             let description=text(section,"AXDescription"), title=text(section,"AXTitle")

@@ -1510,6 +1510,10 @@ for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week"
 for fable in [["Fable","5% used",""],["Fable","",week[2]]] { precondition(rows([week,fable]) == nil) }
 precondition(rows([week,["Extra usage","2% used",""]]) == [week])
 precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
+// Two identical meters already make the whole reading ambiguous.
+valueReads = [:]
+precondition(rows(Array(repeating:week,count:32)) == nil)
+precondition(valueReads.values.reduce(0,+) == 6)
 let fable = ["Fable","5% used",week[2]]
 precondition(rows([week,fable]) == [week,fable])
 precondition(rows([week,fable,fable]) == nil)
