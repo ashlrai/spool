@@ -8,6 +8,7 @@
 session did is looked for in Git, so little is asked here. See docs/hosted.md.
 """
 import argparse
+import contextlib
 import functools
 import http.client
 import json
@@ -303,13 +304,18 @@ def codex_start(args, job):
 
 def codex_look(args, job):
     kept = {}  # Where the last piece ended, also when the mark cannot be written.
-    while True:
-        said = codex_step(job, kept)
-        if said:
-            return said
+    logs = {}  # Opened once, however many pieces there are.
+    try:
+        while True:
+            said = codex_step(job, kept, logs)
+            if said:
+                return said
+    finally:
+        for log in logs.values():
+            log.close()
 
 
-def codex_step(job, kept):
+def codex_step(job, kept, logs):
     # The log is only added to. An unfinished line is read again only when
     # its end arrives.
     path = codex_log(job)
@@ -340,7 +346,8 @@ def codex_step(job, kept):
         at = seen = 0 if size <= 1 << 16 else size - (1 << 16) + 1
     fresh = data = b""
     if seen < size:
-        with codex_read(path, checked) as log:
+        key = checked.st_dev, checked.st_ino
+        with contextlib.nullcontext(logs.get(key) or logs.setdefault(key, codex_read(path, checked))) as log:
             if first and seen:
                 tail = size - (1 << 12)
                 log.seek(tail)
