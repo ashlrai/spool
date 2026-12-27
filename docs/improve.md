@@ -251,9 +251,13 @@ GitHub then runs the checks, on computers of its own. **Its workflows have to ru
 that `checks.json` names**, for example [with `spool check`](checks.md#in-ci). Before
 changes land, there is only a short look at them here, for a minute in all. It runs what
 waits for no shared build and is not known to take long. If a check fails and its log
-points at a change, as in step 5, the others land without it. That change gets a second
-try, and is given up if a log points at it again. What fails for any other reason, or
-runs out of time, is left to GitHub.
+points at a change, as in step 5, the others land without it. When there is just
+one change and no extra commit to put the files in order, Spool can also use an
+earlier pass. If the log points nowhere and Spool remembers the same check passing
+just before the change, it runs that check once more on those files. Only if it
+passes again does the failure count against the change. In either case the change
+gets a second try. If a failure points to it again, Spool leaves it out. Other
+failures and timeouts are left to GitHub.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. More can land meanwhile. The next request begins
