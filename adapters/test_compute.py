@@ -312,6 +312,14 @@ class ComputeTests(unittest.TestCase):
         row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
         self.assertEqual(row["model_servers"], [])
 
+    def test_python_model_servers_accept_extra_argument_spacing(self):
+        command = "python3  -m  vllm serve a"
+        expected = [dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=1000)]
+        self.assertEqual(m.model_servers([(m.GIB, 1, command)]), expected)
+        text = f"1048576 0:01.00 {command}\n".encode()
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(m.model_servers(m.running()), expected)
+
     def test_ollama_runner_processes_count_toward_ollama_memory(self):
         rows = [(2 * m.GIB, 1, "/tmp/ollama/ollama_llama_server --model a.gguf")]
         self.assertEqual(m.model_servers(rows),
