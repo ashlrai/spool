@@ -1474,6 +1474,17 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(bus.main(cmd), 2)
         self.assertIn("SPOOL --pool POOL bus status before retrying", errors.getvalue())
 
+    def test_unwritten_result_says_what_to_do_for_its_state(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        for state in ("preview", "submitted"):
+            with redirect_stdout(None), redirect_stderr(io.StringIO()) as errors, \
+                    patch.object(bus, "bridge", return_value=(0, {"state": state})):
+                self.assertEqual(bus.main(cmd), 2)
+            self.assertIn("preview or held state means this run wrote no claim, so run it again",
+                          errors.getvalue())
+            self.assertIn("claim was written, so do not submit again", errors.getvalue())
+
     def test_closed_output_and_error_pipes_still_return_an_exit_status(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]

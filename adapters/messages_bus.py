@@ -270,7 +270,10 @@ def main(argv=None):
         close(sys.stdout)
         try:
             print("The result could not be written (state: %s). "
-                  "Check the local receipt with SPOOL --pool POOL bus status before retrying."
+                  "Check the local receipt with SPOOL --pool POOL bus status before retrying. "
+                  "A preview or held state means this run wrote no claim, so run it again with "
+                  "a writable standard output. A submitted state means the claim was written, "
+                  "so do not submit again."
                   % result["state"], file=sys.stderr, flush=True)
         except (OSError, ValueError, KeyboardInterrupt):
             close(sys.stderr)
