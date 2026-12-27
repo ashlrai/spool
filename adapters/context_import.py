@@ -308,7 +308,7 @@ def read_source(args):
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
     elif args.source == "project":
-        require(name in PROJECT, "project_file")
+        require(name in PROJECT, "project_file_select_" + "_or_".join(Path(p).stem for p in PROJECT) + "_md")
     else:
         allowed = {"markdown": (".md",), "text": (".txt",)}.get(args.source, (".md", ".txt"))
         require(Path(name).suffix.lower() in allowed,

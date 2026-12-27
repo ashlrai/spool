@@ -1169,6 +1169,13 @@ class Import(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "text_file_select_" + kinds + "_file")
 
+    def test_wrong_project_file_reason_names_the_files_to_select(self):
+        args = self.args("project", self.note)
+        reason = "project_file_select_AGENTS_or_CLAUDE_or_GEMINI_or_GROK_or_SPOOL_or_CONTRIBUTING_md"
+        with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 
