@@ -1124,6 +1124,34 @@ class WatchTests(unittest.TestCase):
             self.assertIsNone(mission.sample({}))
         self.assertEqual(mission.unstable_reason, "resource_limit")
 
+    def test_memory_error_while_calling_spool_is_retried(self):
+        real = subprocess.run
+        # Fail the first inspect, then the first add.
+        blocked = iter([True, False, True, False])
+
+        def run(*args, **kwargs):
+            if next(blocked):
+                raise MemoryError("PRIVATE")
+            return real(*args, **kwargs)
+
+        ticks = iter(range(3))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(
+            [(e["event"], e.get("reason")) for e in events],
+            [
+                ("inspect_failed", "resource_limit"),
+                ("add_failed", "resource_limit"),
+                ("queued", None),
+            ],
+        )
+        self.assertEqual(self.calls.read_text().count("add"), 1)
+
     def test_once_resource_limit_explains_what_to_free(self):
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
