@@ -2957,6 +2957,24 @@ class WatchTests(unittest.TestCase):
         events = self.once("--mission", second)
         self.assertEqual([e["event"] for e in events], ["queued", "queued"])
 
+    def test_oversized_reused_mission_is_rejected_without_reading(self):
+        self.mission.write_bytes(b" " * (watch.MAX + 1))
+        pins = watch.Pins()
+        pins.pin(self.mission, "verify_file")
+        with patch.object(watch.os, "fdopen") as opened:
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, pins, {})
+        opened.assert_not_called()
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="invalid",
+                component="mission",
+                action="reduce the mission JSON to 2097152 bytes or fewer, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_reused_mission_closes_descriptor_if_fdopen_fails(self):
         pins = watch.Pins()
         pins.pin(self.mission, "verify_file")

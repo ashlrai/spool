@@ -298,6 +298,11 @@ class Mission:
         before = pins.files[path][1]
         raw = pins.contents.pop(path, None)
         with refusing("mission", OSError, ValueError, RuntimeError):
+            if before[2] > MAX:
+                raise Refused(
+                    "invalid", "mission",
+                    action=f"reduce the mission JSON to {MAX} bytes or fewer, then restart watch",
+                )
             if raw is None:
                 fd = os.open(self.path, open_flags())
                 try:
