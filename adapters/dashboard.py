@@ -183,7 +183,7 @@ def claude_meter(value, *, parse=dollars):
     if value.endswith("% used"):
         used = value[:-6]
         require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,6})?", used))
-        left = 10000 - Fraction(used) * 100
+        left = 10000 - Fraction(used) * 100 if "." in used else 10000 - int(used) * 100
         require(0 <= left <= 10000)
         return int(left)
     require(value.endswith(" USD used"))

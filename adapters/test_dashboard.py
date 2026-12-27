@@ -201,6 +201,18 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["windows"]["win_0"]["remaining_bps"], 7680)
         self.assertEqual(calls, [])
 
+    def test_whole_percent_meters_do_not_build_fractions(self):
+        counted = mock.Mock(wraps=Fraction)
+        with mock.patch.dict(D["claude_meter"].__globals__, {"Fraction": counted}):
+            for used in range(20):
+                self.assertEqual(D["claude_meter"](f"{used}% used"), 10000 - used * 100)
+            self.assertEqual(counted.call_count, 0)
+            self.assertEqual(D["claude_meter"]("36.123% used"), 6387)
+            counted.assert_called_once_with("36.123")
+            for used in ("101", "999"):
+                with self.assertRaises(ValueError):
+                    D["claude_meter"](used + "% used")
+
     def test_claude_meter_none_parser_uses_dollars(self):
         self.assertEqual(
             D["claude_meter"]("$3.48 / $15 USD used", parse=None), 7680
