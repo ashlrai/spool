@@ -1020,13 +1020,16 @@ class PeerSetupTests(unittest.TestCase):
 
     def test_an_unsafe_file_says_which_one_to_fix(self):
         self.prior()
-        self.worker.chmod(0o664)
-        stream = io.StringIO()
-        with redirect_stderr(stream):
-            self.call("unsafe")
-        self.assertEqual(stream.getvalue(),
-                         "~/spool-home/worker.py must be a file of 1 byte to 1 MiB with one link, that you own "
-                         "and only you can write; fix it or move it elsewhere, then retry\n")
+        # Others can write the first. Its owner cannot read the second.
+        for mode in (0o664, 0o200):
+            self.worker.chmod(mode)
+            stream = io.StringIO()
+            with redirect_stderr(stream):
+                self.call("unsafe")
+            self.assertEqual(stream.getvalue(),
+                             "~/spool-home/worker.py must be a file of 1 byte to 1 MiB with one link and no special "
+                             "mode bits, that you own and can read and only you can write; fix it or move it "
+                             "elsewhere, then retry\n")
         self.worker.chmod(0o600)
         self.call("different", current=BEFORE)
 

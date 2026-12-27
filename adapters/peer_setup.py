@@ -113,8 +113,8 @@ def read(folder, name):
         require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
                 and before.st_mode & 0o400 and 0 < before.st_size <= LIMIT)
     except ValueError:
-        raise Unsafe(f"~/{FOLDER}/{name} must be a file of 1 byte to 1 MiB with one link, that you own "
-                     "and only you can write; fix it or move it elsewhere, then retry") from None
+        raise Unsafe(f"~/{FOLDER}/{name} must be a file of 1 byte to 1 MiB with one link and no special mode bits, "
+                     "that you own and can read and only you can write; fix it or move it elsewhere, then retry") from None
     seen = stamp(before)
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
