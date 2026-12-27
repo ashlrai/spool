@@ -879,7 +879,10 @@ class Email:
             copied = stripped.startswith("--") and bool(
                 re.fullmatch(r"-{2,} ?(?:original|forwarded) message ?-{2,}", stripped.rstrip().lower())
             )
-            if stripped.startswith((">", "Sent from my ")) or stripped.rstrip() == "--" or intro or copied:
+            # Outlook's plain part draws a line, then names who wrote the copied thread.
+            ruled = (stripped.startswith("________") and not stripped.rstrip().strip("_")
+                     and text.startswith("From:", cut + 1))
+            if stripped.startswith((">", "Sent from my ")) or stripped.rstrip() == "--" or intro or copied or ruled:
                 break
             if not kept:
                 line = line.lstrip()

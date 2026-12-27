@@ -1075,6 +1075,15 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(fresh("stop\r\n\r\nSent from my iPhone"), "stop")
         self.assertEqual(fresh("On Friday we ship.\nReady?"), "On Friday we ship.\nReady?")
 
+    def test_a_ruled_outlook_thread_ends_new_mail(self):
+        box = chat.Email(EMAIL)
+        rule = "_" * 32
+        text = f"pause\r\n\r\n{rule}\r\nFrom: Spool <me@gmail.com>\r\nSent: Monday\r\n\r\nstop"
+        self.assertEqual(chat.Email.fresh(text), "pause")
+        self.assertEqual(box.parse(self.letter(box, body=text))["text"], "pause")
+        divided = f"pause\n{rule}\nthen run"
+        self.assertEqual(chat.Email.fresh(divided), divided)
+
     def test_indented_signature_separators_end_new_mail(self):
         box = chat.Email(EMAIL)
         for separator in ("  -- ", "\t-- "):
