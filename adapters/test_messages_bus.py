@@ -888,6 +888,25 @@ class PacketTests(unittest.TestCase):
                     patch.object(bus.subprocess, "run", return_value=listed):
                 self.assertFalse(bus.available(name))
 
+    def test_unmatched_shortcut_list_is_not_scanned_for_null_bytes(self):
+        scanned = []
+
+        class Counted(bytes):
+            def __contains__(self, item):
+                scanned.append(len(self))
+                return super().__contains__(item)
+
+        name = "Spool iMessage - instinct"
+        needle = name.encode() + b"\n"
+        other = b"Other shortcut\n" * 20000
+        for names, expected in [(other, False), (other + needle * 2, False), (other + needle, True)]:
+            scanned.clear()
+            listed = SimpleNamespace(returncode=0, stdout=Counted(names))
+            with patch.object(bus.sys, "platform", "darwin"), \
+                    patch.object(bus.subprocess, "run", return_value=listed):
+                self.assertEqual(bus.available(name), expected)
+            self.assertEqual(sum(scanned), len(names) if expected else 0)
+
     def test_oversized_shortcut_list_is_not_matched(self):
         name = "Spool iMessage - instinct"
         names = b"x" * (1024 * 1024) + b"\n" + name.encode("utf-8") + b"\n"
