@@ -2339,6 +2339,13 @@ class StorageTests(unittest.TestCase):
             server.return_value.getresponse.return_value.read = io.BytesIO(body).read
             self.assertEqual(self.ask(11435, "ps"), [])
 
+    def test_a_deeply_nested_ollama_answer_says_nothing(self):
+        # How deep is too deep differs between versions of Python.
+        with patch.object(storage.http.client, "HTTPConnection") as server, \
+                patch.object(storage.json, "loads", side_effect=RecursionError):
+            server.return_value.getresponse.return_value.read.return_value = b"[[]]"
+            self.assertEqual(self.ask(11435, "ps"), [])
+
     def test_a_server_of_ollama_with_null_models_says_nothing(self):
         with patch.object(storage.http.client, "HTTPConnection") as server:
             server.return_value.getresponse.return_value.read.return_value = b'{"models": null}'

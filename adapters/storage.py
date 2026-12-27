@@ -325,7 +325,7 @@ def ask(port, what):
             return []
         return [model for model in models if isinstance(model, dict) and isinstance(model.get("name"), str)
                 and type(model.get("size")) is int and model["size"] >= 0]
-    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException):
         return []
     finally:
         conn.close()
