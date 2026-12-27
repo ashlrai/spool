@@ -727,7 +727,16 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
         let slot = Slot(server.clone());
-        if server.open.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+        let open = server.open.fetch_add(1, Ordering::AcqRel);
+        if (MAX_CONNECTIONS..2 * MAX_CONNECTIONS).contains(&open) {
+            // Closing before the request is read could lose the reply.
+            thread::spawn(move || {
+                let _slot = slot;
+                http::refuse(&mut stream, &fail(503, "Too many connections"));
+            });
+            continue;
+        }
+        if open >= MAX_CONNECTIONS {
             // This is the thread that accepts everyone, so it never waits for
             // one slow reader. A reply this short fits an empty buffer.
             let _ = stream.set_nonblocking(true);

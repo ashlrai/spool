@@ -1109,6 +1109,23 @@ fn a_request_that_is_too_long_still_gets_its_refusal() {
 }
 
 #[test]
+fn a_phone_hears_that_every_connection_is_taken() {
+    let factory = Factory::new(&[]);
+    let connect = || TcpStream::connect(("127.0.0.1", factory.port)).unwrap();
+    let _silent: Vec<_> = (0..32).map(|_| connect()).collect();
+    let mut stream = connect();
+    stream.write_all(b"GET /api/state HTTP/1.1\r\n").unwrap();
+    // The refusal is out before the rest of the request arrives.
+    thread::sleep(Duration::from_millis(300));
+    let rest = format!("Host: 127.0.0.1:{}\r\n\r\n", factory.port);
+    stream.write_all(rest.as_bytes()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 503 "), "{reply}");
+    assert!(reply.contains("Too many connections"), "{reply}");
+}
+
+#[test]
 fn a_request_that_stalls_halfway_is_told_so() {
     let factory = Factory::new(&[]);
     // The signal is lost after the first byte of the body.
