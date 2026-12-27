@@ -183,13 +183,17 @@ _PAGING = r"/^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-
 
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
-    const tables = Array.from(document.querySelectorAll('table')).filter(table => {
-        if (!table.tHead || table.tHead.rows.length !== 1) return false;
+    const tables = [];
+    for (const table of document.querySelectorAll('table')) {
+        if (!table.tHead || table.tHead.rows.length !== 1) continue;
         const headers = Array.from(table.tHead.rows[0].cells);
-        return headers.length === expected.length && headers.every((cell, i) =>
+        if (headers.length === expected.length && headers.every((cell, i) =>
             expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                 : text(cell) === expected[i]) && headers.every(plain) && visible(table);
-    });
+                                 : text(cell) === expected[i]) && headers.every(plain) && visible(table)) {
+            tables.push(table);
+            if (tables.length > 1) return '';
+        }
+    }
     if (tables.length !== 1) return '';
     const table = tables[0];
     if (table.tFoot && table.tFoot.rows.length) return '';

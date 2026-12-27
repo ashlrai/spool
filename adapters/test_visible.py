@@ -1274,6 +1274,29 @@ if (project("Next page") !== "") process.exit(2);
             body = table.replace("ACCOUNT_CHECK", account_check)
             self.node(harness, body)
 
+    def test_duplicate_tables_stop_after_the_second_match(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+function project() {
+    let checks = 0;
+    const tables = Array.from({length:20}, () => ({
+        tHead:{rows:[{cells:["Received", "State", "Balance", "Expires"].map(value =>
+            ({value, colSpan:1, rowSpan:1}))}]}
+    }));
+    const visible = () => { checks++; return true; };
+    const text = item => item.value, rows = [], accounts = [];
+    const document = {querySelectorAll:() => tables};
+    const result = (() => { BODY return "accepted"; })();
+    return {checks, result};
+}
+const {checks, result} = project();
+if (result !== "") process.exit(1);
+// Four header cells and one table for each of the first two matches.
+if (checks !== 10) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_non_matching_tables_skip_visibility_checks(self):
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         body = body.replace("ACCOUNT_CHECK", "")
