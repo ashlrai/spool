@@ -1763,6 +1763,25 @@ fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
 }
 
 #[test]
+fn words_in_place_of_an_inbox_id_or_kind_are_never_logged() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let answer = json!({"id":"my secret words","answer":"retry"});
+    assert_eq!(factory.post("/api/inbox", &token, answer).0, 409);
+    let always = |kind: &str| {
+        let body = json!({"kind":kind,"on":true});
+        factory.post("/api/always", &token, body).0
+    };
+    assert_eq!(always("more secret words"), 409);
+    assert_eq!(always("held"), 200);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(
+        log.contains("\"action\":\"always\"") && !log.contains("secret words"),
+        "{log}"
+    );
+}
+
+#[test]
 fn linking_an_unconnected_chat_service_names_the_add_command() {
     let factory = Factory::new(&[]);
     let out = factory

@@ -1210,21 +1210,26 @@ impl Server {
     /// waits goes on without it, and the list says how.
     fn settle(&self, id: &str, said: inbox::Said, device: &Device) -> Result<Value> {
         let pool = self.reviewed()?;
-        self.log(&device.id, "answer", Some(id));
-        let (state, path, id) = (self.state.clone(), self.pool.clone(), id.to_owned());
+        let (state, path, asked) = (self.state.clone(), self.pool.clone(), id.to_owned());
         let (done, answered) = mpsc::channel();
         thread::spawn(move || {
-            let _ = done.send(inbox::answer((&pool, &state, &path), &id, &said, true));
+            let _ = done.send(inbox::answer((&pool, &state, &path), &asked, &said, true));
         });
-        let answered = answered.recv_timeout(Duration::from_secs(5));
-        answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))
+        // Until the inbox took it, the ID is only what a phone wrote.
+        let (id, told) = match answered.recv_timeout(Duration::from_secs(5)) {
+            Ok(told) => (Some(id), told?),
+            Err(_) => (None, json!({"version":1,"answered":[]})),
+        };
+        self.log(&device.id, "answer", id);
+        Ok(told)
     }
 
     /// Leave one kind of what waits to Spool, or ask the person again.
     fn always(&self, kind: &str, on: bool, device: &Device) -> Result<Value> {
         let pool = self.reviewed()?;
+        let told = inbox::always((&pool, &self.state, &self.pool), kind, on)?;
         self.log(&device.id, if on { "always" } else { "ask" }, Some(kind));
-        inbox::always((&pool, &self.state, &self.pool), kind, on)
+        Ok(told)
     }
 
     /// Spool again, for work that outlives a request. A newer one if it came.
