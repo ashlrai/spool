@@ -538,7 +538,8 @@ def reader_errors(kind):
         yield
     except BaseException as error:
         if type(error) is KeyboardInterrupt and not error.args:
-            raise
+            # Its traceback would also print the reader error it interrupted.
+            raise error from None
         if isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
             raise
         raise kind() from None

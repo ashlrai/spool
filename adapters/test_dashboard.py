@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import traceback
 import tracemalloc
 import unittest
 from unittest import mock
@@ -593,6 +594,28 @@ class Dashboard(unittest.TestCase):
             run(path, run_name="__main__")
         self.assertIn("page reader raised an error before returning readings", raised.exception.code)
         self.assertNotIn("page secret", raised.exception.code)
+
+    def test_interrupt_never_prints_the_reader_error_it_interrupted(self):
+        def capture(browser, source, account):
+            try:
+                raise RuntimeError("page secret: hidden meter")
+            except RuntimeError:
+                raise KeyboardInterrupt()
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        visible = {"capture_dashboard": capture}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(KeyboardInterrupt) as raised:
+            D["main"]()
+        error = raised.exception
+        printed = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+        self.assertIn("KeyboardInterrupt", printed)
+        self.assertNotIn("page secret", printed)
 
     def test_page_reader_import_noise_never_reaches_the_observation_stream(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
