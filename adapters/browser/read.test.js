@@ -1000,6 +1000,19 @@ test("reject grant tables paginated by a plain link", () => {
   assert.deepEqual(run("openai", [button(), table(), hidden]), [credit]);
 });
 
+test("reject grant tables paginated by numbered page controls", () => {
+  for (const label of ["Page 2", "Go to page 12"]) {
+    for (const extra of [
+      button(label),
+      element("button", { "aria-label": label }, [], "2"),
+      element("a", { href: "#page" }, [], label),
+    ]) {
+      assert.equal(run("openai", [button(), table(), extra]), null);
+    }
+  }
+  assert.deepEqual(run("openai", [button(), table(), button("Page 1")]), [credit]);
+});
+
 test("Claude usage stops scanning dialogs after a second Usage match", () => {
   const first = panel();
   const second = panel();
