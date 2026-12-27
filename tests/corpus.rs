@@ -2191,6 +2191,51 @@ fn example_fingerprint_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn example_cleanup_stays_private_after_a_fingerprint_drops_the_hook() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "example_cleanup_panic_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-example-cleanup"));
+    assert!(log.contains("panic while preparing examples"));
+}
+
+#[test]
+#[ignore]
+fn example_cleanup_panic_in_a_process_of_its_own() {
+    struct Example(&'static str);
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            self.0.as_bytes()
+        }
+    }
+    impl Drop for Example {
+        fn drop(&mut self) {
+            panic!("invalid input: {}", self.0);
+        }
+    }
+    let failed = std::panic::catch_unwind(|| {
+        odd::each_with(
+            vec![Example("private-example-cleanup")],
+            |_| true,
+            std::time::Duration::from_secs(60),
+            |_| {
+                drop(std::panic::take_hook());
+                [0, 0]
+            },
+        );
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn a_reader_timeout_prints_its_diagnostic_instead_of_hiding_it() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

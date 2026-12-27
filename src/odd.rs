@@ -532,6 +532,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             let example_key = |text: &[u8]| {
                 making_text.store(true, Ordering::Release);
                 let key = fingerprint(text);
+                // The fingerprint may have replaced the hook before the example is dropped.
+                hide_reader_panics();
                 making_text.store(false, Ordering::Release);
                 key
             };
