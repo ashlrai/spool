@@ -2784,6 +2784,25 @@ print(json.dumps(%r))
             said = usage.read_codex(Mock(kill=Mock(side_effect=ended.set)))
         self.assertEqual(said, ({"rateLimits": {}}, {}))
 
+    def test_read_codex_discards_models_returned_after_expiry(self):
+        limits = {"rateLimits": {}}
+        row = {"model": "gpt-6.3-astra", "isDefault": True,
+               "defaultReasoningEffort": "medium"}
+
+        def ask(method, request_id, params):
+            return {"data": [row]} if method == "model/list" else limits
+
+        def timer(seconds, expire):
+            return Mock(start=Mock(side_effect=expire))
+
+        child = Mock()
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.multiple(
+            usage, WINDOWS=True, Timer=timer,
+            rpc_client=Mock(return_value=(lambda *_: None, ask)),
+        ):
+            self.assertEqual(usage.read_codex(child), (limits, {}))
+        child.kill.assert_called_once_with()
+
     def test_read_codex_stops_at_rows_that_cannot_fit_the_wire(self):
         rows = [
             {

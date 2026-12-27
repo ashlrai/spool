@@ -515,13 +515,20 @@ def read_codex(child, *, want_models=True):
             found = {}
             named, checked = set(), None  # Models share a few effort names.
             # Spool's worker always goes to OpenAI, whatever the settings name.
-            timer = Timer(10, lambda: kill_group(child))
+            expired = []
+
+            def expire():
+                expired.append(1)
+                kill_group(child)
+
+            timer = Timer(10, expire)
             timer.start()
             try:
                 rows = ask("model/list", 3, {"modelProvider": "openai"})["data"]
             finally:
                 timer.cancel()
                 timer.join()
+            require(not expired)
             require(isinstance(rows, list) and len(rows) <= 800)
             for place, row in enumerate(rows):
                 model = row["model"]
