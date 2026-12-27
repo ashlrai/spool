@@ -276,6 +276,7 @@ def codex_start(args, job):
         raise Refused(f"`codex` could not be started: {run.strerror or run}.") from None
     end = time.monotonic() + args.seconds
     over, pending, signed_out, last, delay = False, bytearray(), False, "nothing", 0.2
+    begun = False  # Also when the session's identity cannot be used.
     checked = codex_stat(path)
     if (checked.st_dev, checked.st_ino) != (created.st_dev, created.st_ino):
         raise OSError("The file changed while the session started.")
@@ -295,6 +296,7 @@ def codex_start(args, job):
                 got = True
                 lines, pending = codex_lines(pending, chunk)
                 signed_out, last = codex_heard(lines, signed_out, last)
+                begun = begun or any(THREAD_STARTS.search(line) for line in lines)
                 for event in codex_events(lines, "thread.started"):
                     errors.close()
                     return started("codex", codex_note_thread(path, event))
@@ -309,6 +311,9 @@ def codex_start(args, job):
             delay = 0.2 if got else delay
             time.sleep(min(delay, max(0, end - time.monotonic())))
             delay = min(5.0, delay * 2)
+    if over and begun:  # The log stays, so the job cannot begin twice.
+        errors.close()
+        raise InvalidReply("codex returned no usable session identity.")
     if over:
         errors.seek(0)
         pending = bytearray()

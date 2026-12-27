@@ -1560,6 +1560,32 @@ class CodexTests(unittest.TestCase):
         self.assertIn("The file is a symbolic link. ", said["why"])
         self.assertIn(hosted.PAGES["codex"], said["why"])
 
+    def test_a_codex_session_without_a_usable_identity_is_not_refused_or_repeated(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: 1)
+
+        def start(argv, stdout, **options):
+            stdout.write(b'{"type": "thread.started", "thread_id": "../odd"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        said = []
+        with patch.object(hosted.subprocess, "Popen", side_effect=start) as opened, \
+                patch.object(hosted.shutil, "which", return_value=str(self.root / "codex")):
+            for _ in range(2):
+                with patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+                    said.append(hosted.answer(args))
+        self.assertEqual([each["state"] for each in said], ["unclear", "unclear"])
+        self.assertIn("no usable session identity", said[0]["why"])
+        self.assertIn(hosted.PAGES["codex"], said[0]["why"])
+        self.assertTrue(path.exists())
+        self.assertEqual(opened.call_count, 1)
+
     def test_a_codex_start_timeout_says_what_to_do_next(self):
         args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
                                          seconds=10, routine=None, organization=None, most_acus=None, model=None)
