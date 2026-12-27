@@ -2089,6 +2089,31 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(raised.exception.fields["component"], "source_root")
                 self.assertFalse(self.calls.exists())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX search permission")
+    def test_source_root_that_turns_unreadable_is_named(self):
+        parent = self.root / "parent"
+        (parent / "src").mkdir(parents=True)
+        (parent / "src" / "a b").write_text("ok")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, root="parent/src")))
+        pins = watch.Pins()
+        watch.Mission(self.mission, pins, {})
+        parent.chmod(0o000)
+        try:
+            with self.assertRaises(watch.Refused) as raised:
+                pins.check()
+        finally:
+            parent.chmod(0o700)
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="unreadable",
+                component="source_root",
+                action="make it readable or correct its path, then restart watch",
+            ),
+        )
+        pins.check()
+
     def test_second_mission_cannot_repin_a_replaced_source_root(self):
         second = self.root / "second.json"
         second.write_bytes(self.mission.read_bytes())

@@ -138,6 +138,8 @@ def directory(path, follow=True):
     """Device and inode of the folder at path, or None when it is gone or not a folder."""
     try:
         info = os.stat(path) if follow else os.lstat(path)
+    except PermissionError:
+        raise Refused("unreadable", "source_root") from None
     except OSError:
         return None
     return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
