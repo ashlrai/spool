@@ -1348,6 +1348,18 @@ class SlackTests(unittest.TestCase):
             with self.assertRaises(bus.Hold):
                 bus.proof(dict(ROUTE, text=BODY), dict(dict(ts="1700000000.000001", text=BODY), **extra))
 
+    def test_reconcile_holds_unreceiptable_pending_text_before_calling_slack(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=None, expect="2" * 64,
+                      submitted=1700000000, service_time=None, thread=None)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
+        sent = dict(ts="1700000001.000000", user=USER, text=BODY)
+        with patch.object(bus, "pending_sender", return_value=USER) as sender:
+            with patch.object(bus, "api", return_value={"messages": [sent]}) as api:
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.reconcile(local, TOKEN, "issue", packet["expect"], sent["ts"], USER)
+                sender.assert_not_called()
+                api.assert_not_called()
+
     def test_reconcile_falls_back_to_submitted_when_service_time_is_null(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
                       submitted=1700000000, service_time=None, thread=None)

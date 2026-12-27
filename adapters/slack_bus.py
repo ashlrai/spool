@@ -390,6 +390,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(_matches(STAMP, stamp))
     packet = local.call("pending", msg)
     check(packet["expect"] == digest, "preview_changed")
+    check(_valid_text(packet.get("text")))
     root = packet.get("thread")
     if root is not None:
         check(_matches(STAMP, root) and tuple(map(int, stamp.split("."))) > tuple(map(int, root.split("."))))
