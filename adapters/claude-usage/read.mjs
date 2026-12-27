@@ -409,6 +409,7 @@ export async function collect(query, options, config) {
         check(sent && !answered && !event.error && !event.parent_tool_use_id);
         answered = true;
         report = event.usage_report;
+        if (report != null) check(typeof report === "object" && !Array.isArray(report));
         // The result can follow late. Date the reading by its own arrival.
         observed = Math.floor(Date.now() / 1000);
         // No result can make this safe. Without one, it would only look late.
@@ -437,7 +438,6 @@ export async function collect(query, options, config) {
           none(event.permission_denials),
       );
       if (report == null) throw told(NO_PLAN);
-      check(typeof report === "object" && !Array.isArray(report));
       const sample = observation(report, options, observed);
       const models = names && (await Promise.race([names, undefined]));
       complete = true;

@@ -2077,14 +2077,25 @@ test("an event that fails while it is read cannot expose its own words", async (
   assert.equal(end.message, "No reliable Claude usage observation");
 });
 
-test("a malformed usage report is no evidence of a missing plan", async () => {
-  for (const value of [false, 0, ""]) {
-    const data = events();
-    data[1].usage_report = value;
+test("refuse a malformed usage report without reading past the answer", async () => {
+  for (const value of [false, 0, "", []]) {
+    const [init, usage, result] = events();
+    usage.usage_report = value;
+    let reads = 0;
+    function* data() {
+      yield init;
+      yield usage;
+      for (let i = 0; i < 256; i++) {
+        reads++;
+        yield { type: "system", subtype: "ui_invalidate", session_id: "s" };
+      }
+      yield result;
+    }
     await assert.rejects(
-      collect(mock([builtin], data, {}), {}, {}),
+      collect(mock([builtin], data(), {}), {}, {}),
       (err) => err.constructor === Error,
     );
+    assert.equal(reads, 0);
   }
 });
 
