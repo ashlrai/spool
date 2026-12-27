@@ -248,6 +248,9 @@ test("a busy computer may take seconds to look at the page", async () => {
   await late.click();
   assert.equal(late.sent[0].payload.rows, null);
   assert.deepEqual(late.closed, [1]);
+  assert.match(late.titles.at(-1), /claude: dashboard unavailable\. The page stayed unreadable or kept changing for 15 seconds\./);
+  assert.match(late.titles.at(-1), /It retries automatically\. If it continues, restart Chrome\./);
+  assert.doesNotMatch(late.titles.at(-1), /check sign-in/);
 });
 
 test("matching reads across a reset keep the earlier observation time", async () => {

@@ -123,12 +123,19 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     for (let attempt = 0; attempt < 24; attempt++) {
       if (attempt) {
         const left = deadline - Date.now();
-        if (left <= 0) return null;
+        if (left <= 0) {
+          lease.timedOut = true;
+          return null;
+        }
         await waitForTab(tab.id, Math.min(left, state.loaded ? 500 : ++waits === 1 ? 5000 : 1000));
       }
       if (ticket !== generation) return null;
       if ((attempt || state.loaded) && !await current(state)) return null;
-      if (ticket !== generation || Date.now() >= deadline) return null;
+      if (ticket !== generation) return null;
+      if (Date.now() >= deadline) {
+        lease.timedOut = true;
+        return null;
+      }
       if (!state.loaded) continue;
       if (documentId && state.url !== documentPage) {
         previous = undefined;
@@ -197,6 +204,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       previous = snapshot;
       previousAt = observed_at;
     }
+    if (Date.now() >= deadline) lease.timedOut = true;
     return null;
   } finally {
     try {
@@ -245,6 +253,8 @@ async function sample(profile, ticket) {
     if (open) return note;
     if (lease.denied) return "dashboard unavailable. Site access is off. In chrome://extensions, open Spool Usage details and allow site access.";
     if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically. If it continues, restart Chrome.";
+    if (lease.timedOut) return "dashboard unavailable. The page stayed unreadable or kept changing for 15 seconds. " +
+      "It retries automatically. If it continues, restart Chrome.";
     if (!reading) {
       const setting = profile.source === "claude" ? "the time zone" :
         profile.source === "grok" ? "the account text" : "the account text and time zone";
