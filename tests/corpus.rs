@@ -370,6 +370,15 @@ fn escaped_quotes_are_not_rescanned_for_every_unfinished_line() {
 }
 
 #[test]
+fn zero_repeats_of_a_reversed_empty_range_do_not_panic() {
+    let mut text = b"abcdef".to_vec();
+    let mut copies = 0;
+    odd::repeat(&mut text, 3..2, 0, || copies += 1);
+    assert_eq!(copies, 0);
+    assert_eq!(text, b"abcdef");
+}
+
+#[test]
 fn repeating_an_empty_segment_does_not_copy() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;

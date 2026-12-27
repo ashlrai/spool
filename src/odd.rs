@@ -168,11 +168,11 @@ pub(crate) fn repeat(
     count: usize,
     mut copied: impl FnMut(),
 ) {
-    let size = range.end - range.start;
-    let start = text.len();
-    if count == 0 || size == 0 {
+    if count == 0 || range.is_empty() {
         return;
     }
+    let size = range.end - range.start;
+    let start = text.len();
     text.extend_from_within(range);
     copied();
     let mut copies = 1;
