@@ -17,7 +17,7 @@
 .welcomeOptions button>svg:first-child{margin-bottom:12px;color:var(--brand)}
 .welcomeOptions button>svg:last-child{position:absolute;top:24px;right:24px;color:var(--soft)}
 .welcomeOptions button:hover>svg:last-child{color:var(--brand)}
-.welcomeActions{display:flex;gap:12px;margin:24px 0 12px}
+.welcomeActions{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0 12px}
 .welcomeActions .btn{min-height:36px;padding:0 16px}
 .publicView{width:min(1080px,100%);margin:auto;padding:var(--pad) 0}
 .publicView>.link{margin-left:var(--pad)}

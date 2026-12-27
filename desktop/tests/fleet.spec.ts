@@ -22,7 +22,7 @@ test('first launch to an independently replayed, exportable patch without an acc
   // From transparent, which is a clear black, older WebKitGTK fades through grey.
   await expect(page.locator('.welcome')).toHaveCSS('background-image',/rgba\(255, 255, 255, 0\)/)
   await capture(page,'welcome')
-  await page.getByRole('button',{name:/Join the project/}).click()
+  await page.getByRole('button',{name:/Contribute to Spool/}).click()
   await capture(page,'community')
   await page.getByText('← Back to Spool').click()
   await button(page,'Try offline').click()

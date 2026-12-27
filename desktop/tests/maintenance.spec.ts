@@ -516,7 +516,7 @@ test('what somebody wrote for one factory does not come up in another',async({pa
   fixture.gone=true
   await stood(page,{page:'queue','leader.text':'Half a question','queue.filter':'Failed',panel:true})
   await page.goto('/')
-  await button(page,'Open pool').click()
+  await button(page,'Open an existing factory').click()
   await expect(page.getByRole('textbox',{name:'Message the leader'})).toHaveValue('')
   await visit(page,'Queue')
   await expect(page.getByRole('button',{name:/^Failed/})).toHaveAttribute('aria-pressed','false')
