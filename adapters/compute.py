@@ -353,7 +353,10 @@ def running():
                 if not SERVER.match(command):
                     continue
                 try:
-                    memory_bytes = int(fields[1].decode("ascii")) * 1024
+                    # BusyBox ps shortens large sizes, as in 1.5g.
+                    size = fields[1]
+                    power = {b"m": 2, b"g": 3, b"t": 4}.get(size[-1:])
+                    memory_bytes = int(float(size[:-1]) * 1024**power) if power else int(size.decode("ascii")) * 1024
                     clock = CPU_TIME.fullmatch(fields[2])
                     if not clock:
                         continue
