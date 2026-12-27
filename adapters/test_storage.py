@@ -2640,6 +2640,15 @@ class StorageTests(unittest.TestCase):
                     storage.main()
         self.assertIn("--free must be zero or more", error.getvalue())
 
+    def test_an_amount_to_free_that_is_no_number_says_what_to_give(self):
+        for text in ("5GB", "1.5", "everything"):
+            with self.subTest(text=text), patch.object(sys, "argv", ["storage.py", "--free", text]):
+                with contextlib.redirect_stderr(io.StringIO()) as error:
+                    with self.assertRaises(SystemExit):
+                        storage.main()
+                self.assertIn(f"'{text}' is not a number of bytes, give a whole number such as 1000000000, or all",
+                              error.getvalue())
+
     def test_a_negative_time_limit_says_what_is_wrong(self):
         with patch.object(sys, "argv", ["storage.py", "--seconds", "-1"]):
             with contextlib.redirect_stderr(io.StringIO()) as error:

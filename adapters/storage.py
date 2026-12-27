@@ -865,11 +865,20 @@ def alone():
     return True
 
 
+def amount(text):
+    """How many bytes to free. `all` has no end."""
+    try:
+        return float("inf") if text == "all" else int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a number of bytes, give a whole number such as 1000000000, or all")
+
+
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     # 0 removes only what can never be used again. A number also takes unused
     # caches, oldest use first, until that much is free. `all` takes every one.
-    parser.add_argument("--free", type=lambda text: float("inf") if text == "all" else int(text))
+    parser.add_argument("--free", type=amount)
     parser.add_argument("--leftovers", action="store_true")
     parser.add_argument("--seconds", type=int, default=240)
     args = parser.parse_args()
