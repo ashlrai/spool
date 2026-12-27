@@ -361,9 +361,10 @@ export async function collect(query, options, config) {
         continue;
       }
       if (!session) {
+        const eventSession = event.session_id;
         check(
-          typeof event.session_id === "string" &&
-            event.session_id.length &&
+          typeof eventSession === "string" &&
+            eventSession.length &&
             event.type === "system" &&
             event.subtype === "init" &&
             none(event.tools) &&
@@ -375,8 +376,8 @@ export async function collect(query, options, config) {
               return allowed.delete(name) && p.source === name + "@builtin";
             }),
         );
-        if (displaySession) check(event.session_id === displaySession);
-        session = event.session_id;
+        if (displaySession) check(eventSession === displaySession);
+        session = eventSession;
         continue;
       }
       check(event.session_id === session);

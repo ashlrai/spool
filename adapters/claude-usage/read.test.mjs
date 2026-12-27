@@ -1307,6 +1307,18 @@ test("reject mixed sessions, tools, credit fallback and any model execution", as
   }
 });
 
+test("an init session that changes cannot join another session", async () => {
+  const data = events();
+  let reads = 0;
+  Object.defineProperty(data[0], "session_id", {
+    get() { return ++reads <= 2 ? "s" : "other"; },
+  });
+  data[1].session_id = "other";
+  data[2].session_id = "other";
+  await assert.rejects(collect(mock([builtin], data, {}), {}, {}));
+  assert.equal(reads, 1);
+});
+
 test("read the usage of a result only once", async () => {
   const data = events();
   const counted = {
