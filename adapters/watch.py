@@ -610,12 +610,13 @@ def main():
     if len({pins.files[path][1][:2] for path in app.mission}) != len(missions):
         raise Refused("duplicate_mission")
     pins.contents.clear()
+    turns = list(enumerate(missions, 1))
     while True:
         time.sleep(app.interval)
         pins.check()
         failure = 0
         seen = {}
-        for index, mission in enumerate(missions, 1):
+        for place, (index, mission) in enumerate(turns, 1):
             name, code, reason = mission.poll(app, pins, index, seen)
             if code and mission.last_error != (name, code, reason):
                 action = "run watch again" if app.once else "watch retries on the next tick"
@@ -640,6 +641,15 @@ def main():
                 )
             mission.last_error = (name, code, reason)
             failure = failure or code
+            # A full hold means the call timed out just now. The others would wait as long,
+            # so end this tick and let the next one start after this mission.
+            if (
+                reason == "spool_timeout"
+                and not app.once
+                and mission.hold[1] == mission.hold[2] - 1
+            ):
+                turns = turns[place:] + turns[:place]
+                break
         if app.once:
             return failure
 

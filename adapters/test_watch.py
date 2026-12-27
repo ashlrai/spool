@@ -1105,6 +1105,41 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_hung_spool_is_called_once_per_tick(self):
+        extra = []
+        for i in range(11):
+            mission = self.root / f"mission-{i}.json"
+            mission.write_bytes(self.mission.read_bytes())
+            extra.extend(["--mission", mission])
+        real = subprocess.run
+        ticks = iter(range(13))
+        calls = []
+
+        def tick(_):
+            next(ticks)
+            calls.append(0)
+
+        def run(argv, **kwargs):
+            calls[-1] += 1
+            if len(calls) <= 12:
+                raise subprocess.TimeoutExpired(argv, 10)
+            return real(argv, **kwargs)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command(*extra)), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=tick)), patch.object(
+                subprocess, "run", run
+            ):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # One call per hung tick, then inspect and add for all 12 once Spool answers.
+        self.assertEqual(calls, [1] * 12 + [24])
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(
+            [(e["event"], e["mission"]) for e in events],
+            [(name, i) for name in ("inspect_failed", "queued") for i in range(1, 13)],
+        )
+
     def test_timeout_explains_automatic_retry(self):
         output = io.StringIO()
         timeout = subprocess.TimeoutExpired([str(self.controller), "queue", "inspect"], 10)
