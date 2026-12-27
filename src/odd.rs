@@ -209,7 +209,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
     let inspect = || (*inspected.borrow_mut())();
     let next_quote = |rest: &[u8], quote: u8| {
         let mut escaped = false;
-        rest.iter().position(|&b| {
+        rest.iter().enumerate().position(|(i, &b)| {
             inspect();
             if escaped {
                 escaped = false;
@@ -218,7 +218,12 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
                 escaped = true;
                 false
             } else {
+                // An apostrophe between letters closes nothing. Look past it.
                 b == quote
+                    && !(quote == b'\''
+                        && i > 0
+                        && rest[i - 1].is_ascii_alphanumeric()
+                        && rest.get(i + 1).is_some_and(u8::is_ascii_alphanumeric))
             }
         })
     };
@@ -234,17 +239,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
         {
             return answer;
         }
-        let mut next = next_quote(rest, quote);
-        // An apostrophe between letters closes nothing. Look past it.
-        while let Some(i) = next
-            && quote == b'\''
-            && i > 0
-            && rest[i - 1].is_ascii_alphanumeric()
-            && rest.get(i + 1).is_some_and(u8::is_ascii_alphanumeric)
-        {
-            next = next_quote(&rest[i + 1..], quote).map(|n| i + 1 + n);
-        }
-        let Some(i) = next else {
+        let Some(i) = next_quote(rest, quote) else {
             cached[slot] = Some((text.len() + 1, false));
             return false;
         };

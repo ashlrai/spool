@@ -669,6 +669,13 @@ fn unfinished_quote_leaves_a_field_that_starts_with_a_separator_whole() {
 }
 
 #[test]
+fn a_contraction_in_the_next_field_does_not_close_an_unfinished_quote() {
+    let text = b"'job\n'/don't'";
+    assert_eq!(odd::word(text, 2), 0..4);
+    assert_eq!(odd::word(text, 7), 5..13);
+}
+
+#[test]
 fn an_apostrophe_does_not_close_an_unfinished_quote_before_it() {
     let text = b"'job\ndon't stop";
     assert_eq!(odd::word(text, 2), 0..4);
