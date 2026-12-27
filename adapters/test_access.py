@@ -1713,6 +1713,20 @@ class Readiness(unittest.TestCase):
                      {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 2)
 
+    def test_a_stderr_closed_before_the_start_keeps_errors_out_of_stdout(self):
+        source = Path(access.__file__).read_text()
+        stdout = io.StringIO()
+        with patch.object(sys, "argv", [access.__file__, "PRIVATE"]), \
+                patch.object(sys, "stdout", stdout), \
+                patch.object(sys, "stderr", None):
+            with self.assertRaises(SystemExit) as ended:
+                exec(compile(source, access.__file__, "exec"),
+                     {"__name__": "__main__"})
+            if sys.stderr:
+                sys.stderr.close()
+        self.assertEqual(ended.exception.code, 2)
+        self.assertEqual(stdout.getvalue(), "")
+
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)

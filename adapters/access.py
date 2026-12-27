@@ -493,6 +493,10 @@ def observe(names=COMMANDS):
 
 
 if __name__ == "__main__":
+    # Closed before Python started, it is None and print() would write to standard output instead.
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
+
     def closed_pipe(kind, why="standard output is closed"):
         with suppress(OSError, ValueError):
             print(f"access.py could not write its {kind}: {why or 'output failed'}. Run it again with a writable output.",
