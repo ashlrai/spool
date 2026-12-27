@@ -1559,33 +1559,44 @@ class Keeper:
         Whoever calls an agent shares a lock in the folder of the factory, and a
         shift has one of its own there.
         """
-        states = {self.state} if self.state else set()
         settings = Path(os.environ.get("XDG_CONFIG_HOME") or (
             os.environ["APPDATA"] if os.name == "nt" else self.home / ".config"))
-        try:
-            states.update(factory_states(settings / "spool/factories"))
-        except (Stop, OSError, ValueError, KeyError, TypeError) as error:
-            raise Stop("factory_registry_unreadable") from error
-        with contextlib.ExitStack() as held:
+        end = time.monotonic() + wait
+        delay = 0.2
+        while True:
+            states = {self.state} if self.state else set()
             try:
-                for state in states:
-                    # An absent lock can belong to an old registration, but an
-                    # unreadable lock cannot prove that its owner stopped working.
-                    for path in (state / "software.lock", state / "queue/worker.lock"):
-                        try:
-                            path.lstat()
-                        except FileNotFoundError:
-                            continue
-                        if path.name == "software.lock":
-                            held.enter_context(exclusive(path, wait))
-                        else:
-                            with exclusive(path, wait):
-                                pass
-                # An agent of the computer that sent this can have come since.
-                require(not (PARCEL and worker_active()), "at_work")
-            except (Stop, OSError) as error:
-                raise Stop("at_work") from error
-            yield
+                states.update(factory_states(settings / "spool/factories"))
+            except (Stop, OSError, ValueError, KeyError, TypeError) as error:
+                raise Stop("factory_registry_unreadable") from error
+            with contextlib.ExitStack() as held:
+                try:
+                    for state in sorted(states):
+                        # An absent lock can belong to an old registration, but an
+                        # unreadable lock cannot prove that its owner stopped working.
+                        for path in (state / "software.lock", state / "queue/worker.lock"):
+                            try:
+                                path.lstat()
+                            except FileNotFoundError:
+                                continue
+                            if path.name == "software.lock":
+                                held.enter_context(exclusive(path))
+                            else:
+                                with exclusive(path):
+                                    pass
+                    # An agent of the computer that sent this can have come since.
+                    require(not (PARCEL and worker_active()), "at_work")
+                except (Stop, OSError) as error:
+                    # Wait only for contention, not an unsafe or unreadable path.
+                    if not isinstance(error, Stop) or str(error) != "update_busy" or time.monotonic() >= end:
+                        raise Stop("at_work") from error
+                else:
+                    yield
+                    return
+            # Do not keep an idle factory from starting while another is busy.
+            # All reservations are reacquired for the actual exchange.
+            time.sleep(min(delay, max(0, end - time.monotonic())))
+            delay = min(1.0, delay * 2)
 
     def works(self):
         with contextlib.suppress(Stop), self.rest(0):

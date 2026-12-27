@@ -356,6 +356,100 @@ class KeepTests(unittest.TestCase):
         with updater.exclusive(other / "software.lock"):
             pass  # They go on.
 
+    def test_an_update_never_waits_with_another_factorys_software_lock(self):
+        tool = self.tool()
+        first, second = self.factory("first"), self.factory("second")
+        self.github.publish("v1.1.0")
+        before = tool.read_bytes()
+        clock = [0.0]
+        acquired, waited = set(), []
+        real = updater.exclusive
+        blocked = None
+
+        @updater.contextlib.contextmanager
+        def lock(path, wait=0):
+            nonlocal blocked
+            if path.name != "software.lock":
+                with real(path, wait):
+                    yield
+                return
+            # Whichever factory the updater sees second is busy for 0.4 seconds.
+            if acquired and path not in acquired and blocked is None:
+                blocked = path
+            if path == blocked and clock[0] < 0.4:
+                self.assertEqual(wait, 0, "do not wait while another software lock is held")
+                raise updater.Stop("update_busy")
+            with real(path, wait):
+                acquired.add(path)
+                try:
+                    yield
+                finally:
+                    acquired.remove(path)
+
+        def wait(seconds):
+            self.assertEqual(acquired, set(), "no factory is held between attempts")
+            self.assertEqual(tool.read_bytes(), before)
+            waited.append(seconds)
+            clock[0] += seconds
+
+        real_activate = updater.Installer.activate
+        def activate(app, *args, **kwargs):
+            self.assertEqual(acquired, {first / "software.lock", second / "software.lock"})
+            return real_activate(app, *args, **kwargs)
+
+        with patch.object(updater, "exclusive", side_effect=lock), \
+                patch.object(updater.Keeper, "BRIEF", 1), \
+                patch.object(updater.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(updater.time, "sleep", side_effect=wait), \
+                patch.object(updater.Installer, "activate", autospec=True, side_effect=activate):
+            row = self.row(self.keep("due"), tool)
+        self.assertEqual(row["version"], "1.1.0")
+        self.assertEqual(waited, [0.2, 0.4])
+        self.assertEqual(acquired, set())
+
+    def test_a_wait_for_factory_locks_has_one_deadline_and_rechecks_registry(self):
+        first, second = self.factory("first"), self.factory("second")
+        keeper = updater.Keeper(self.home, self.target)
+        clock = [0.0]
+        acquired, scans = set(), []
+        bad = [False]
+
+        @updater.contextlib.contextmanager
+        def lock(path, wait=0):
+            self.assertEqual(wait, 0)
+            if path == second / "software.lock":
+                raise updater.Stop("update_busy")
+            acquired.add(path)
+            try:
+                yield
+            finally:
+                acquired.remove(path)
+
+        def wait(seconds):
+            self.assertEqual(acquired, set())
+            clock[0] += seconds
+
+        def registry(_):
+            scans.append(clock[0])
+            if bad[0] and clock[0] > 0:
+                raise ValueError("unreadable fixture")
+            return {first, second}
+
+        with patch.object(updater, "exclusive", side_effect=lock), \
+                patch.object(updater, "factory_states", side_effect=registry), \
+                patch.object(updater.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(updater.time, "sleep", side_effect=wait):
+            with self.assertRaisesRegex(updater.Stop, "^at_work$"), keeper.rest(0.5):
+                self.fail("an active factory must not be exchanged")
+            self.assertEqual(clock[0], 0.5)
+            self.assertGreater(len(scans), 1)
+            self.assertEqual(acquired, set())
+            clock[0], bad[0] = 0.0, True
+            with self.assertRaisesRegex(updater.Stop, "^factory_registry_unreadable$"), keeper.rest(0.5):
+                self.fail("an unknown factory registry must not be exchanged")
+            self.assertEqual(clock[0], 0.2)
+            self.assertEqual(acquired, set())
+
     def test_an_unreadable_existing_factory_lock_holds_the_staged_exchange(self):
         tool, state = self.tool(), self.factory("here")
         other = self.factory("other")
