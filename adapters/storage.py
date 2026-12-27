@@ -451,10 +451,14 @@ class Models:
                             "select model_id, max(timestamp_hour) from model_usage_hourly group by 1")
                             if type(stamp) is int and stamp >= 0}
         prefixes, ancestors = {}, set()
-        for place, (other, row) in enumerate(self.found.items()):
-            other_path = str(other) + os.sep
-            prefixes.setdefault(other_path, (place, row))
-            ancestors.update(other_path[:end + 1] for end, char in enumerate(other_path) if char == os.sep)
+
+        def know(path, row):
+            # The number tells which came first, for a path inside several.
+            prefixes.setdefault(path, (len(prefixes), row))
+            ancestors.update(path[:end + 1] for end, char in enumerate(path) if char == os.sep)
+
+        for other, row in self.found.items():
+            know(str(other) + os.sep, row)
         roots = settings.get("model", {})
         roots = roots.get("model_dirs") if isinstance(roots, dict) else []
         if not isinstance(roots, list):
@@ -470,16 +474,14 @@ class Models:
                 continue
             for name in names:
                 path = os.path.realpath(os.path.join(root, name)).rstrip(os.sep) + os.sep
-                hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
-                           if char == os.sep and path[:end + 1] in prefixes), default=None)
-                row = hit[1] if hit else None
+                row = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
+                           if char == os.sep and path[:end + 1] in prefixes), default=(0, None))[1]
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
                 elif path not in ancestors and not (self.home + os.sep).startswith(path) and os.path.isdir(path):
                     row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
                     if self.found.get(path[:-1]) is row:
-                        prefixes.setdefault(path, (len(self.found), row))
-                        ancestors.update(path[:end + 1] for end, char in enumerate(path) if char == os.sep)
+                        know(path, row)
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         cache = settings.get("cache", {})
