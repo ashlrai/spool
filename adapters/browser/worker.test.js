@@ -546,6 +546,27 @@ test("activation while the owned tab closes invalidates matching readings", asyn
   assert.equal(w.sent[0].payload.rows, null);
 });
 
+test("a tab that Chrome briefly refuses to close is closed without pausing the source", async () => {
+  for (const taken of [false, true]) {
+    const w = worker();
+    const close = w.chrome.tabs.remove;
+    let tries = 0;
+    w.chrome.tabs.remove = async id => {
+      if (++tries < 3) {
+        if (taken) w.chrome.tabs.onActivated.fire({ tabId: id });
+        throw Error("Tabs cannot be edited right now");
+      }
+      await close(id);
+    };
+    await w.click();
+    assert.equal(tries, taken ? 1 : 3);
+    assert.deepEqual(w.closed, taken ? [] : [1]);
+    assert.deepEqual(w.sent[0].payload.rows, taken ? null : rows);
+    assert.deepEqual(w.session, taken ? { "paused.claude": true } : {});
+    assert.match(w.titles.at(-1), taken ? /claude: paused/ : /claude: accepted/);
+  }
+});
+
 test("no tab opens if storage cannot record a poll in progress", async () => {
   const w = worker();
   w.chrome.storage.session.set = async () => { throw Error("private"); };

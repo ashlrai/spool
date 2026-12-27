@@ -209,11 +209,19 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     return null;
   } finally {
     try {
-      // Recheck at the last possible point. A changed tab also voids the sample.
-      if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
-      state.closing = true;
-      await chrome.tabs.remove(tab.id);
-      lease.closed = true;
+      // Chrome refuses to close a tab while the person drags any tab. Try again shortly.
+      for (let tries = 1; !lease.closed; tries++) {
+        // Recheck at the last possible point. A changed tab also voids the sample.
+        if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
+        state.closing = true;
+        try {
+          await chrome.tabs.remove(tab.id);
+          lease.closed = true;
+        } catch (error) {
+          if (tries === 5) throw error;
+          await waitForTab(tab.id, 1000);
+        }
+      }
       if (owned.get(tab.id) !== state || (sampledPage && (!state.loaded || state.url !== sampledPage))) throw new Error();
     } finally {
       owned.delete(tab.id);
