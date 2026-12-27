@@ -642,6 +642,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         std::mem::forget(cleaned);
         // Dropping the cleanup panic payload may have replaced the hook too.
         hide_reader_panics();
+        // What the reader panicked with gets the whole time limit to clean up too.
+        preparing.fetch_add(1, Ordering::Release);
         let outcome = caught(|| result.ok()).unwrap_or_else(|error| {
             // Dropping what that panicked with may panic again or leak input.
             std::mem::forget(error);

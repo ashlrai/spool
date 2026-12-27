@@ -1693,6 +1693,35 @@ fn reader_and_fingerprint_cleanup_each_get_the_whole_time_limit() {
 }
 
 #[test]
+fn reader_and_panic_payload_cleanup_each_get_the_whole_time_limit() {
+    use std::time::Duration;
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    }
+    let reader = Guard;
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_within(
+            vec!["[1]"],
+            move |_| {
+                let _ = &reader;
+                std::panic::panic_any(Guard);
+            },
+            Duration::from_secs(1),
+        );
+    }))
+    .expect_err("a panicking reader was accepted");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("the reader panicked before answering input 1"),
+        "{message}"
+    );
+    assert!(!message.contains("did not finish"), "{message}");
+}
+
+#[test]
 fn idle_reader_checks_ten_times_per_second() {
     let checks = std::time::Duration::from_secs(1).as_millis() / odd::POLL.as_millis();
     assert_eq!(checks, 10);
