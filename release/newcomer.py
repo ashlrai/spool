@@ -176,11 +176,14 @@ class Person:
         self.python = sys.executable
         self.inside = []
         self.container = None
-        # They have no account, so the token stays with `gh`, and so do the files
-        # that steer later steps of the job, like GITHUB_ENV. PowerShell 7 starts
-        # this program and would lead an older one to the wrong modules.
-        env = {k: v for k, v in os.environ.items()
-               if not k.upper().startswith(("GH_", "GITHUB_", "ACTIONS_", "PSMODULEPATH"))}
+        # They have no account. A secret may have any name, so they only get what
+        # the install line and its shell need.
+        needed = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
+                  "LC_MESSAGES", "TERM", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR",
+                  "COMSPEC", "PATHEXT", "USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+                  "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROCESSOR_ARCHITECTURE",
+                  "PROCESSOR_ARCHITEW6432")
+        env = {k: v for k, v in os.environ.items() if k.upper() in needed}
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.

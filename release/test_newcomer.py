@@ -1389,7 +1389,7 @@ class PersonTests(unittest.TestCase):
     def tried(self, system="macOS on Apple silicon"):
         (self.root / "program").write_text(self.program)
         (self.root / "program").chmod(0o755)
-        script = f'{self.installer}\nif [ "$1" = --app ]; then {self.app}; fi'
+        script = f'PROGRAM="$HOME/program"\n{self.installer}\nif [ "$1" = --app ]; then {self.app}; fi'
         for name, says in (("curl", f"cat <<'END'\n{script}\nEND"),
                            ("gh", f"[ $1 = api ] && echo v9.8.7 && exit\n[ -f $3 ] && exit {self.verifies}"),
                            # A container that is this very computer.
@@ -1573,6 +1573,11 @@ class PersonTests(unittest.TestCase):
         with patch.dict(os.environ, GITHUB_ENV=str(steers), GITHUB_TOKEN="made-up", ACTIONS_RUNTIME_TOKEN="made-up"):
             self.assertEqual(self.tried(), {})
         self.assertEqual(steers.read_text(), "")
+
+    def test_a_secret_with_another_name_does_not_reach_what_is_installed(self):
+        self.program = PROGRAM.replace("$GH_TOKEN", "$GH_TOKEN$NPM_TOKEN")
+        with patch.dict(os.environ, NPM_TOKEN="made-up"):
+            self.assertEqual(self.tried(), {})
 
     def test_an_older_version_is_named_with_the_newest(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
