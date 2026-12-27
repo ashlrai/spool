@@ -40,6 +40,26 @@ class FocusedTables(unittest.TestCase):
                              capture_output=True, timeout=5)
         self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_duplicate_labels_stop_matching_after_the_second(self):
+        harness = r"""
+function project(duplicate) {
+    let reads = 0;
+    const label = "Grant";
+    const data = Array.from({length:20}, (_, i) => {
+        const row = ["", "$5"];
+        Object.defineProperty(row, 0, {get() { reads++; return duplicate || i === 0 ? label : "Other"; }});
+        return row;
+    });
+    const result = (() => { BODY })();
+    return {reads, result};
+}
+const duplicate = project(true);
+if (duplicate.result !== "" || duplicate.reads !== 2) process.exit(1);
+const unique = project(false);
+if (unique.result !== "$5" || unique.reads !== 20) process.exit(2);
+"""
+        self.node(harness, visible._MATCH)
+
     def test_shared_ancestors_are_styled_once(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

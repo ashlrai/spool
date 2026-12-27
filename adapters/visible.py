@@ -321,10 +321,16 @@ function run(argv) {
 
 _MATCH = r"""
     if (!Array.isArray(data) || data.length > 32) return '';
-    const matches = data.filter(row => Array.isArray(row) && row.length === 2 && row[0] === label);
-    if (matches.length !== 1 || typeof matches[0][1] !== 'string' ||
-        !/^[0-9$%,. ]{1,32}(?:used|remaining)?$/.test(matches[0][1])) return '';
-    return matches[0][1];
+    let match;
+    for (const row of data) {
+        if (Array.isArray(row) && row.length === 2 && row[0] === label) {
+            if (match) return '';
+            match = row;
+        }
+    }
+    if (!match || typeof match[1] !== 'string' ||
+        !/^[0-9$%,. ]{1,32}(?:used|remaining)?$/.test(match[1])) return '';
+    return match[1];
 """
 _ROWS = r"""
     if (!data || typeof data !== 'object' || !Array.isArray(data.rows)) return '';
