@@ -611,7 +611,7 @@ def grok_run(job):
 
 def grok_look(args, job):
     now = grok("GET", grok_run(job))
-    works = status_is_working("grok", now, ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"), ("FINISHED", "FAILED"))
+    works = status_is_working("grok", now, ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"), ("FINISHED", "FAILED", "ERROR", "CANCELLED", "EXPIRED"))
     git = now.get("git")
     return dict(state="working" if works else "ended",
                 pull_request=pull_request(git.get("branches") if isinstance(git, dict) else None, "prUrl", job["remote"]))

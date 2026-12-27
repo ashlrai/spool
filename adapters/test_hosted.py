@@ -2473,6 +2473,12 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="FAILED"))]
         self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
 
+    def test_a_stopped_or_expired_grok_run_has_ended(self):
+        for status in ("ERROR", "CANCELLED", "EXPIRED"):
+            with self.subTest(status):
+                self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status=status))]
+                self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+
     def test_an_unrecognized_grok_status_is_not_called_ended(self):
         self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="UNRECOGNIZED"))]
         said = self.say("grok", "look")
