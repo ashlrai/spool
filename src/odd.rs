@@ -786,6 +786,7 @@ pub(crate) enum Positions {
     },
     Packed {
         table: Vec<u8>,
+        width: usize,
         bits: usize,
         mask: u128,
     },
@@ -805,13 +806,22 @@ impl Positions {
             }) {
                 return Self::Uniform(width, distinct);
             }
+            // Equal runs need one entry each, even when their order changes.
+            let width = if width > 1 && runs.iter().enumerate().all(|(i, &(_, end))| {
+                end == (i + 1).saturating_mul(width).min(total)
+            }) {
+                width
+            } else {
+                1
+            };
             let bits = (usize::BITS - (distinct - 1).leading_zeros()) as usize;
-            if let Some(packed_bits) = total.checked_mul(bits) {
+            if let Some(packed_bits) = total.div_ceil(width).checked_mul(bits) {
                 let packed_bytes = packed_bits.div_ceil(8);
                 if packed_bytes < runs.len() * std::mem::size_of::<(usize, usize)>() {
                     let mut table = vec![0u8; packed_bytes];
                     let mut start = 0;
                     for &(id, end) in &runs {
+                        let end = end.div_ceil(width);
                         for i in start..end {
                             let bit = i * bits;
                             let byte = bit / 8;
@@ -829,6 +839,7 @@ impl Positions {
                     }
                     return Self::Packed {
                         table,
+                        width,
                         bits,
                         mask: (1u128 << bits) - 1,
                     };
@@ -862,8 +873,13 @@ impl Positions {
                 });
                 runs[from + run].0
             }
-            Self::Packed { table, bits, mask } => {
-                let bit = i * bits;
+            Self::Packed {
+                table,
+                width,
+                bits,
+                mask,
+            } => {
+                let bit = (i / width) * bits;
                 let byte = bit / 8;
                 let shift = bit % 8;
                 let width = (shift + bits).div_ceil(8);

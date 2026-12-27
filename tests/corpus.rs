@@ -188,6 +188,22 @@ fn repeating_examples_with_a_short_last_run_need_no_table() {
 }
 
 #[test]
+fn equal_runs_that_change_order_keep_one_entry_each() {
+    let distinct = 256;
+    let width = 12;
+    let total = distinct * 2 * width;
+    let id = |run: usize| (run + run / distinct) % distinct;
+    let runs = (0..distinct * 2)
+        .map(|i| (id(i), (i + 1) * width))
+        .collect();
+    let positions = odd::Positions::from_runs(runs, distinct, total);
+    assert_eq!(position_bytes(&positions), distinct * 2);
+    for i in 0..total {
+        assert_eq!(positions.get_with(i, || {}), id(i / width));
+    }
+}
+
+#[test]
 fn uneven_example_runs_need_about_one_search_step() {
     let distinct = 16_384;
     let mut total = 0;
