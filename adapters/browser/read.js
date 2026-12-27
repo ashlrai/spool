@@ -275,6 +275,8 @@ function readDashboard(source, account, labels, offers) {
     if (!/^(?:0|[1-9]\d?|100)$/.test(amount) || value !== amount + "% used") return null;
     const resets = section.innerText.split(/\r?\n/).map(clean).filter(line => /^Resets\b/.test(line));
     if (resets.length !== 1 || !/^Resets [A-Z][a-z]{2} \d{1,2}, \d{4} \(UTC\)$/.test(resets[0])) return null;
+    if ([...section.querySelectorAll('button,a,[role="button"],[role="link"]')].some(control =>
+      rendered(control) && text(control).includes(resets[0]))) return null;
     return [["weekly", value, resets[0]]];
   }
 

@@ -642,6 +642,23 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
   }
 });
 
+test("Grok rejects reset dates supplied by embedded controls", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  for (const control of [button("Details"), element("a", {}, [], "Details"),
+    element("div", { role: "button" }, [], "Details"),
+    element("div", { role: "link" }, [], "Details")]) {
+    const bar = element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" });
+    const region = element("div", { role: "region", "aria-label": label }, [bar, control],
+      "Weekly\n" + reset);
+    assert.deepEqual(run("grok", [button(), region], { labels: ["weekly"] }),
+      [["weekly", "24% used", reset]]);
+    control.innerText = reset;
+    assert.equal(run("grok", [button(), region], { labels: ["weekly"] }), null);
+  }
+});
+
 test("Grok rejects weekly usage inside a progress bar", () => {
   const label = "Weekly included usage";
   const bar = element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
