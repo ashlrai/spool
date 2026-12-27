@@ -301,6 +301,14 @@ def codex_start(args, job):
 
 
 def codex_look(args, job):
+    kept = {}  # Where the last piece ended, also when the mark cannot be written.
+    while True:
+        said = codex_step(job, kept)
+        if said:
+            return said
+
+
+def codex_step(job, kept):
     # The log is only added to. An unfinished line is read again only when
     # its end arrives.
     path = codex_log(job)
@@ -313,7 +321,7 @@ def codex_look(args, job):
                            f"Open {PAGES['codex']} to check the session.") from None
     mark = codex_mark(path)
     try:
-        old = json.loads(codex_read_text(mark))
+        old = kept or json.loads(codex_read_text(mark))
         at, ended = old["at"], old["end"]
         seen = old.get("seen")
         if (type(at) is not int or at < 0 or type(ended) is not bool
@@ -356,8 +364,8 @@ def codex_look(args, job):
                 fresh += log.read()
             else:
                 log.seek(seen)
-                fresh = log.read()
-            if LINE_ENDS.search(fresh):
+                fresh = log.read(1 << 16)
+            if b"\n" in fresh or b"\r" in fresh or RARE_ENDS.search(fresh):
                 data = fresh
                 if first and seen and not boundary:
                     skipped = LINE_ENDS.search(data).end()
@@ -369,7 +377,7 @@ def codex_look(args, job):
     if data:
         if RARE_ENDS.search(data):
             lines = data.translate(NEWLINES).splitlines(True)
-            if lines and not LINE_ENDS.search(lines[-1][-1:]):
+            if lines and not lines[-1].endswith((b"\n", b"\r")):
                 data = data[:-len(lines.pop())]
             ended = any(codex_events(lines, "turn.completed", "turn.failed"))
             at += len(data)
@@ -379,8 +387,10 @@ def codex_look(args, job):
                 whole = data if end == len(data) else data[:end]
                 ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
             at += end
-    codex_write_json(mark, dict(at=at, end=ended, seen=seen + len(fresh),
-                                dev=checked.st_dev, ino=checked.st_ino))
+    kept.update(at=at, end=ended, seen=seen + len(fresh), dev=checked.st_dev, ino=checked.st_ino)
+    if fresh and not ended and kept["seen"] < size:
+        return None
+    codex_write_json(mark, kept)
     return dict(state="ended" if ended else "working")
 
 

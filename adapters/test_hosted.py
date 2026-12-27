@@ -364,6 +364,32 @@ class CodexTests(unittest.TestCase):
             log.write(b'"}\n')
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
 
+    def test_a_codex_look_holds_one_piece_of_a_log_that_grew_a_lot(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.started"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write((b"x" * 1022 + b"\n") * 4096 + b'{"type":"turn.completed"}\n')
+        read, real = [], Path.open
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        with patch.object(Path, "open", opened):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertLessEqual(max(read), 1 << 16)
+
     def test_codex_look_does_not_split_lines_that_cannot_end_a_turn(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
