@@ -251,10 +251,6 @@ function showsOnly(event) {
 }
 
 const USAGE_NAME = /^\s*\/*[Uu][Ss][Aa][Gg][Ee]\s*$/;
-const namesUsage = (value) => {
-  check(typeof value === "string");
-  return USAGE_NAME.test(value);
-};
 
 export async function collect(query, options, config) {
   let approve;
@@ -313,7 +309,7 @@ export async function collect(query, options, config) {
     const matchesUsage = (value) => {
       check(typeof value === "string");
       if (checked.has(value)) return false;
-      if (namesUsage(value)) return true;
+      if (USAGE_NAME.test(value)) return true;
       checked.add(value);
       return false;
     };
