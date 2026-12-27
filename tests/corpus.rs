@@ -887,6 +887,14 @@ fn nul_bytes_separate_words_in_odd_text() {
 }
 
 #[test]
+fn asterisks_separate_words_in_odd_text() {
+    let text = b"price*100";
+    assert_eq!(odd::word(text, 2), 0..5);
+    assert_eq!(odd::word(text, 7), 6..9);
+    assert_eq!(odd::word(br#""a*b""#, 3), 0..5);
+}
+
+#[test]
 fn equals_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"a=123", 0), 0..1);
     assert_eq!(odd::word(b"a=123", 3), 2..5);
