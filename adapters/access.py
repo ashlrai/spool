@@ -25,6 +25,7 @@ PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
 NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
+ERRORS = r"error|failed|denied|locked|unavailable|unable|timeout|timed out|expired|revoked|invalid|unauthorized|forbidden|unauthenticated|offline"
 # Those that have a command which tells it and asks no model.
 COMMANDS = {
     "codex": (("login", "status"), rf"codex-cli ({VERSION})"),
@@ -376,7 +377,7 @@ def classify(tool, code, text):
         require(not signed_in or data.get("authMethod") != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
-        warnings = rf"(?:WARNING: (?![^\r\n]*\b(?i:error|failed|denied|locked|unavailable|unable|timeout|timed out|expired|revoked|invalid|unauthorized|forbidden|unauthenticated|offline)\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
+        warnings = rf"(?:WARNING: (?![^\r\n]*\b(?i:{ERRORS})\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (r"Logged in using (?=[^\r\n]*\S)[^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
         require(code == 0)
@@ -384,8 +385,7 @@ def classify(tool, code, text):
         for found in re.finditer(
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with (?=[^\r\n]*\S[ \t]*\.\r?$)[^\r\n]{1,512})\.\r?$"
                 r"|(?m:^(You are (?:not authenticated|using XAI_API_KEY|logged in with)[^\r\n]*)\r?$)"
-                r"|(?i:\b(?:error|failed|denied|unauthorized|forbidden|unavailable|timeout|timed out|expired|revoked|locked"
-                r"|invalid|unauthenticated|unable|could not|offline)\b)", text):
+                rf"|(?i:\b(?:{ERRORS}|could not)\b)", text):
             require(not found.group(2))
             if found.group(1):
                 require(not said)
@@ -414,9 +414,7 @@ def classify(tool, code, text):
             # With network disabled the CLI still identifies its login method.
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
-            require(not re.search(r"\b(?:logged in|(?:un)?authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden"
-                                  r"|failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
-                                  r"|could not|timed out", body, re.I))
+            require(not re.search(rf"\b(?:logged in|authenticated|signed in|{ERRORS})\b|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
         # Work does not extend it. Its maker asks for a new one three days before the last moment.
