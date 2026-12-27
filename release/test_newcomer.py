@@ -1627,6 +1627,25 @@ class MainTests(unittest.TestCase):
         self.assertIn("No space left on device", printed.getvalue())
         self.assertNotIn("::", printed.getvalue())
 
+    def test_the_run_log_says_what_was_wrong_with_a_command_that_exited_0(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(room.name)
+        person = unittest.mock.Mock(app=None)
+        person.install.return_value = (0, ["spool"], "")
+        person.verify.return_value = (0, "", "")
+        person.spool.side_effect = [(0, "spool 9.8.6", ""), (0, '{"status":"verified","promoted":true}', "")]
+        printed = io.StringIO()
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person", return_value=person), \
+                contextlib.redirect_stdout(printed):
+            self.assertEqual(newcomer.main(["try", FEDORA]), "It fails: version")
+        self.assertIn(newcomer.STEPS["version"], printed.getvalue())
+        self.assertIn("The newest release is v9.8.7.", printed.getvalue())
+        self.assertIn("Fix which release it downloads, then run try again.", printed.getvalue())
+
     def test_a_result_keeps_only_what_the_issue_shows_of_a_long_log(self):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)

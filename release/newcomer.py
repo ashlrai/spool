@@ -602,14 +602,15 @@ def main(argv):
     except (OSError, RuntimeError) as error:
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
-        print(inert(failed["result"]), flush=True)
+    # The run log has the whole of what each command said, but not yet what we found wrong with it.
+    kept = {log: ending(log, MOST) for log in set(failed.values())}
+    kept = {step: kept[log] for step, log in failed.items()}
+    for step, log in kept.items():
+        print(inert(f"{STEPS[step]}\n{log}"), flush=True)
     try:
         fd, temp = tempfile.mkstemp(dir=".", prefix="result.json.")
         os.close(fd)
         try:
-            # The run log has the whole of each log.
-            kept = {log: ending(log, MOST) for log in set(failed.values())}
-            kept = {step: kept[log] for step, log in failed.items()}
             Path(temp).write_text(json.dumps({"system": options.system, "failed": kept}), encoding="utf-8")
             os.replace(temp, "result.json")
         except OSError:
