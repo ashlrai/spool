@@ -604,6 +604,8 @@ class Parser(argparse.ArgumentParser):
                            "--reset-at to a future Unix timestamp in seconds and retry.")
         if message.startswith("argument --url: invalid choice:"):
             raise _Problem(_INVALID_URL)
+        if message.startswith("argument --browser: invalid choice:"):
+            raise _Problem("Unsupported browser. Use 'chrome' or 'safari' and retry.")
         require_option(False)
 
 

@@ -2537,8 +2537,12 @@ class VisibleTests(unittest.TestCase):
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], AMOUNT + ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
-        self.args[1] = "CHROME"
-        self.observe(error=INVALID_OPTIONS)
+        self.spawn.assert_not_called()
+
+    def test_unsupported_browser_option_names_the_supported_browsers(self):
+        for browser in ("firefox", "CHROME"):
+            self.args[1] = browser
+            self.observe(error="Unsupported browser. Use 'chrome' or 'safari' and retry.\n")
         self.spawn.assert_not_called()
 
     def test_invalid_window_name_says_what_to_correct(self):
