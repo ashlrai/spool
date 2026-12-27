@@ -224,7 +224,7 @@ def background(fn, *args):
 def environment(folder, status):
     # Identity and help probes use an empty home. Only the exact documented
     # status command can see the host's default profile via the official CLI.
-    home = Path.home() if status else folder
+    home = getattr(PATH_LISTINGS, "env_home", Path.home)() if status else folder
     require(folder.is_absolute() and home.is_absolute())
     env = dict(PATH=join_search_path(SEARCH or (folder / os.devnull,)), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
@@ -264,7 +264,8 @@ def run(exe, tool, args, folder, deadline):
             rule += " (deny network-inbound) (deny network-bind)"
         else:
             rule += " (deny network*)"
-        profile = Path(env["HOME"]) if status and "HOME" in env else Path.home()
+        env_home = getattr(PATH_LISTINGS, "env_home", Path.home)
+        profile = Path(env["HOME"]) if status and "HOME" in env else env_home()
         require(profile.is_absolute())
         os_profile = Path(getattr(PATH_LISTINGS, "home", posix_home)() or profile)
         require(os_profile.is_absolute())
@@ -526,6 +527,7 @@ def observe(names=COMMANDS):
     names = tuple(dict.fromkeys(names))
     entries = path_listings(names)
     user, home = cached(posix_user), cached(posix_home)
+    env_home = cached(Path.home)
     resolved = cached(real_paths)
     stopped, launches = Event(), set()
 
@@ -534,6 +536,7 @@ def observe(names=COMMANDS):
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
         PATH_LISTINGS.home = home
+        PATH_LISTINGS.env_home = env_home
         PATH_LISTINGS.real_paths = resolved
         try:
             return inspect(name, end)
@@ -541,6 +544,7 @@ def observe(names=COMMANDS):
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
             del PATH_LISTINGS.home
+            del PATH_LISTINGS.env_home
             del PATH_LISTINGS.real_paths
             del PATH_LISTINGS.report
 

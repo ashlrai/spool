@@ -935,6 +935,31 @@ class Readiness(unittest.TestCase):
         self.assertEqual(posix_home.call_count, 1)
 
     @unittest.skipIf(access.WINDOWS, "POSIX home directory")
+    def test_observe_looks_up_the_environment_home_once_for_all_launches(self):
+        def popen(*args, **kwargs):
+            return Mock(returncode=0, wait=Mock(return_value=0), stdout=io.BytesIO(b"PRIVATE"))
+
+        def fake_inspect(tool, deadline):
+            status = access.COMMANDS[tool][0]
+            for args in (("--version",), ("--help",)):
+                access.run(self.root, tool, args, self.root, time.monotonic() + 2)
+            if status[1:]:
+                access.run(self.root, tool, (status[0], "--help"), self.root, time.monotonic() + 2)
+            access.run(self.root, tool, status, self.root, time.monotonic() + 2)
+            return IN
+
+        launches = sum(3 + bool(args[1:]) for args, _ in access.COMMANDS.values())
+        with patch.object(access, "MAC", True), \
+                patch.object(access, "posix_home", return_value=str(self.root)), \
+                patch.object(Path, "home", return_value=self.root) as home, \
+                patch.object(access.subprocess, "Popen", side_effect=popen) as start, \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            report = access.observe()
+        self.assertEqual(report["providers"], dict.fromkeys(access.COMMANDS, IN))
+        self.assertEqual(start.call_count, launches)
+        self.assertEqual(home.call_count, 1)
+
+    @unittest.skipIf(access.WINDOWS, "POSIX home directory")
     def test_observe_resolves_the_home_folders_once_for_all_launches(self):
         def popen(*args, **kwargs):
             return Mock(returncode=0, wait=Mock(return_value=0), stdout=io.BytesIO(b"PRIVATE"))
