@@ -2908,6 +2908,18 @@ print(json.dumps(%r))
             usage.agy_models("agy", ".", {})
         self.assertEqual(events, ["cancel", "join", "stop"])
 
+    def test_agy_models_stops_the_cli_when_its_timer_cannot_start(self):
+        class Late(threading.Timer):
+            def start(self):
+                raise TimeoutError()
+
+        child, stop = Mock(), Mock()
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=stop, Timer=Late
+        ), self.assertRaises(TimeoutError):
+            usage.agy_models("agy", ".", {})
+        stop.assert_called_once_with(child)
+
     def test_agy_models_kills_the_cli_when_the_deadline_interrupts_cleanup(self):
         child = Mock(stdout=Mock(read=Mock(return_value=b"")), wait=Mock(return_value=0))
         with _DIRECT, patch.multiple(

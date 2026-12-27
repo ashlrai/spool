@@ -608,14 +608,15 @@ def agy_models(binary, cwd, env, timeout=10):
         kill_group(child)
 
     timer = Timer(timeout, expire)
-    timer.start()
     try:
+        timer.start()
         said = child.stdout.read(MAX_BYTES + 1)
         require(len(said) <= MAX_BYTES and child.wait() == 0)
     finally:
         try:
             timer.cancel()
-            timer.join()
+            if timer.is_alive():  # One that never started cannot be joined.
+                timer.join()
             stop(child)
         except TimeoutError:
             # The fetch's alarm can cut this cleanup short. Leave nothing running.
