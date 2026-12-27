@@ -2196,9 +2196,14 @@ def hands_request(args, request, tmp):
             edits[name] = after
     brief, question = asked(text.strip())
     if request["role"] == "writer" and not edits and not question:
+        others = []
+        with suppress(Exception):
+            others = changed()
+        if others:
+            raise EditRejected("only files outside the writable set changed; edit a writable file")
         raise EditRejected("nothing changed")
     # A reviewer should know when a change leans on a file that is not kept.
-    others = [name for name in changed() if name not in edits]
+    others = [name for name in changed() if name not in edits] if edits else []
     if others and edits:
         brief += "\n\nAlso changed, but not kept: " + ", ".join(others[:20])
     brief = "\n\n".join(part for part in (brief, question) if part)

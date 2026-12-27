@@ -300,6 +300,11 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
         self.assertEqual(done.stderr, "a changed file is not UTF-8 text\n")
 
+    def test_a_change_outside_the_writable_files_says_where_to_work(self):
+        done = self.start("pathlib.Path('tool.py').write_text('x')")
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
+        self.assertEqual(done.stderr, "only files outside the writable set changed; edit a writable file\n")
+
     def test_token_use_is_counted_only_when_there_is_more_of_it(self):
         with mock.patch.dict(os.environ, LC_SPOOL_TRACE="1"), mock.patch.object(worker.Steps, "write"):
             steps = worker.Steps()
