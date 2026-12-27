@@ -841,7 +841,6 @@ pub(in crate::queue) fn run(
             return Ok(report);
         }
     }
-    let budget = mission.budget;
     let opts = super::Options {
         id,
         profile: Source::Repair {
@@ -860,7 +859,7 @@ pub(in crate::queue) fn run(
         Capacity::load(q, &campaign, &opts.id)?
     };
     let item = if !opts.plan
-        && let Some(reason) = cap.blocked(&campaign, &campaign.targets[0], budget)
+        && let Some(reason) = cap.blocked(&campaign, &campaign.targets[0], campaign.profile.budget)
     {
         json!({"state":reason})
     } else {
