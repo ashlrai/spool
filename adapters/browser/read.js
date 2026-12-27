@@ -8,7 +8,7 @@ function readDashboard(source, account, labels, offers) {
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const busy = '[aria-busy="true"]';
   // Nothing inside these belongs to the page around them.
-  const foreign = [unsafe, modal, '[role="progressbar"]'].join(",");
+  const foreign = [unsafe, modal, 'progress', '[role="progressbar"]'].join(",");
   // Never part of an account label, a weekly region or a grant table.
   const barred = foreign + "," + busy;
   const clickable = 'button,a,[role="button"],[role="link"]';
@@ -161,7 +161,7 @@ function readDashboard(source, account, labels, offers) {
       (offers ? "," + group + "," + clickable : "");
     const matches = [];
     for (const d of document.querySelectorAll(dialog)) {
-      if (d.closest(unsafe + ',[role="alertdialog"],[role="progressbar"]') ||
+      if (d.closest(unsafe + ',progress,[role="alertdialog"],[role="progressbar"]') ||
           d.parentElement?.closest('dialog')) continue;
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();

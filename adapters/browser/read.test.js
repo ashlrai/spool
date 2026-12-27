@@ -1361,6 +1361,13 @@ test("Claude usage rejects a card containing a progress bar", () => {
   progress.parentElement = card;
   card.children.push(progress);
   assert.equal(run("claude", [p]), null);
+
+  const nativePanel = panel();
+  const nativeCard = nativePanel.children[1];
+  const native = element("progress", {}, [], week[2]);
+  native.parentElement = nativeCard;
+  nativeCard.children.push(native);
+  assert.equal(run("claude", [nativePanel]), null);
 });
 
 test("a loading Claude card is not masked by a complete card with the same label", () => {
@@ -1377,6 +1384,8 @@ test("a loading Claude card is not masked by a complete card with the same label
 test("Claude usage ignores a dialog inside a progress bar", () => {
   const wrapped = element("div", { role: "progressbar" }, [panel()]);
   assert.equal(run("claude", [wrapped]), null);
+  const native = element("progress", {}, [panel()]);
+  assert.equal(run("claude", [native]), null);
   assert.deepEqual(run("claude", [panel(), wrapped]), [week]);
 });
 
