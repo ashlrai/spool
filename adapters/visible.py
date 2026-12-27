@@ -445,7 +445,7 @@ def _read(browser, script, url, limit, *extra):
                 reader.join(max(0, deadline - time.monotonic()))
                 if reader.is_alive():
                     raise subprocess.TimeoutExpired(argv, 5)
-            except subprocess.TimeoutExpired:
+            except BaseException:  # Leaving Popen on an interrupt does not stop the child.
                 stop()
                 reader.join(0.1)
                 # Closing a pipe still being read would let another file take its number.
