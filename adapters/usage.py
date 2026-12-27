@@ -725,7 +725,12 @@ def fetch(provider, timeout, *, want_models=True, limit_id=None):
         raise Reason("HOME is not set. Set HOME so the CLI can find your sign-in.")
     if WINDOWS and not env["SYSTEMROOT"]:
         raise Reason("SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI.")
-    with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
+    try:
+        temporary = tempfile.TemporaryDirectory(prefix="spool-usage-")
+    except OSError:
+        raise Reason("Could not create a private working folder for the CLI. Check that "
+                     "the system temporary folder exists, is writable and has free space.")
+    with temporary as cwd:
         try:
             child = spawn(command, cwd, env, pipe=bool(read))
         except OSError:

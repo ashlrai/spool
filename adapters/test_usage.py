@@ -1118,6 +1118,24 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             spoil()
             self.assertEqual(self.reject({}, *AGY, "--fetch", why=message), 1)
 
+    def test_fetch_says_when_a_private_working_folder_cannot_be_created(self):
+        env = dict(HOME="home", PATH=str(FILTER.resolve().parent))
+        installed = str(FILTER.resolve().with_name("agy"))
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=False,
+            os=Mock(environ=env, path=usage.os.path),
+            shutil=Mock(which=Mock(return_value=installed)),
+            tempfile=Mock(TemporaryDirectory=Mock(side_effect=OSError("denied"))),
+        ):
+            with self.assertRaises(usage.Reason) as stopped:
+                usage.fetch("agy", 1)
+        self.assertEqual(
+            str(stopped.exception),
+            "Could not create a private working folder for the CLI. Check that the system "
+            "temporary folder exists, is writable and has free space.",
+        )
+
     def test_fetch_says_when_systemroot_is_not_set_on_windows(self):
         message = "SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI."
         installed = str(FILTER.resolve().with_name("codex.exe"))
