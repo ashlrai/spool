@@ -493,6 +493,15 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(said["state"], "refused")
         self.assertIn("It said: The model `gpt-99` does not exist.", said["why"])
 
+    def test_a_refused_codex_start_does_not_repeat_secrets(self):
+        self.env.update(OPENAI_API_KEY=KEY, CODEX_API_KEY="other-" + "key-4567")
+        how = f"Keys {KEY} {self.env['CODEX_API_KEY']} failed at http://keeper:hunter2@proxy.example:8080"
+        said = self.say(how, "codex", "--environment", ENVIRONMENT, "start")
+        self.assertEqual(said["state"], "refused")
+        for secret in (KEY, self.env["CODEX_API_KEY"], "hunter2"):
+            self.assertNotIn(secret, said["why"])
+        self.assertIn("proxy.example:8080", said["why"])
+
     def test_a_refused_codex_start_does_not_pass_on_terminal_controls(self):
         said = self.say("\x1b[2KThe model does not exist.", "codex", "--environment", ENVIRONMENT, "start")
         self.assertEqual(said["state"], "refused")
