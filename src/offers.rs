@@ -791,6 +791,7 @@ fn recorded(pool: &Pool, l: &Ledger, e: &Evidence, p: &Panel, at: u64) -> bool {
             .as_ref()
             .is_none_or(|c| c.status == "observed" || c.requested_at <= at)
         && p.duet_valid(at)
+        && p.duet.keys().all(|id| !l.unavailable.contains(id))
         && week_seen(pool, l, at)
         && {
             #[cfg(test)]
@@ -802,8 +803,7 @@ fn recorded(pool: &Pool, l: &Ledger, e: &Evidence, p: &Panel, at: u64) -> bool {
             coupled
                 && p.duet.iter().all(|(id, r)| {
                     let row = &data[id.as_str()];
-                    !l.unavailable.contains(id)
-                        && row["error"].is_null()
+                    row["error"].is_null()
                         && row["observed_at"] == p.observed_at
                         && row["observed_remaining_bps"] == r.remaining_bps
                         && row["reset_at"] == r.reset_at

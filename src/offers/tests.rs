@@ -3435,6 +3435,29 @@ fn repeated_accepted_duet_captures_change_the_ledger_once() {
 }
 
 #[test]
+fn unavailable_duet_windows_skip_usage_reports_when_checking_saved_readings() {
+    let (p, mut l, view) = fixture();
+    let e = decide(&p, &mut l, &view, 100, false).unwrap();
+    assert!(e.duet);
+    USAGE_REPORTS.with(|count| count.set(0));
+    assert!(recorded(&p, &l, &e, &view, 100));
+    assert_eq!(USAGE_REPORTS.with(|count| count.get()), 1);
+
+    l.block_window(
+        "duet-day",
+        crate::store::MeterFailure {
+            at: 100,
+            passive: true,
+            disabled: false,
+        },
+    );
+    for _ in 0..20 {
+        assert!(!recorded(&p, &l, &e, &view, 100));
+    }
+    assert_eq!(USAGE_REPORTS.with(|count| count.get()), 1);
+}
+
+#[test]
 fn repeated_accepted_captures_build_one_usage_report_each() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();
