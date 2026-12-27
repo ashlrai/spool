@@ -417,6 +417,26 @@ class Readiness(unittest.TestCase):
                 access.classify("grok", 0, "\n".join(lines))
         self.assertEqual(len(matches), 2)
 
+    def test_grok_sign_in_handles_a_run_of_logged_errors_as_one_match(self):
+        real = access.re.finditer
+        claim, errors = "You are using XAI_API_KEY.", ["ERROR name=PRIVATE: request failed"] * 40
+        for lines in ([claim, *errors], [*errors, claim]):
+            matches = []
+
+            def finditer(pattern, string, flags=0):
+                for found in real(pattern, string, flags=flags):
+                    matches.append(found)
+                    yield found
+
+            with patch.object(access.re, "finditer", side_effect=finditer):
+                self.assertEqual(access.classify("grok", 0, "\n".join(lines)), IN)
+            self.assertEqual(len(matches), 2)
+        # A run of errors hides no claim that follows it.
+        for lines in ([claim, *errors, claim], [claim, *errors, "You are not authenticated"],
+                      [*errors, "You are not authenticated."]):
+            with self.assertRaises(access.Unavailable):
+                access.classify("grok", 0, "\n".join(lines))
+
     def test_grok_sign_out_with_an_access_error_is_unknown(self):
         for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable",
                       "Request timed out", "Keychain locked", "Invalid token",

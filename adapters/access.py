@@ -418,10 +418,11 @@ def classify(tool, code, text):
     elif tool == "grok":
         require(code == 0)
         said, error = [], False
+        # One error tells as much as many. Its match runs on to the next line that can be a claim.
         for found in re.finditer(
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with (?=[^\r\n]*\S[ \t]*\.\r?$)[^\r\n]{1,512})\.\r?$"
                 r"|(?m:^(You are (?:not authenticated|using XAI_API_KEY|logged in with)[^\r\n]*)\r?$)"
-                rf"|(?i:\b(?:{ERRORS}|could not)\b)", text):
+                rf"|(?i:\b(?:{ERRORS}|could not)\b)[^\n]*(?:\n(?!You are )[^\n]*)*", text):
             require(not found.group(2))
             if found.group(1):
                 require(not said)
