@@ -247,7 +247,7 @@ async function sample(profile, ticket) {
   };
   if (reading?.offer) payload.offer = reading.offer;
   const note = lease.incognito ? pausedIncognito : paused;
-  const next = " Run spool browser status or spool browser register reader --extension-id ID. Use your reader folder and the Spool Usage ID from chrome://extensions.";
+  const next = " Run spool browser status or spool browser register reader --extension-id ID. Use your reader folder and the Spool Usage ID from chrome://extensions. For Chromium, add --browser chromium to either command.";
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
     if (!reply || typeof reply !== "object" || typeof reply.ok !== "boolean") throw new Error();

@@ -927,6 +927,7 @@ test("host rejection and native host failure tooltips tell the user what to run"
   assert.equal(missing.badges.at(-1), "!");
   assert.match(missing.titles.at(-1), /claude: native host unavailable\. Run spool browser status or spool browser register reader --extension-id ID\./);
   assert.match(missing.titles.at(-1), /Use your reader folder and the Spool Usage ID from chrome:\/\/extensions\./);
+  assert.match(missing.titles.at(-1), /For Chromium, add --browser chromium to either command\./);
   assert.doesNotMatch(missing.titles.at(-1), /sensitive/);
 
   const pausedAndMissing = worker({
