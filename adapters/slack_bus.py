@@ -477,6 +477,10 @@ def receive(local, token, msg, after=None, replay=False):
             continue
         current = stamp(row.get("ts"))
         check(current > boundary)
+        if row.get("subtype") == "tombstone":
+            check(row.get("thread_ts") == thread and _scoped_row(packet, row))
+            boundary = current
+            continue
         item = proof(packet, row, True, senders, parent=parent, current=current)
         boundary = current
         receipts.append(item)
