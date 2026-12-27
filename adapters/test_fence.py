@@ -1434,6 +1434,22 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(len(said.getvalue().splitlines()), 100)
         self.assertEqual(flushes, 1)
 
+    def test_waiting_with_the_same_calls_does_not_rebuild_the_watch_list(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        chunks = [json.dumps(call).encode() + b"\n", *[b'{"id": 2, "method": "ping"}\n'] * 99, b""]
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        watched = []
+
+        def choose(read, *_):
+            watched.append(read)
+            return [0], [], []
+
+        with patch("fence.Call", return_value=running), patch("select.select", side_effect=choose), \
+                patch("os.read", side_effect=chunks), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(watched[-1], [0, running])
+        self.assertEqual(len({id(one) for one in watched}), 2)
+
     def test_no_clock_is_read_when_no_call_waits_on_time(self):
         pings = [(json.dumps(dict(id=number, method="ping")) + "\n").encode() for number in range(100)]
         said = io.StringIO()

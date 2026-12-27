@@ -418,6 +418,7 @@ def serve(folders, room, bwrap=None):
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     calls, by_id, rest, rest_size, cancelled = set(), {}, [], 0, object()
     deadlines, written = [], []
+    watching = None  # What select waits for, until the calls change.
     overlong = False
 
     def finite_float(value):
@@ -442,6 +443,7 @@ def serve(folders, room, bwrap=None):
         return ("number" if type(value) in (int, float) else type(value)), value
 
     def take(frame):
+        nonlocal watching
         method, given = frame.get("method"), frame.get("params")
         given = given if isinstance(given, dict) else {}
         if method == "notifications/cancelled" and "id" not in frame and "requestId" in given:
@@ -471,6 +473,7 @@ def serve(folders, room, bwrap=None):
                     key = frozen(frame["id"])
                     call = Call(frame["id"], folders, room, command, seconds, calls, bwrap)
                     calls.add(call)
+                    watching = None
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))
                     call.key = key
@@ -504,10 +507,12 @@ def serve(folders, room, bwrap=None):
                 heapq.heappop(deadlines)
             wait = min(deadlines[0][0] - now if deadlines else 3600, 3600)
             flush()
-            ready = select.select([0, *calls], [], [], wait)[0]
+            watching = watching or [0, *calls]
+            ready = select.select(watching, [], [], wait)[0]
             for call in ready:
                 if call != 0 and not call.read():
                     calls.remove(call)
+                    watching = None
                     request = call.request
                     if group := by_id.get(key := call.key):
                         group.discard(call)
