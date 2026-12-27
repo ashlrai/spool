@@ -1172,6 +1172,18 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.bridge(self.args)[0], 0)
             self.assertEqual(stated.call_count + listed.call_count, 2)
 
+    def test_shared_parent_directory_is_read_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            pool = Path(root) / "pool.json"
+            engine.touch(mode=0o700)
+            pool.touch(mode=0o600)
+            self.args.__dict__.update(action="preview", spool=engine, pool=pool)
+            with patch.object(bus.os, "readlink", wraps=bus.os.readlink) as linked, \
+                    patch.object(bus, "packet", return_value=self.row):
+                self.assertEqual(bus.bridge(self.args)[0], 0)
+            self.assertEqual(linked.call_count, 1)
+
     def test_each_path_type_is_checked_once(self):
         self.args.__dict__.update(action="preview", spool=Path("/trusted/spool"),
                                   pool=Path("/trusted/pool.json"))

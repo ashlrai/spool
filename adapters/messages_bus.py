@@ -125,16 +125,18 @@ def bridge(args):
           and ALIAS.fullmatch(args.target), "invalid_scope")
     if args.action != "preview":
         check(args.confirm == args.target and DIGEST.fullmatch(args.expect), "review_required")
-    euid = None
+    euid = parent = None
     for path in (args.spool, args.pool):
         check(path.root == "/" and ".." not in path.parts, "invalid_paths")
         try:
-            try:
-                os.readlink(path.parent)
-            except OSError:
-                pass
-            else:
-                raise Hold("invalid_paths")
+            if path.parent != parent:
+                parent = path.parent
+                try:
+                    os.readlink(parent)
+                except OSError:
+                    pass
+                else:
+                    raise Hold("invalid_paths")
             info = os.lstat(path)
             regular = stat.S_ISREG(info.st_mode)
             if regular and info.st_uid != 0 and euid is None:
