@@ -262,7 +262,7 @@ export async function collect(query, options, config) {
     approve = done;
   });
   async function* input() {
-    if (await gate) {
+    if ((await gate) && !closed) {
       sent = true;
       yield {
         type: "user",

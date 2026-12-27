@@ -1569,8 +1569,9 @@ test("report unsent usage after the command list arrives", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const state = {};
   let started = false;
-  const reading = collect(() => ({
-    async supportedCommands() { return [builtin]; },
+  let input;
+  const reading = collect(({ prompt }) => ({
+    async supportedCommands() { input = prompt; return [builtin]; },
     async *[Symbol.asyncIterator]() {
       started = true;
       await new Promise(() => {});
@@ -1587,6 +1588,7 @@ test("report unsent usage after the command list arrives", async (t) => {
       "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
   );
   assert.deepEqual(state, { closed: true });
+  assert.deepEqual(await input.next(), { value: undefined, done: true });
 });
 
 test("ignore commands that arrive after the reader times out", async (t) => {
