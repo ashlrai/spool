@@ -88,8 +88,14 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
     if raw.len() > start + length {
         return Err(Some(400));
     }
-    request.body = raw.split_off(start);
+    request.body = body(raw, start);
     Ok(request)
+}
+
+/// Keep the allocation that received the request for its body.
+pub fn body(mut raw: Vec<u8>, start: usize) -> Vec<u8> {
+    raw.drain(..start);
+    raw
 }
 
 fn parse(head: &[u8]) -> Result<(Request, usize), u16> {

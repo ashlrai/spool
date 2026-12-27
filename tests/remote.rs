@@ -837,6 +837,17 @@ fn a_fragmented_header_checks_each_position_once() {
 }
 
 #[test]
+fn a_request_body_keeps_the_received_buffer() {
+    let mut raw = b"headers\r\n\r\n".to_vec();
+    let start = raw.len();
+    raw.extend_from_slice(&vec![b'x'; 16 * 1024]);
+    let allocation = raw.as_ptr();
+    let body = http::body(raw, start);
+    assert_eq!(body.as_ptr(), allocation);
+    assert_eq!(body, vec![b'x'; 16 * 1024]);
+}
+
+#[test]
 fn static_replies_do_not_copy_the_asset() {
     let icon: &'static [u8] = include_bytes!("../brand/spool-mark.svg");
     let mut copied = 0;
