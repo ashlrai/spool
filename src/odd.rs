@@ -494,6 +494,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
     let reading_example = example.clone();
     let prepared = Arc::new(AtomicUsize::new(0));
     let preparing = prepared.clone();
+    let generating = Arc::new(AtomicBool::new(false));
+    let making_text = generating.clone();
     std::thread::spawn(move || {
         hide_reader_panics();
         FINISH.with(|finish| {
@@ -538,13 +540,17 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             let pick = |i: usize| &examples[positions.get(i)];
             Ok(std::iter::from_fn(|| {
                 (!stopped.load(Ordering::Acquire)).then(|| {
+                    making_text.store(true, Ordering::Release);
                     odd.fill_with(total, pick, &mut text);
                     hide_reader_panics();
                     let key = fingerprint(&text);
                     if stopped.load(Ordering::Acquire) {
                         return None;
                     }
-                    unseen(&mut known, key, |_| call(&text))
+                    unseen(&mut known, key, |_| {
+                        making_text.store(false, Ordering::Release);
+                        call(&text)
+                    })
                 })
             })
             .flatten()
@@ -655,6 +661,12 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                         panic!(
                             "example preparation did not finish within {limit}{}; check how each example supplies its bytes",
                             supplied_example()
+                        );
+                    }
+                    if generating.load(Ordering::Acquire) {
+                        panic!(
+                            "no new odd text within {limit} after input {}; check text generation and fingerprinting",
+                            now.0
                         );
                     }
                     panic!(

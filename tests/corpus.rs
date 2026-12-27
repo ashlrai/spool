@@ -1475,9 +1475,16 @@ fn a_timed_out_fingerprint_does_not_send_text_to_the_reader() {
             },
         );
     }));
-    assert!(failed.is_err());
+    let error = failed.expect_err("a blocked fingerprint was accepted");
     blocked.try_recv().unwrap();
     go.send(()).unwrap();
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("no new odd text within 200ms after input 1"),
+        "{message}"
+    );
+    assert!(message.contains("fingerprinting"), "{message}");
+    assert!(!message.contains("make the reader return"), "{message}");
     calls.try_recv().unwrap();
     assert_eq!(
         calls.recv_timeout(Duration::from_secs(5)),
