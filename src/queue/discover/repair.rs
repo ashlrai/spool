@@ -797,7 +797,24 @@ pub(in crate::queue) fn run(
             e.identity == campaign.snapshot(0)?.identity,
             "discovery receipt changed"
         );
-        let grant = Grant::load(&q.path(&job).join("grant.json"), &e)
+        let grant_path = q.path(&job).join("grant.json");
+        if submit.is_some() && !grant_path.try_exists()? {
+            let grant = Grant {
+                id: id.clone(),
+                pin: campaign.pin.clone(),
+                job: job.clone(),
+                target: campaign.targets[0].clone(),
+                units: mission.budget,
+            };
+            ensure!(
+                e.grant_sha256.as_deref() == Some(hash(&grant)?.as_str()),
+                "discovery grant changed"
+            );
+            let tmp = grant_path.with_extension(format!("json.{}.tmp", std::process::id()));
+            std::fs::write(&tmp, serde_json::to_vec(&grant)?)?;
+            std::fs::rename(&tmp, &grant_path)?;
+        }
+        let grant = Grant::load(&grant_path, &e)
             .with_context(|| format!("cannot read grant.json for repair job {job}"))?;
         let owned = grant.id == id;
         ensure!(

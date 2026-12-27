@@ -153,6 +153,40 @@ fn repeated_check_and_submit_export_one_verified_patch_without_leaking_pin_or_lo
 }
 
 #[test]
+fn submit_restores_a_lost_grant_without_repeating_verified_work() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    let mut grants = Vec::new();
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json") {
+                grants.push(path);
+            }
+        }
+    }
+    assert_eq!(grants.len(), 1);
+    let report = r.call(&["work", "--live"], 0);
+    assert_eq!(report["counts"], json!({"verified":1}));
+    let checks = r.read("count").lines().count();
+    fs::remove_file(&grants[0]).unwrap();
+    let again = r.repair(&submit, 0);
+    assert_eq!(again["state"], "duplicate");
+    assert_eq!(again["status"], "verified");
+    assert_eq!(again["job"], job);
+    assert_eq!(again["granted_units"], 2);
+    assert!(grants[0].is_file());
+    assert_eq!(r.repair(&submit, 0), again);
+    assert_eq!(r.read("count").lines().count(), checks);
+}
+
+#[test]
 fn preview_locks_inputs_pins_pool_goal_permissions_and_argv_before_invoking_checker() {
     let r = Repo::new();
     let plan = r.repair(&[], 0);
