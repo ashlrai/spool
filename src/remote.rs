@@ -224,7 +224,7 @@ fn code() -> Result<String> {
 /// Accept the code however it was typed.
 fn tidy(code: &str) -> String {
     code.chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
+        .filter(|c| !c.is_whitespace() && !matches!(*c, '-' | '\u{2010}'..='\u{2015}'))
         .map(|c| c.to_ascii_uppercase())
         .collect()
 }

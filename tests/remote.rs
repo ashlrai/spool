@@ -652,6 +652,18 @@ fn a_code_works_once_and_dies_after_five_guesses() {
 }
 
 #[test]
+fn a_code_is_accepted_with_any_dash_a_phone_puts_in_it() {
+    let factory = Factory::new(&[]);
+    // A non-breaking hyphen, an en dash and an em dash.
+    for dash in ["\u{2011}", "\u{2013}", "\u{2014}"] {
+        let code = factory.pair_code().replace('-', dash);
+        let body = json!({"code":code,"name":"Phone"});
+        let (status, said) = factory.post("/api/pair", "", body);
+        assert_eq!(status, 200, "{dash:?}: {said}");
+    }
+}
+
+#[test]
 fn a_guess_without_an_open_code_does_not_write_the_record_again() {
     let factory = Factory::new(&[]);
     let token = factory.join();
