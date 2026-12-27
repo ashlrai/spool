@@ -24,6 +24,8 @@ NO_OBSERVATION = ("No visible amount matched the case-sensitive label exactly on
                   "focused, check the exact label given by --label, and retry.\n")
 INVALID_OPTIONS = ("The options are invalid, so the browser was not read. Run this program "
                    "with --help, correct them, and retry.\n")
+INVALID_URL = ("Unsupported URL. Use an exact URL listed by --help "
+               "and retry.\n")
 EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
                  "timestamp and retry.\n")
 READ_FAILED = ("The browser read failed. Open the --url page in the front tab, allow "
@@ -2370,7 +2372,7 @@ class VisibleTests(unittest.TestCase):
         cases = (
             ("firefox", URL, LABEL, "^Unsupported browser\\. Use 'chrome' or 'safari'\\.$"),
             ("chrome", "https://example.com/usage", LABEL,
-             "^Unsupported URL\\. Use an exact URL from PAGES\\.$"),
+             "^Unsupported URL\\. Use an exact URL listed by --help and retry\\.$"),
             ("chrome", URL, "bad;label",
              "^Invalid label\\. Use 1 to 96 ASCII letters, digits, spaces or \\(\\)/\\._-; "
              "start with a letter or digit and omit surrounding spaces\\.$"),
@@ -2433,7 +2435,12 @@ class VisibleTests(unittest.TestCase):
                     URL.replace("https:", "http:"), URL.replace(".com/", ".com.example/"),
                     URL.replace("platform.", "user@platform."), "https://example.com/usage"):
             self.args[3] = url
-            self.observe(error=INVALID_OPTIONS)
+            self.observe(error=INVALID_URL)
+        self.spawn.assert_not_called()
+
+    def test_unsupported_url_option_names_where_to_find_exact_urls(self):
+        self.args[3] = URL + "/"
+        self.observe(error=INVALID_URL)
         self.spawn.assert_not_called()
 
     def test_reject_bad_options_before_automation(self):

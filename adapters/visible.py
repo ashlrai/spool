@@ -409,6 +409,8 @@ def require_option(ok):
                        "with --help, correct them, and retry.")
 
 
+_INVALID_URL = "Unsupported URL. Use an exact URL listed by --help and retry."
+
 _INVALID_LABEL = ("Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
                   "start with a letter or digit and omit surrounding spaces.")
 
@@ -504,7 +506,7 @@ def read_visible(browser, url, label):
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
     if url not in PAGES:
-        raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
+        raise ValueError(_INVALID_URL)
     if not _valid_label(label):
         raise ValueError(_INVALID_LABEL)
     try:
@@ -593,6 +595,8 @@ class Parser(argparse.ArgumentParser):
         if message.startswith("argument --reset-at: "):
             raise _Problem("The reset time is not a whole number, so the browser was not read. Set "
                            "--reset-at to a future Unix timestamp in seconds and retry.")
+        if message.startswith("argument --url: invalid choice:"):
+            raise _Problem(_INVALID_URL)
         require_option(False)
 
 
