@@ -89,6 +89,9 @@ def windows_fetch(timeout):
             except (OSError, http.client.HTTPException):
                 pass  # Cleanup must not hide the timeout.
         raise
+    except BaseException:
+        connections.append(None)  # However the wait ends, the thread must not send the key later.
+        raise
 
 
 def alarm_in_use():

@@ -781,6 +781,24 @@ class GlmTests(unittest.TestCase):
                 self.connection.request.assert_not_called()
                 step.side_effect = None
 
+    def test_interrupted_wait_does_not_send_the_key_later(self):
+        jobs = []
+
+        class Pending:
+            def result(self, timeout):
+                raise InterruptedError(PRIVATE)
+
+        def start(work):
+            jobs.append(work)
+            return Pending()
+
+        with patch.object(glm_usage, "background", start):
+            with self.assertRaises(InterruptedError):
+                glm_usage.windows_fetch(10)
+        with self.assertRaises(TimeoutError):
+            jobs[0]()
+        self.connection.request.assert_not_called()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
