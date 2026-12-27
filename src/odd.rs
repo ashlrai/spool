@@ -554,8 +554,14 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 making_text.store(false, Ordering::Release);
                 key
             };
-            let (bytes, unique, runs) =
-                pack_until(valid, example_key, &stopped, &preparing, &reading_example, hide_reader_panics);
+            let (bytes, unique, runs) = pack_until(
+                valid,
+                example_key,
+                &stopped,
+                &preparing,
+                &reading_example,
+                hide_reader_panics,
+            );
             if stopped.load(Ordering::Acquire) {
                 return Err(0);
             }
