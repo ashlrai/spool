@@ -1327,6 +1327,13 @@ class PersonTests(unittest.TestCase):
                           'chmod 755 ~/.local/bin/spool; fi')
         self.assertEqual(list(self.tried()), ["again"])
 
+    def test_a_repeat_install_that_only_fails_is_said_to_fail(self):
+        self.installer = ('[ -e ~/.local/bin/spool ] && exit 1; '
+                          'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool')
+        failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["again"])
+        self.assertIn("run again, fails or changes the file.", newcomer.describe({FEDORA: failed}, LINK))
+
     def test_a_demo_without_a_proven_change_is_named(self):
         for old, new in (("true", "false"), ("verified", "failed"), ("echo '{", "echo 'x{"), ("}'", "}'; exit 1")):
             with self.subTest(new=new):
