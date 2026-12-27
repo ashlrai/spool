@@ -1539,7 +1539,11 @@ class DevinCommandTests(unittest.TestCase):
             )
 
     def test_unsuccessful_authentication_never_fetches_the_model_catalog(self):
-        for failure in ("Authentication: unsuccessful", "Login: unsuccessful"):
+        for failure in (
+            "Authentication: unsuccessful",
+            "Authentication was unsuccessful",
+            "Login: unsuccessful",
+        ):
             self.account = f"Signed in\nPlan: Max\n{failure}"
             self.args.clear()
             with self.subTest(failure=failure), self.assertRaises(ValueError):
