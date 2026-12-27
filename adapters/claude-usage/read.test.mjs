@@ -1769,6 +1769,28 @@ test("an event stream that hangs as it closes cannot make paid usage look late",
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("refuse a session cost without reading any event after the answer", async () => {
+  const [init, usage, result] = events();
+  usage.usage_report.session.total_cost_usd = 0.01;
+  let reads = 0;
+  function* data() {
+    yield init;
+    yield usage;
+    for (let i = 0; i < 256; i++) {
+      reads++;
+      yield { type: "system", subtype: "ui_invalidate", session_id: "s" };
+    }
+    yield result;
+  }
+  const state = {};
+  await assert.rejects(
+    collect(mock([builtin], data(), state), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 0);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("refuse paid usage without reading any event after the answer", async () => {
   const [init, usage] = events();
   usage.usage_report.rate_limits.extra_usage.is_enabled = true;
