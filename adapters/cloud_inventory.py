@@ -456,7 +456,7 @@ def probe(tool, deadline):
         finally:
             try:
                 tmp.cleanup()
-            except OSError:
+            except (OSError, RecursionError):  # Windows can retry a busy folder without end.
                 pass  # A CLI's leftover child must not lose the result.
     except (Invalid, UnicodeError):
         return empty("unrecognized")

@@ -806,6 +806,18 @@ class InventoryTests(unittest.TestCase):
                                "evidence": ["claude_print"], "active_local": None})
         self.assertEqual(other, cloud.empty("unrecognized"))
 
+    def test_endless_folder_cleanup_does_not_lose_the_result(self):
+        real = tempfile.TemporaryDirectory.cleanup
+
+        def cleanup(folder):
+            real(folder)
+            raise RecursionError("PRIVATE_folder")
+
+        with patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup):
+            row = self.inspect("claude", "  -p, --print")
+        self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "2.1.354", "local": True,
+                               "evidence": ["claude_print"]})
+
     def test_slow_command_at_the_deadline_does_not_lose_the_result(self):
         def run(binary, argv, cwd, deadline, **kw):
             if argv == ["--version"]:
