@@ -42,6 +42,7 @@ LIVE_TIMEOUT = 72
 LOCAL_TIMEOUT = 18
 running = set()  # One kill function for each CLI still being read.
 launching = threading.Lock()  # Held until a new CLI is in running.
+stopped = set()  # The deadline of each interrupted inventory.
 
 # Only these literal labels may cross the boundary. Match complete public
 # names (including common runtime spellings), never substrings or free text.
@@ -521,6 +522,9 @@ def run_cli(command, cwd, env, deadline, found=None):
     if time.monotonic() >= deadline:
         raise FutureTimeout()
     with launching:
+        # An interrupted inventory's threads go on, but must start nothing more.
+        if deadline in stopped:
+            raise FutureTimeout()
         child = subprocess.Popen(
             command,
             cwd=cwd,
@@ -661,6 +665,19 @@ def scan(cli, binary, keys, deadline, path=None):
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
     try:
+        return gather(refresh, deadline)
+    except KeyboardInterrupt:
+        # A CLI has its own session, so Ctrl-C never reaches it.
+        # The lock waits for a launch under way.
+        with launching:
+            stopped.add(deadline)
+            for kill in list(running):
+                kill()
+        raise
+
+
+def gather(refresh, deadline):
+    try:
         path = search_path()
     except ValueError:
         path = None
@@ -688,15 +705,7 @@ def inventory(refresh):
         else:
             sources.update({key: source("offline" if binary else "missing") for key in keys})
 
-    try:
-        wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
-    except KeyboardInterrupt:
-        # A CLI has its own session, so Ctrl-C never reaches it.
-        # Wait for a launch under way. Never released, so no other CLI can start.
-        launching.acquire()
-        for kill in list(running):
-            kill()
-        raise
+    wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
     for keys, job in jobs.items():
         try:
             sources.update(job.result(timeout=0))

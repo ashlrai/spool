@@ -2250,8 +2250,6 @@ class Integrations(unittest.TestCase):
             patch("integrations.scan", side_effect=linger),
             patch("integrations.subprocess.Popen", side_effect=spawn),
             patch("integrations.wait", side_effect=interrupt),
-            # An interrupt keeps the lock, so other tests need their own.
-            patch("integrations.launching", threading.Lock(), create=True),
         ):
             try:
                 with self.assertRaises(KeyboardInterrupt):
@@ -2262,6 +2260,50 @@ class Integrations(unittest.TestCase):
                     self.fail("the CLI kept running after the interrupt")
                 scan.time.sleep(0.5)
                 self.assertEqual(len(children), 1, "a CLI started after the interrupt")
+                self.assertFalse(scan.launching.locked(), "a later scan could not launch")
+            finally:
+                for child in children:
+                    child.kill()
+                    child.wait()
+
+    def test_interrupt_before_the_wait_stops_clis_and_allows_a_later_scan(self):
+        import threading
+
+        command = [sys.executable, "-I", "-S", "-c"]
+        real_popen = subprocess.Popen
+        started, children = threading.Event(), []
+
+        def spawn(*args, **kwargs):
+            children.append(real_popen(*args, **kwargs))
+            started.set()
+            return children[-1]
+
+        def linger(cli, binary, keys, deadline, path=None):
+            scan.run_cli([*command, "import time; time.sleep(30)"], str(ROOT), {}, deadline)
+
+        def lookup(name, path=None):
+            if name == "codex":
+                return sys.executable
+            self.assertTrue(started.wait(5))
+            raise KeyboardInterrupt
+
+        with (
+            patch("integrations.executable", side_effect=lookup),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.node_sdks", return_value=scan.sdks(())),
+            patch("integrations.scan", side_effect=linger),
+            patch("integrations.subprocess.Popen", side_effect=spawn),
+        ):
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    scan.inventory(True)
+                try:
+                    children[0].wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.fail("the CLI kept running after the interrupt")
+                later = scan.time.monotonic() + 5
+                raw = scan.run_cli([*command, "print('ok')"], str(ROOT), {}, later)
+                self.assertEqual(raw.strip(), b"ok")
             finally:
                 for child in children:
                     child.kill()
