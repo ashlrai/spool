@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
 import { card } from './card.mjs'
 import { NOTHING, draw, line, tell } from './numbers.mjs'
+import { starSnapshot } from './star-count.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
 import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
@@ -185,6 +186,7 @@ function toMarkdown(file) {
 }
 
 const apps = Object.entries(release.apps), sizes = apps.map(([, { size }]) => Math.round(size / 1e6))
+const stars = starSnapshot(numbers)
 const facts = {
   ...files,
   version: release.version,
@@ -199,6 +201,8 @@ const facts = {
     ? `Spool builds itself, with people steering. <a href="/numbers" data-latest-total>${numbers.verified.toLocaleString('en-US')} of ${numbers.changes.toLocaleString('en-US')} changes passed their checks before landing</a> in the count of <time data-latest-at datetime="${safe(numbers.read_at)}">${long(numbers.read_at)} at ${new Date(numbers.read_at).toISOString().slice(11, 16)} UTC</time>. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`
     : `Spool builds itself, with people steering. This build has no count. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`,
   proven: numbers ? line(numbers) : '<a href="/numbers">What a check has proven</a>',
+  'star total': stars ? `<span class="star-total">${stars.count.toLocaleString('en-US')} ${stars.count === 1 ? 'star' : 'stars'}</span>` : '',
+  'star date': stars ? `Counted <time datetime="${safe(stars.at)}">${long(stars.at)} at ${new Date(stars.at).toISOString().slice(11, 16)} UTC</time>` : 'Star count unavailable.',
 }
 
 const made = { '@type': 'Organization', '@id': `${SITE}/#maker`, name: 'Ashlr', url: 'https://ashlr.ai/', sameAs: ['https://github.com/ashlrai'] }
