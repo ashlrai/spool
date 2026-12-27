@@ -193,6 +193,8 @@ class Person:
         env = {k: v for k, v in os.environ.items() if k.upper() in needed}
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
+            # Each later call has to reach the same Docker. None of this enters the container.
+            env.update({k: v for k, v in os.environ.items() if k.startswith("DOCKER_")})
             # Nothing stops it. GitHub throws the whole computer away.
             name = f"spool-newcomer-{os.urandom(8).hex()}"
             run = ("docker", "run", "--detach", "--name", name, "--workdir", "/root", image, "sleep", "2147483647")

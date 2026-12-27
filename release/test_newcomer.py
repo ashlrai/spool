@@ -1272,6 +1272,22 @@ class MainTests(unittest.TestCase):
         self.assertEqual(person.container, containers[0])
         self.assertEqual(len(containers), 1)
 
+    def test_every_step_in_a_container_reaches_the_docker_that_made_it(self):
+        hosts = []
+
+        def start(*argv, **options):
+            hosts.append((argv[0], options.get("env", os.environ).get("DOCKER_HOST")))
+            return 0, "box\n", ""
+
+        with patch.object(newcomer, "start", start), \
+                patch.dict(os.environ, DOCKER_HOST="unix:///rootless.sock"), \
+                patch.object(tempfile, "mkdtemp", return_value="room"):
+            newcomer.Person("sh", "alpine:3.22", None).spool("--version")
+            self.assertEqual(hosts, [("docker", "unix:///rootless.sock")] * 3)
+            hosts.clear()
+            newcomer.Person("sh", None, None).spool("--version")
+        self.assertEqual(hosts, [("sh", None)])
+
     def test_a_container_that_was_never_made_reports_why_docker_run_failed(self):
         def start(*argv, **options):
             said = "image pull failed" if argv[:2] == ("docker", "run") else "No such container"
