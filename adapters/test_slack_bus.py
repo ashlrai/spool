@@ -621,6 +621,20 @@ class SlackTests(unittest.TestCase):
         self.assertEqual((result["imported"], result["after"]), (1, answer))
         self.assertEqual(pages[0]["rows"][0]["text"], "key: [redacted] again: [redacted]")
 
+    def test_redaction_that_outgrows_the_text_limit_holds_before_writing_mail(self):
+        root, answer = "1700000000.000001", "1700000000.000002"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        local = Mock()
+        local.call.return_value = packet
+        rows = [dict(ts=root, text=BODY),
+                dict(ts=answer, thread_ts=root, text="x" * 4096)]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            with self.assertRaisesRegex(bus.Hold, "message_too_long"):
+                bus.receive(local, "x", "issue")
+        local.call.assert_called_once_with("thread", "issue")
+
     def test_a_redaction_marker_holding_the_token_never_enters_local_mail(self):
         root, answer = "1700000000.000001", "1700000000.000002"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
