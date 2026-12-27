@@ -998,6 +998,28 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["inspect_failed"]
         )
 
+    def test_backed_off_ticks_do_not_rehash_snapshot_contents(self):
+        ticks = iter(range(100))
+
+        def tick(_):
+            if next(ticks) == 40:
+                info = self.source.stat()
+                os.utime(self.source, ns=(info.st_atime_ns, info.st_mtime_ns + 2000000000))
+
+        failed = subprocess.CompletedProcess([], 1, stdout=b"")
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=tick)), patch.object(
+                subprocess, "run", return_value=failed
+            ), patch.object(watch.hashlib, "sha256", wraps=watch.hashlib.sha256) as digest:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 5 startup fingerprints + 1 content hash + 1 fingerprint and 1 content hash after the touch.
+        self.assertEqual(digest.call_count, 8)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["inspect_failed"]
+        )
+
     def test_process_limit_failure_is_explained(self):
         real = subprocess.run
         blocked = iter([True, False, False])

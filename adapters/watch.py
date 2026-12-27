@@ -458,7 +458,10 @@ class Mission:
             contents = self.pending[0]
             cached = True
         else:
-            contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
+            if self.hold and self.hold[4] == current:
+                contents = self.hold[0]
+            else:
+                contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
             if contents in self.sent:
                 self.settled = current
                 return None, 0, None
@@ -467,13 +470,14 @@ class Mission:
         # A call Spool keeps failing for the same content waits 1, 2, 4 ... 64 ticks.
         if self.hold and self.hold[0] == contents and self.hold[1]:
             self.hold[1] -= 1
+            self.hold[4] = current
             return self.hold[3]
 
         def fail(*failure):
             if failure[2] in ("spool_exit", "spool_timeout"):
                 again = self.hold and self.hold[0] == contents
                 delay = min(2 * self.hold[2], 64) if again else 1
-                self.hold = [contents, delay - 1, delay, failure]
+                self.hold = [contents, delay - 1, delay, failure, self.previous]
             return failure
 
         def queue(action, *args):
