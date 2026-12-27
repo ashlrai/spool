@@ -1725,6 +1725,16 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertFalse([d for d in self.did if d.startswith("git diff")])
 
+    def test_a_public_release_with_another_tag_says_how_to_carry_on(self):
+        self.rows = [dict(self.draft(f"v{self.now}", False), tag_name="nightly")]
+        with self.assertRaises(publish.ReleaseError) as stopped:
+            self.run_all()
+        self.assertEqual(str(stopped.exception),
+                         "Unexpected release tag: nightly. "
+                         "Mark that release as a pre-release on GitHub, then run this again.")
+        self.rows[0]["prerelease"] = True
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+
     def test_a_malformed_cutoff_trailer_cannot_reach_git_as_an_option(self):
         repo, git_calls = self.root / "repo", []
         repo.mkdir()

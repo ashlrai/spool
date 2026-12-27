@@ -660,7 +660,8 @@ def publish(given, every=0, at_once=False):
     known = {r["tag_name"]: r for r in rows}
     before = next((r["tag_name"] for r in rows if not r["draft"] and not r["prerelease"]), None)
     if before is not None:
-        require(re.fullmatch(r"v\d+\.\d+\.\d+", before), f"Unexpected release tag: {before}.")
+        require(re.fullmatch(r"v\d+\.\d+\.\d+", before), f"Unexpected release tag: {before}. "
+                "Mark that release as a pre-release on GitHub, then run this again.")
         # The run that published it may have been cut off before this.
         head = website(known[before]) or head
         head = formula(known[before]) or head
