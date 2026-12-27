@@ -84,20 +84,32 @@ function readDashboard(source, account, labels, offers) {
   // Read fixed labels, never the dialog body. A weekly reset row and a
   // matching banner are two views of the same benefit.
   function bonus(rows, nodes, under, blocked) {
-    const item = [], promos = [];
-    for (const g of nodes) {
+    let item = null, itemAt = -1, promo = null, promoAt = -1;
+    for (let i = 0; i < nodes.length; i++) {
+      const g = nodes[i];
       if (!g.matches(group)) continue;
       const title = g.getAttribute("aria-label");
-      const target = title === "Weekly reset" ? item :
-        title === "2x usage and a free reset" ? promos : null;
-      if (target && !g.closest(clickable) && !under.has(g) && !inside(g, blocked) && rendered(g) &&
-          target.push(g) > 1) return null;
+      const isItem = title === "Weekly reset";
+      if (!isItem && title !== "2x usage and a free reset") continue;
+      if (g.closest(clickable) || under.has(g) || inside(g, blocked) || !rendered(g)) continue;
+      if (isItem) {
+        if (item) return null;
+        item = g;
+        itemAt = i;
+      } else {
+        if (promo) return null;
+        promo = g;
+        promoAt = i;
+      }
     }
     let weekly_reset = "", boost_until = "", claim_by = "";
-    if (item.length) {
+    if (item) {
       const controls = [], buttons = [];
-      for (const b of nodes) {
-        if (!b.matches(clickable) || !item[0].contains(b)) continue;
+      // querySelectorAll returns tree order, so a group's descendants are contiguous.
+      for (let i = itemAt + 1; i < nodes.length; i++) {
+        const b = nodes[i];
+        if (!item.contains(b)) break;
+        if (!b.matches(clickable)) continue;
         buttons.push(b);
         if (b.matches("button") && !inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
             (text(b) === "Reset for free" ||
@@ -105,17 +117,27 @@ function readDashboard(source, account, labels, offers) {
           if (controls.push(b) > 1) break;
         }
       }
-      const matches = controls.length === 1 ? item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
+      const matches = controls.length === 1 ? item.innerText.split(/\r?\n/).map(clean).filter(s =>
         /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s)) : [];
       if (matches.length === 1 && !buttons.some(b => text(b).includes(matches[0]))) {
         weekly_reset = matches[0].slice(8);
       }
     }
     // innerText keeps transparent and aria-hidden text, so check unseen controls too.
-    if (promos.length && !nodes.some(b => b.matches(clickable) && promos[0].contains(b) &&
-        (rendered(b) || (text(b) && text(promos[0]).includes(text(b)))))) {
-      const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2])(?::[0-5][0-9])? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\./.exec(text(promos[0]));
-      if (match) [, boost_until, claim_by] = match;
+    if (promo) {
+      let hasControl = false;
+      for (let i = promoAt + 1; i < nodes.length; i++) {
+        const b = nodes[i];
+        if (!promo.contains(b)) break;
+        if (b.matches(clickable) && (rendered(b) || (text(b) && text(promo).includes(text(b))))) {
+          hasControl = true;
+          break;
+        }
+      }
+      if (!hasControl) {
+        const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2])(?::[0-5][0-9])? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\./.exec(text(promo));
+        if (match) [, boost_until, claim_by] = match;
+      }
     }
     return { rows, weekly_reset, boost_until, claim_by };
   }

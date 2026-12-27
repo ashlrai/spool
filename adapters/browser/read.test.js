@@ -1695,3 +1695,49 @@ test("reject grant tables marked as controls or progress bars", () => {
     assert.equal(run("anthropic", [button(), anthropic], { labels: [] }), null);
   }
 });
+
+test("offer capture checks controls only inside each offer group subtree", () => {
+  const before = Array.from({ length: 25 }, (_, i) => button("Before " + i));
+  const after = Array.from({ length: 25 }, (_, i) => button("After " + i));
+  const message = "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.";
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [element("h3", {}, [], "Bonus"), button("Reset for free")],
+    "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
+    [element("h3", {}, [], "Holiday")], message);
+  const p = panel([week]);
+  for (const node of [...before, reset, gift, ...after]) {
+    node.parentElement = p;
+    p.children.push(node);
+  }
+  let resetChecks = 0, giftChecks = 0;
+  const resetContains = reset.contains;
+  reset.contains = function (node) {
+    resetChecks++;
+    return resetContains.call(this, node);
+  };
+  const giftContains = gift.contains;
+  gift.contains = function (node) {
+    giftChecks++;
+    return giftContains.call(this, node);
+  };
+  const result = run("claude", [p], { offers: true });
+  assert.deepEqual(result, {
+    rows: [week],
+    offer: {
+      rows: [week],
+      weekly_reset: "Dec 25, 2:59 AM EST",
+      boost_until: "Jan 3, 4 PM PT",
+      claim_by: "Dec 25, 2:59 AM EST",
+    },
+  });
+  assert.equal(resetChecks, 3);
+  assert.equal(giftChecks, 2);
+
+  const link = element("a", { href: "#details" }, [], "Details");
+  link.parentElement = gift;
+  gift.children.push(link);
+  const blocked = run("claude", [p], { offers: true }).offer;
+  assert.equal(blocked.boost_until, "");
+  assert.equal(blocked.claim_by, "");
+});
