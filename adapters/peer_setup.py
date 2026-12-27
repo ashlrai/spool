@@ -108,9 +108,13 @@ def read(folder, name):
     before = lookup(folder, name)
     if before is None:
         return None
-    owned(before)
-    require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
-            and before.st_mode & 0o400 and 0 < before.st_size <= LIMIT)
+    try:
+        owned(before)
+        require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
+                and before.st_mode & 0o400 and 0 < before.st_size <= LIMIT)
+    except ValueError:
+        raise Unsafe(f"~/{FOLDER}/{name} must be a file of 1 byte to 1 MiB with one link, that you own "
+                     "and only you can write; fix it or move it elsewhere, then retry") from None
     seen = stamp(before)
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)

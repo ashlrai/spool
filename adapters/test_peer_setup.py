@@ -1018,6 +1018,18 @@ class PeerSetupTests(unittest.TestCase):
         self.backup.rename(self.home / "kept")
         self.call("different", current=BEFORE)
 
+    def test_an_unsafe_file_says_which_one_to_fix(self):
+        self.prior()
+        self.worker.chmod(0o664)
+        stream = io.StringIO()
+        with redirect_stderr(stream):
+            self.call("unsafe")
+        self.assertEqual(stream.getvalue(),
+                         "~/spool-home/worker.py must be a file of 1 byte to 1 MiB with one link, that you own "
+                         "and only you can write; fix it or move it elsewhere, then retry\n")
+        self.worker.chmod(0o600)
+        self.call("different", current=BEFORE)
+
     def test_conflicting_backup_is_reported_before_scanning_workers(self):
         self.prior()
         self.backup.write_bytes(b"existing")
