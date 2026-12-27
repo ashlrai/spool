@@ -3398,6 +3398,38 @@ fn reserve_explains_when_the_receipt_path_cannot_be_checked() {
 }
 
 #[test]
+fn reserve_explains_when_the_receipt_cannot_be_saved() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("offers");
+    fs::create_dir(&dir).unwrap();
+    let path = receipt(d.path(), 1200);
+
+    let error = reserve_with(&l, d.path(), &view, &mut e, 131, |target| {
+        if target == path.as_path() {
+            fs::remove_dir(&dir).unwrap();
+            fs::write(&dir, "not a directory").unwrap();
+            Ok(None)
+        } else {
+            meta(target)
+        }
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not save offer receipt {}; no reset was requested; check the state directory and retry",
+            path.display()
+        )
+    );
+    assert!(e.claim.is_none());
+}
+
+#[test]
 fn duet_readings_that_expire_before_recording_report_invalid_values() {
     let (p, mut l, mut view) = fixture();
     view.duet.get_mut("duet-day").unwrap().reset_at = 105;

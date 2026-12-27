@@ -818,7 +818,12 @@ fn reserve_with(
         check_file(&path, m, "offer receipt path")?;
         claim.status = "review".into();
     } else {
-        save(&path, &claim)?;
+        save(&path, &claim).with_context(|| {
+            format!(
+                "could not save offer receipt {}; no reset was requested; check the state directory and retry",
+                path.display()
+            )
+        })?;
         prune(dir, at);
     }
     e.claim = Some(claim);
