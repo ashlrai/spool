@@ -289,10 +289,11 @@ def on_linux(folders, program, local=False, bwrap=None):
     for folder, held in folders.items():
         os.set_inheritable(held, True)
         binds += ("--bind-fd", str(held), folder)
-    if not local:
-        for path in BLOCKED_SOCKETS:
-            if os.path.exists(path):  # A folder to write in that holds it would show it again, so then it is covered later.
-                (binds if any(Path(path).is_relative_to(folder) for folder in folders) else hidden).extend(("--ro-bind", "/dev/null", path))
+    for path in BLOCKED_SOCKETS:
+        # A folder to write in that holds it would show it again, so then it is covered later.
+        shown = any(Path(path).is_relative_to(folder) for folder in folders)
+        if (shown or not local) and os.path.exists(path):
+            (binds if shown else hidden).extend(("--ro-bind", "/dev/null", path))
     return [
         bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
         *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,

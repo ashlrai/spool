@@ -408,6 +408,16 @@ class CommandTests(unittest.TestCase):
         for path in fence.BLOCKED_SOCKETS:
             self.assertGreater(argv.index(path), argv.index("--bind-fd"))
 
+    def test_a_folder_to_write_in_does_not_show_a_blocked_socket_without_a_network(self):
+        with patch("os.path.exists", return_value=True), patch("os.set_inheritable"), patch("fence.aside") as aside:
+            argv = fence.on_linux({"/run": 7}, ["true"], True, bwrap="/usr/bin/bwrap")
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        for path in fence.BLOCKED_SOCKETS:
+            self.assertIn(path, argv)
+            self.assertGreater(argv.index(path), argv.index("--bind-fd"))
+
     def test_a_hidden_temporary_folder_is_made_again(self):
         with patch.dict(os.environ, TMPDIR="/tmp/user/1000"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
                 patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
