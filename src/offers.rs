@@ -1063,7 +1063,7 @@ pub(crate) fn text(report: &Value) -> String {
     let rows = report["more"].as_array().map_or(&[][..], Vec::as_slice);
     let more = show::plain(&table::text(rows, report["as_of"].as_u64().unwrap_or(0)));
     let more = show::wrap(&more);
-    if report["offer"].is_null() || matches!(report["state"].as_str(), Some("none" | "expired")) {
+    if report["offer"].is_null() || matches!(report["state"].as_str(), Some("none" | "expired" | "stale")) {
         return more.trim_end().into();
     }
     let reset = show::pick(report, &["state", "offer"]);

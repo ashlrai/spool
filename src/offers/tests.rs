@@ -813,6 +813,7 @@ fn the_report_for_a_person_shows_a_reset_only_if_there_is_one() {
     for (end, at, state) in [
         (None, 100, "none"),
         (Some(500), 501, "expired"),
+        (Some(1200), 100 + VALID, "stale"),
         (Some(1200), 100, "available"),
     ] {
         let (p, mut l, mut view) = fixture();
