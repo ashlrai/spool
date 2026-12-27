@@ -1721,6 +1721,26 @@ class ComputeTests(unittest.TestCase):
         # A handle is as wide as a pointer. By default ctypes would cut it off.
         self.assertIs(open_process.restype, c.c_void_p)
 
+    def test_windows_running_retries_a_full_process_buffer(self):
+        def processes(ids, size, used):
+            if len(ids) == 16384:
+                used._obj.value = size.value
+            else:
+                ids[0] = 42
+                used._obj.value = c.sizeof(m.UINT)
+            return 1
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Mock()
+        host.kernel.K32EnumProcesses.side_effect = processes
+        host.kernel.OpenProcess.side_effect = lambda _rights, _inherit, pid: pid.value
+        host.kernel.QueryFullProcessImageNameW.side_effect = (
+            lambda _program, _flags, path, _length: setattr(path, "value", "ollama.exe") or 1)
+        self.assertEqual(list(host.running()), [(0, 0, "ollama.exe")])
+        self.assertEqual(host.kernel.K32EnumProcesses.call_count, 2)
+        host.kernel.OpenProcess.assert_called_once()
+        self.assertEqual(host.kernel.OpenProcess.call_args.args[2].value, 42)
+
     def test_windows_running_skips_memory_and_time_calls_for_other_programs(self):
         paths = {1: "C:\\Program Files\\Ollama\\ollama.exe"}
         paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(2, 22)})

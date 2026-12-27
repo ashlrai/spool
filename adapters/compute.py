@@ -785,10 +785,16 @@ class Windows:
         return ((self.kernel.GetTickCount() - info.time) & 0xFFFFFFFF) // 1000
 
     def running(self):
-        ids, size, handle = (UINT * 16384)(), UINT(), c.c_void_p
+        count, size, handle = 16384, UINT(), c.c_void_p
         self.kernel.OpenProcess.restype = handle
-        if not self.kernel.K32EnumProcesses(ids, UINT(c.sizeof(ids)), c.byref(size)):
-            return
+        while True:
+            ids = (UINT * count)()
+            if not self.kernel.K32EnumProcesses(ids, UINT(c.sizeof(ids)), c.byref(size)):
+                return
+            # A full buffer can mean that Windows left processes out.
+            if size.value < c.sizeof(ids):
+                break
+            count *= 2
         path, length, memory = c.create_unicode_buffer(1024), UINT(), ProcessMemory()
         memory.cb = c.sizeof(memory)
         made, ended, kernel, user = U64(), U64(), U64(), U64()
