@@ -1410,6 +1410,16 @@ class Import(unittest.TestCase):
         self.assertEqual(Text.steps, 16)
         self.assertGreaterEqual(len(token), Text.steps * 10)
 
+    def test_repeated_token_characters_are_checked_once(self):
+        for size in (20, 200):
+            with self.subTest(size=size), \
+                    mock.patch.object(converter, "require", wraps=converter.require) as check:
+                self.assertIsNone(converter.safe_text("g1" * size))
+            checks = [call for call in check.call_args_list
+                      if call.args[1:] == ("sensitive_content",)]
+            # One secret scan and one check for each distinct token character.
+            self.assertEqual(len(checks), 3)
+
     def test_long_tokens_skip_python_digit_checks(self):
         checks = 0
 

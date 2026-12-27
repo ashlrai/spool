@@ -154,8 +154,9 @@ def safe_text(text):
         if re.search(r"[0-9]", value):
             seen = set()
             for c in value:
-                seen.add(c)
-                require(len(seen) < 16, "sensitive_content")
+                if c not in seen:
+                    seen.add(c)
+                    require(len(seen) < 16, "sensitive_content")
     return encoded
 
 
