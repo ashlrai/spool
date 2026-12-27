@@ -2069,6 +2069,18 @@ class StorageTests(unittest.TestCase):
         self.pulled(self.home, "plain:latest", ("a", 40_000))
         self.assertEqual(self.models()["plain:latest"]["folder"], "~")
 
+    def test_a_relative_ollama_store_does_not_reach_another_job(self):
+        self.pulled(self.home / ".ollama/models", "plain:latest", ("a", 40_000))
+        self.pulled(self.root / "job", "decoy:latest", ("b", 40_000))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        for configured in (False, True):
+            with self.subTest(configured=configured):
+                self.given["OLLAMA"] = [[11435, "job"]] if configured else []
+                with patch.dict(os.environ, {"OLLAMA_MODELS": "" if configured else "job"}):
+                    models = storage.Models(str(self.home))
+                self.assertEqual([row["name"] for row in models.found.values()], ["plain:latest"])
+
     def test_an_ollama_store_named_only_with_a_tilde_is_read(self):
         self.given["OLLAMA"] = [[11435, "~"]]
         self.pulled(self.home, "plain:latest", ("a", 40_000))

@@ -383,7 +383,7 @@ class Models:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
         named = {}
-        for store in sorted({os.path.realpath(full(self.home, at)) for at in stores if at}):
+        for store in sorted({os.path.realpath(full(self.home, at)) for at in stores if at and absolute(full(self.home, at))}):
             under = store == self.home or store.startswith(self.home + os.sep)
             folder, owner = None if store == usual else ("~" + store[len(self.home):] if under else store), {}
             aliases = set()
