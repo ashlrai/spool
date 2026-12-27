@@ -234,10 +234,12 @@ def commit(message, files, change):
     return run("git", "rev-parse", "HEAD")
 
 
-def put(title, name, text):
+def put(title, name, text, current=None):
     """Commit this text to a file on main, unless it is there already."""
     path = ROOT / name
-    if path.is_file() and path.read_text(encoding="utf-8") == text:
+    if current is None and path.is_file():
+        current = path.read_text(encoding="utf-8")
+    if current == text:
         return None
     return commit(title, [name], lambda: path.write_text(text, encoding="utf-8"))
 
@@ -302,9 +304,10 @@ def formula(release):
     if not needed <= files:
         return None  # Somebody made it by hand.
     path = ROOT / FORMULA
-    if path.is_file() and f"https://github.com/{REPO}/releases/download/{tag}/" in path.read_text(encoding="utf-8"):
+    current = path.read_text(encoding="utf-8") if path.is_file() else None
+    if current is not None and f"https://github.com/{REPO}/releases/download/{tag}/" in current:
         return None
-    return put(f"Spool {tag} in Homebrew", FORMULA, formula_text(tag, checksums(tag)))
+    return put(f"Spool {tag} in Homebrew", FORMULA, formula_text(tag, checksums(tag)), current=current)
 
 
 def website(release):

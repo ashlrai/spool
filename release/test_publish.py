@@ -1653,6 +1653,23 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(self.brew(), publish.formula_text(f"v{new}", self.sums(f"v{new}")))
             self.assertEqual(len([d for d in self.did if "git commit" in d and "Homebrew" in d]), commits)
 
+    def test_updating_the_formula_reads_its_old_text_once(self):
+        path = self.root / publish.FORMULA
+        reads = []
+        real = Path.read_text
+
+        def read(target, *args, **kwargs):
+            if target == path:
+                reads.append(target)
+            return real(target, *args, **kwargs)
+
+        with patch.multiple(publish, ROOT=self.root, checksums=self.sums,
+                            commit=lambda title, files, change: change()), \
+                patch.object(Path, "read_text", read):
+            publish.formula(self.draft("v9.8.7", False))
+        self.assertEqual(reads, [path])
+        self.assertEqual(self.brew(), publish.formula_text("v9.8.7", self.sums("v9.8.7")))
+
     def test_raising_the_version_leaves_the_formula_until_the_packages_exist(self):
         kept = self.brew()
         publish.bump(self.root, "9.8.7")
