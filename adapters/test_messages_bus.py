@@ -1547,6 +1547,22 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(bus.main(cmd), 2)
             self.assertTrue(stdout.closed)
 
+    def test_output_close_value_error_still_reports_the_outcome(self):
+        class Rejecting(io.StringIO):
+            def write(self, text):
+                raise ValueError("write failed")
+
+            def close(self):
+                raise ValueError("close failed")
+
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        with redirect_stdout(Rejecting()), redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(0, {"state": "submitted"})):
+            self.assertEqual(bus.main(cmd), 2)
+        self.assertIn("state: submitted", errors.getvalue())
+        self.assertIn("Check the local receipt", errors.getvalue())
+
     def test_rejected_output_write_still_reports_the_outcome(self):
         class Rejecting(io.StringIO):
             def write(self, text):

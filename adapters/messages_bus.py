@@ -198,7 +198,7 @@ def close(stream):
     # Closing keeps exit from flushing a broken pipe again; a missing stream has no close.
     try:
         stream.close()
-    except (OSError, AttributeError):
+    except (OSError, ValueError, AttributeError):
         pass
 
 
