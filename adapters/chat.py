@@ -872,10 +872,15 @@ class Email:
             to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             if self.tagged not in to:
                 return None
-            # The provider writes the first one. Later ones came with the mail.
-            verdict = str(m.get("Authentication-Results", "")).lower()
-            if re.search(r"\bdmarc\s*=\s*fail\b", verdict):
-                return None
+            # The provider writes the first ones, and may use one for each check.
+            # Those after its DMARC verdict may have come with the mail.
+            for key, value in m.raw_items():
+                if key.lower() == "authentication-results":
+                    verdict = str(value).lower()
+                    if re.search(r"\bdmarc\s*=\s*fail\b", verdict):
+                        return None
+                    if re.search(r"\bdmarc\s*=", verdict):
+                        break
             if any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
             ) or "X-Spool" in m:

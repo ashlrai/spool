@@ -689,6 +689,14 @@ class ChatTests(unittest.TestCase):
             self.assertIsNone(box.parse(raw), verdict)
         self.assertEqual(box.subjects, {})
 
+    def test_mail_that_fails_dmarc_in_a_later_provider_header_is_ignored(self):
+        box = chat.Email(EMAIL)
+        for ours, theirs, want in ((b"fail", "pass", None), (b"pass", "fail", "status")):
+            raw = (b"Authentication-Results: bimi.icloud.com; bimi=skipped\n"
+                   b"Authentication-Results: dmarc.icloud.com; dmarc=" + ours + b"\n"
+                   + self.letter(box, Authentication_Results="other; dmarc=" + theirs))
+            self.assertEqual((box.parse(raw) or {}).get("text"), want, ours)
+
     def test_mail_reads_the_first_verdict_without_collecting_all_verdicts(self):
         box = chat.Email(EMAIL)
         raw = self.letter(box, Authentication_Results="mx.google.com; dmarc=pass")
