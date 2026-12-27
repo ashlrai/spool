@@ -37,6 +37,8 @@ class InventoryTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         (self.root / ".claude").mkdir()
         self.calls = []
+        if hasattr(cloud.system_directory, "cache_clear"):
+            cloud.system_directory.cache_clear()
         cloud.present.cache_clear()
         for item in (patch.object(cloud, "SEARCH", (self.root,)),
                      patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))):
@@ -622,6 +624,25 @@ class InventoryTests(unittest.TestCase):
             for _ in range(16):
                 cloud.environment(self.root)
         self.assertEqual(len(validations), 1)
+
+    def test_repeated_child_environments_query_the_system_directory_once(self):
+        import ctypes
+        from pathlib import PureWindowsPath
+
+        calls = []
+        windll = Mock()
+
+        def system_directory(buffer, size):
+            calls.append(1)
+            buffer.value = r"D:\Windows\System32"
+
+        windll.kernel32.GetSystemDirectoryW.side_effect = system_directory
+        with patch.object(cloud, "Path", PureWindowsPath), \
+                patch.object(ctypes, "windll", windll, create=True):
+            for index in range(16):
+                env = cloud.environment_for(self.root / str(index), (), True, r"C:\Windows")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(env["SystemRoot"], r"D:\Windows")
 
     def test_expired_environment_setup_does_not_start_a_cli(self):
         clock = [0.0]

@@ -174,6 +174,7 @@ def validated_system_root(value):
     return root if local_path(root) and re.fullmatch(r"[A-Za-z]:", root.drive) else None
 
 
+@lru_cache(maxsize=1)
 def system_directory():
     # Windows itself says where it is installed; SystemRoot can be forged.
     try:
