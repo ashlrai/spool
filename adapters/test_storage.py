@@ -2313,6 +2313,12 @@ class StorageTests(unittest.TestCase):
             server.return_value.getresponse.return_value.read = io.BytesIO(body).read
             self.assertEqual(self.ask(11435, "ps"), [])
 
+    def test_a_list_of_models_followed_by_too_much_is_no_answer(self):
+        body = b'{"models": [{"name": "m", "size": 1}]}' + b" " * 16 * storage.MB
+        with patch.object(storage.http.client, "HTTPConnection") as server:
+            server.return_value.getresponse.return_value.read = io.BytesIO(body).read
+            self.assertEqual(self.ask(11435, "ps"), [])
+
     def test_a_server_of_ollama_with_null_models_says_nothing(self):
         with patch.object(storage.http.client, "HTTPConnection") as server:
             server.return_value.getresponse.return_value.read.return_value = b'{"models": null}'
