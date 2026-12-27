@@ -340,17 +340,10 @@ def latest(said):
     for text in reversed(said):
         end = len(text)
         while end:
-            start = text.rfind("\n<!-- newcomer ", 0, end)
-            if start != -1:
-                start += 1
-            elif text.startswith("<!-- newcomer ", 0, end):
-                start = 0
-            else:
+            start = text.rfind("\n<!-- newcomer ", 0, end) + 1
+            if not start and not text.startswith("<!-- newcomer ", 0, end):
                 break
-            line = text.find("\n", start)
-            if line == -1:
-                line = len(text)
-            if told := STATE.findall(text[start:line]):
+            if told := STATE.findall(text[start:end].partition("\n")[0]):
                 return told[-1]
             end = start
     return None
