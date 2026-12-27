@@ -1087,6 +1087,24 @@ fn paused_and_overlapping_work_do_not_issue_a_new_grant() {
 }
 
 #[test]
+fn smaller_repair_names_the_job_that_holds_its_files() {
+    let r = Repo::new();
+    let wide = r.repair(&["--write", "src/handoff.py"], 0);
+    let small = r.repair(&[], 0);
+    let wide_job = wide["job"].as_str().unwrap();
+    let small_job = small["job"].as_str().unwrap();
+    let queued = r.repair(&["--write", "src/handoff.py", "--submit", wide_job], 0);
+    assert_eq!(queued["state"], "queued");
+    let blocked = r.repair(&["--submit", small_job], 0);
+    assert_eq!(blocked["state"], "active");
+    assert_eq!(blocked["granted_units"], 0);
+    let blockers = blocked["blocked_by"].as_array().unwrap();
+    assert_eq!(blockers.len(), 1);
+    assert_eq!(blockers[0]["job"], wide_job);
+    assert_eq!(blockers[0]["status"], "queued");
+}
+
+#[test]
 fn low_repair_budget_names_the_minimum_required_budget() {
     let r = Repo::new();
     let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();

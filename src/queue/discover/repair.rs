@@ -950,6 +950,26 @@ pub(in crate::queue) fn run(
             "the check neither passed nor reported an approved failure consistently; it runs in a temporary directory with only the --write and --context files, so list the files it needs there, then make it print the exact --failure-line and exit 1, or report a --hint ID"
         );
     }
+    // A held job claims its files with nothing running. Name what a smaller job waits for.
+    if item["state"] == "active" {
+        let paths = campaign.targets[0].paths();
+        let mut blockers = Vec::new();
+        for e in q.entries()?.0 {
+            let path = q.path(&e.id).join("grant.json");
+            if (e.resumable()
+                || (e.status == Status::Held && e.reason.as_deref() != Some("input_changed")))
+                && path.try_exists()?
+                && Grant::load(&path, &e)?
+                    .target
+                    .paths()
+                    .iter()
+                    .any(|p| paths.contains(p))
+            {
+                blockers.push(json!({"job":e.id,"status":e.status,"reason":e.reason}));
+            }
+        }
+        report["blocked_by"] = json!(blockers);
+    }
     // The queue can also pause or stop while the check runs.
     if let Some(state @ ("paused" | "stopped")) = item["state"].as_str() {
         report["job"] = json!(job);
