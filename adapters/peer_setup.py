@@ -294,6 +294,8 @@ def works():
                                     return True
             if time.monotonic() >= deadline:
                 expired(None, None)
+    except subprocess.CalledProcessError:
+        raise Unsafe("/bin/ps failed while scanning for running workers; check that /bin/ps works for this account, then retry") from None
     except subprocess.TimeoutExpired:
         raise Unsafe("timed out scanning for running workers with /bin/ps; retry when the computer responds") from None
     except FileNotFoundError:

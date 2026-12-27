@@ -665,6 +665,23 @@ class PeerSetupTests(unittest.TestCase):
         ])
         self.assertFalse(self.folder.exists())
 
+    def test_a_failed_ps_explains_why_the_upgrade_stopped(self):
+        self.prior()
+        stream = io.StringIO()
+        with redirect_stderr(stream), patch.object(peer, "works", self.works), \
+                patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", side_effect=subprocess.CalledProcessError(
+                    1, "/bin/ps", stderr=b"private diagnostic")):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(stream.getvalue(),
+                         "/bin/ps failed while scanning for running workers; check that /bin/ps works for this "
+                         "account, then retry\n")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_a_ps_timeout_explains_why_the_upgrade_stopped(self):
         self.prior()
         stream = io.StringIO()
