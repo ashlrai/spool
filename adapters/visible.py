@@ -79,7 +79,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     const excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true" i],[aria-busy="true" i]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,[role="button"],iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true" i],[aria-busy="true" i]'));
         return excluded.get(el);
     };
     let count = 0, node;

@@ -270,7 +270,7 @@ if (capture(false) !== '[["Promotional credits","$5"]]') process.exit(1);
 if (capture(true) !== "[]") process.exit(2);
 if (capture(false, "true") !== "[]") process.exit(3);
 if (capture(false, "TRUE") !== "[]") process.exit(5);
-for (const tag of ["iframe", "object", "embed"])
+for (const tag of ["iframe", "object", "embed", '[role="button"]'])
     if (capture(false, false, tag) !== "[]") process.exit(4);
 """
         self.node(harness, body)
