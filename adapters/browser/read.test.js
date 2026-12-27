@@ -1020,7 +1020,7 @@ test("reject grant tables paginated by a plain link", () => {
 });
 
 test("reject grant tables paginated by numbered page controls", () => {
-  for (const label of ["Page 2", "Go to page 12"]) {
+  for (const label of ["Go to page 1", "Page 2", "Go to page 12"]) {
     for (const extra of [
       button(label),
       element("button", { "aria-label": label }, [], "2"),

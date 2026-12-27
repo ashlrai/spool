@@ -236,7 +236,7 @@ function readDashboard(source, account, labels, offers) {
 
   function turnsPage(b, label = text(b)) {
     return [label, clean(b.getAttribute("aria-label") || "")].some(v =>
-      /^(?:(?:go to )?(?:next|prev(?:ious)?|first|last)(?: page)?|(?:go to )?page (?:[2-9]|[1-9]\d+)|(?:show|load) more(?: rows)?)$/i.test(v));
+      /^(?:(?:go to )?(?:next|prev(?:ious)?|first|last)(?: page)?|go to page 1|(?:go to )?page (?:[2-9]|[1-9]\d+)|(?:show|load) more(?: rows)?)$/i.test(v));
   }
 
   const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev(?:ious)?)$/i.test(token));
