@@ -530,6 +530,13 @@ fn closed_quotes_can_contain_control_separators() {
 }
 
 #[test]
+fn single_quoted_field_closes_before_non_ascii_text() {
+    let text = "'a\nb'é".as_bytes();
+    assert_eq!(odd::word(text, 1), 0..5);
+    assert_eq!(odd::word(text, 3), 0..5);
+}
+
+#[test]
 fn a_long_quote_with_many_lines_does_not_hang() {
     use std::{sync::mpsc, time::Duration};
     let mut text = vec![b'\n'; 400_000];
