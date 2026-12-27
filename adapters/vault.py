@@ -401,11 +401,10 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
             if self.started:
                 return
-            if isinstance(error, socket.timeout) and self.sent:
+            if self.sent:
                 # The request may have arrived, so asking again could repeat work.
-                self.say(504, "the service took too long, and may still have acted on the request; check whether it acted before trying again")
-            elif self.sent:
-                self.say(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again")
+                status, what = (504, "took too long") if isinstance(error, socket.timeout) else (502, "gave no answer")
+                self.say(status, f"the service {what}, and may still have acted on the request; check whether it acted before trying again")
             else:
                 self.say(502, "the service could not be reached, so nothing was sent; check the network and try again")
 
