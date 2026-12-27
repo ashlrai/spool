@@ -329,6 +329,18 @@ class CommandTests(unittest.TestCase):
             "/run/docker.sock", "/run/systemd/journal/dev-log",
             "/run/systemd/journal/socket", "/run/systemd/journal/stdout"])
 
+    def test_a_hidden_temporary_folder_is_made_again(self):
+        with patch.dict(os.environ, TMPDIR="/tmp/user/1000"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
+            argv = fence.on_linux({}, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertIn("--dir", argv)
+        at = argv.index("--dir")
+        self.assertEqual(argv[at + 1], "/tmp/user/1000")
+        self.assertGreater(at, argv.index("/tmp"))
+
     def test_bubblewrap_opens_the_folders_last(self):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
@@ -339,7 +351,7 @@ class CommandTests(unittest.TestCase):
                     " --ro-bind /dev/null /run/systemd/journal/stdout", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
             (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
-            with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
+            with self.subTest(local=local), patch.dict(os.environ, TMPDIR=""), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
                     patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
                 argv = fence.on_linux({"/tmp/a": a, "/b": b}, ["tool", "--flag"], local)
                 _, status, ours = aside.call_args[0]
