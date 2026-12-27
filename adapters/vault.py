@@ -499,7 +499,7 @@ class Door(BaseHTTPRequestHandler):
             try:
                 send_head(upstream)
             except (ConnectionError, ssl.SSLEOFError):
-                if not reused or self.command not in ("GET", "HEAD", "OPTIONS"):
+                if not reused or self.command not in ("GET", "HEAD", "OPTIONS") or chunked or any(int(length) for length in lengths):
                     raise
                 upstream.close()
                 upstream = connect(host)

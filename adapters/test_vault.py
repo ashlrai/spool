@@ -1953,6 +1953,24 @@ class VaultTests(unittest.TestCase):
         connect.assert_not_called()
         self.assertIsNone(stale.sock)
 
+    def test_a_stale_pooled_connection_is_not_retried_for_a_get_with_a_body(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Stale(http.client.HTTPConnection):
+            def endheaders(self, *args, **kwargs):
+                raise BrokenPipeError
+
+        stale = Stale(self.host, timeout=10)
+        stale.sock = left
+        self.door.pool[self.host] = [stale]
+        with patch.object(vault, "connect", wraps=vault.connect) as connect:
+            reply = self.ask(method="GET", body=b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+        connect.assert_not_called()
+        self.assertFalse(hasattr(self.service, "seen"))
+
     def test_a_stale_pooled_connection_is_not_retried_for_a_post(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
