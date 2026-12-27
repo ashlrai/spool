@@ -113,6 +113,9 @@ def executable_in(name, entries, windows):
                 continue
             try:
                 candidate = parent / filename
+                # cmd.exe runs what follows an "&" in a shim's path as a command.
+                if windows and filename.endswith(".cmd") and "&" in str(candidate):
+                    continue
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     return candidate
             except OSError:

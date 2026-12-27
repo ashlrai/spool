@@ -585,6 +585,16 @@ class InventoryTests(unittest.TestCase):
         with patch.object(cloud, "WINDOWS", True):
             self.assertEqual(cloud.executable("codex"), shim)
 
+    def test_windows_shim_path_cannot_start_another_command(self):
+        folders = (self.root / "R&D", self.root / "later")
+        for folder in folders:
+            folder.mkdir()
+            shim = folder / "codex.cmd"
+            shim.write_bytes(b"never execute")
+            shim.chmod(0o700)
+        with patch.object(cloud, "SEARCH", folders), patch.object(cloud, "WINDOWS", True):
+            self.assertEqual(cloud.executable("codex"), shim)
+
     def test_windows_timeout_ends_the_whole_process_tree(self):
         real = subprocess.Popen
         for failure in (None, OSError(), subprocess.TimeoutExpired("taskkill", 2)):
