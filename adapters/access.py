@@ -267,11 +267,11 @@ def run(exe, tool, args, folder, deadline):
         os_profile = Path(getattr(PATH_LISTINGS, "home", posix_home)() or profile)
         require(os_profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
-        # The scratch folder was made inside a resolved one.
+        # A report's scratch folder was made inside a resolved one. Another caller's may be a link.
         profile, os_profile = getattr(PATH_LISTINGS, "real_paths", real_paths)(profile, os_profile)
         argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + profile,
                 "-D", "OSPROFILE=" + os_profile,
-                "-D", "SCRATCH=" + str(folder), "-p", rule, *argv]
+                "-D", "SCRATCH=" + (str(folder) if hasattr(PATH_LISTINGS, "real_paths") else os.path.realpath(folder)), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     require(until > time.monotonic())

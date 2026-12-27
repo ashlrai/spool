@@ -1287,6 +1287,18 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(real), start.call_args.args[0])
         self.assertEqual(start.call_args.kwargs["env"]["HOME"], str(link))
 
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_macos_probe_outside_a_report_allows_the_target_of_a_linked_scratch_folder(self):
+        real, link = self.root / "real", self.root / "link"
+        real.mkdir()
+        link.symlink_to(real)
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE"))
+        fake.wait.return_value = 0
+        with patch.object(access, "MAC", True), \
+                patch.object(access.subprocess, "Popen", return_value=fake) as start:
+            access.run(self.root, "codex", ("--version",), link, time.monotonic()+2)
+        self.assertIn("SCRATCH=" + str(real), start.call_args.args[0])
+
     @unittest.skipIf(access.WINDOWS, "POSIX home directory")
     def test_macos_probes_protect_the_os_home_when_home_points_elsewhere(self):
         import pwd
