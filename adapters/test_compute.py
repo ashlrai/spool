@@ -630,6 +630,13 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(failed.exception.returncode, 1)
         self.assertEqual(failed.exception.stdout.strip(), b"partial")
 
+    def test_a_system_probe_that_closes_its_output_is_still_stopped_in_time(self):
+        child = "import os, time; os.close(1); time.sleep(10)"
+        real = m.threading.Timer
+        with patch.object(m.threading, "Timer", side_effect=lambda _seconds, fn: real(1, fn)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                m.ask([sys.executable, "-I", "-S", "-c", child])
+
     def test_oversized_system_probe_replies_are_not_used(self):
         child = "import sys; sys.stdout.buffer.write(b'x' * (4 * 1024 * 1024))"
         tracemalloc.start()

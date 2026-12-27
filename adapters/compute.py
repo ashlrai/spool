@@ -551,21 +551,24 @@ def mac_memory(total, vm, page_size, swap, level):
 def ask(argv):
     # The reply of a system tool. It sees a fixed environment and gets five seconds.
     expired = []
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=PROBE_ENV) as probe:
-        def kill():
-            expired.append(True)
-            probe.kill()
+    timer = None
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=PROBE_ENV) as probe:
+            def kill():
+                expired.append(True)
+                probe.kill()
 
-        timer = threading.Timer(5, kill)
-        timer.start()
-        try:
+            timer = threading.Timer(5, kill)
+            timer.start()
             reply = probe.stdout.read(64 * 1024 + 1)
-        finally:
+            if len(reply) > 64 * 1024:
+                probe.kill()
+                raise ValueError
+    finally:
+        # A probe can close its output and go on. The limit covers the wait for its end.
+        if timer is not None:
             timer.cancel()
-        if len(reply) > 64 * 1024:
-            probe.kill()
-            raise ValueError
     if expired:
         raise subprocess.TimeoutExpired(argv, 5, output=reply)
     if probe.returncode:
