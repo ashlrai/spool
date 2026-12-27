@@ -1011,7 +1011,9 @@ def main(argv=()):
     except (OSError, ValueError, AttributeError) as error:  # A closed descriptor leaves stdout as None.
         denied = "permission to write the output was denied. Choose a writable output destination and try again"
         reason = ("the reader closed the pipe. Try again with a reader that stays open until the report is written"
-                  if isinstance(error, BrokenPipeError) else {
+                  if isinstance(error, BrokenPipeError) or (
+                      # Windows can report a closed pipe as an invalid argument.
+                      sys.platform == "win32" and getattr(error, "errno", None) == errno.EINVAL) else {
                       errno.EFBIG: "the output file reached its size limit. Choose another output file or raise the file size limit and try again",
                       errno.ENOSPC: "the output device is full. Free space on that device and try again",
                       getattr(errno, "EDQUOT", -1): "the output quota is exhausted. Free space within your quota or choose another output destination and try again",

@@ -2229,6 +2229,25 @@ class ComputeTests(unittest.TestCase):
                                          "because the reader closed the pipe. Try again with a "
                                          "reader that stays open until the report is written.\n")
 
+    def test_a_closed_pipe_on_windows_is_told_from_an_unwritable_output(self):
+        for platform, reason in (
+            ("win32", "the reader closed the pipe. Try again with a "
+                      "reader that stays open until the report is written"),
+            ("linux", "the output is not writable. Choose a writable output destination and try again"),
+        ):
+            output = Mock()
+            output.flush.side_effect = OSError(errno.EINVAL, "private output path")
+            err = io.StringIO()
+            with self.subTest(platform=platform), \
+                    patch.object(m.sys, "platform", platform), \
+                    patch.object(m.sys, "stdout", output), \
+                    contextlib.redirect_stderr(err), \
+                    patch.object(m, "spool", return_value={}), \
+                    patch.object(m, "collect", return_value={"version": 1}):
+                self.assertEqual(m.main(), 1)
+                self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                                 f"because {reason}.\n")
+
     def test_output_io_error_explains_how_to_retry(self):
         output = Mock()
         output.write.side_effect = OSError(errno.EIO, "private output path")
