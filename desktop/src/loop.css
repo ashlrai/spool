@@ -16,6 +16,7 @@
 .bead:hover,.bead:focus-visible{z-index:1;outline:3px solid var(--ink);outline-offset:0}
 .bead.free{color:var(--brand)}
 .bead.localActivity{outline:2px dashed var(--ink);outline-offset:-2px}
+.bead.cloudActivity{display:flex;align-items:center;justify-content:center;outline:3px double var(--ink);outline-offset:-3px}
 .bead.outsideActivity{outline:2px dotted var(--ink);outline-offset:-2px}
 .reportedActivity{text-align:center;margin-top:8px}.reportedActivity .standing{margin-top:4px}.reportedRing{border:1px dotted var(--faint)}
 .localActivityLegend{text-align:center;margin:4px auto 0}

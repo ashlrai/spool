@@ -3,8 +3,9 @@ import { textSizes, type TextSize, type Theme } from './layout'
 import { dispatch } from './dispatch'
 import { forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
-import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Outside, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
+import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Outside, ReportedCloud, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
+import { reportedCloudWorking } from './reportedCloud'
 
 const seconds=()=>Math.floor(Date.now()/1000)
 /** The time, every second. Only what counts seconds asks for it, as all of it is drawn again each time. */
@@ -107,6 +108,8 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [textSize,setTextSize]=useState<TextSize>(()=>textSizes.find(([size])=>String(size)===localStorage.getItem('textSize'))?.[0]??100)
   const [notice,setNotice]=useState('')
   const [outside,setOutside]=useState<Outside[]>([])
+  const [cloudReports,setCloudReports]=useState<ReportedCloud[]>([])
+  const cloudRead=useRef({turn:0,poll:0,pending:false,after:0})
   const [carried,setCarried]=useState(()=>last&&carriedOf(last.session.token))
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
@@ -205,9 +208,25 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   useEffect(()=>{if(cases)dispatch<Catalog>('',{op:'catalog'}).then(setCatalog).catch(report)},[cases,report])
   // What the person does in other tools changes nothing here, so no error of it is worth a word.
   const lookOutside=useCallback(async(on?:boolean)=>{
-    const said=await call<{on:boolean;sessions:Outside[]}|null>({op:'outside',...(on===undefined?{}:{on})}),found=said?.sessions??[]
-    setOutside(was=>same(was,found)?was:found)
-    return !!said?.on
+    const read=cloudRead.current
+    const turn=on===undefined?read.turn:++read.turn,poll=++read.poll
+    if(on!==undefined){
+      // An explicit switch clears owner assertions now, not after a slow request.
+      read.pending=true;read.after=seconds();setCloudReports([])
+    }
+    try{
+      const said=await call<{on:boolean;sessions:Outside[];reported_cloud?:unknown}|null>({op:'outside',...(on===undefined?{}:{on})}),found=said?.sessions??[]
+      setOutside(was=>same(was,found)?was:found)
+      if(turn===read.turn&&(on!==undefined||!read.pending&&poll===read.poll)){
+        if(said?.on===false){read.after=seconds();if(on===undefined)read.turn++}
+        const reports=said?.on&&on!==false?reportedCloudWorking(said.reported_cloud,seconds()).filter(r=>r.observed_at>read.after):[]
+        setCloudReports(was=>same(was,reports)?was:reports)
+      }
+      return !!said?.on
+    }finally{
+      // Invalidate ordinary polls that began during the switch, even on error.
+      if(on!==undefined&&turn===read.turn){read.turn++;read.pending=false}
+    }
   },[call])
   useEffect(()=>{
     if(!token)return
@@ -431,7 +450,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
   const reportedFactsBound=!!token&&confirmedToken===token&&readBinding!==null&&readBinding.token===token&&readBinding.pool===snapshot?.pool_sha256
-  return {outside,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,reportedFactsBound,now,
+  return {outside,cloudReports,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,reportedFactsBound,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,
     /** Only its own factory shows it, also after the pool file of that one changed. */
     pending:pending?.file===session?.file?pending:null,sending,query,setQuery,navigate,

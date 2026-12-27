@@ -26,6 +26,29 @@ apps give it a copy of the project, so Spool names the project and the app.
 In the sidebar, the resource pool shows where you work beside what Spool may use.
 Point at the account to see its sessions, even when the sidebar is folded.
 
+## Cloud activity observed by you
+
+Cloud sessions you started outside Spool are not found by the local scanner.
+A tool that works on your computer can report sessions it actually sees in Devin
+or Codex, without giving Spool access to the provider account. Use the command
+once you have observed the current status:
+
+```sh
+spool outside --report-cloud devin
+```
+
+Pass one JSON object on standard input with `observed_at` (seconds since the
+Unix epoch) and `sessions`, a complete list for that provider. Each entry
+has `id` (the lowercase 64-character SHA-256 of a stable session identity,
+not a URL) and `working` (true or false). Do not send titles, messages, account
+details or links. An empty list clears the current report for that provider.
+
+Home shows these reports separately from jobs that Spool itself observes.
+They expire after two minutes, cannot start or steer a job, and do not prove
+a provider session or a usable allowance. Spool does not look at cloud accounts
+on its own through this command. Turning outside observations off hides these
+reports; after turning them on again, only newer observations count.
+
 ## Go on with it in Spool
 
 While you steer from another tool, the top of the [leader](lead.md) says which one. Press

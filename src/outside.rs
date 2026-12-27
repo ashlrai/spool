@@ -7,14 +7,16 @@ mod brief;
 
 use crate::{
     io_counts, show,
+    spec::hash,
     store::{home as settings, now, save, saved},
     teammates::seconds,
 };
-use anyhow::Result;
-use serde::Serialize;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
+    collections::BTreeSet,
     env,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -35,6 +37,10 @@ const NOTE: u64 = 1024 * 1024;
 /// Codex keeps its sessions by the day they began. An older one that goes on is rare.
 const DAYS: usize = 60;
 const OFF: &str = "outside.json";
+const CLOUD_LIVE_FOR: u64 = 120;
+const CLOUD_LIMIT: u64 = 16 * 1024;
+const CLOUD_DIR: &str = "outside-cloud";
+const CLOUD_PROVIDERS: [&str; 2] = ["devin", "codex"];
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -48,6 +54,10 @@ pub struct Options {
     /// takes some of its plan. The session itself stays as it is.
     #[arg(long, value_name = "ID", conflicts_with_all = ["on", "off"])]
     brief: Option<String>,
+    /// Report the externally started cloud sessions seen by the owner, as JSON on stdin.
+    /// This is a display-only assertion that expires after two minutes.
+    #[arg(long, value_parser = ["devin", "codex"], conflicts_with_all = ["on", "off", "brief"])]
+    report_cloud: Option<String>,
 }
 
 #[derive(Serialize, Default, Debug)]
@@ -78,11 +88,246 @@ struct Session {
     steered: bool,
 }
 
+/// A complete, short-lived observation for one provider, not a job or a provider receipt.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloudReport {
+    observed_at: u64,
+    sessions: Vec<CloudSession>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloudSession {
+    /// The lowercase hex digest of the stable external session identity, not its URL or title.
+    id: String,
+    working: bool,
+}
+
+/// Bind the observation to its provider and this owner's canonical settings folder.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloudReceipt {
+    provider: String,
+    owner_scope: String,
+    report: CloudReport,
+}
+
+impl CloudReport {
+    fn valid(&self, at: u64) -> bool {
+        let mut ids = BTreeSet::new();
+        self.observed_at > 0
+            && self.observed_at <= at
+            && at - self.observed_at < CLOUD_LIVE_FOR
+            && self.sessions.len() <= 64
+            && self.sessions.iter().all(|s| {
+                s.id.len() == 64
+                    && s.id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    && ids.insert(&s.id)
+            })
+    }
+
+    fn rows(&self, provider: &str, at: u64) -> Vec<Value> {
+        if !self.valid(at) {
+            return vec![];
+        }
+        let tool = match provider {
+            "devin" => "Devin",
+            "codex" => "Codex",
+            _ => return vec![],
+        };
+        self.sessions
+            .iter()
+            .map(|s| {
+                json!({
+                    "id":format!("{provider}:{}",s.id),"tool":tool,"mark":provider,
+                    "source":"owner_local","observed_at":self.observed_at,
+                    "until":self.observed_at.saturating_add(CLOUD_LIVE_FOR),"working":s.working
+                })
+            })
+            .collect()
+    }
+}
+
+fn cloud_path(root: &Path, provider: &str) -> PathBuf {
+    root.join(CLOUD_DIR).join(format!("{provider}.json"))
+}
+
+fn read_cloud(root: &Path, provider: &str) -> Option<CloudReport> {
+    let path = cloud_path(root, provider);
+    // Do not read links, directories, special files or arbitrary report sizes.
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > CLOUD_LIMIT {
+        return None;
+    }
+    let mut file = File::options();
+    file.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = file.open(&path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut raw = Vec::new();
+    file.take(CLOUD_LIMIT + 1).read_to_end(&mut raw).ok()?;
+    if raw.len() as u64 > CLOUD_LIMIT {
+        return None;
+    }
+    let receipt: CloudReceipt = serde_json::from_slice(&raw).ok()?;
+    let scope = hash(&root.canonicalize().ok()?).ok()?;
+    (receipt.provider == provider && receipt.owner_scope == scope).then_some(receipt.report)
+}
+
+fn cloud_rows(root: &Path, at: u64) -> Vec<Value> {
+    let switch = root.join(OFF);
+    // Ordinary empty reads neither create settings nor a lock. A report writer
+    // creates the lock before it creates the receipt directory.
+    if !reports_on(&switch)
+        || !fs::symlink_metadata(root.join(CLOUD_DIR)).is_ok_and(|m| m.is_dir())
+        || !fs::symlink_metadata(root.join("outside-switch.lock")).is_ok_and(|m| m.is_file())
+    {
+        return vec![];
+    }
+    let Ok(_guard) = observation_lock(root) else {
+        return vec![];
+    };
+    // A change to --off or a new enable between the first check and the lock wins.
+    let Some(after) = report_after(&switch) else {
+        return vec![];
+    };
+    CLOUD_PROVIDERS
+        .iter()
+        .flat_map(|provider| {
+            read_cloud(root, provider)
+                .filter(|report| report.observed_at > after)
+                .map(|report| report.rows(provider, at))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn observation_lock(root: &Path) -> Result<File> {
+    let path = root.join("outside-switch.lock");
+    ensure!(
+        fs::symlink_metadata(&path).map_or_else(
+            |e| e.kind() == std::io::ErrorKind::NotFound,
+            |m| m.is_file()
+        ),
+        "outside observation lock must be a regular file"
+    );
+    crate::store::lock(&path)
+}
+
+/// The last explicit enable time. Older settings had only {"off":false}.
+fn report_after(switch: &Path) -> Option<u64> {
+    match fs::symlink_metadata(switch) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Ok(meta) if meta.is_file() && meta.len() <= NOTE => {
+            let setting = note(switch);
+            if setting["off"] != false {
+                return None;
+            }
+            match setting.get("enabled_at") {
+                None => Some(0),
+                Some(at) => at.as_u64().filter(|at| *at > 0),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn reports_on(switch: &Path) -> bool {
+    report_after(switch).is_some()
+}
+
+fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Result<()> {
+    ensure!(
+        CLOUD_PROVIDERS.contains(&provider),
+        "unknown cloud provider"
+    );
+    ensure!(report.valid(at), "invalid, old or future cloud observation");
+    let dir = root.join(CLOUD_DIR);
+    fs::create_dir_all(root)?;
+    let _guard = observation_lock(root)?;
+    ensure!(
+        report_after(&root.join(OFF)).is_some_and(|after| report.observed_at > after),
+        "outside observations are off, their setting cannot be read, or a fresh observation is needed"
+    );
+    match fs::create_dir(&dir) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    ensure!(
+        fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()),
+        "cloud observation directory must not be a symlink"
+    );
+    let path = cloud_path(root, provider);
+    ensure!(
+        fs::symlink_metadata(&path).map_or_else(
+            |e| e.kind() == std::io::ErrorKind::NotFound,
+            |m| m.is_file()
+        ),
+        "cloud observation must be a regular file"
+    );
+    if let Some(prior) = read_cloud(root, provider).filter(|prior| prior.valid(at)) {
+        // A late observation must not resurrect one already stopped by a newer report.
+        let only_stops = report
+            .sessions
+            .iter()
+            .filter(|s| s.working)
+            .all(|s| prior.sessions.iter().any(|p| p.id == s.id && p.working));
+        ensure!(
+            prior.observed_at < report.observed_at
+                || (prior.observed_at == report.observed_at && only_stops),
+            "cloud observation is older than the stored one or would revive it"
+        );
+    }
+    let receipt =
+        json!({"provider":provider,"owner_scope":hash(&root.canonicalize()?)?,"report":report});
+    save(&path, &receipt)
+}
+
 pub fn run(options: &Options) -> Result<Value> {
-    let switch = settings()?.join(OFF);
+    let root = settings()?;
+    let switch = root.join(OFF);
     if options.off || options.on {
-        fs::create_dir_all(settings()?)?;
-        save(&switch, &json!({"off":options.off}))?;
+        fs::create_dir_all(&root)?;
+        let _guard = observation_lock(&root)?;
+        let setting = if options.off {
+            json!({"off":true})
+        } else {
+            json!({"off":false,"enabled_at":now()})
+        };
+        save(&switch, &setting)?;
+    }
+    if let Some(provider) = &options.report_cloud {
+        ensure!(
+            env::var_os(crate::inbox::WORKER).is_none(),
+            "only the owner-local command can report cloud activity"
+        );
+        ensure!(
+            reports_on(&switch),
+            "outside observations are off or their setting cannot be read"
+        );
+        let mut raw = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(CLOUD_LIMIT + 1)
+            .read_to_end(&mut raw)?;
+        ensure!(
+            raw.len() as u64 <= CLOUD_LIMIT,
+            "cloud observation is too large"
+        );
+        let report: CloudReport = serde_json::from_slice(&raw)?;
+        let at = now();
+        write_cloud(&root, provider, &report, at)?;
+        return Ok(json!({"version":1,"as_of":at,"reported_cloud":report.rows(provider,at)}));
     }
     let at = now();
     let on = note(&switch)["off"] != true;
@@ -90,12 +335,15 @@ pub fn run(options: &Options) -> Result<Value> {
     if let Some(id) = &options.brief {
         return brief::run(brief::find(&sessions, id)?);
     }
-    let mut seen = json!({"version":1,"as_of":at,"on":on,"sessions":sessions});
+    let reported_cloud = if on { cloud_rows(&root, at) } else { vec![] };
+    let mut seen =
+        json!({"version":1,"as_of":at,"on":on,"sessions":sessions,"reported_cloud":reported_cloud});
     if !on {
         seen["summary"] = json!("Spool does not look. `spool outside --on` turns it on again.");
     } else if sessions.is_empty() {
-        seen["summary"] =
-            json!("You have no session outside Spool, and had none in the last hour.");
+        seen["summary"] = json!(
+            "No local sessions were found in the last hour. Cloud observations are separate."
+        );
     }
     Ok(seen)
 }
@@ -670,4 +918,194 @@ fn start(path: &Path) -> Vec<Value> {
 
 fn end(path: &Path, most: u64) -> Vec<Value> {
     lines(&part(path, most, true))
+}
+
+#[cfg(test)]
+mod cloud_reports {
+    use super::*;
+
+    fn report(at: u64, active: bool) -> CloudReport {
+        CloudReport {
+            observed_at: at,
+            sessions: vec![CloudSession {
+                id: "a".repeat(64),
+                working: active,
+            }],
+        }
+    }
+
+    #[test]
+    fn bounded_owner_cloud_observations_are_separate_and_expire() {
+        let r = report(1000, true);
+        let rows = r.rows("devin", 1119);
+        assert_eq!(
+            rows,
+            vec![json!({"id":format!("devin:{}", "a".repeat(64)),
+            "tool":"Devin","mark":"devin","source":"owner_local","observed_at":1000,
+            "until":1120,"working":true})]
+        );
+        assert!(r.rows("devin", 1120).is_empty());
+        assert!(r.rows("devin", 999).is_empty());
+        assert!(r.rows("../other", 1000).is_empty());
+        assert_eq!(report(1000, false).rows("codex", 1000)[0]["working"], false);
+        let mut malformed = report(1000, true);
+        malformed.sessions.push(CloudSession {
+            id: "a".repeat(64),
+            working: false,
+        });
+        assert!(!malformed.valid(1000));
+        malformed.sessions.pop();
+        malformed.sessions[0].id = "../secret".into();
+        assert!(!malformed.valid(1000));
+        assert!(serde_json::from_value::<CloudReport>(json!({
+            "observed_at":1000,"sessions":[{"id":"a".repeat(64),"working":true,"title":"private"}]
+        })).is_err());
+        assert!(
+            serde_json::from_value::<CloudReport>(json!({
+                "observed_at":1000,"sessions":[{"id":"a".repeat(64),"working":"busy"}]
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cloud_snapshot_replaces_atomically_and_old_work_cannot_return() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        write_cloud(p, "devin", &report(1000, true), 1000).unwrap();
+        write_cloud(p, "codex", &report(1000, true), 1000).unwrap();
+        assert_eq!(cloud_rows(p, 1000).len(), 2);
+        // Same-second stops can be recorded; same-second resurrection cannot.
+        write_cloud(p, "devin", &report(1000, false), 1000).unwrap();
+        assert!(write_cloud(p, "devin", &report(1000, true), 1000).is_err());
+        assert_eq!(cloud_rows(p, 1000)[0]["working"], false);
+        let empty = CloudReport {
+            observed_at: 1001,
+            sessions: vec![],
+        };
+        write_cloud(p, "devin", &empty, 1001).unwrap();
+        assert!(write_cloud(p, "devin", &report(1000, true), 1001).is_err());
+        assert_eq!(cloud_rows(p, 1001).len(), 1);
+        assert!(cloud_rows(p, 1121).is_empty());
+        assert!(write_cloud(p, "devin", &report(1122, true), 1121).is_err());
+        assert!(reports_on(&p.join(OFF)));
+        save(&p.join(OFF), &json!({"off":true})).unwrap();
+        assert!(!reports_on(&p.join(OFF)));
+        fs::write(p.join(OFF), "{").unwrap();
+        assert!(!reports_on(&p.join(OFF)));
+    }
+
+    #[test]
+    fn reads_respect_the_strict_switch_without_creating_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        assert!(cloud_rows(p, 1000).is_empty());
+        assert!(fs::read_dir(p).unwrap().next().is_none());
+        fs::create_dir(p.join(CLOUD_DIR)).unwrap();
+        assert!(cloud_rows(p, 1000).is_empty());
+        assert!(!p.join("outside-switch.lock").exists());
+        write_cloud(p, "devin", &report(1000, true), 1000).unwrap();
+        assert_eq!(cloud_rows(p, 1000).len(), 1);
+        let guard = observation_lock(p).unwrap();
+        // Unlike the old read, a reader cannot pass a concurrent switch holder.
+        assert!(cloud_rows(p, 1000).is_empty());
+        save(&p.join(OFF), &json!({"off":true})).unwrap();
+        drop(guard);
+        assert!(cloud_rows(p, 1000).is_empty());
+        fs::write(p.join(OFF), "{").unwrap();
+        assert!(cloud_rows(p, 1000).is_empty());
+        save(&p.join(OFF), &json!({"off":false})).unwrap();
+        assert_eq!(cloud_rows(p, 1000).len(), 1);
+    }
+
+    #[test]
+    fn reenable_requires_a_new_observation_even_before_the_old_one_expires() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        save(&p.join(OFF), &json!({"off":false})).unwrap();
+        write_cloud(p, "devin", &report(1000, true), 1000).unwrap();
+        assert_eq!(cloud_rows(p, 1000).len(), 1);
+        let bytes = fs::read(cloud_path(p, "devin")).unwrap();
+        save(&p.join(OFF), &json!({"off":true})).unwrap();
+        assert!(cloud_rows(p, 1001).is_empty());
+        save(&p.join(OFF), &json!({"off":false,"enabled_at":1001})).unwrap();
+        assert!(cloud_rows(p, 1001).is_empty());
+        assert!(write_cloud(p, "devin", &report(1000, true), 1001).is_err());
+        assert!(write_cloud(p, "devin", &report(1001, true), 1001).is_err());
+        assert_eq!(fs::read(cloud_path(p, "devin")).unwrap(), bytes);
+        write_cloud(p, "devin", &report(1002, true), 1002).unwrap();
+        assert_eq!(cloud_rows(p, 1002).len(), 1);
+        save(&p.join(OFF), &json!({"off":false,"enabled_at":"invalid"})).unwrap();
+        assert!(cloud_rows(p, 1002).is_empty());
+    }
+
+    #[test]
+    fn a_pending_observation_cannot_write_through_the_off_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        write_cloud(p, "devin", &report(1000, true), 1000).unwrap();
+        // A report has read the enabled setting, then waits to complete its input.
+        assert!(reports_on(&p.join(OFF)));
+        let bytes = fs::read(cloud_path(p, "devin")).unwrap();
+        // The setting changer holds the same lock used for the actual receipt.
+        let guard = observation_lock(p).unwrap();
+        assert!(write_cloud(p, "devin", &report(1001, false), 1001).is_err());
+        save(&p.join(OFF), &json!({"off":true})).unwrap();
+        drop(guard);
+        // The already-read input cannot be persisted once the setting is off.
+        assert!(write_cloud(p, "devin", &report(1001, false), 1001).is_err());
+        assert_eq!(fs::read(cloud_path(p, "devin")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn same_second_concurrent_reports_cannot_revive_a_stopped_session() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        write_cloud(p, "devin", &report(1000, true), 1000).unwrap();
+        let both = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let resume = scope.spawn(|| {
+                both.wait();
+                write_cloud(p, "devin", &report(1000, true), 1000)
+            });
+            both.wait();
+            write_cloud(p, "devin", &report(1000, false), 1000).unwrap();
+            // A same-second active report before the stop is allowed; after it is rejected.
+            let _ = resume.join().unwrap();
+        });
+        assert!(!read_cloud(p, "devin").unwrap().sessions[0].working);
+    }
+
+    #[test]
+    fn copied_cloud_observation_is_not_a_different_provider_or_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let p = root.path();
+        write_cloud(p, "devin", &report(1000, true), 1000).unwrap();
+        fs::copy(cloud_path(p, "devin"), cloud_path(p, "codex")).unwrap();
+        assert!(read_cloud(p, "codex").is_none());
+        fs::create_dir(other.path().join(CLOUD_DIR)).unwrap();
+        fs::copy(cloud_path(p, "devin"), cloud_path(other.path(), "devin")).unwrap();
+        assert!(read_cloud(other.path(), "devin").is_none());
+        assert_eq!(cloud_rows(p, 1000).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cloud_observation_never_follows_receipt_or_directory_symlinks() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let p = root.path();
+        write_cloud(other.path(), "devin", &report(1000, true), 1000).unwrap();
+        symlink(other.path().join(CLOUD_DIR), p.join(CLOUD_DIR)).unwrap();
+        assert!(cloud_rows(p, 1000).is_empty());
+        assert!(write_cloud(p, "devin", &report(1000, false), 1000).is_err());
+        fs::remove_file(p.join(CLOUD_DIR)).unwrap();
+        fs::create_dir(p.join(CLOUD_DIR)).unwrap();
+        symlink(cloud_path(other.path(), "devin"), cloud_path(p, "devin")).unwrap();
+        assert!(cloud_rows(p, 1000).is_empty());
+        assert!(write_cloud(p, "devin", &report(1000, false), 1000).is_err());
+        assert!(read_cloud(other.path(), "devin").unwrap().sessions[0].working);
+    }
 }
