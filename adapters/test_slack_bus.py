@@ -1391,6 +1391,14 @@ class SlackTests(unittest.TestCase):
                 bus.api(TOKEN, "conversations.info", {"channel": ROUTE["target"]})
         self.assertEqual(held.exception.details, {"next": "join_channel"})
 
+    def test_archived_channel_errors_hold_as_channel_not_approved(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":false,"error":"is_archived"}'
+            with self.assertRaisesRegex(bus.Hold, "channel_not_approved"):
+                bus.api(TOKEN, "chat.postMessage", {"channel": ROUTE["target"]})
+
     def test_an_approved_channel_not_yet_joined_says_to_join_it(self):
         channel = dict(id=ROUTE["target"], is_member=False, is_archived=False, is_ext_shared=False)
         for extra, details in (({}, {"next": "join_channel"}), ({"is_ext_shared": True}, {}),

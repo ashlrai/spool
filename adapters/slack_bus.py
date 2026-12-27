@@ -160,6 +160,8 @@ def api(token, method, params):
                 raise Hold(code, **details)
             if code == "not_in_channel":
                 raise Hold(code, next="join_channel")
+            if code == "is_archived":
+                raise Hold("channel_not_approved")
             raise Hold(code if code in ("channel_not_found",
                                         "service_unavailable") else "service_declined")
         if method == "conversations.info":
