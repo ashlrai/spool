@@ -2092,6 +2092,26 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(live.close.called)
         self.assertIs(self.door.borrow(self.host), live)
 
+    def test_idle_connections_to_many_hosts_are_checked_in_one_call(self):
+        door = vault.serve([])
+        self.addCleanup(door.server_close)
+        pairs = [socket.socketpair() for _ in range(20)]
+        for left, right in pairs:
+            self.addCleanup(left.close)
+            self.addCleanup(right.close)
+        conns = [MagicMock(sock=left) for left, _ in pairs]
+        for i, conn in enumerate(conns):
+            door.give_back(f"api{i}.other.dev", conn)
+        with patch.object(vault.select, "select", wraps=vault.select.select) as look:
+            for _ in range(10):
+                door.service_actions()
+        self.assertEqual(look.call_count, 10)
+        self.assertFalse(any(conn.close.called for conn in conns))
+        # One that the service closed is still found, and only that one goes.
+        pairs[7][1].close()
+        door.service_actions()
+        self.assertEqual([i for i, conn in enumerate(conns) if conn.close.called], [7])
+
     def test_a_stale_pooled_connection_is_replaced_with_a_fresh_one(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)

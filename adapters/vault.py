@@ -702,11 +702,12 @@ class Door(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_CONNECT = forward
 
 
-def quiet(conn):
-    """Whether an idle connection is still open, with nothing left over to read."""
+def quiet(*conns):
+    """Whether idle connections are all still open, with nothing left over to read."""
     try:
-        return conn.sock is not None and not (
-            select.select([conn.sock], [], [], 0)[0] or getattr(conn.sock, "pending", lambda: 0)()
+        socks = [conn.sock for conn in conns]
+        return all(sock is not None for sock in socks) and not (
+            select.select(socks, [], [], 0)[0] or any(getattr(sock, "pending", lambda: 0)() for sock in socks)
         )
     except (OSError, TypeError, ValueError):
         return False
@@ -744,9 +745,12 @@ class Server(socketserver.ThreadingTCPServer):
         # The server loop calls this, even when no file is left to accept a program with.
         # The longest idle come first, and a service hangs up on those first.
         with self.pool_lock:
-            for idle in self.pool.values():
-                while idle and not quiet(idle[0]):
-                    idle.pop(0).close()
+            # Each request used to ask the system once per host. Look closer only when one is not quiet.
+            first = [idle[0] for idle in self.pool.values() if idle]
+            if first and not quiet(*first):
+                for idle in self.pool.values():
+                    while idle and not quiet(idle[0]):
+                        idle.pop(0).close()
 
     def give_back(self, host, conn):
         if conn.sock is not None:
