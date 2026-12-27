@@ -1615,10 +1615,17 @@ fn reader_cleanup_drops_the_panic_hook_in_a_process_of_its_own() {
             panic!("invalid input: {}", String::from_utf8_lossy(&self.0));
         }
     }
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            drop(std::panic::take_hook());
+        }
+    }
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
             drop(std::panic::take_hook());
+            std::panic::panic_any(Cleanup);
         }
     }
     let failed = std::panic::catch_unwind(|| {

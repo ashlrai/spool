@@ -551,6 +551,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             hide_reader_panics();
             drop(dropped);
         }));
+        // Dropping the cleanup panic payload may have replaced the hook too.
+        hide_reader_panics();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok()))
             .ok()
             .flatten();
