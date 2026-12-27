@@ -434,6 +434,8 @@ def setup(worker_sha256, expected, payload_hex):
             beside = digest(fence[1]) if fence else None
             # One that a person changed stays as it is.
             stale = beside != sha256 and (beside is None or beside in older)
+            if install and fence is not None and not stale:
+                keep(BESIDE, fence)
         if not install:
             status = "missing" if not old else "different" if old != worker_sha256 else "fence" if stale else "current"
             # Never offer a write that the folder would refuse.
