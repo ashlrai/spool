@@ -111,6 +111,8 @@ def path_listings(names=None):
                         found = [entry for entry in found
                                  if (len(entry) in lengths or not entry.isascii()) and entry.casefold() in wanted]
                     cache[parent] = Listing(found)
+                except PermissionError:
+                    raise
                 except OSError:
                     cache[parent] = None
             return cache[parent]
@@ -161,8 +163,13 @@ def executable(name):
     program = name + (".exe" if WINDOWS else "")
     folded = program.casefold() if entries else None
     scripts = tuple((script, os.path.normcase(script)) for script in (name + ".cmd", name + ".bat")) if WINDOWS else ()
+    unreadable = False
     for parent in SEARCH:
-        listed = entries(parent) if entries else None
+        try:
+            listed = entries(parent) if entries else None
+        except PermissionError:
+            unreadable = True
+            continue
         # Path.is_file can raise on an unreadable PATH entry and end the search.
         if listed is None or folded in listed:
             candidate = parent / program
@@ -171,6 +178,7 @@ def executable(name):
         if WINDOWS and any((listed is None or folded_script in listed)
                            and os.path.isfile(parent / script) for script, folded_script in scripts):
             raise ScriptShim()
+    require(not unreadable)
     return None
 
 

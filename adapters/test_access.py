@@ -825,6 +825,24 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.executable("codex"), exe)
             self.assertIsNone(access.executable("claude"))
 
+    def test_unreadable_path_folder_is_unknown_unless_a_later_program_is_found(self):
+        blocked = self.root / "blocked"
+        exe = self.stub("codex")
+        real = os.listdir
+
+        def listdir(parent):
+            if parent == blocked:
+                raise PermissionError(13, "Permission denied")
+            return real(parent)
+
+        with patch.object(access.os, "listdir", side_effect=listdir):
+            with patch.object(access, "SEARCH", (blocked,)):
+                self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
+            with patch.object(access, "SEARCH", (blocked, self.root)), \
+                    patch.object(access, "run", side_effect=access.Unavailable) as run:
+                self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
+                self.assertEqual(run.call_args.args[0], exe)
+
     def test_a_case_only_path_listing_difference_reaches_the_file_check(self):
         program = "codex.exe" if access.WINDOWS else "codex"
         (self.root / ("Codex.exe" if access.WINDOWS else "Codex")).touch()
