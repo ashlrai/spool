@@ -2096,6 +2096,24 @@ class NewsTests(unittest.TestCase):
         self.assertIn("December 9, 2026", titles)
         self.assertNotIn("December 1, 2026", titles)
 
+    def test_long_changelogs_stop_parsing_dates_at_the_entry_limit(self):
+        titles = [f"v1.0.{n}" for n in range(1024, 0, -1)]
+        day = "2026-12-21"
+        feed = "".join(f"<entry><title>{t}</title><updated>{day}</updated><content>Notes</content></entry>"
+                       for t in titles)
+        page = "".join(f"## {t}\n{day}\nNotes\n" for t in titles)
+        releases = json.dumps([{"name": t, "published_at": day, "body": "Notes"} for t in titles])
+        for source, text, count in (
+            ("mlx", f"<feed>{feed}</feed>", 64),
+            ("ollama", releases, 64),
+            ("tauri", page, 65),  # The next heading closes the last entry.
+        ):
+            with self.subTest(source=source), patch.object(news, "when", wraps=news.when) as dates:
+                rows = self.read(source, text)["entries"]
+                self.assertEqual([r["title"] for r in rows], titles[:64])
+                self.assertEqual(rows[-1]["text"], "Notes")
+                self.assertEqual(dates.call_count, count)
+
     def test_a_page_without_dates_gives_its_newest_64_and_none_of_them_twice(self):
         versions = [99, *range(99, 0, -1)]
         rows = self.read("tauri", "".join(f"## 2.{n}.0\n- Change {n}\n" for n in versions))["entries"]
