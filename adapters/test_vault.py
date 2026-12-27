@@ -1670,14 +1670,14 @@ class VaultTests(unittest.TestCase):
             reply.begin()
             self.assertEqual(reply.status, 501)
             error = json.loads(reply.read())["error"]
-        self.assertIn(f"http://127.0.0.1:{self.door.server_address[1]}/api.example.com/v1/x", error)
+        self.assertIn(f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}/v1/x", error)
 
     def test_a_program_that_uses_the_door_as_a_proxy_is_told_how_to_use_it(self):
         reply = self.ask("http://api.other.dev/v1/x", Host="api.other.dev", Authorization="spool-other")
         error = json.loads(reply.read())["error"]
         self.assertEqual(reply.status, 501)
         self.assertIn("nothing was sent; remove the proxy setting", error)
-        self.assertIn(f"http://127.0.0.1:{self.door.server_address[1]}/api.example.com/v1/x", error)
+        self.assertIn(f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}/v1/x", error)
 
     def test_a_refusal_is_heard_and_git_learns_to_send_its_password(self):
         reply = self.ask(method="POST", body=b"x" * 5_000_000, Authorization="wrong")
@@ -2483,6 +2483,21 @@ class VaultTests(unittest.TestCase):
         self.assertIn("KEY", error)
         self.assertIn(self.host, error)
         self.assertIn("nothing was sent; send its stand-in only on a path that starts with an allowed host", error)
+
+    def test_a_proxy_request_without_any_allowed_host_says_what_to_do(self):
+        door = vault.serve([])
+        threading.Thread(target=door.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(door.server_close)
+        self.addCleanup(door.shutdown)
+        conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("GET", "http://api.example.com/v1/x")
+        reply = conn.getresponse()
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 501)
+        self.assertIn("no key has an allowed host", error)
+        self.assertIn("ask the operator to save a key with one and restart the vault", error)
+        self.assertNotIn("api.example.com/v1/x with the stand-in", error)
 
     def test_a_door_without_any_allowed_host_says_what_to_do(self):
         door = vault.serve([])

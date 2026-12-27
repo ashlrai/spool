@@ -454,7 +454,11 @@ class Door(BaseHTTPRequestHandler):
         # A web page must not reach this by pointing its own name here.
         port = self.server.server_address[1]
         if self.command == "CONNECT" or re.match(r"https?://", self.path, re.I):
-            raise Refused(501, f"proxy requests such as CONNECT are not supported, so nothing was sent; remove the proxy setting and call http://127.0.0.1:{port}/api.example.com/v1/x with the stand-in instead")
+            if self.hosts:
+                fix = f"remove the proxy setting and call http://127.0.0.1:{port}/{min(self.hosts)}/v1/x with the stand-in instead"
+            else:
+                fix = "no key has an allowed host; ask the operator to save a key with one and restart the vault"
+            raise Refused(501, f"proxy requests such as CONNECT are not supported, so nothing was sent; {fix}")
         hosts = self.headers.get_all("Host", ())
         if len(hosts) != 1 or hosts[0].lower() not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
