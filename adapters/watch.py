@@ -375,8 +375,14 @@ class Mission:
         for folder in self.dirs:
             key = ("dir", folder)
             if key not in seen:
-                require(stat.S_ISDIR(folder.lstat().st_mode))
+                try:
+                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                except (OSError, ValueError, RuntimeError) as error:
+                    seen[key] = error
+                    raise
                 seen[key] = True
+            if seen[key] is not True:
+                raise seen[key]
 
     def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""

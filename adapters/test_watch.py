@@ -1988,6 +1988,37 @@ class WatchTests(unittest.TestCase):
             self.assertIsNotNone(mission.sample({}))
         self.assertEqual(walks, len(watched))
 
+    def test_shared_missing_source_directory_is_checked_once_per_tick(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        target = pkg / "f"
+        target.write_text("ok")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/f"])))
+        pins = watch.Pins()
+        missions = [watch.Mission(self.mission, pins, {}) for _ in range(20)]
+        target.unlink()
+        pkg.rmdir()
+        real_lstat = Path.lstat
+        checks = []
+
+        def count(path):
+            if path == pkg:
+                checks.append(path)
+            return real_lstat(path)
+
+        with patch.object(Path, "lstat", count):
+            seen = {}
+            for mission in missions:
+                self.assertIsNone(mission.sample(seen))
+                self.assertEqual(mission.unstable_reason, "input_missing")
+        self.assertEqual(len(checks), 1)
+        pkg.mkdir()
+        target.write_text("restored")
+        seen = {}
+        for mission in missions:
+            self.assertIsNotNone(mission.sample(seen))
+
     def test_cached_source_parent_replaced_with_symlink_is_unstable(self):
         pkg = self.source.parent / "pkg"
         pkg.mkdir()
