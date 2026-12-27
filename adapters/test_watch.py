@@ -1561,6 +1561,21 @@ class WatchTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in stat.call_args_list], [self.source] * 2)
         self.assertIsNone(mission.missing)
 
+    def test_missions_sharing_a_restored_source_probe_it_once_per_tick(self):
+        self.source.unlink()
+        pins = watch.Pins()
+        missions = [watch.Mission(self.mission, pins, {}) for _ in range(15)]
+        self.source.write_text("restored")
+        seen = {}
+        with patch.object(watch, "stamp", wraps=watch.stamp) as stat:
+            for mission in missions:
+                self.assertIsNotNone(mission.sample(seen))
+                self.assertIsNone(mission.missing)
+        # One pre-read probe and one post-read check, shared across all missions.
+        self.assertEqual(
+            [call.args[0] for call in stat.call_args_list], [self.source] * 2
+        )
+
     def test_missing_source_replaced_by_symlink_is_unstable(self):
         self.source.unlink()
         mission = watch.Mission(self.mission, watch.Pins(), {})

@@ -396,14 +396,15 @@ class Mission:
                 if ("missing", self.missing) in seen:
                     self.unstable_reason = "input_missing"
                     return None
-                try:
-                    seen["rejected", self.missing] = stamp(self.missing)
-                except PermissionError:
-                    raise
-                except (OSError, RuntimeError):
-                    seen["missing", self.missing] = True
-                    self.unstable_reason = "input_missing"
-                    return None
+                if self.missing not in seen and ("rejected", self.missing) not in seen:
+                    try:
+                        seen["rejected", self.missing] = stamp(self.missing)
+                    except PermissionError:
+                        raise
+                    except (OSError, RuntimeError):
+                        seen["missing", self.missing] = True
+                        self.unstable_reason = "input_missing"
+                        return None
                 self.missing = None
             self.check_dirs(seen)
             marks = []
