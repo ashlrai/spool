@@ -378,7 +378,8 @@ def codex_step(path, checked, kept, logs):
     if seen < size:
         key = checked.st_dev, checked.st_ino
         with contextlib.nullcontext(logs.get(key) or logs.setdefault(key, codex_read(path, checked))) as log:
-            if first and seen:
+            # A turn mostly ends in the last lines, so a long piece is tried from there first.
+            if first and seen or not kept and size - seen > 1 << 16:
                 tail = size - (1 << 12)
                 log.seek(tail)
                 sample = log.read(1 << 12)
@@ -394,6 +395,7 @@ def codex_step(path, checked, kept, logs):
                         codex_write_json(mark, dict(at=size, end=True, seen=size,
                                                     dev=checked.st_dev, ino=checked.st_ino))
                         return dict(state="ended")
+            if first and seen:
                 log.seek(seen - 1)
                 boundary = LINE_ENDS.search(log.read(1))
                 log.seek(seen)

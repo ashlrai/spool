@@ -408,6 +408,37 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(max(read), 1 << 16)
 
+    def test_a_later_look_at_an_ended_codex_log_that_grew_a_lot_reads_only_its_tail(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        read, real = [], Path.open
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        # An end that is not in the tail is still found, piece by piece.
+        for more, most in ((b"", 1 << 12), (b"y\n" * 4096, 5 << 20)):
+            with self.subTest(most=most):
+                path.write_bytes(b'{"type":"turn.started"}\n')
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+                with path.open("ab") as log:
+                    log.write((b"x" * 1022 + b"\n") * 4096 + b'{"type":"turn.completed"}\n' + more)
+                read.clear()
+                with patch.object(Path, "open", opened):
+                    self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+                self.assertTrue(0 < sum(read) <= most, sum(read))
+                self.assertLessEqual(max(read), 1 << 16)
+
     def test_a_first_look_leaves_what_the_log_gains_meanwhile_for_the_next(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
