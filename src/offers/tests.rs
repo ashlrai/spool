@@ -4253,4 +4253,3 @@ fn a_busy_offer_lock_says_how_to_retry() {
         "offer check in progress; wait for it to finish and retry"
     );
 }
-

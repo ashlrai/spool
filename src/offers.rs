@@ -1111,8 +1111,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     let native = if options.refresh {
         create_state(state)?;
         let lock_path = offer_lock_path(state)?;
-        let guard = lock(&lock_path)
-            .context("offer check in progress; wait for it to finish and retry")?;
+        let guard =
+            lock(&lock_path).context("offer check in progress; wait for it to finish and retry")?;
         if redeem {
             touch(state)?;
         }
