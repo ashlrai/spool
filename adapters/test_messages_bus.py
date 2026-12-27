@@ -562,6 +562,18 @@ class PacketTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE", stdout.getvalue())
                 self.assertEqual(runner.call_count, 1)
 
+    def test_engine_refusal_says_what_to_do_next(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        stdout = io.StringIO()
+        with patch.object(bus, "bridge", side_effect=bus.Hold("local_hold")), \
+                redirect_stdout(stdout):
+            self.assertEqual(bus.main(cmd), 2)
+        result = json.loads(stdout.getvalue())
+        self.assertIn("SPOOL --pool POOL bus status shows a claim for this message, "
+                      "do not submit it again", result["next"])
+        self.assertIn("fix what the engine reports, then run preview again", result["next"])
+
     def test_engine_timeout_or_os_error_is_held_as_engine_unavailable(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
