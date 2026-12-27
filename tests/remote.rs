@@ -557,6 +557,20 @@ fn removing_an_unknown_phone_names_the_command_that_lists_them() {
 }
 
 #[test]
+fn a_future_phone_activity_time_is_repaired() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    book["devices"][0]["seen_at"] = json!(u64::MAX);
+    fs::write(&path, book.to_string()).unwrap();
+
+    assert_eq!(factory.get("/api/state", &token).0, 200);
+    let book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_ne!(book["devices"][0]["seen_at"], json!(u64::MAX));
+}
+
+#[test]
 fn a_code_works_once_and_dies_after_five_guesses() {
     let factory = Factory::new(&[]);
     let join = |code: &str| {

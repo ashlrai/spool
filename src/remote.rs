@@ -936,7 +936,7 @@ impl Server {
 
     fn seen(&self, device: &Device) -> Result<()> {
         let at = now();
-        if at < device.seen_at + 60 {
+        if at >= device.seen_at && at - device.seen_at < 60 {
             return Ok(());
         }
         edit(&self.state, |book| {
