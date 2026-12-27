@@ -1890,11 +1890,38 @@ class WatchTests(unittest.TestCase):
         ):
             with patch.object(subprocess, "run", run), patch.object(Path, "resolve", count):
                 self.assertEqual(watch.main(), 0)
-        self.assertEqual(resolves, 612)
+        self.assertEqual(resolves, 73)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()],
             ["queued"] * 50,
         )
+
+    def test_shared_verify_files_are_not_resolved_for_every_mission(self):
+        checks = []
+        for i in range(10):
+            name = f"v{i}.py"
+            (self.root / name).write_text("ok")
+            checks.append(name)
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=checks)))
+        verify_paths = {self.root / name for name in checks}
+        real_resolve = Path.resolve
+        resolutions = []
+
+        def count(path, strict=False):
+            if path in verify_paths:
+                resolutions.append(path)
+            return real_resolve(path, strict=strict)
+
+        pins = watch.Pins()
+        seen = {}
+        with patch.object(Path, "resolve", count):
+            watch.Mission(self.mission, pins, seen)
+            for i in range(49):
+                mission = self.root / f"shared-{i}.json"
+                mission.write_bytes(self.mission.read_bytes())
+                watch.Mission(mission, pins, seen)
+        self.assertEqual(len(resolutions), 20)
 
     def test_duplicate_verify_paths_are_checked_once(self):
         spec = json.loads(self.mission.read_text())

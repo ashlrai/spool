@@ -76,6 +76,17 @@ def contained(parent, name, kind, cache):
         raise Refused("invalid", "mission")
     candidate = parent / name
     key = (parent, candidate)
+    cached = cache.get(key)
+    if cached is not None:
+        resolved, device, inode, ctime = cached
+        try:
+            info = candidate.stat()
+        except OSError:
+            pass
+        else:
+            identity = (info.st_dev, info.st_ino, info.st_ctime_ns)
+            if identity == (device, inode, ctime):
+                return candidate, resolved
     resolution_error = None
     try:
         resolved = candidate.resolve(strict=True)
@@ -91,14 +102,19 @@ def contained(parent, name, kind, cache):
     if not resolved.is_relative_to(parent):
         raise Refused("invalid", "mission",
                       action="keep root and verify_files inside the mission directory, then restart watch")
-    if cache.get(key) != resolved:
+    if cached is None or cached[0] != resolved:
         # FAT mounts also open these by short name or with trailing dots, and resolve() keeps that spelling.
         for folder, short in ((".git", "git~1"), (".spool", "spool~1")):
             if any(part.translate(IGNORABLE).rstrip(". ").casefold() == folder or re.fullmatch(short[:-1] + r"[0-9]+", part.translate(IGNORABLE).rstrip(". ").casefold()) for path in (candidate, resolved) for part in path.parts):
                 raise Refused("invalid", "mission",
                               action=f"use a mission and its inputs outside {folder}, then restart watch")
-        if resolution_error is None:
-            cache[key] = resolved
+    if resolution_error is None:
+        try:
+            info = resolved.stat()
+        except (OSError, RuntimeError):
+            pass
+        else:
+            cache[key] = (resolved, info.st_dev, info.st_ino, info.st_ctime_ns)
     if resolution_error is not None:
         raise Refused(resolution_error, kind) from None
     return candidate, resolved
