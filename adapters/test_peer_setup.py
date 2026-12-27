@@ -983,6 +983,9 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(len(stages), 1)
         self.assertEqual(stages[0].read_bytes(), b"concurrent edit")
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, *stages})
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(stages[0].read_bytes(), b"concurrent edit")
+        self.assertEqual(self.worker.read_bytes(), NEW)
 
     def test_racing_creation_and_last_instant_swap_preserve_other_writer(self):
         self.folder.mkdir()
