@@ -1077,9 +1077,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         !options.redeem_free || (options.refresh && options.all_in),
         "free weekly reset requires a native refresh with --all-in"
     );
-    if !options.refresh && !options.capture {
-        state_meta(state)?;
-    }
+    let has_state = options.refresh || options.capture || state_meta(state)?.is_some();
     let supported = account(pool);
     if options.refresh || options.capture {
         ensure!(
@@ -1214,7 +1212,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             saved = record_submitted(state, end)?;
         }
         saved
-    } else if supported {
+    } else if supported && has_state {
         load_offer(state)?
     } else {
         None

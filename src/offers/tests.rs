@@ -2646,6 +2646,36 @@ fn refresh_only_and_conflicting_offer_options_are_rejected() {
 }
 
 #[test]
+fn checking_offers_without_a_state_directory_skips_ledger_reads() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("missing");
+    let read_only = || Options {
+        refresh: false,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: false,
+        pool_sha256: None,
+        all_in: false,
+    };
+
+    LEDGER_LOADS.with(|count| count.set(0));
+    for _ in 0..20 {
+        let report = run(&p, &state, read_only()).unwrap();
+        assert_eq!(report["supported"], true);
+        assert_eq!(report["state"], "unknown");
+        assert!(report["offer"].is_null());
+    }
+    assert_eq!(LEDGER_LOADS.with(|count| count.get()), 0);
+    assert!(!state.exists());
+
+    fs::create_dir(&state).unwrap();
+    run(&p, &state, read_only()).unwrap();
+    assert_eq!(LEDGER_LOADS.with(|count| count.get()), 1);
+}
+
+#[test]
 fn checking_offers_without_a_claude_subscription_does_not_load_the_ledger() {
     let (p, _, mut view) = fixture();
     let mut unsupported = p.clone();
