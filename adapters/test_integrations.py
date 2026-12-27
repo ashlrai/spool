@@ -1187,6 +1187,21 @@ class Integrations(unittest.TestCase):
                 scan.server(child, found)
             self.assertEqual(found, {})
 
+    def test_many_rpc_notifications_do_not_lose_the_answer(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            *[{"method": "status", "params": {"message": PRIVATE}}] * 200,
+            page(4, SERVER),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        self.assertEqual(
+            found["codex_mcp"],
+            {"state": "ok", "items": [scan.item("slack", reachable=True, tools=1)], "other": 0},
+        )
+
     def test_malformed_rpc_error_code_fails_the_probe(self):
         child = wire(dict(id=2, error=dict(code=-32601.0, message=PRIVATE)))
         found = {}

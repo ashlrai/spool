@@ -448,7 +448,8 @@ def server(child, found):
         nonlocal budget, index
         index += 1
         send(method, id=index, params=params)
-        for _ in range(128):
+        # The output budget and the deadline bound this, however many notifications come first.
+        while True:
             raw = child.stdout.readline(budget + 1)
             budget -= len(raw)
             require(budget >= 0 and raw.endswith(b"\n"))
@@ -467,7 +468,6 @@ def server(child, found):
             if not isinstance(frame.get("result"), dict):
                 raise MethodFailed()
             return frame["result"]
-        raise ValueError()
 
     request("initialize", {"clientInfo": dict(name="spool", title="Spool", version="1")})
     send("initialized")
