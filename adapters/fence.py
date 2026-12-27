@@ -220,13 +220,13 @@ def wait_for_the_rest(status, ours):
             first = json.loads(said.readline() or "{}").get("child-pid")
         except (AttributeError, ValueError):
             first = None
+        pidfd = None  # Opened while bubblewrap runs. Later, the number could belong to another process.
+        with suppress(AttributeError, OSError, OverflowError, TypeError):
+            pidfd = os.pidfd_open(first)
         while said.read(1 << 16):
             pass
     if type(first) is not int or first < 1:
         return
-    pidfd = None
-    with suppress(AttributeError, OSError, OverflowError):
-        pidfd = os.pidfd_open(first)
     if pidfd is not None:
         try:
             select.select([pidfd], [], [])
