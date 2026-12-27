@@ -2163,6 +2163,25 @@ test("match each model name once without rewriting or scanning aliases or effort
   assert.equal(aliasScans, 0);
 });
 
+test("build the model list without a property definition for each name", async () => {
+  const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
+  const original = Object.defineProperty;
+  let definitions = 0;
+  Object.defineProperty = (object, key, descriptor) => {
+    if (typeof key === "string" && key.startsWith("claude-sonnet-")) definitions++;
+    return original(object, key, descriptor);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    Object.defineProperty = original;
+  }
+  assert.deepEqual(Object.keys(sample.models.claude), rows.map((row) => row.value));
+  assert.equal(sample.models.claude["claude-sonnet-255"].place, 255);
+  assert.equal(definitions, 0);
+});
+
 test("build the model list without empty lookups", async () => {
   const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
   const original = Object.hasOwn;

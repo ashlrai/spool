@@ -189,21 +189,17 @@ function inventory(rows) {
     check(!prev);
     let group = groups.get(id);
     if (!group) {
-      group = { place: groups.size, entries: {}, family: match[1], present: 0 };
+      // The names of a model in their fixed order: its family, the default, its full id.
+      group = { place: groups.size, entries: [null, null, null] };
       groups.set(id, group);
     }
     seen.set(key, id);
-    put(group.entries, key, { model: id, place: group.place, efforts: efforts(row) });
-    group.present |= key === "default" ? 2 : key === id ? 4 : 1;
+    const slot = key === "default" ? 1 : key === id ? 2 : 0;
+    group.entries[slot] = [key, { model: id, place: group.place, efforts: efforts(row) }];
   }
   check(groups.size > 0);
-  const models = {};
-  for (const [id, { entries, family, present }] of groups) {
-    if (present & 1) put(models, family, entries[family]);
-    if (present & 2) put(models, "default", entries.default);
-    if (present & 4) put(models, id, entries[id]);
-  }
-  return models;
+  // Like put, this never runs an inherited setter.
+  return Object.fromEntries([...groups.values()].flatMap(({ entries }) => entries.filter(Boolean)));
 }
 
 // What opus, sonnet and the others stand for today, and how hard each can think.
