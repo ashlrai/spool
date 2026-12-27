@@ -1150,6 +1150,19 @@ class Import(unittest.TestCase):
         self.note.write_text("Keep the __password__ in the keychain.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_underscore_emphasis_cannot_hide_an_unlabeled_secret(self):
+        args = self.args("markdown", self.note)
+        for secret in ("0123456789abcdef" * 2, "Bearer PRIVATE_VALUE", "Basic " + "g" * 20,
+                       "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl", "123456789:" + "g" * 35):
+            self.note.write_text("Use _" + secret + "_ here", encoding="utf-8")
+            with self.subTest(secret=secret):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("The _bearer_ of this note keeps it.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_stripe_key_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         for prefix in ("sk_live_", "sk_test_", "rk_live_", "rk_test_"):
