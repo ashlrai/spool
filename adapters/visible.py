@@ -79,7 +79,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     const excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true" i]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true" i],[aria-busy="true" i]'));
         return excluded.get(el);
     };
     let count = 0, node;
@@ -160,7 +160,7 @@ _PROFILES = {
 }
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
-        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
+        if (!el || el.closest('[hidden],[inert],[aria-hidden="true" i],[contenteditable]')) return false;
         if (hidden(el) || blank.get(el)) return false;
         const r = el.getBoundingClientRect();
         if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return false;

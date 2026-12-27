@@ -201,6 +201,41 @@ for (const tag of ["iframe", "object", "embed"])
 """
         self.node(harness, body)
 
+    def test_aria_hidden_is_honored_in_any_letter_case(self):
+        line = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        dashboard = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture(hidden) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const cell = {parentElement:null, innerText:"Grant",
+        getBoundingClientRect:()=>rect, contains:()=>true,
+        closest:s => {
+            const found = /\[aria-hidden="true"( i)?\]/.exec(s);
+            return found && (found[1] ? hidden.toLowerCase() : hidden) === "true" ? {} : null;
+        }};
+    const nodes = [{data:"Promotional credits: $5", length:23, parentElement:cell}];
+    const cells = [cell];
+    const getComputedStyle = () => ({visibility:"visible", display:"block", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:cell,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>cell};
+    const result = BODY;
+    return result;
+}
+"""
+        for body, read, empty in (
+                (line, '[["Promotional credits","$5"]]', "[]"),
+                (dashboard, '{"rows":[["Grant"]],"accounts":[]}', "")):
+            checks = (f"if (capture('false') !== {json.dumps(read)}) process.exit(1);\n"
+                      "for (const value of ['true', 'TRUE', 'True'])\n"
+                      f"    if (capture(value) !== {json.dumps(empty)}) process.exit(2);\n")
+            self.node(harness + checks, body)
+
     def test_text_with_a_transparent_fill_is_not_read(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
