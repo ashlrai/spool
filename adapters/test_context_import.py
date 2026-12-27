@@ -1497,6 +1497,17 @@ class Import(unittest.TestCase):
         self.note.write_text("Service: https://example.invalid", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_connection_string_account_key_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("DefaultEndpointsProtocol=https;AccountName=example;AccountKey="
+                             + "g" * 86 + "==", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("Read AccountKey from the keychain.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_connection_string_password_is_refused(self):
         args = self.args("markdown", self.note)
         for field in (";Pwd=PRIVATE;", "; PWD = {PRIVATE}"):
