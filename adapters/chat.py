@@ -622,10 +622,14 @@ def html_text(raw):
                     or "divrplyfwdmsg" in blob)
 
     parser = Plain()
-    for start in range(0, len(raw), 4096):
-        parser.feed(raw[start:start + 4096])
+    start = 0
+    while start < len(raw):
+        # The parser reads a tag cut in two again from its start, so end after one.
+        end = raw.find(">", start + 4096) + 1 or len(raw)
+        parser.feed(raw[start:end])
         if parser.kept > TEXT:
             break
+        start = end
     else:
         parser.close()
     lines = [" ".join(line.split()) for line in "".join(parser.parts).splitlines()]

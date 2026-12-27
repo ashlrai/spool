@@ -2784,6 +2784,22 @@ class ChatTests(unittest.TestCase):
         ))
         self.assertLess(fed, len(raw) // 10)
 
+    def test_a_long_html_tag_is_not_read_again_for_every_chunk(self):
+        scanned = 0
+        real = chat.HTMLParser.feed
+
+        def counting(parser, data):
+            nonlocal scanned
+            # What an earlier chunk left unfinished is read again with this one.
+            scanned += len(parser.rawdata) + len(data)
+            return real(parser, data)
+
+        page = ('<p>status</p><img src="data:image/png;base64,' + "A" * 200000
+                + '"><p>done</p>')
+        with patch.object(chat.HTMLParser, "feed", counting):
+            self.assertEqual(chat.html_text(page), "status\n\ndone")
+        self.assertLess(scanned, 2 * len(page))
+
     def test_mail_leave_closes_the_socket_when_logout_fails(self):
         class FakeIMAP:
             closed = 0
