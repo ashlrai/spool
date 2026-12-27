@@ -73,7 +73,7 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
         assert_eq!(claude_read_failure(Some(code), None), message);
         assert_eq!(
             claude_read_failure(Some(code), Some(9)),
-            "No reliable Claude usage reading. The reader did not identify the cause."
+            "No reliable Claude usage reading. The reader did not identify the cause; take a new reading."
         );
     }
     for code in [
@@ -87,9 +87,19 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
     ] {
         assert_eq!(
             claude_read_failure(code, None),
-            "No reliable Claude usage reading. The reader did not identify the cause."
+            "No reliable Claude usage reading. The reader did not identify the cause; take a new reading."
         );
     }
+}
+
+#[test]
+fn an_unclassified_reader_failure_says_how_to_retry() {
+    let error = swift_error(&["--reload"], Some(1), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert_eq!(
+        why,
+        "No reliable Claude usage reading. The reader did not identify the cause; take a new reading."
+    );
 }
 
 #[test]
