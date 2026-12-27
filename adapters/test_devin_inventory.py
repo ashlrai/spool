@@ -2296,6 +2296,26 @@ class DevinCommandTests(unittest.TestCase):
                 f"run {step}, check the connection and try again",
             )
 
+    def test_failed_catalog_without_a_confirmed_sign_in_says_to_sign_in(self):
+        real = self.command
+        self.account = "Signed out\n"
+
+        def cli(argv, **options):
+            done = real(argv, **options)
+            return subprocess.CompletedProcess(argv, 1) if argv[1:3] == ["models", "list"] else done
+
+        with (
+            patch("subprocess.run", side_effect=cli),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(
+            str(stopped.exception),
+            "`devin models list` failed with exit status 1; "
+            "run `devin auth login` to sign in, check the connection and try again",
+        )
+        self.assertEqual(len(self.args), 3)
+
     def test_empty_or_oversize_help_or_status_is_reported_apart_from_other_failures(self):
         real = self.command
         for target in ("--help", "auth status"):
