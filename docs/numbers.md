@@ -87,6 +87,8 @@ branch holds
 - `numbers.svg` and `numbers-dark.svg`: the number and its curve as a picture,
 - `stars.svg` and `stars-dark.svg`: sampled GitHub star counts, separate from the agent-run and verified-change charts.
 
+Spool's own `numbers` branch also carries a tiny `site/vercel.json` that declares automatic Git deployments disabled for this receipt branch. Other repositories keep only the artifacts above.
+
 What stands in `verified.tsv` counts from then on, also when GitHub has deleted the check. In
 a project that is older than its first known check, the picture begins with that check.
 

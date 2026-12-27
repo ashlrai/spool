@@ -2,6 +2,7 @@
 from argparse import Namespace
 from contextlib import redirect_stdout
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -190,6 +191,31 @@ class Numbers(unittest.TestCase):
         self.assertEqual(sum("graphql" in words for words in self.project.asked), 1)
         self.assertEqual(self.project.git("rev-list", "--count", "numbers"), "2")
         self.assertEqual(self.project.git("status", "--short", cwd=self.project.clone), "")
+
+    def test_spools_numbers_branch_disables_git_deployments_without_changing_receipts(self):
+        # Use the existing local-only Git origin and synthetic GitHub answers.
+        # A first-party run creates the same six artifacts plus one config.
+        with tempfile.TemporaryDirectory() as room, patch(__name__ + ".REPO", numbers.SPOOL_REPO):
+            project = Project(room)
+            with patch.object(numbers, "publish", wraps=numbers.publish) as publish:
+                found = project.main("--publish")
+            self.assertEqual(found["published"], f"https://github.com/{numbers.SPOOL_REPO}/tree/numbers")
+            files = publish.call_args.args[0]
+            self.assertEqual(publish.call_args.args[2], numbers.SPOOL_REPO)
+            self.assertEqual(set(files), {"numbers.json", "verified.tsv", "numbers.svg", "numbers-dark.svg", "stars.svg", "stars-dark.svg"})
+            self.assertEqual(project.git("ls-tree", "-r", "--name-only", "numbers").splitlines(), sorted([*files, "site/vercel.json"]))
+            self.assertEqual(project.git("show", "numbers:site/vercel.json"), '{"git":{"deploymentEnabled":false}}')
+            for name, text in files.items():
+                data = text.encode()
+                digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+                self.assertEqual(project.git("rev-parse", f"numbers:{name}"), digest)
+            self.assertEqual(project.git("rev-list", "--count", "numbers"), "1")
+            first_tree = project.git("rev-parse", "numbers^{tree}")
+            project.git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=project.clone)
+            self.assertEqual(project.main("--publish"), found)
+            self.assertEqual(project.git("rev-parse", "numbers^{tree}"), first_tree)
+            self.assertEqual(project.git("rev-list", "--count", "numbers"), "2")
+            self.assertEqual(project.git("status", "--short", cwd=project.clone), "")
 
     def test_invalid_current_star_count_does_not_replace_a_published_receipt(self):
         self.project.main("--publish")
