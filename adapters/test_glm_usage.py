@@ -1011,6 +1011,15 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(rows[0], row)
         self.assertEqual(scan.call_count, 0)
 
+    def test_repeated_string_values_are_kept_once(self):
+        details = [{"modelCode": "search", "usage": count} for count in range(100)]
+        raw = json.dumps(envelope(dict(MCP, usageDetails=details))).encode()
+        rows = glm_usage.limits(raw)
+        names = [item["modelCode"] for item in rows[0]["usageDetails"]]
+        self.assertEqual(len(names), 100)
+        self.assertEqual(len({id(name) for name in names}), 1)
+        self.assertEqual(glm_usage.short_string.cache_info().maxsize, 8)
+
     def test_integer_percentages_do_not_build_fractions(self):
         raw = json.dumps(envelope(SHORT, WEEK)).encode()
         with patch.object(glm_usage, "Fraction", create=True) as fraction:

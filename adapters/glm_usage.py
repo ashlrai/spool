@@ -177,11 +177,18 @@ def fetch(connections=None, *, key=None):
         close_connection(connection)
 
 
+@lru_cache(maxsize=8)
+def short_string(text):
+    return text
+
+
 def unique(pairs):
     obj = {}
     for key, value in pairs:
         if key in obj:
             raise QuotaError("The quota response has duplicate JSON fields. " + RETRY_FETCH)
+        if type(value) is str and len(value) <= 64:
+            value = short_string(value)
         obj[key] = value
     return obj
 
