@@ -16,6 +16,21 @@ source, for macOS, Linux and Windows.
 [Read the docs](docs) · [★ Star Spool on GitHub](https://github.com/ashlrai/spool) ·
 [Join Discord](https://discord.gg/rtBcPuDJxG)
 
+[![GitHub stars](https://img.shields.io/github/stars/ashlrai/spool?style=flat&logo=github&label=stars)](https://github.com/ashlrai/spool)
+[![Release asset downloads](https://img.shields.io/github/downloads/ashlrai/spool/total?style=flat&label=release%20asset%20downloads)](https://github.com/ashlrai/spool/releases)
+[![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/rtBcPuDJxG)
+
+<sub>Release asset downloads are file requests, not unique installs or active factories.</sub>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/readme-factory-loop-still-dark.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme-factory-loop-still.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-factory-loop-dark.svg">
+  <img src="docs/images/readme-factory-loop.svg" alt="Illustrative Spool factory: 30 example jobs grouped by coding-tool and persistent-agent marks, circulating around the infinity loop. Subscriptions, hosted agents, local models and three computers are represented. Not live data.">
+</picture>
+
+*Illustration based on Spool's Home loop; counts and motion are an example, not live telemetry.*
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-live-dark.webp">
   <img src="docs/images/readme-live.webp" alt="Spool desktop Live view, with resource allowances, running and completed agent jobs, and a leader conversation in one window.">
@@ -24,14 +39,24 @@ source, for macOS, Linux and Windows.
 *Spool desktop, captured from the app at v0.1.31 with an example factory on December 27, 2026.
 The figures, jobs and conversation are illustrative, not a live performance claim.*
 
-## What it is made of
+## A factory that knows itself
+
+Spool's [map](docs/map.md) puts its ontology, topology and telemetry together:
+
+- **Ontology**: accounts, agents, models, computers, jobs, checks and changes are named and related.
+- **Topology**: the map connects work to its execution location and the account it uses.
+- **Telemetry**: recent outcomes, faults and available allowances help the router choose the next job.
+
+That record lets the [improvement loop](docs/improve.md) turn verified results into better decisions.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-loop-dark.svg">
-  <img src="docs/images/readme-loop.svg" alt="Spool Home’s infinity loop with marks for agents working in an example factory.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-fleet-branching-dark.svg">
+  <img src="docs/images/readme-fleet-branching.svg" alt="Example fleet topology showing local and peer computers, provider-hosted sessions, accounts and model relationships, quota, queue and verification telemetry, persistent agents and planned hosted factory continuity. Not live data.">
 </picture>
 
-*Home in v0.1.31, captured with the same example factory.*
+*Selected demo routes, drawn from the desktop test fixture. Provider-hosted sessions are distinct from the planned hosted factory service ([#563](https://github.com/ashlrai/spool/issues/563)).*
+
+## What it is made of
 
 | Piece | What it does | See it | Code |
 | --- | --- | --- | --- |
@@ -116,7 +141,9 @@ change.
   <img src="docs/images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
 </picture>
 
-This is the factory that builds Spool, drawn by the app. A job goes to whoever suits it
+*Historical app-drawn factory map from December 23, 2026.*
+
+A job goes to whoever suits it
 and has room, on any of your computers. [Results decide](docs/queue.md#learn-from-results)
 which model gets which kind of work. When a plan runs dry or an agent gives up,
 [the next one takes over](docs/all-in.md#what-a-handoff-preserves) with what was found so

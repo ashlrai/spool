@@ -423,6 +423,43 @@ class Parts(unittest.TestCase):
             self.assertIn("6 GitHub stars",svg.get("aria-label"))
             self.assertEqual(len(svg.findall("{http://www.w3.org/2000/svg}circle")),3)
 
+    def test_star_chart_draws_sampled_segments_and_round_number_axes(self):
+        rows = [["2026-01-01T10:00:00Z", 10], ["2026-01-02T11:00:00Z", 8],
+                ["2026-01-05T12:00:00Z", 7], ["2026-01-06T12:00:00Z", 9]]
+        history = {"rows":rows, "count":9, "observed_at":rows[-1][0]}
+        ns = {"s":"http://www.w3.org/2000/svg"}
+        for dark, bg, dye in [(False, "#ffffff", "#dc2626"), (True, "#0d1117", "#ff7b72")]:
+            svg = ElementTree.fromstring(numbers.star_picture(history, dark))
+            self.assertEqual(svg.find("s:rect", ns).get("fill"), bg)
+            self.assertIn("9 GitHub stars", svg.get("aria-label"))
+            self.assertIn(rows[-1][0].replace("T", " ").replace("Z", " UTC"), svg.get("aria-label"))
+            texts = [node.text for node in svg.findall("s:text", ns)]
+            self.assertTrue({"0", "2", "4", "6", "8", "10", "Date (UTC)"}.issubset(texts))
+            series = svg.find("s:path[@data-series='stars']", ns)
+            self.assertEqual(series.get("stroke"), dye)
+            points = svg.findall("s:circle", ns)
+            self.assertEqual(len(points), len(rows))
+            positions = [(float(p.get("cx")), float(p.get("cy"))) for p in points]
+            self.assertEqual(series.get("d"), "".join(
+                f"{move}{x:.1f} {y:.1f}" for move, (x,y) in zip("MLML", positions)))
+            self.assertGreater(positions[1][1], positions[0][1])  # observed decline
+            self.assertLess(positions[3][1], positions[2][1])     # observed rise
+            self.assertGreater(positions[2][0]-positions[1][0], 2*(positions[1][0]-positions[0][0]))
+            self.assertIn("gaps are not measured", svg.get("aria-label"))
+
+    def test_star_chart_handles_a_single_zero_and_large_count(self):
+        at = "2026-01-05T14:00:00Z"
+        ns = {"s":"http://www.w3.org/2000/svg"}
+        for value in (0, 2**53 - 1):
+            svg = ElementTree.fromstring(numbers.star_picture({"rows":[[at,value]], "count":value, "observed_at":at}))
+            dots = svg.findall("s:circle", ns)
+            self.assertEqual(len(dots), 1)
+            self.assertEqual(dots[0].get("cx"), "263.0")
+            self.assertTrue(svg.find("s:path[@data-series='stars']", ns).get("d").startswith("M"))
+            self.assertNotIn("L", svg.find("s:path[@data-series='stars']", ns).get("d"))
+            self.assertEqual(sum(node.text == at[:10] for node in svg.findall("s:text", ns)), 1)
+            self.assertIn(f"{value:,} GitHub stars", svg.get("aria-label"))
+
     def test_star_history_rejects_wrong_repo_missing_and_malformed_counts(self):
         at = "2026-01-05T12:00:00Z"
         invalid = {"version":1,"repository":"elsewhere/repo","branch":"main","read_at":at,"stars":99}
