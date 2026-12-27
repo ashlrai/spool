@@ -664,7 +664,10 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
 #[test]
 fn a_phone_address_with_a_root_dot_can_pair() {
     let factory = Factory::new(&[]);
-    for url in ["https://mac.tail1.ts.net.", "https://mac.tail1.ts.net.:8443"] {
+    for url in [
+        "https://mac.tail1.ts.net.",
+        "https://mac.tail1.ts.net.:8443",
+    ] {
         let pair = factory.json(&["remote", "pair", "--url", url]);
         assert_eq!(pair["address"], url);
     }
