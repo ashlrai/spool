@@ -580,7 +580,7 @@ impl std::fmt::Display for ClaudeReadFailure {
 impl std::error::Error for ClaudeReadFailure {}
 
 fn swift_error(args: &[&str], code: Option<i32>, signal: Option<i32>) -> anyhow::Error {
-    if swift_reads_only(args) {
+    if args.first() != Some(&"--redeem-free") && swift_reads_only(args) {
         ClaudeReadFailure(claude_read_failure(code, signal)).into()
     } else {
         anyhow::anyhow!("Open the Claude Usage dialog in Chrome and check Accessibility access")

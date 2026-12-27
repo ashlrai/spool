@@ -169,6 +169,19 @@ fn unconfirmed_reset_submissions_ask_for_review_before_retrying() {
 }
 
 #[test]
+fn failed_reset_submissions_skip_read_classification() {
+    SWIFT_CLASSIFICATIONS.with(|count| count.set(0));
+    for _ in 0..20 {
+        let error = swift_error(&["--redeem-free", "1200", "2000"], Some(41), None);
+        assert_eq!(
+            error.to_string(),
+            "Open the Claude Usage dialog in Chrome and check Accessibility access"
+        );
+    }
+    assert_eq!(SWIFT_CLASSIFICATIONS.with(|count| count.get()), 0);
+}
+
+#[test]
 fn failed_reads_classify_arguments_once() {
     SWIFT_CLASSIFICATIONS.with(|count| count.set(0));
     for _ in 0..20 {
