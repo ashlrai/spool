@@ -322,6 +322,13 @@ class ChatTests(unittest.TestCase):
         self.assertEqual([row[3]["text"] for row in wire.sent], ["hi", "hi"])
         said.assert_not_called()
 
+    def test_a_slack_member_who_cannot_be_messaged_is_a_bad_person(self):
+        for error in ("cannot_dm_bot", "user_disabled"):
+            _, on = through((200, dict(ok=True, user="spool", team_id="T1")),
+                            (200, dict(ok=False, error=error)))
+            with on:
+                self.trouble("bad_person", chat.Slack(SLACK).open)
+
     def test_slack_reports_http_401_as_a_bad_secret(self):
         bot = chat.Slack(SLACK)
         _, on = through((401, {}))
