@@ -79,10 +79,8 @@ def confirmed_sign_in(head, line):
             tail = rest.lstrip(" \t")
             if tail.startswith("as"):
                 after = tail[2:]
-                if after and after[0] in " \t":
-                    after = after.lstrip(" \t")
-                    if after and after[0] not in " \t":
-                        return True
+                if after and after[0] in " \t" and after.strip(" \t"):
+                    return True
     return bool(SIGN_IN.match(line.casefold()))
 
 
