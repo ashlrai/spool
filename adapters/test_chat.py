@@ -92,7 +92,7 @@ class ChatTests(unittest.TestCase):
         wire, on = through((200, dict(ok=True, result=[update(5, "one"), update(6, "two")])),
                            (200, dict(ok=True, result=[update(7, "three")])))
         bot = chat.Telegram(TELEGRAM)
-        with on:
+        with on, patch.object(bot.gate, "wait"):
             self.assertEqual([m["text"] for m in bot.read()], ["one", "two"])
             self.assertEqual(list(bot.read()), [])
             self.assertEqual(len(wire.sent), 1)
@@ -106,7 +106,7 @@ class ChatTests(unittest.TestCase):
         wire, on = through((200, dict(ok=True, result=[dict(update_id=9)])),
                            (200, dict(ok=True, result=[])))
         bot = chat.Telegram(dict(TELEGRAM, cursor="8"))
-        with on:
+        with on, patch.object(bot.gate, "wait"):
             self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="10")])
             self.assertEqual(list(bot.read()), [])
             self.assertEqual(len(wire.sent), 1)
@@ -173,6 +173,17 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(bot.after, 0)
             bot.confirm(got[0]["cursor"])
             self.assertEqual(bot.after, 1)
+
+    def test_telegram_wakes_once_a_second_while_a_cursor_is_not_stored(self):
+        bot = chat.Telegram(TELEGRAM)
+        bot.pending = 1
+        waits = []
+        with patch.object(bot.gate, "wait", side_effect=waits.append), \
+             patch.object(bot, "api") as api:
+            while sum(waits) < 10:
+                self.assertEqual(list(bot.read()), [])
+        self.assertEqual(len(waits), 10)
+        api.assert_not_called()
 
     def test_telegram_ignores_boolean_acknowledgments(self):
         bot = chat.Telegram(TELEGRAM)
@@ -257,7 +268,7 @@ class ChatTests(unittest.TestCase):
                 bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
                 pages = [[update(5, "first"), update(6, text), update(7, "second")],
                          [update(8, text)], [update(9, "later")]]
-                with patch.object(bot, "api", side_effect=pages) as api:
+                with patch.object(bot, "api", side_effect=pages) as api, patch.object(bot.gate, "wait"):
                     got = list(bot.read())
                     self.assertEqual([m["text"] for m in got], ["first", "second"])
                     self.assertEqual(got[-1]["cursor"], "8")

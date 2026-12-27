@@ -274,7 +274,8 @@ class Telegram:
         # the engine has stored the cursor, or a crash here drops the message.
         with self.gate:
             if self.pending > self.after:
-                self.gate.wait(0.05)
+                # `confirm` wakes this at once, so a longer wait delays nothing.
+                self.gate.wait(1)
                 if self.pending > self.after:
                     return
             offset = self.after
