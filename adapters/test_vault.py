@@ -1618,6 +1618,13 @@ class VaultTests(unittest.TestCase):
             error = json.loads(reply.read())["error"]
         self.assertIn(f"http://127.0.0.1:{self.door.server_address[1]}/api.example.com/v1/x", error)
 
+    def test_a_program_that_uses_the_door_as_a_proxy_is_told_how_to_use_it(self):
+        reply = self.ask("http://api.other.dev/v1/x", Host="api.other.dev", Authorization="spool-other")
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 501)
+        self.assertIn("nothing was sent; remove the proxy setting", error)
+        self.assertIn(f"http://127.0.0.1:{self.door.server_address[1]}/api.example.com/v1/x", error)
+
     def test_a_refusal_is_heard_and_git_learns_to_send_its_password(self):
         reply = self.ask(method="POST", body=b"x" * 5_000_000, Authorization="wrong")
         self.assertEqual((reply.status, b"stand-in" in reply.read()), (401, True))
