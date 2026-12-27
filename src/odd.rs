@@ -19,6 +19,7 @@ use std::{
 pub(crate) const MANY: usize = 20_000;
 /// Far longer than the work takes. A busy computer is not a reader that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
+pub(crate) const POLL: Duration = Duration::from_millis(100);
 
 /// Ends of lines and strings, broken and unusual characters, and names that
 /// mean something.
@@ -540,7 +541,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let mut preparation = 0;
     let mut idle = Instant::now();
     let took = loop {
-        match end.recv_timeout(Duration::from_millis(10)) {
+        match end.recv_timeout(patience.min(POLL)) {
             Ok(Some(Ok(took))) => break took,
             Ok(Some(Err(_))) => panic!(
                 "an example is no longer valid: {}; broaden the reader or correct the example",

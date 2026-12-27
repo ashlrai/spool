@@ -1251,6 +1251,12 @@ fn a_timed_out_reader_does_not_keep_receiving_odd_text() {
 }
 
 #[test]
+fn idle_reader_checks_ten_times_per_second() {
+    let checks = std::time::Duration::from_secs(1).as_millis() / odd::POLL.as_millis();
+    assert_eq!(checks, 10);
+}
+
+#[test]
 fn a_busy_reader_is_not_cut_off_by_the_total_time() {
     use std::time::Duration;
     let mut answered = 0usize;
