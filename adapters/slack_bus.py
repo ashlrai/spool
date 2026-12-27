@@ -391,8 +391,8 @@ def publish(local, token, msg, digest, sender):
         check(response.get("channel") == packet["target"] and isinstance(sent, dict)
               and sent.get("ts") == response.get("ts") and sent.get("user") == user)
         return local.call("deliver", msg, digest, proof(packet, sent, senders={user: key}, escaped=text))
-    except Hold as err:
-        err.details["next"] = "reconcile"
+    except Exception as err:
+        err.details = {**getattr(err, "details", {}), "next": "reconcile"}
         raise
 
 
@@ -610,9 +610,9 @@ def main():
     except Hold as err:
         state = str(err)
         details = err.details
-    except Exception:
+    except Exception as err:
         state = "unavailable"
-        details = {}
+        details = getattr(err, "details", {})
     output = {"state": state}
     if state == "reconcile_required":
         output["id"] = details["id"]

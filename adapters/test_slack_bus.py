@@ -1749,6 +1749,24 @@ class SlackTests(unittest.TestCase):
                     bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
                 self.assertEqual(held.exception.details, details)
 
+    def test_an_unexpected_failure_after_the_claim_says_to_reconcile(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        stdout = io.StringIO()
+        argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
+                "--expect-pool", "0" * 64, "--id", "issue", "post",
+                "--expect", packet["expect"], "--sender", USER]
+        with patch.object(bus, "Local") as factory, \
+                patch.object(bus.os, "getenv", return_value=TOKEN), \
+                patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api", side_effect=RecursionError("nested body")) as api, \
+                patch.object(sys, "argv", argv), \
+                patch.object(sys, "stdout", stdout):
+            factory.return_value.call.return_value = packet
+            self.assertEqual(bus.main(), 2)
+        self.assertEqual(api.call_count, 1)
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            "state": "unavailable", "check_local_receipt": True, "next": "reconcile"})
+
     def test_uncertain_claim_says_to_reconcile_without_posting(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
 
