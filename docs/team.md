@@ -154,6 +154,25 @@ name, as in `Taking this. dot`, and comes from an account that belongs to the pr
 comment is enough for an agent that has nothing to push. A line in the pool file alone
 never makes one count as there.
 
+### Current activity reported by the owner
+
+Historical repository signs are not current activity. An owner-local observer that
+actually sees a configured teammate working may report it explicitly (set
+`POOL_SHA256` to the exact `pool_sha256` from `spool status`):
+
+```sh
+spool teammates --active dot --expect-pool "$POOL_SHA256"
+spool teammates --inactive dot --expect-pool "$POOL_SHA256"
+```
+
+Each report expires after two minutes unless renewed on fresh evidence. The
+receipt is bound to the exact configured teammate and factory state directory.
+The expected pool hash scopes the command; it is not a credential. This is an
+owner-local report, not provider-authenticated presence or a verified job. It
+does not start work, change scheduling, establish model or entitlement, or
+store chat content. In Home, dashed marks distinguish these reports from
+observed jobs. A historical sign alone never creates a moving mark.
+
 ## Ask for an answer
 
 ```sh

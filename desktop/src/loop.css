@@ -15,6 +15,8 @@
 .bead.wide{padding:0 8px}
 .bead:hover,.bead:focus-visible{z-index:1;outline:3px solid var(--ink);outline-offset:0}
 .bead.free{color:var(--brand)}
+.bead.localActivity{outline:2px dashed var(--ink);outline-offset:-2px}
+.localActivityLegend{text-align:center;margin:4px auto 0}
 /* Whoever waits stands still. The thread round an agent is as long as what is left of its limit. */
 .standing{list-style:none;display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin:16px auto 0;padding:0}
 .standing:empty{display:none}

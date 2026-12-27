@@ -11,7 +11,7 @@ use crate::{
         notes,
     },
     show,
-    spec::{Map, Pool, identifier, read},
+    spec::{Map, Pool, hash, identifier, read},
     store::{now, save, saved},
 };
 use anyhow::{Context, Result, ensure};
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::mpsc::{RecvTimeoutError, Sender, channel},
     thread,
@@ -28,6 +29,7 @@ use std::{
 const EVERY: Duration = Duration::from_secs(300);
 const DAY: u64 = 86400;
 const WEEK: u64 = 7 * DAY;
+const LIVE_FOR: u64 = 120;
 /// How a comment begins that takes an issue, and one that needs a person.
 const TAKES: &str = "taking this";
 const WAITS: &str = "waiting for";
@@ -378,6 +380,119 @@ fn path(state: &Path) -> PathBuf {
     state.join("teammates.json")
 }
 
+/// A short owner-local assertion, not a provider-authenticated session or a job.
+/// This file is separate from Seen so the queue, handoff and sign logic never use it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalActivity {
+    name: String,
+    pool_sha256: String,
+    teammate_sha256: String,
+    state_sha256: String,
+    at: u64,
+    active: bool,
+}
+
+fn activity_dir(state: &Path) -> PathBuf {
+    state.join("teammate-activity")
+}
+
+fn activity_path(state: &Path, name: &str) -> PathBuf {
+    activity_dir(state).join(format!("{name}.json"))
+}
+
+fn real_activity_dir(state: &Path) -> bool {
+    fs::symlink_metadata(activity_dir(state)).is_ok_and(|m| m.is_dir())
+}
+
+fn local_activity(
+    pool: &str,
+    state_sha: &str,
+    of: &Teammate,
+    state: &Path,
+    name: &str,
+    at: u64,
+) -> Option<Value> {
+    let path = activity_path(state, name);
+    // Read a small receipt only, never a chat, history or arbitrary activity file.
+    let data = fs::symlink_metadata(&path).ok()?;
+    if !data.is_file() || data.len() > 1024 {
+        return None;
+    }
+    let mut raw = Vec::new();
+    fs::File::open(&path)
+        .ok()?
+        .take(1025)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() > 1024 {
+        return None;
+    }
+    let report: LocalActivity = serde_json::from_slice(&raw).ok()?;
+    let until = report.at.checked_add(LIVE_FOR)?;
+    (report.active
+        && report.name == name
+        && report.pool_sha256 == pool
+        && report.teammate_sha256 == hash(of).ok()?
+        && report.state_sha256 == state_sha
+        && report.at > 0
+        && report.at <= at
+        && at < until)
+        .then(|| json!({"source":"owner_local","at":report.at,"until":until}))
+}
+
+fn report_activity(
+    pool: &Pool,
+    state: &Path,
+    name: &str,
+    active: bool,
+    expect: &str,
+) -> Result<Value> {
+    ensure!(
+        std::env::var_os(crate::inbox::WORKER).is_none(),
+        "only the owner-local command can report activity"
+    );
+    identifier(name)?;
+    let of = pool.teammates.get(name).context("unknown teammate")?;
+    let scope = hash(pool)?;
+    ensure!(
+        scope == expect,
+        "pool changed; check its hash before reporting activity"
+    );
+    let at = now();
+    let path = activity_path(state, name);
+    fs::create_dir_all(state)?;
+    match fs::create_dir(activity_dir(state)) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    ensure!(
+        real_activity_dir(state),
+        "activity directory must not be a symlink"
+    );
+    ensure!(
+        fs::symlink_metadata(&path).map_or_else(
+            |e| e.kind() == std::io::ErrorKind::NotFound,
+            |m| m.is_file()
+        ),
+        "activity receipt must be a regular file"
+    );
+    let report = LocalActivity {
+        name: name.into(),
+        pool_sha256: scope,
+        teammate_sha256: hash(of)?,
+        state_sha256: hash(&state.canonicalize()?)?,
+        at,
+        active,
+    };
+    save(&path, &report)?;
+    Ok(
+        json!({"activity_report":{"name":name,"source":"owner_local","at":at,
+        "until":active.then(||at.saturating_add(LIVE_FOR)),"active":active,"pool_sha256":report.pool_sha256}}),
+    )
+}
+
 /// One that waits for an answer, and gets it from Spool.
 pub(crate) struct Asking {
     pub name: String,
@@ -484,6 +599,9 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
         true => Map::new(),
         false => read(&path(state)).unwrap_or_default(),
     };
+    let scope = real_activity_dir(state)
+        .then(|| Some((hash(pool).ok()?, hash(&state.canonicalize().ok()?).ok()?)))
+        .flatten();
     let rows = pool.teammates.iter().map(|(name, of)| {
         let none = Seen::default();
         let seen = all.get(name).filter(|seen| seen.of.leaves() == of.leaves()).unwrap_or(&none);
@@ -494,6 +612,7 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
             "mark":of.mark.as_ref().or(known.map(|k| &k.mark)),"state":seen.state(at),"seen_at":last.map(|l| l.at),"seen":last.map(|l| &l.what),
             "url":last.and_then(|l| l.url.as_ref()),"asks":last.and_then(|l| l.asks.as_ref()),
             "open":seen.open,"checked_at":seen.checked_at,"failed":seen.failed,
+            "activity":scope.as_ref().and_then(|(pool,state_sha)| local_activity(pool,state_sha,of,state,name,at)),
             "closed":(of.answers && seen.closed).then_some(true),
         });
         (name.clone(), row)
@@ -505,6 +624,16 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
 
 #[derive(clap::Args)]
 pub struct Options {
+    /// Report one configured teammate working now, for two minutes, from this owner's computer.
+    /// This is display-only, not a provider-authenticated session or a queue job.
+    #[arg(long, value_name = "NAME", requires = "expect_pool", conflicts_with_all = ["inactive", "refresh", "hand", "talk", "go_on", "resume", "write"])]
+    active: Option<String>,
+    /// End this owner-local activity report now.
+    #[arg(long, value_name = "NAME", requires = "expect_pool", conflicts_with_all = ["active", "refresh", "hand", "talk", "go_on", "resume", "write"])]
+    inactive: Option<String>,
+    /// The current pool fingerprint, to scope an activity report to this factory.
+    #[arg(long, value_name = "SHA")]
+    expect_pool: Option<String>,
     /// Look now. Otherwise this is what the queue saw in the last minutes.
     #[arg(long)]
     refresh: bool,
@@ -539,6 +668,22 @@ pub struct Options {
 pub use talk::text;
 
 pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
+    if let Some(name) = options.active.as_deref().or(options.inactive.as_deref()) {
+        return report_activity(
+            pool,
+            state,
+            name,
+            options.active.is_some(),
+            options
+                .expect_pool
+                .as_deref()
+                .context("expected pool hash")?,
+        );
+    }
+    ensure!(
+        options.expect_pool.is_none(),
+        "--expect-pool needs --active or --inactive"
+    );
     if let (Some(name), Some(issue)) = (&options.hand, options.issue) {
         fs::create_dir_all(state)?;
         return talk::hand(pool, state, name, issue, options.send);

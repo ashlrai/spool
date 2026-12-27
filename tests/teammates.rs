@@ -521,6 +521,135 @@ fn a_file_of_its_own_is_a_sign_too_and_the_app_gets_it() {
 }
 
 #[test]
+fn owner_local_activity_is_short_scoped_and_does_not_change_reported_work() {
+    let project = "acme/app";
+    let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":project},
+        "duet":{"kind":"claude-duet","project":project}}));
+    let scope = place.run(&["status"]).unwrap()["pool_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let show = |place: &Place| place.run(&["teammates"]).unwrap()["teammates"].clone();
+    let report = |place: &Place, action: &str, name: &str, scope: &str| {
+        place.run(&["teammates", action, name, "--expect-pool", scope])
+    };
+    assert!(report(&place, "--active", "dot", &"0".repeat(64)).is_err());
+    assert!(report(&place, "--active", "unknown", &scope).is_err());
+    assert!(place.run(&["teammates", "--active", "dot"]).is_err());
+    assert!(
+        place
+            .run(&[
+                "teammates",
+                "--active",
+                "dot",
+                "--expect-pool",
+                &scope,
+                "--refresh"
+            ])
+            .is_err()
+    );
+    assert!(show(&place)["dot"]["activity"].is_null());
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["teammates", "--active", "dot", "--expect-pool", &scope])
+        .current_dir(place.root())
+        .env("HOME", place.root())
+        .env("SPOOL_WORKER", "synthetic-worker")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("owner-local"));
+    let receipt = report(&place, "--active", "dot", &scope).unwrap()["activity_report"].clone();
+    let at = receipt["at"].as_u64().unwrap();
+    assert_eq!(
+        receipt,
+        json!({"source":"owner_local","name":"dot","active":true,"at":at,"until":at+120,"pool_sha256":scope})
+    );
+    let working = show(&place);
+    assert_eq!(working["dot"]["state"], "unseen");
+    assert_eq!(working["dot"]["open"], json!([]));
+    assert_eq!(
+        working["dot"]["activity"],
+        json!({"source":"owner_local","at":at,"until":at+120})
+    );
+    assert!(working["duet"]["activity"].is_null());
+    let snapshot = place.run(&["status"]).unwrap();
+    assert_eq!(
+        snapshot["teammates"]["dot"]["activity"],
+        working["dot"]["activity"]
+    );
+    let dot = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "chatgpt-dot")
+        .unwrap();
+    assert_eq!(dot["teammate"]["activity"], working["dot"]["activity"]);
+    assert!(!place.root().join("asked").exists());
+    assert!(!place.root().join("scripts").exists());
+    report(&place, "--active", "duet", &scope).unwrap();
+    let path = place.root().join(".spool/teammate-activity/dot.json");
+    let original = fs::read(&path).unwrap();
+    let raw: Value = serde_json::from_slice(&original).unwrap();
+    for (key, value) in [
+        ("at", json!(at + 3600)),
+        ("at", json!(at - 120)),
+        ("pool_sha256", json!("bad")),
+        ("teammate_sha256", json!("bad")),
+        ("state_sha256", json!("bad")),
+        ("name", json!("duet")),
+        ("active", json!(false)),
+    ] {
+        let mut wrong = raw.clone();
+        wrong[key] = value;
+        fs::write(&path, wrong.to_string()).unwrap();
+        assert!(show(&place)["dot"]["activity"].is_null(), "{key}");
+    }
+    fs::write(&path, b"invalid").unwrap();
+    assert!(show(&place)["dot"]["activity"].is_null());
+    fs::write(&path, &original).unwrap();
+    // The pool hash deliberately does not include teammates, so each receipt binds its own config.
+    place.pool["teammates"]["dot"]["project"] = json!("acme/other");
+    assert_eq!(place.run(&["status"]).unwrap()["pool_sha256"], scope);
+    assert!(show(&place)["dot"]["activity"].is_null());
+    assert!(show(&place)["duet"]["activity"].is_object());
+    place.pool["teammates"]["dot"]["project"] = json!(project);
+    let another = Place::new(place.pool["teammates"].clone());
+    assert_eq!(another.run(&["status"]).unwrap()["pool_sha256"], scope);
+    let copied = another.root().join(".spool/teammate-activity/dot.json");
+    fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    fs::write(copied, &original).unwrap();
+    assert!(show(&another)["dot"]["activity"].is_null());
+    // Existing relative symlink state roots are canonicalized, but a receipt directory
+    // or file symlink must never redirect a read or write into another location.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let directory = path.parent().unwrap();
+        let redirect = place.root().join("redirected-activity");
+        fs::rename(directory, &redirect).unwrap();
+        symlink(&redirect, directory).unwrap();
+        assert!(show(&place)["dot"]["activity"].is_null());
+        assert!(report(&place, "--active", "dot", &scope).is_err());
+        assert_eq!(fs::read(redirect.join("dot.json")).unwrap(), original);
+        fs::remove_file(directory).unwrap();
+        fs::rename(&redirect, directory).unwrap();
+        let moved = place.root().join("redirected-dot.json");
+        fs::rename(&path, &moved).unwrap();
+        symlink(&moved, &path).unwrap();
+        assert!(show(&place)["dot"]["activity"].is_null());
+        assert!(report(&place, "--active", "dot", &scope).is_err());
+        assert_eq!(fs::read(&moved).unwrap(), original);
+        fs::remove_file(&path).unwrap();
+        fs::rename(moved, &path).unwrap();
+    }
+    let stopped = report(&place, "--inactive", "dot", &scope).unwrap()["activity_report"].clone();
+    assert_eq!(stopped["active"], false);
+    assert!(stopped["until"].is_null());
+    assert!(show(&place)["dot"]["activity"].is_null());
+    assert!(show(&place)["duet"]["activity"].is_object());
+}
+
+#[test]
 fn one_of_the_table_has_its_name_and_mark_and_any_other_brings_its_own() {
     let project = "acme/app";
     let place = Place::new(json!({
