@@ -1090,6 +1090,22 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(commands, {f"task-{index}"})
         self.assertEqual(escape.call_count, 2)
 
+    def test_repeated_identical_help_output_is_parsed_once(self):
+        walked = []
+
+        class Text(str):
+            def splitlines(self):
+                walked.append(1)
+                return super().splitlines()
+
+        text = Text("Usage: codex\nCommands:\n  inventorycache  Run\n"
+                    "Options:\n  --json-cache\n")
+        for _ in range(16):
+            flags, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(flags, {"json-cache"})
+        self.assertEqual(commands, {"inventorycache"})
+        self.assertEqual(walked, [1])
+
     def test_plain_help_output_skips_ansi_stripping(self):
         calls = []
         real_sub = cloud.re.sub

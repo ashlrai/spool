@@ -288,11 +288,17 @@ def usage_pattern(usage, windows):
 
 
 def help_fields(text, usage):
+    flags, commands = cached_help_fields(text, usage, WINDOWS)
+    return set(flags), set(commands)
+
+
+@lru_cache(maxsize=16)
+def cached_help_fields(text, usage, windows):
     plain = re.sub(r"\x1b\[[0-9;:]*m", "", text) if "\x1b" in text else text
     if "\r\n" in plain:
         plain = plain.replace("\r\n", "\n")
     require(not re.search(r"[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]", plain))
-    require(usage_pattern(usage, WINDOWS).search(plain))
+    require(usage_pattern(usage, windows).search(plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     matches = {}
@@ -314,7 +320,7 @@ def help_fields(text, usage):
             match = matches[line]
             if match:
                 commands.update(name.strip().lower() for name in match[1].replace("|", ",").split(","))
-    return flags, commands
+    return frozenset(flags), frozenset(commands)
 
 
 def active_count(body):
