@@ -41,6 +41,10 @@ class Service(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             return
+        if self.path == "/garbled":
+            self.wfile.write(b"not an answer\r\n\r\n")
+            self.close_connection = True
+            return
         if self.path == "/slow":
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -2281,6 +2285,17 @@ class VaultTests(unittest.TestCase):
         with patch.object(vault, "connect", lambda host: DroppedTLS(host, timeout=10)):
             reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
+    def test_an_answer_that_is_not_http_is_not_called_no_answer(self):
+        reply = self.ask(f"/{self.host}/garbled", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("sent an answer that was cut short or not valid HTTP", error)
+        self.assertIn("check whether it acted before trying again", error)
+        self.assertNotIn("gave no answer", error)
+        # A service that hangs up without a word did give none.
+        reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        self.assertIn("gave no answer", json.loads(reply.read())["error"])
 
     def test_uncertain_service_failures_say_to_check_before_retrying(self):
         reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)

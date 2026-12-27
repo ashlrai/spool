@@ -429,6 +429,9 @@ class Door(BaseHTTPRequestHandler):
             if self.sent:
                 # The request may have arrived, so asking again could repeat work.
                 status, what = (504, "took too long") if isinstance(error, socket.timeout) else (502, "gave no answer")
+                # A hang-up without a word is both kinds of error. Only the rest had an answer to read.
+                if isinstance(error, http.client.HTTPException) and not isinstance(error, ConnectionError):
+                    what = "sent an answer that was cut short or not valid HTTP"
                 self.say(status, f"the service {what}, and may still have acted on the request; check whether it acted before trying again")
             else:
                 self.say(502, "the service could not be reached, so nothing was sent; check the network and try again")
