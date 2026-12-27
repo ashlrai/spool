@@ -1314,7 +1314,6 @@ impl Server {
             command.arg("--allowed-pool").arg(file);
         }
         self.permit(&mut command);
-        self.log(&device.id, "start", None);
         // It says so if it cannot run.
         let out = command.stdin(Stdio::null()).output()?;
         if !out.status.success() {
@@ -1322,6 +1321,7 @@ impl Server {
             let line = said.lines().find(|l| !l.trim().is_empty());
             bail!("{}", line.unwrap_or("The shift could not start"));
         }
+        self.log(&device.id, "start", None);
         Ok(json!({"started":true}))
     }
 

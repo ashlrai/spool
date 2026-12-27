@@ -1130,6 +1130,8 @@ fn a_shift_from_a_phone_uses_only_a_pool_that_the_app_allowed() {
     assert_eq!(status, 409, "{said}");
     let why = said["error"].as_str().unwrap();
     assert!(why.contains("Allow the new version in the app"), "{said}");
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(!log.contains("\"action\":\"start\""), "{log}");
 }
 
 #[test]
