@@ -471,14 +471,13 @@ def write_report(data):
                 errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
             try:
                 sys.stdout.close()  # Or shutdown retries the write and exits with 120.
-            except OSError:
-                pass
-        if isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
-            sys.exit("cloud inventory could not write its report; choose an output destination you can write to and run it again")
-        if isinstance(error, OSError) and error.errno == errno.EFBIG:
-            sys.exit("cloud inventory could not write its report; choose an output destination with a higher file size limit and run it again")
-        if isinstance(error, OSError) and error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
-            sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
+            except OSError: pass
+            if error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                sys.exit("cloud inventory could not write its report; choose an output destination you can write to and run it again")
+            elif error.errno == errno.EFBIG:
+                sys.exit("cloud inventory could not write its report; choose an output destination with a higher file size limit and run it again")
+            else:
+                sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
         # Windows can report a closed pipe as an invalid argument on flush.
         timed_out = isinstance(error, TimeoutError)
         unreachable = getattr(error, "errno", -1) in [
