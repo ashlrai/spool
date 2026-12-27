@@ -724,6 +724,18 @@ class ChatTests(unittest.TestCase):
         m.add_alternative("<p>status</p>", subtype="html")
         self.assertEqual(box.parse(bytes(m))["text"], "status")
 
+    def test_an_inline_file_is_not_read_as_the_owners_words(self):
+        box = chat.Email(EMAIL)
+        for body, kind, file, want in (("<p>status</p>", "html", "plain", "status"),
+                                       ("", "plain", "html", "jobs")):
+            m = EmailMessage()
+            m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
+            m["Date"] = format_datetime(datetime.now(timezone.utc))
+            m["Subject"] = "jobs"
+            m.set_content(body, subtype=kind)
+            m.add_attachment("stop\n", subtype=file, filename="notes", disposition="inline")
+            self.assertEqual(box.parse(bytes(m))["text"], want, file)
+
     def test_html_mail_does_not_read_hidden_elements(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><div hidden><p>stop</p></div><p>done</p>"

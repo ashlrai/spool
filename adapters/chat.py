@@ -785,6 +785,11 @@ class Email:
             ) or "X-Spool" in m:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
+            for part in m.walk():
+                # An attached file is not the owner's words, even when shown inline.
+                if part.get_filename():
+                    del part["Content-Disposition"]
+                    part["Content-Disposition"] = "attachment"
             part = m.get_body(("plain",))
             text = part.get_content() if part is not None else ""
             if not text or text.isspace():
