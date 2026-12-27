@@ -2183,7 +2183,10 @@ def hands_request(args, request, tmp):
             continue
         require(not path.is_symlink() and path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
         require(path.stat().st_size <= LIMIT, "changed file too large")
-        after = path.read_bytes().decode()
+        try:
+            after = path.read_bytes().decode()
+        except UnicodeDecodeError:
+            raise EditRejected("a changed file is not UTF-8 text") from None
         if after != request["files"][name]:
             edits[name] = after
     brief, question = asked(text.strip())

@@ -293,6 +293,11 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertIn("-line 500\n+other\n", self.seen["said"])
         self.assertLess(len(self.seen["said"]), len(new) // 10)
 
+    def test_a_changed_file_that_is_not_text_is_a_rejected_edit(self):
+        done = self.start("pathlib.Path('sum.py').write_bytes(b'\\xff')")
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
+        self.assertEqual(done.stderr, "a changed file is not UTF-8 text\n")
+
     def test_a_reader_reports_and_changes_nothing(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
