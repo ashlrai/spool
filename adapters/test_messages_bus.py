@@ -112,6 +112,19 @@ class PacketTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                 bus.packet(self.args, "preview")
 
+    def test_blank_hieroglyphs_are_rejected_when_python_calls_them_printable(self):
+        class Newer(str):
+            def isprintable(self):
+                return True
+
+        for text in ["approve\U00013441now", "approve\U00013442now"]:
+            row = dict(self.row, text=Newer(text))
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+            with patch.object(bus.subprocess, "run", return_value=output), \
+                    patch.object(bus.json, "loads", return_value=row):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
+
     def test_khitan_filler_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\U00016fe4now")).encode()
         output = SimpleNamespace(returncode=0, stdout=data)

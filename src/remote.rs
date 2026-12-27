@@ -942,7 +942,10 @@ impl Server {
             book.devices.push(device.clone());
             Ok(true)
         })?;
-        ensure!(joined, "That code is wrong or no longer valid");
+        ensure!(
+            joined,
+            "That code is wrong or no longer valid. Check it, or make a new one with spool remote pair"
+        );
         self.log(&device.id, "paired", None);
         Ok((token, device))
     }

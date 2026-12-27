@@ -606,13 +606,15 @@ def main(argv):
         problem = _problem(error, "--url page", _NO_OBSERVATION)
     else:
         try:
+            require(sys.stdout)  # print() to a missing stream silently does nothing.
             print(result, flush=True)
             return 0
         except (OSError, ValueError):
             problem = ("The observation could not be written to standard output. "
                        "Check the output stream and retry.")
     try:
-        print(problem, file=sys.stderr)
+        if sys.stderr:  # print(file=None) would write to stdout.
+            print(problem, file=sys.stderr)
     except (OSError, ValueError):
         pass
     return 1

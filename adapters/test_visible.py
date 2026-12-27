@@ -2424,6 +2424,21 @@ class VisibleTests(unittest.TestCase):
                          "The observation could not be written to standard output. "
                          "Check the output stream and retry.\n")
 
+    def test_missing_standard_streams_lose_nothing_silently(self):
+        err = io.StringIO()
+        with redirect_stdout(None), redirect_stderr(err):
+            code = visible.main(self.args + AMOUNT)
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(),
+                         "The observation could not be written to standard output. "
+                         "Check the output stream and retry.\n")
+        self.read.return_value = b"\n"
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(None):
+            code = visible.main(self.args + AMOUNT)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "")
+
     def test_closed_stderr_does_not_replace_the_exit_status(self):
         self.read.return_value = b"\n"
         class ClosedStderr:
