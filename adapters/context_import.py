@@ -153,6 +153,8 @@ def resolve_exact(path, reason):
     require(path.is_absolute(), hint)
     try:
         require(path.resolve(strict=True) == path, hint)
+    except FileNotFoundError:
+        raise Refused("source_path_missing_select_existing_file" if reason == "source_path" else reason)
     except (OSError, ValueError, RuntimeError):
         raise Refused(reason)
 

@@ -2036,12 +2036,24 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(missing_out, ok=False)["reason"], "expect_requires_out")
 
     def test_missing_or_file_source_path_reports_source_path(self):
-        for path in (self.root / "missing.md", self.note / "missing.md"):
+        for path, reason in ((self.root / "missing.md", "source_path_missing_select_existing_file"),
+                             (self.note / "missing.md", "source_path")):
             args = self.args("markdown", path)
             with self.subTest(path=str(path)):
-                with self.assertRaisesRegex(converter.Refused, "source_path"):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
                     self.convert(*args)
-                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+
+    def test_missing_source_can_be_created_and_retried(self):
+        path = self.root / "missing.md"
+        args = self.args("markdown", path)
+        reason = "source_path_missing_select_existing_file"
+        with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertFalse(self.output.exists())
+        path.write_text(ANS, encoding="utf-8")
+        self.assertEqual(self.write(args)["text"], ANS)
 
     def test_symlink_loop_reports_the_affected_path(self):
         args = self.args("markdown", self.note)
