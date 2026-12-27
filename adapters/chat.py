@@ -569,7 +569,8 @@ def html_text(raw):
             if self.hidden[-1:] == ["head"] and (tag == "body" or tag in self.blocks):
                 self.unhide()
             if (self.hidden or tag in self.skip or tag == "blockquote"
-                    or any(key == "hidden" for key, _ in attrs) or self._marked(attrs)):
+                    or any(key == "hidden" for key, _ in attrs)
+                    or self._invisible(attrs) or self._marked(attrs)):
                 self.hide(tag)
             elif tag in self.blocks:
                 self.parts.append("\n")
@@ -587,6 +588,15 @@ def html_text(raw):
                     pass
             elif not self.hidden and tag in self.blocks:
                 self.parts.append("\n")
+
+        @staticmethod
+        def _invisible(attrs):
+            style = " ".join(
+                value or "" for key, value in attrs if key.lower() == "style"
+            ).lower()
+            return bool(re.search(
+                r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)"
+                r"(?:\s*!\s*important)?\s*(?:;|$)", style))
 
         @staticmethod
         def _marked(attrs):

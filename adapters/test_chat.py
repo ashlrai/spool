@@ -779,6 +779,15 @@ class ChatTests(unittest.TestCase):
         page = "<p>status</p><div hidden><p>stop</p></div><p>done</p>"
         self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone")
 
+    def test_html_mail_does_not_read_text_hidden_by_inline_styles(self):
+        box = chat.Email(EMAIL)
+        for style in ("display:none", "display : none !important",
+                      "visibility: hidden", "DISPLAY: NONE"):
+            page = (f"<p>status</p><div style=\"{style}\">"
+                    "<p>stop</p></div><p>done</p>")
+            self.assertEqual(box.parse(self.html(box, page))["text"],
+                             "status\n\ndone", style)
+
     def test_outlook_copied_thread_is_not_read_as_new_mail(self):
         box = chat.Email(EMAIL)
         page = ("<p>status</p><div id=\"divRplyFwdMsg\"><p>stop</p></div>"
