@@ -318,6 +318,12 @@ function readDashboard(source, account, labels, offers) {
     return [["weekly", value, resets[0]]];
   }
 
+  function grantCell(cell, i) {
+    const index = cell.getAttribute("aria-colindex");
+    return (index === null || index === String(i + 1)) &&
+      rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1;
+  }
+
   function grants() {
     if (labels.length && (labels.length !== 1 || labels[0] !== "credit")) return null;
     const openai = source === "openai";
@@ -330,8 +336,7 @@ function readDashboard(source, account, labels, offers) {
           table.parentElement?.closest(foreign)) continue;
       const cells = [...table.tHead.rows[0].cells];
       if (cells.every((cell, i) =>
-        rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
-        !cell.querySelector(unsafe + "," + modal) && (headers[i] === null ?
+        grantCell(cell, i) && !cell.querySelector(unsafe + "," + modal) && (headers[i] === null ?
           /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]))) {
         if (tables.push(table) > 1) return null;
       }
@@ -365,7 +370,7 @@ function readDashboard(source, account, labels, offers) {
         const index = tr.getAttribute("aria-rowindex");
         if (index !== null && index !== String(rows.length + 2)) return null;
         if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
-            !cells.every(c => rendered(c) && c.colSpan === 1 && c.rowSpan === 1)) return null;
+            !cells.every(grantCell)) return null;
         const row = cells.map(text);
         // innerText keeps transparent and aria-hidden text, so check unseen controls too.
         if (cells.some((cell, i) => (controls.get(cell) || [])
