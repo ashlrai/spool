@@ -2491,6 +2491,15 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["claude_plugins"], scan.source("timed_out"))
         spawn.assert_not_called()
 
+    def test_cli_budget_expiring_at_launch_starts_no_process(self):
+        with (
+            patch("integrations.time.monotonic", side_effect=[0, 2]),
+            patch("integrations.subprocess.Popen", side_effect=AssertionError(PRIVATE)) as spawn,
+        ):
+            with self.assertRaises(FutureTimeout):
+                scan.run_cli([sys.executable], str(ROOT), {}, 1)
+        spawn.assert_not_called()
+
     def test_timed_out_cli_is_killed_without_grace_period(self):
         with tempfile.TemporaryDirectory() as cwd:
             command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
