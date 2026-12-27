@@ -2364,6 +2364,16 @@ class VisibleTests(unittest.TestCase):
                             "--reset-at. Add what is missing and retry.\n"))
         self.spawn.assert_not_called()
 
+    def test_option_without_its_value_is_named(self):
+        self.observe(["--limit-cents"], error=(
+            "The browser was not read: argument --limit-cents: expected one argument. "
+            "Add what is missing and retry.\n"))
+        self.args = self.args[:9]
+        self.observe(error=(
+            "The browser was not read: argument --reset-at: expected one argument. "
+            "Add what is missing and retry.\n"))
+        self.spawn.assert_not_called()
+
     def test_invalid_label_option_says_what_to_correct(self):
         for label in ("Promotional credits:", "", "a\nb", "a'; alert(1)"):
             self.args[5] = label

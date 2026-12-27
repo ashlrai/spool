@@ -582,8 +582,9 @@ def remaining(value, args):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        # These two argparse messages name options only, never a typed value.
-        if message.startswith(("the following arguments are required: ", "one of the arguments ")):
+        # These argparse messages name options only, never a typed value.
+        if (message.startswith(("the following arguments are required: ", "one of the arguments ")) or
+                (message.startswith("argument --") and message.endswith(": expected one argument"))):
             raise _Problem(f"The browser was not read: {message}. Add what is missing and retry.")
         if message.startswith("argument --reset-at: "):
             raise _Problem("The reset time is not a whole number, so the browser was not read. Set "
