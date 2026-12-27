@@ -535,6 +535,7 @@ def main(argv):
     except (OSError, RuntimeError) as error:
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
+        print(inert(failed["result"]), flush=True)
     try:
         fd, temp = tempfile.mkstemp(dir=".", prefix="result.json.")
         os.close(fd)

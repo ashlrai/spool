@@ -1296,6 +1296,20 @@ class MainTests(unittest.TestCase):
         self.assertIn("Fix the filesystem error", message)
         self.assertIn("then run try again from a writable directory", message)
 
+    def test_the_run_log_says_why_there_is_no_result(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(room.name)
+        printed = io.StringIO()
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person", side_effect=OSError("::error::No space left on device")), \
+                contextlib.redirect_stdout(printed):
+            newcomer.main(["try", FEDORA])
+        self.assertIn("No space left on device", printed.getvalue())
+        self.assertNotIn("::", printed.getvalue())
+
     def test_an_interrupted_result_write_keeps_the_file_unchanged(self):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)
