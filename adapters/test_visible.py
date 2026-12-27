@@ -190,6 +190,8 @@ if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rg
 if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
 if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
 if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
+if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0.0)"}) !== "[]") process.exit(8);
+if (capture({color:"rgba(0, 0, 0, 0.00)"}) !== "[]") process.exit(9);
 """
         self.node(harness, body)
 
