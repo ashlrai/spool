@@ -108,7 +108,10 @@ def decode(raw):
         require(len(data) == len(pairs))
         return data
 
-    data = json.loads(raw.decode(), object_pairs_hook=unique)
+    try:
+        data = json.loads(raw.decode(), object_pairs_hook=unique)
+    except RecursionError:
+        raise ValueError() from None
     require(type(data["version"]) is int and data["version"] == 1)
     return data
 

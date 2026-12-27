@@ -598,6 +598,21 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_deeply_nested_mission_is_named(self):
+        self.mission.write_text("[" * 1000000)
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="invalid",
+                component="mission",
+                action="correct its JSON or version, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_git_contained_input_names_the_relevant_action(self):
         # No filesystem lookup: a synthetic resolved path exercises the existing refusal.
         parent = self.root
