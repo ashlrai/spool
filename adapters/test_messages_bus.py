@@ -1170,7 +1170,7 @@ class PacketTests(unittest.TestCase):
                     patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed, \
                     patch.object(bus, "packet", return_value=self.row):
                 self.assertEqual(bus.bridge(self.args)[0], 0)
-            self.assertEqual(stated.call_count + listed.call_count, 2)
+            self.assertEqual(stated.call_count + listed.call_count, 3)
 
     def test_shared_parent_directory_is_read_once(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1241,7 +1241,7 @@ class PacketTests(unittest.TestCase):
             engine = Path(root) / "spool"
             engine.touch(mode=0o700)
             for spool, pool, expected_calls in [(Path("spool"), engine, 0),
-                                                (engine, Path("pool.json"), 1)]:
+                                                (engine, Path("pool.json"), 2)]:
                 self.args.__dict__.update(action="preview", spool=spool, pool=pool)
                 with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed:
                     with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
@@ -1256,7 +1256,7 @@ class PacketTests(unittest.TestCase):
             sub.mkdir()
             traversal = sub / ".." / "spool"
             for spool, pool, expected_calls in [(traversal, engine, 0),
-                                                (engine, traversal, 1)]:
+                                                (engine, traversal, 2)]:
                 self.args.__dict__.update(action="preview", spool=spool, pool=pool)
                 with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed, \
                         patch.object(bus, "packet", return_value=self.row):
@@ -1270,7 +1270,7 @@ class PacketTests(unittest.TestCase):
             engine.touch(mode=0o700)
             double = Path("/" + str(engine))
             for spool, pool, expected_calls in [(double, engine, 0),
-                                                (engine, double, 1)]:
+                                                (engine, double, 2)]:
                 self.args.__dict__.update(action="preview", spool=spool, pool=pool)
                 with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed, \
                         patch.object(bus, "packet", return_value=self.row):
@@ -1345,10 +1345,25 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("remove write permission for the group and others", result["next"])
                 runner.assert_not_called()
 
+    def test_writable_parent_directory_is_held_before_the_engine_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "trusted"
+            directory.mkdir(mode=0o700)
+            directory.chmod(0o777)
+            engine = directory / "spool"
+            pool = directory / "pool.json"
+            engine.touch(mode=0o700)
+            pool.touch(mode=0o600)
+            self.args.__dict__.update(action="preview", spool=engine, pool=pool)
+            with patch.object(bus, "packet", return_value=self.row) as packet:
+                with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                    bus.bridge(self.args)
+            packet.assert_not_called()
+
     def test_symlinked_parent_is_held_before_the_engine_runs(self):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root) / "trusted"
-            directory.mkdir()
+            directory.mkdir(mode=0o700)
             engine = directory / "spool"
             pool = directory / "pool.json"
             engine.touch(mode=0o700)
@@ -1701,7 +1716,7 @@ class PacketTests(unittest.TestCase):
                 with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed:
                     with self.assertRaisesRegex(bus.Hold, "invalid_engine"):
                         bus.bridge(self.args)
-                self.assertEqual(listed.call_count, 1)
+                self.assertEqual(listed.call_count, 2)
 
 
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")

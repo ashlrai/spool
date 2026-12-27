@@ -137,6 +137,12 @@ def bridge(args):
                     pass
                 else:
                     raise Hold("invalid_paths")
+                parent_info = os.lstat(parent)
+                if parent_info.st_uid != 0 and euid is None:
+                    euid = os.geteuid()
+                check(not stat.S_ISLNK(parent_info.st_mode)
+                      and parent_info.st_uid in (0, euid)
+                      and not parent_info.st_mode & (stat.S_IWGRP | stat.S_IWOTH), "invalid_paths")
             info = os.lstat(path)
             regular = stat.S_ISREG(info.st_mode)
             if regular and info.st_uid != 0 and euid is None:
@@ -233,6 +239,8 @@ def main(argv=None):
                                       "1 MiB with no null bytes, then submit again."),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, not symlinks, "
                               "not writable by the group or others, and owned by the operator or root, so this run %s. "
+                              "Their parent directories must not be symlinks, must be owned by the operator or root, "
+                              "and must not be writable by the group or others. "
                               "Resolve both paths to real files with a single leading slash and no '..' components, ensure they are owned by the operator or root, "
                               "remove write permission for the group and others, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this run %s. "
