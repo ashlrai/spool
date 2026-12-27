@@ -768,6 +768,12 @@ class ChatTests(unittest.TestCase):
         with patch.object(chat.email, "message_from_bytes", side_effect=RecursionError):
             self.assertIsNone(box.parse(self.letter(box)))
 
+    def test_every_apple_mail_address_finds_its_servers(self):
+        for domain in ("icloud.com", "me.com", "mac.com"):
+            box = chat.Email(dict(EMAIL, person="me@" + domain))
+            self.assertEqual((box.imap, box.smtp), ("imap.mail.me.com", "smtp.mail.me.com"))
+            self.assertEqual(box.tagged, "me+spool-ab12cd34ef56@" + domain)
+
     def test_mail_setup_reports_secret_before_malformed_address(self):
         for secret in (None, 123, "", "bad\tsecret"):
             self.trouble("bad_secret", lambda: chat.Email(dict(EMAIL, person="malformed", secret=secret)))
