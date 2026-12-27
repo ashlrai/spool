@@ -142,7 +142,7 @@ def end_the_rest(name, *starters):
     def refused(pid, service):  # 2 asks about a service, 1 << 30 keeps it out of the system's log.
         return ask(pid, b"mach-lookup", 2 | 1 << 30, service)
 
-    pause = 0.1
+    pause, ended = 0.1, set()
     while True:
         listed = []
         with suppress(OSError, subprocess.CalledProcessError):  # Those that are left may have used up all the processes that the user can have.
@@ -150,6 +150,8 @@ def end_the_rest(name, *starters):
         held = not listed  # It lists at least itself, so it failed. That does not mean that all are gone.
         # Another fence may refuse everything. Only this one tells the two names apart.
         inside = [pid for pid in map(int, listed) if refused(pid, own) > 0 and refused(pid, other) == 0]
+        held |= ended.issuperset(inside)  # Those still there need time to go. A new one may start more, so it gets none.
+        ended.update(inside)
         for pid in inside:
             try:
                 os.kill(pid, signal.SIGKILL)

@@ -330,6 +330,23 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         self.assertLess(run.call_count, 20)
 
+    def test_a_killed_process_that_stays_is_not_listed_without_a_pause(self):
+        slept = [0]
+
+        def sleep(seconds):
+            slept[0] += seconds
+
+        def ps(*_, **__):  # Without a pause, this ends after 100 lists.
+            return Mock(stdout=b" 7\n" if slept[0] < 10 and run.call_count < 100 else b" 1\n")
+
+        with patch("fence.select"), patch("ctypes.CDLL") as library, patch("time.sleep", side_effect=sleep), \
+                patch("subprocess.run", side_effect=ps) as run, patch("os.kill") as kill:
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        kill.assert_called_with(7, signal.SIGKILL)
+        self.assertLess(run.call_count, 20)
+
     def test_what_is_left_ends_when_a_starter_is_already_gone(self):
         listings = [Mock(stdout=b" 7\n"), Mock(stdout=b" 1\n")]
         with patch("fence.select") as events, patch("ctypes.CDLL") as library, \
