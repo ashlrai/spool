@@ -271,7 +271,7 @@ fn account_home() -> Option<String> {
     ACCOUNT_HOME
         .get_or_init(|| {
             let out = Command::new("/bin/sh")
-                .args(["-c", "u=$(id -un) && eval \"h=~$u\" && printf %s \"$h\""])
+                .args(["-c", "u=$(id -un) && case \"x$u\" in x|x*[!A-Za-z0-9._-]*) exit 1;; esac && eval \"h=~$u\" && printf %s \"$h\""])
                 .output()
                 .ok()?;
             let home = String::from_utf8(out.stdout).ok()?;

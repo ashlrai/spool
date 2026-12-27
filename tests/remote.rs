@@ -1836,6 +1836,31 @@ esac
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn an_account_name_with_shell_syntax_runs_nothing_in_the_home_lookup() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let root = factory.root();
+    let script = r#"#!/bin/sh
+case "$*" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "serve status --json") echo '{}';;
+esac
+"#;
+    let tool = root.join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = root.join("id");
+    fs::write(&id, "#!/bin/sh\necho 'root;echo controlled > controlled;#'\n").unwrap();
+    fs::set_permissions(&id, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out = factory.command(&["remote", "pair"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(!root.join("controlled").exists());
+}
+
 #[test]
 fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
     let factory = Factory::new(&[]);
