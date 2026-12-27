@@ -2412,6 +2412,13 @@ class ComputeTests(unittest.TestCase):
 
         self.assertEqual(m.windows_identity(read), {"model": "PRIME B650", "processor": None})
 
+    def test_a_firmware_placeholder_is_never_the_model_of_a_computer(self):
+        for placeholder in ("Not Applicable", "Not Available"):
+            with self.subTest(placeholder=placeholder):
+                table = {"SystemProductName": placeholder, "ProcessorNameString": "Example CPU"}
+                said = m.windows_identity(lambda _path, name: table.get(name))
+                self.assertEqual(said, {"model": "Example CPU", "processor": "Example CPU"})
+
     def test_windows_identity_skips_the_manufacturer_read_without_a_model(self):
         reads = []
 
