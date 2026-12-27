@@ -487,7 +487,8 @@ def main(argv):
             )
         return 0
     except Exception as exc:
-        print(exc if isinstance(exc, Failure) else error_map().get(type(exc), message), file=sys.stderr)
+        if sys.stderr is not None:
+            print(exc if isinstance(exc, Failure) else error_map().get(type(exc), message), file=sys.stderr)
         return 1
 
 

@@ -1047,6 +1047,13 @@ class DesktopTests(unittest.TestCase):
             ),
         )
 
+    def test_missing_stderr_does_not_send_failure_to_stdout(self):
+        out = io.StringIO()
+        with patch("desktop.sys.stderr", None), redirect_stdout(out):
+            self.assertEqual(desktop.main([]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.launch.assert_not_called()
+
     def test_unlisted_command_is_named(self):
         def failure(argv):
             out, err = io.StringIO(), io.StringIO()
