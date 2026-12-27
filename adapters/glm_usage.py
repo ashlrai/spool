@@ -311,7 +311,7 @@ def quota_period(unit, count):
     return {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
 
 
-def readings(rows, now, *, summary=False):
+def readings(rows, now, *, summary=False, states=None):
     windows = {}
     for row in rows:
         require(isinstance(row, dict))
@@ -336,6 +336,8 @@ def readings(rows, now, *, summary=False):
         disabled = row.get("disabled", False)
         if disabled is True:
             windows[period] = {"state": "disabled"}
+            if states is not None:
+                states[period] = {"state": "disabled"}
             continue
         require(disabled is False)
         used = row["percentage"]
@@ -345,8 +347,12 @@ def readings(rows, now, *, summary=False):
         milliseconds = row.get("nextResetTime")
         reset = reset_time(milliseconds, now, period)
         windows[period] = {"remaining_bps": remaining_bps(used), "reset_at": reset}
-        if summary:
-            windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
+        if summary or states is not None:
+            state = summary_state(milliseconds, used, reset, now, period)
+            if states is not None:
+                states[period] = {"state": state}
+            if summary:
+                windows[period]["state"] = state
     if not windows:
         raise QuotaError("No model quota found. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again with --fetch.")
     if summary:
@@ -446,7 +452,8 @@ def observe(argv):
     now = int(time.time())
     try:
         rows = limits(raw)
-        windows = readings(rows, now, summary=args.summary)
+        states = {period: {"state": "missing"} for period in DURATIONS} if mappings else None
+        windows = readings(rows, now, summary=args.summary, states=states)
     except KeyError:
         raise QuotaError(MISSING_FIELD)
     sample = {"version": 1, "observed_at": now}
@@ -458,7 +465,6 @@ def observe(argv):
         refused = [p for p, target in mappings.items() if selected[target].get("reset_at") is None]
         if refused:
             # Say what --summary would, so nobody has to fetch again to learn it.
-            states = readings(rows, now, summary=True)
             found = " This reading: " + ", ".join(p + " " + states[p]["state"] for p in refused) + "."
             if any(window.get("state") == "disabled" for window in selected.values()):
                 raise QuotaError("A quota period is disabled. " + LOOK + found)

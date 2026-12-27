@@ -169,6 +169,11 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), *MAPS, reason="This reading: weekly missing.")
         self.assertEqual(decode.call_count, 1)
 
+    def test_refused_map_scans_the_rows_once(self):
+        with patch.object(glm_usage, "readings", wraps=glm_usage.readings) as scan:
+            self.invoke(envelope(SHORT), *MAPS, reason="This reading: weekly missing.")
+        self.assertEqual(scan.call_count, 1)
+
     def test_refused_map_offers_first_use_only_for_an_unused_period(self):
         for rows in ((dict(SHORT, nextResetTime=NOW), WEEK), (WEEK,)):
             self.stdin.buffer.read.return_value = json.dumps(envelope(*rows)).encode()
