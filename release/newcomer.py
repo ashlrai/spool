@@ -182,9 +182,13 @@ class Person:
             run = ("docker", "run", "--detach", "--name", name, "--workdir", "/root", image, "sleep", "2147483647")
             try:
                 self.container = need_twice(*run)
-            except RuntimeError:
+            except RuntimeError as error:
                 # A timed-out start may have made the container without saying so.
-                self.container = need("docker", "start", name)
+                try:
+                    self.container = need("docker", "start", name)
+                except RuntimeError:
+                    # There is none to start, so why it was not made is what matters.
+                    raise error
             self.inside, self.python = ["docker", "exec", self.container], "python3"
             need_twice(*self.inside, *self.shell, PREPARE)
         elif app == DEBIAN:

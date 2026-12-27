@@ -1123,6 +1123,16 @@ class MainTests(unittest.TestCase):
         self.assertEqual(person.container, containers[0])
         self.assertEqual(len(containers), 1)
 
+    def test_a_container_that_was_never_made_reports_why_docker_run_failed(self):
+        def start(*argv, **options):
+            said = "image pull failed" if argv[:2] == ("docker", "run") else "No such container"
+            return 1, "", said + "\n"
+
+        with patch.object(newcomer, "start", start), \
+                patch.object(tempfile, "mkdtemp", return_value="room"):
+            with self.assertRaisesRegex(RuntimeError, "image pull failed"):
+                newcomer.Person("sh", "alpine:3.22", None)
+
     def test_plain_output_is_not_walked_character_by_character(self):
         steps = []
 
