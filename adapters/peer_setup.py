@@ -279,6 +279,8 @@ def works():
                                 if matches(arg.group()):
                                     return True
             require(time.monotonic() < deadline)
+    except subprocess.TimeoutExpired:
+        raise Unsafe("timed out scanning for running workers with /bin/ps; retry when the computer responds") from None
     except FileNotFoundError:
         if sys.platform == "linux":
             raise Unsafe("cannot scan for running workers without /proc; mount /proc, then retry")

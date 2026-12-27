@@ -649,6 +649,21 @@ class PeerSetupTests(unittest.TestCase):
         ])
         self.assertFalse(self.folder.exists())
 
+    def test_a_ps_timeout_explains_why_the_upgrade_stopped(self):
+        self.prior()
+        stream = io.StringIO()
+        with redirect_stderr(stream), patch.object(peer, "works", self.works), \
+                patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", side_effect=subprocess.TimeoutExpired("/bin/ps", 20)):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(stream.getvalue(),
+                         "timed out scanning for running workers with /bin/ps; retry when the computer responds\n")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_an_empty_process_table_is_unsafe_not_idle(self):
         self.prior()
         stream = io.StringIO()
