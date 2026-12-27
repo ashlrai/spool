@@ -496,6 +496,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
     let preparing = prepared.clone();
     let generating = Arc::new(AtomicBool::new(false));
     let making_text = generating.clone();
+    let cleaning = Arc::new(AtomicBool::new(false));
+    let cleaning_fingerprint = cleaning.clone();
     std::thread::spawn(move || {
         hide_reader_panics();
         FINISH.with(|finish| {
@@ -599,7 +601,9 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         };
         // Both the panic payload and fingerprint cleanup may replace the hook.
         hide_reader_panics();
+        cleaning_fingerprint.store(true, Ordering::Release);
         let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(fingerprint)));
+        cleaning_fingerprint.store(false, Ordering::Release);
         std::mem::forget(cleaned);
         hide_reader_panics();
         FINISH.with(|finish| {
@@ -660,8 +664,13 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                         format!("{patience:?}")
                     };
                     if let Some(reason) = now.2 {
+                        let who = if cleaning.load(Ordering::Acquire) {
+                            "fingerprint"
+                        } else {
+                            "reader"
+                        };
                         panic!(
-                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return{reason}",
+                            "{who} did not finish cleaning up within {limit} after {}; make {who} cleanup return{reason}",
                             if reason.is_empty() {
                                 "answering every input".to_string()
                             } else {

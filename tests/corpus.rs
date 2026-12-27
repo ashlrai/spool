@@ -1562,6 +1562,46 @@ fn a_fingerprint_panic_before_hung_cleanup_does_not_blame_the_reader() {
 }
 
 #[test]
+fn a_fingerprint_that_hangs_cleaning_up_does_not_blame_the_reader() {
+    use std::{sync::mpsc, time::Duration};
+    struct Guard(mpsc::Receiver<()>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.recv();
+        }
+    }
+    let (go, wait) = mpsc::channel();
+    let guard = Guard(wait);
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_with(
+            vec!["[1]"],
+            |_| false,
+            Duration::from_millis(200),
+            move |_| {
+                let _ = &guard;
+                [0, 0]
+            },
+        );
+    }))
+    .expect_err("a fingerprint that hung during cleanup was accepted");
+    let _ = go.send(());
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("fingerprint did not finish cleaning up within 200ms"),
+        "{message}"
+    );
+    assert!(
+        message.contains("make fingerprint cleanup return"),
+        "{message}"
+    );
+    assert!(
+        message.contains("an example is no longer valid"),
+        "{message}"
+    );
+    assert!(!message.contains("reader cleanup"), "{message}");
+}
+
+#[test]
 fn idle_reader_checks_ten_times_per_second() {
     let checks = std::time::Duration::from_secs(1).as_millis() / odd::POLL.as_millis();
     assert_eq!(checks, 10);
