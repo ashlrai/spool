@@ -1486,6 +1486,22 @@ fn history_reports_a_symlinked_turn_directory_as_unreadable() {
 }
 
 #[test]
+fn history_skips_a_turn_that_has_no_record_yet() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let run = f.dir.path().join(".spool/runs/turn");
+    // A proof without its record is damage.
+    fs::remove_file(run.join("record.json")).unwrap();
+    assert_eq!(f.cli(HISTORY, "", 0)["unreadable"], 1);
+    // The request alone is a turn that has not recorded anything.
+    fs::remove_file(run.join("lead-completion.json")).unwrap();
+    assert_eq!(
+        f.cli(HISTORY, "", 0),
+        json!({"version":1,"turns":[],"unreadable":0})
+    );
+}
+
+#[test]
 fn history_reports_a_locked_uncertain_turn_as_running() {
     let f = Fixture::new();
     f.write("primary", "lost");
