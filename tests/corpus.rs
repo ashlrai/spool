@@ -145,6 +145,25 @@ fn equally_long_example_runs_need_no_search() {
 }
 
 #[test]
+fn repeating_example_positions_need_no_table() {
+    let distinct = 256;
+    let total = distinct * 128;
+    let runs = (0..total).map(|i| (i % distinct, i + 1)).collect();
+    let positions = odd::Positions::from_runs(runs, distinct, total);
+    let kept = match &positions {
+        odd::Positions::Packed { table, .. } => table.capacity(),
+        odd::Positions::Runs { runs, near, .. } => {
+            (2 * runs.capacity() + near.capacity()) * std::mem::size_of::<usize>()
+        }
+        odd::Positions::Uniform(..) => 0,
+    };
+    assert_eq!(kept, 0);
+    for i in 0..total {
+        assert_eq!(positions.get_with(i, || {}), i % distinct);
+    }
+}
+
+#[test]
 fn uneven_example_runs_need_about_one_search_step() {
     let distinct = 16_384;
     let mut total = 0;
