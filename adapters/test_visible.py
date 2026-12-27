@@ -1531,6 +1531,22 @@ if (project(link, control('Next page', 'A', 'button')) !== '') process.exit(3);
 """
         self.node(harness, visible._BUTTONS + '\nconst data = {rows:[["ok"]], accounts};\n' + visible._ROWS)
 
+    def test_input_button_value_names_the_selected_account(self):
+        harness = r"""
+function project(value) {
+    const button = {tagName:'INPUT', value, getAttribute:()=>null,
+        querySelector:()=>null, closest:()=>null};
+    const visible = () => true, text = () => undefined, accounts = [];
+    const document = {querySelectorAll:()=>[button]};
+    const argv = ['safari', 'page', 'Selected Org'], label = argv[2];
+    BODY
+}
+if (project(' Selected  Org ') !== '[["ok"]]') process.exit(1);
+if (project('Another Org') !== '') process.exit(2);
+if (project('Next page') !== '') process.exit(3);
+"""
+        self.node(harness, visible._BUTTONS + '\nconst data = {rows:[["ok"]], accounts};\n' + visible._ROWS)
+
     def test_pagination_link_without_rel_is_not_missed(self):
         harness = r"""
 function project() {
