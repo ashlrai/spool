@@ -690,11 +690,26 @@ class Import(unittest.TestCase):
                 self.assertEqual(Text.copied, 0)
         Text.copied = 0
         converter.safe_text(Text("Keep\tgoing"))
-        self.assertEqual(Text.copied, len("Keepgoing"))
+        self.assertEqual(Text.copied, 0)
         for control in ("\x00", "\u202e", "\ud800"):
             with self.subTest(control=repr(control)):
                 with self.assertRaisesRegex(converter.Refused, "^control_characters$"):
                     converter.safe_text(Text("Keep" + control + "going"))
+
+    def test_printable_ascii_whitespace_skips_translated_copies(self):
+        class Text(str):
+            copied = 0
+
+            def translate(self, table):
+                result = str.translate(self, table)
+                Text.copied += len(result)
+                return result
+
+        for size in (200, 2000, 4096):
+            Text.copied = 0
+            with self.subTest(size=size):
+                converter.safe_text(Text("Keep\t\n\r" + "x" * (size - 7)))
+                self.assertEqual(Text.copied, 0)
 
     def test_printable_ascii_skips_per_character_validation(self):
         class Text(str):
