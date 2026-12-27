@@ -275,6 +275,24 @@ test("oversized grant tables are rejected before measuring rows", () => {
   assert.equal(checks, 0);
 });
 
+test("oversized grant tables are rejected before checking their controls", () => {
+  const rows = Array.from({ length: 33 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  let checks = 0;
+  for (const tr of t.tBodies[0].rows.slice(0, 20)) {
+    const control = button("Details");
+    const closest = control.closest;
+    control.closest = function (selector) {
+      if (selector === "form,table") checks++;
+      return closest.call(this, selector);
+    };
+    control.parentElement = tr.cells[0];
+    tr.cells[0].children.push(control);
+  }
+  assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
+  assert.equal(checks, 0);
+});
+
 test("grant duplicate checks do not compare every earlier row", () => {
   const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
   let checks = 0;

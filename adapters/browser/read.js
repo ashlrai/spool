@@ -308,9 +308,9 @@ function readDashboard(source, account, labels, offers) {
     if (columns !== null && columns !== String(headers.length)) return null;
     const index = table.tHead.rows[0].getAttribute("aria-rowindex");
     if (index !== null && index !== "1") return null;
+    if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
     const tableControls = scanAccountControls(table);
     if (!tableControls || table.closest(busy) || table.querySelector(barred)) return null;
-    if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
     const bodies = new Set([...table.tBodies]);
     const controlsByBody = new Map();
     for (const control of tableControls) {
