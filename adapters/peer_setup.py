@@ -317,8 +317,10 @@ def setup(worker_sha256, expected, payload_hex):
 
     # A login record may end HOME with a slash. It names the same folder.
     home = os.environ.get("HOME", "").rstrip("/")
-    require(home.startswith("/") and not home.startswith("//")
-            and os.path.normpath(home) == home)
+    wrong_home = Unsafe("HOME must be the absolute path of an existing folder, with no empty, . or .. parts; "
+                        "fix it for this account, then retry")
+    if not home.startswith("/") or home.startswith("//") or os.path.normpath(home) != home:
+        raise wrong_home
     with ExitStack() as handles:
         def directory(shown, name, parent):
             try:
@@ -354,7 +356,8 @@ def setup(worker_sha256, expected, payload_hex):
             unsafe.extend(error.args)
         except OSError as error:
             if not unsafe:
-                require(not isinstance(error, FileNotFoundError) or lookup(None, home) is not None)
+                if isinstance(error, FileNotFoundError) and lookup(None, home) is None:
+                    raise wrong_home from None
                 raise
         # Name them all at once, so that one repair is enough.
         if unsafe:

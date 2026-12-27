@@ -786,6 +786,21 @@ class PeerSetupTests(unittest.TestCase):
             self.call("current", current=AFTER)
         self.assertEqual(self.worker.read_bytes(), NEW)
 
+    def test_a_wrong_home_says_how_to_fix_it(self):
+        home = str(self.home)
+        for value in ("", "relative", "/" + home, home + "/../other", home + "/missing", home + "/missing/place"):
+            for request in ((), ("absent", PAYLOAD)):
+                stream = io.StringIO()
+                with self.subTest(home=value, request=request), \
+                        patch.dict(os.environ, {"HOME": value}), redirect_stderr(stream):
+                    self.call("unsafe", *request)
+                    self.assertEqual(stream.getvalue(),
+                                     "HOME must be the absolute path of an existing folder, with no empty, . or .. "
+                                     "parts; fix it for this account, then retry\n")
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_a_symlink_in_home_cannot_name_another_folder(self):
         outside = self.home / "outside"
         place = outside / "place"
