@@ -443,7 +443,7 @@ fn connect(off: bool, port: u16) -> Result<Value> {
             approve = change(before.program, &["serve", "--bg", &port])?;
         }
     }
-    let connected = if (off && !mine) || (!off && mine) {
+    let connected = if approve.is_some() || (off && !mine) || (!off && mine) {
         mine
     } else {
         front(&host).is_some_and(|f| f.leads_to(port))

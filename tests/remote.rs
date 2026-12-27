@@ -1578,12 +1578,15 @@ esac
 
     set("{}");
     fs::write(root.join("unapproved"), "").unwrap();
+    fs::write(root.join("statuses"), "").unwrap();
     let start = Instant::now();
     let waiting = factory.json(&["remote", "connect"]);
     assert!(start.elapsed() < Duration::from_secs(10));
     assert_eq!(waiting["connected"], false);
     let visit = "https://login.tailscale.com/f/serve?node=n1";
     assert_eq!(waiting["approve"], visit);
+    let statuses = fs::read_to_string(root.join("statuses")).unwrap();
+    assert_eq!(statuses.lines().count(), 1, "still waiting for approval");
     fs::remove_file(root.join("unapproved")).unwrap();
     let on = factory.json(&["remote", "connect"]);
     assert_eq!(
