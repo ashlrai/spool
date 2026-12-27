@@ -52,7 +52,8 @@ does not say that every change is good.
 | `agents` | The coding agents that a commit names as its author, under `Co-Authored-By` or under `Written-By`, with the number of changes each took part in | `git log --format='%an %(trailers)' origin/main` |
 | `people` | Who GitHub lists as contributor and is no agent. `people_without_account` counts the names it knows no account for | `gh api repos/OWNER/REPO/contributors --jq '.[].login'` |
 | `lent` | Whose agents landed verified changes with [`spool contribute`](contribute.md) | the last two columns of `verified.tsv` |
-| `history` | How many changes, verified changes and stars there were at the end of each hour, day or week | |
+| `history` | How many changes and verified changes there were at the end of each hour, day or week. The legacy fourth column is null for new counts; older values described the surviving stargazers, not the historical total. | |
+| `star_history` | Latest observed repository star count for each UTC day, at most 256 observed days; unstars may lower it. Missing days are not inferred. | [Published counts](https://github.com/ashlrai/spool/tree/numbers) |
 | `pace` | Sparse UTC quarter-hours of changes landing on main and their recorded verification | |
 
 The landing pace on [Spool's numbers page](https://spoolsf.com/numbers) can show 15-minute, half-hour, hourly, daily or weekly intervals over a day, seven days, thirty days or the life of the project. Wide periods need wider intervals to keep the chart readable. Empty intervals have zero landings, and the edges may be partial. The totals come from the same public commits and saved checks, not a count of private agent jobs or failed attempts.
@@ -83,7 +84,8 @@ branch holds
 - `verified.tsv`: each merge that had passed, with its pull request, the commit that was
   checked and the names of the checks,
 - `numbers.json`: all numbers,
-- `numbers.svg` and `numbers-dark.svg`: the number and its curve as a picture.
+- `numbers.svg` and `numbers-dark.svg`: the number and its curve as a picture,
+- `stars.svg` and `stars-dark.svg`: sampled GitHub star counts, separate from the agent-run and verified-change charts.
 
 What stands in `verified.tsv` counts from then on, also when GitHub has deleted the check. In
 a project that is older than its first known check, the picture begins with that check.

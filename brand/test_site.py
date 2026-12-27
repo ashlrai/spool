@@ -130,7 +130,7 @@ class Page(HTMLParser):
     def __init__(self, path):
         super().__init__()
         self.name, self.tags, self.text, self.times, self.open = path.relative_to(OUT).as_posix(), [], [], [], None
-        self.receipt_times = []
+        self.receipt_times, self.star_times = [], []
         self.address = "/" + self.name[:-5].removesuffix("index")
         self.source = path.read_text()
         self.feed(self.source)
@@ -149,7 +149,8 @@ class Page(HTMLParser):
     def handle_data(self, data):
         self.text.append(data)
         if self.open and self.open[0] == "time":
-            times = self.receipt_times if "data-latest-at" in self.open[1] else self.times
+            times = (self.receipt_times if "data-latest-at" in self.open[1] else
+                     self.star_times if "data-latest-star-at" in self.open[1] else self.times)
             times.append((self.open[1]["datetime"], data))
         self.open = None
 
@@ -528,7 +529,7 @@ class Site(unittest.TestCase):
         self.assertIn("headline, cumulative history, and reproducible commands describe that dated build snapshot", "".join(page.text))
         self.assertIn("This snapshot has no quarter-hour history.", "".join(page.text))
         # The same words for people and for agents, and when somebody looked.
-        for words in ("Of 1,500 changes since then, 1,234 can show that.", "made from the count of January 3, 2026 at 06:30 UTC", "1 person has given Spool a star.",
+        for words in ("Of 1,500 changes since then, 1,234 can show that.", "made from the count of January 3, 2026 at 06:30 UTC", "1 GitHub star in the dated count.",
                       "38 minutes or less for half of them", "No project has said yet"):
             self.assertIn(words, "".join(page.text))
             self.assertIn(words, text)
@@ -548,12 +549,17 @@ class Site(unittest.TestCase):
         self.assertEqual(re.findall(r'<li><(?:img .*?src="/marks/([\w-]+).svg".*?|i></i)><b>(.*?)</b><svg[^>]*><rect width="([\d.]+)%"', page.source),
                          [("claude-code", "Claude Code", "100"), ("", "&#60;b&#62;own&#60;/b&#62;", "0.25")])
         self.assertIn('<a href="https://github.com/somebody">somebody</a>', page.source)
+        # A legacy receipt proves its dated scalar, not historical star totals.
+        self.assertEqual(page.source.count('<figure class="curve">'), 1)
+        self.assertNotIn("Observed star counts", page.source)
 
     def test_the_page_of_the_numbers_grows_with_them(self):
         weeks = [[f"{datetime.fromtimestamp(1767571200 + week * 604800, timezone.utc):%Y-%m-%dT00:00:00Z}", week * 10, week * 9, week] for week in range(40)]
         more = COUNTED | {
             "started_at": "2026-01-05T00:00:01Z", "read_at": weeks[-1][0], "changes": 390, "verified": 351, "verified_since": "2026-01-05T00:00:01Z",
             "stars": 39, "minutes_to_land": 400, "people": ["somebody", "else"], "people_without_account": 2, "projects_with_topic": 1,
+            "star_history": {"kind": "observed_github_counts", "observed_at": weeks[-1][0], "count": 39,
+                             "rows": [[weeks[8][0], 8], [weeks[-2][0], 43], [weeks[-1][0], 39]]},
             "lent": [{"login": "kim", "requests": 1, "changes": 2, "agents": ["Codex"]}], "history": {"step": "week", "rows": weeks}}
         file = REPO.with_name("more.json")
         file.write_text(json.dumps(more))
@@ -562,10 +568,16 @@ class Site(unittest.TestCase):
         self.assertIn("## Week by week\n\n| Week from | Changes | Verified |\n| --- | --- | --- |\n| September 28 | 10 | 9 |\n", text)
         self.assertEqual(text.count("| 10 | 9 |"), 28)
         self.assertIn("| [kim](https://github.com/kim) | Codex | 2 |", text)
-        for words in ("7 hours or less", "2 people beside them", "and 2 without an account", "39 people have given Spool a star", "1 project says"):
+        for words in ("7 hours or less", "2 people beside them", "and 2 without an account", "39 GitHub stars in the dated count.", "1 project says"):
             self.assertIn(words, text)
         self.assertEqual(page.count('<figure class="curve">'), 2)
-        self.assertIn(">Mar 2, 2026: 8 stars</text>", page)
+        self.assertIn(">March 2, 2026 at 00:00 UTC: 8 stars</text>", page)
+        self.assertIn(">September 28, 2026 at 00:00 UTC: 43 stars</text>", page)
+        self.assertIn("39 GitHub stars observed October 5, 2026 at 00:00 UTC.", page)
+        self.assertIn("Missing days are not measured", page)
+        self.assertIn("Observed star counts", page)
+        # The observed count may decline, so use the earlier 43 as the ceiling.
+        self.assertIn(f'<circle class="end" cx="100%" cy="{round(100 - 39 / 43 * 100, 2)}%"', page)
         self.assertNotIn("GitHub first checked", page)
 
     def test_the_server_gives_markdown_to_agents_and_builds_only_what_changed(self):
@@ -750,6 +762,7 @@ class Site(unittest.TestCase):
 
     def test_the_night_says_the_times_it_draws(self):
         self.assertEqual(HOME.receipt_times, [(COUNTED["read_at"], "January 3, 2026 at 06:30 UTC")])
+        self.assertEqual(HOME.star_times, [(COUNTED["read_at"], "January 3, 2026 at 06:30 UTC")])
         times = HOME.times
         self.assertGreater(len(times), 50)
         for stamp, shown in times:

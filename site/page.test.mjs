@@ -11,7 +11,9 @@ import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { persistentReceipts } from './persistent-receipts.mjs'
+import { starSnapshot } from './latest-numbers.mjs'
 import './pace.test.mjs'
+import './stars.test.mjs'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
@@ -37,6 +39,20 @@ for (const name of readdirSync(out).filter(name => name.endsWith('.css'))) {
   const css = readFileSync(join(out, name), 'utf8').replaceAll('system-ui', 'Text')
   writeFileSync(join(out, name), `@font-face {font-family: Text; font-weight: 100 900; src: url(/text.woff2)}\n${css}`)
 }
+test('A star count needs a dated receipt for this repository', () => {
+  const reading = { repository:'ashlrai/spool', stars:8, started_at:'2026-12-01T00:00:00Z', read_at:'2026-12-27T16:41:02Z' }
+  assert.deepEqual(starSnapshot(reading), { count:8, observed_at:reading.read_at })
+  assert.deepEqual(starSnapshot({ ...reading, stars:0 }), { count:0, observed_at:reading.read_at })
+  const history = { kind:'observed_github_counts', count:8, observed_at:'2026-12-27T16:41:05Z' }
+  assert.deepEqual(starSnapshot({ ...reading, star_history:history }), { count:8, observed_at:history.observed_at })
+  assert.equal(starSnapshot({ ...reading, star_history:{ ...history, count:9 } }), null)
+  assert.equal(starSnapshot({ ...reading, star_history:{ ...history, observed_at:'2026-12-27T16:40:02Z' } }), null)
+  assert.equal(starSnapshot({ ...reading, star_history:{ ...history, observed_at:'2026-12-27T17:01:03Z' } }), null)
+  for (const bad of [null, {}, { ...reading, repository:'other/spool' }, { ...reading, stars:-1 }, { ...reading, stars:'8' }, { ...reading, stars:1.5 }, { ...reading, stars:Infinity }, { ...reading, read_at:'2026-02-30T00:00:00Z' }, { ...reading, read_at:'<bad>' }]) {
+    assert.equal(starSnapshot(bad), null)
+  }
+})
+
 test('The persistent-agent guide supplies only exact contribution receipts', () => {
   const repo = 'https://github.com/ashlrai/spool'
   const header = '| Agent | What it needs once | A change of it that is part of Spool |\n| --- | --- | --- |\n'
@@ -106,6 +122,28 @@ const moving = page => page.evaluate(async () => {
 })
 
 describe('site pages', { concurrency: 6 }, () => {
+  for (const [width, colorScheme] of [[250, 'light'], [320, 'dark'], [390, 'light'], [1280, 'dark']]) test(`The GitHub star link and dated count fit at ${width}px without scripts`, () => withPage({ viewport:{width,height:844}, colorScheme, javaScriptEnabled:false }, async page => {
+    const star = page.locator('.star-cta')
+    await expect(star).toHaveAttribute('href', 'https://github.com/ashlrai/spool')
+    await expect(star).toHaveAccessibleName('Star on GitHub 9,360 stars')
+    await expect(star).toHaveAccessibleDescription(/Counted .* UTC/)
+    await expect(page.locator('#star-date time')).toHaveAttribute('datetime', rows.at(-1)[0])
+    await star.scrollIntoViewIfNeeded()
+    const box = await star.boundingBox()
+    assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.height >= 44)
+    assert.ok(await page.locator('.star-callout').evaluate(el => el.scrollWidth <= el.clientWidth))
+    // At 250px the existing community lists are wider than the screen; the CTA itself must fit.
+    if (width >= 320) assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await star.focus()
+    await expect(star).toBeFocused()
+    const nav = page.locator('.top .star-nav')
+    if (width > 300) {
+      await expect(nav).toBeVisible()
+      await expect(nav).toHaveAccessibleName('Star on GitHub')
+      assert.ok(await page.evaluate(() => document.querySelector('.top .name').getBoundingClientRect().right < document.querySelector('.top nav').getBoundingClientRect().left))
+    }
+  }))
+
   for (const [who, userAgent, architecture, system, target] of [
     ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
     ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],

@@ -12,17 +12,26 @@ into one. It hands out the work to the agents, models and computers you already 
 keeps what a test proves, and asks only what you alone can decide. It is free and open
 source, for macOS, Linux and Windows.
 
-You can [install it](#install), [get the app](https://spoolsf.com/#get),
-[read the docs](docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
+[Install Spool](#install) · [Get the desktop app](https://spoolsf.com/#get) ·
+[Read the docs](docs) · [★ Star Spool on GitHub](https://github.com/ashlrai/spool) ·
+[Join Discord](https://discord.gg/rtBcPuDJxG)
 
-<a href="https://spoolsf.com/numbers">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
-  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-live-dark.webp">
+  <img src="docs/images/readme-live.webp" alt="Spool desktop Live view, with resource allowances, running and completed agent jobs, and a leader conversation in one window.">
 </picture>
-</a>
+
+*Spool desktop, captured from the app at v0.1.31 with an example factory on December 27, 2026.
+The figures, jobs and conversation are illustrative, not a live performance claim.*
 
 ## What it is made of
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-loop-dark.svg">
+  <img src="docs/images/readme-loop.svg" alt="Spool Home’s infinity loop with marks for agents working in an example factory.">
+</picture>
+
+*Home in v0.1.31, captured with the same example factory.*
 
 | Piece | What it does | See it | Code |
 | --- | --- | --- | --- |
@@ -131,6 +140,21 @@ You can watch, or not. Follow every call as it happens and
 Do it in the app, [on your phone](docs/phone.md), or in
 [Telegram, Slack, Discord or email](docs/chat.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/leader-dark.svg">
+  <img src="docs/images/leader.svg" alt="The Leader view in a made-up factory: an agent answers a question and explains what it inspected.">
+</picture>
+
+The [leader](docs/lead.md) is a place to steer the factory; the screenshot above is
+an example conversation, not a real operator’s messages.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/changes-dark.webp">
+  <img src="docs/images/changes.webp" alt="An example Spool change review showing the patch to a source file before acceptance.">
+</picture>
+
+*Example change review, captured from the desktop app with a synthetic project.*
+
 ## A good night's work
 
 The third part of the film above is a real night. For two hours Spool worked on
@@ -138,6 +162,13 @@ itself while nobody was awake. It started 35 times and merged 19 changes. Six
 more broke another check, two were turned down by the second agent, and eight
 times there was nothing worth changing. They are in this repository, by the author
 [Spool](https://github.com/ashlrai/spool/commits/main?author=spool@localhost).
+
+<a href="https://spoolsf.com/numbers">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
+</picture>
+</a>
 
 ## What it works with
 
