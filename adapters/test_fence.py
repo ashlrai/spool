@@ -1514,6 +1514,7 @@ class CommandTests(unittest.TestCase):
             argv = fence.on_mac({}, ["true"], True)
         rules = argv[argv.index("-p") + 1]
         self.assertIn('(allow network-outbound (remote tcp4 "localhost:*")', rules)
+        self.assertIn('(deny network-outbound (remote tcp4 "localhost:5000")', rules)
         self.assertNotIn("(deny network-outbound )", rules)
 
     def test_macos_closes_the_terminal_even_when_detaching_fails(self):
