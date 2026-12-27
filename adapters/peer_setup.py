@@ -194,7 +194,9 @@ def publish(folder, name, payload, previous, guard):
                 os.fsync(fd)
             finally:
                 info = os.fstat(fd)
-                cleanup = staged = stamp(info), payload
+                staged = stamp(info), payload
+                # A failed write leaves only the start of the payload, or nothing.
+                cleanup = staged[0], payload[:info.st_size]
             require(stat.S_IMODE(info.st_mode) == 0o600)
             unchanged(read(folder, stage) == staged)
 
@@ -230,7 +232,10 @@ def publish(folder, name, payload, previous, guard):
     finally:
         # A later writer can replace or edit either name. Keep its bytes.
         with suppress(Changed, OSError, ValueError):
-            if cleanup and read(folder, stage) == cleanup:
+            item = lookup(folder, stage)
+            # An empty file has no bytes to keep, and read refuses it.
+            if (cleanup and item and stamp(item) == cleanup[0]
+                    and (not item.st_size or read(folder, stage) == cleanup)):
                 os.unlink(stage, dir_fd=folder)
 
 

@@ -1638,6 +1638,27 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), stages)
         self.assertEqual(stages[0].read_bytes(), edited)
 
+    def test_an_incomplete_stage_file_is_removed(self):
+        self.prior()
+        original = os.fdopen
+
+        class Partial(io.BufferedWriter):
+            def write(self, data):
+                super().write(data[:10])
+                self.flush()
+                raise OSError("private diagnostic")
+
+        def partial(fd, mode):
+            return Partial(io.FileIO(fd, "w")) if mode == "wb" else original(fd, mode)
+
+        for name, failure in (("fchmod", OSError("private diagnostic")), ("fdopen", partial)):
+            with self.subTest(name=name):
+                with patch.object(os, name, side_effect=failure) as failed:
+                    self.call("unsafe", BEFORE, PAYLOAD)
+                failed.assert_called()
+                self.assertEqual(self.worker.read_bytes(), OLD)
+                self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):
