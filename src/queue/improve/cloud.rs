@@ -36,6 +36,8 @@ pub struct Session {
     units: u64,
     at: u64,
     looked: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<String>,
     /// What its maker calls it. Without it nobody knows whether it began.
     id: Option<String>,
     pub url: Option<String>,
@@ -169,7 +171,7 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
     let mut jobs = p.progress.tracker.offers.jobs.iter();
     let next = match jobs.find_map(|(n, offer)| Some((*n, due(offer)?))) {
         None if held => None,
-        None => start(p, watch)?.map(|number| (number, "start")),
+        None => start(p, watch, hub)?.map(|number| (number, "start")),
         due => due,
     };
     if let Some((number, action)) = next {
@@ -211,7 +213,7 @@ pub fn free(p: &Round) -> Result<usize> {
 }
 
 /// Give the next job that nobody has to a worker with a free place.
-fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
+fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u64>> {
     let (pool, state) = (p.pool, p.q.state);
     let offers = &p.progress.tracker.offers;
     let free = |offer: &Offer| {
@@ -257,6 +259,11 @@ fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
             p.progress.tracker.offers.resting.insert(id, why);
             continue;
         }
+        let remote = pool.resources[&id]
+            .target
+            .as_ref()
+            .filter(|t| needs_remote(&t.provider))
+            .and_then(|_| configured_remote(hub));
         let place = change(state, |ledger| {
             let place = (stage(ledger)?, now() + SHIFT);
             ledger.sessions.insert(job.clone(), place);
@@ -272,6 +279,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
             units,
             at: now(),
             looked: now(),
+            remote,
             ..Session::default()
         });
         // Written down before anything begins, so a crash starts no second one.
@@ -298,6 +306,75 @@ fn ready(pool: &Pool, state: &Path, id: &String) -> Result<()> {
     )
 }
 
+fn needs_remote(maker: &str) -> bool {
+    matches!(maker, "devin" | "grok")
+}
+
+fn configured_remote(hub: &Hub) -> Option<String> {
+    let remote = hub
+        .text(&["git", "remote", "get-url", hub.remote()], &[])
+        .ok()?;
+    public_remote(&remote)
+}
+
+fn decimal_digit(c: char) -> bool {
+    // Python's \d matches Unicode decimal digits, not all numeric characters.
+    const ZEROES: &[u32] = &[
+        0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6,
+        0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+        0xff10, 0x104a0, 0x10d30, 0x10d40, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450,
+        0x114d0, 0x11650, 0x116c0, 0x116d0, 0x116da, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50,
+        0x11d50, 0x11da0, 0x11de0, 0x11f50, 0x16130, 0x16a60, 0x16ac0, 0x16b50, 0x16d70, 0x1ccf0,
+        0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
+    ];
+    let code = c as u32;
+    c.is_ascii_digit()
+        || (0x1d7ce..=0x1d7ff).contains(&code)
+        || ZEROES.iter().any(|&zero| (zero..zero + 10).contains(&code))
+}
+
+fn public_remote(remote: &str) -> Option<String> {
+    let path = if let Some((scheme, address)) = remote.split_once("://") {
+        if !matches!(scheme, "http" | "https" | "ssh" | "git") {
+            return None;
+        }
+        let (authority, path) = address.split_once('/')?;
+        let host = match authority.split_once('@') {
+            Some((user, host)) if !user.is_empty() => host,
+            Some(_) => return None,
+            None => authority,
+        };
+        let port = host.strip_prefix("github.com")?;
+        if !port.is_empty() {
+            let digits = port.strip_prefix(':')?;
+            if digits.is_empty() || !digits.chars().all(decimal_digit) {
+                return None;
+            }
+        }
+        path
+    } else {
+        let (user, address) = remote.split_once('@')?;
+        if user.is_empty() || user.contains(['/', ':']) {
+            return None;
+        }
+        address.strip_prefix("github.com:")?
+    };
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    let name = repo
+        .strip_suffix(".git")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(repo);
+    let valid = |name: &str| {
+        !matches!(name, "" | "." | "..")
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    (valid(owner) && valid(name)).then(|| format!("https://github.com/{path}"))
+}
+
 fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Errand> {
     let offer = &p.progress.tracker.offers.jobs[&number];
     let session = offer.session.as_ref().context("missing session")?;
@@ -309,10 +386,33 @@ fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Erran
         let target = worker.as_ref().and_then(|w| w.target.as_ref());
         let maker = &target.context("missing target")?.provider;
         let commit = p.tree.text(&["rev-parse", &hub.there()])?;
+        let remote = if needs_remote(maker) {
+            session
+                .remote
+                .as_deref()
+                .and_then(public_remote)
+                .unwrap_or_default()
+        } else {
+            hub.text(&["git", "remote", "get-url", hub.remote()], &[])?
+        };
         input = json!({
             "title":offer.title, "task":offer.told(area, number, maker, hub.target(), &commit),
-            "remote":hub.text(&["git", "remote", "get-url", hub.remote()], &[])?, "commit":commit,
+            "remote":remote, "commit":commit,
         });
+    } else if action == "look"
+        && worker
+            .as_ref()
+            .and_then(|w| w.target.as_ref())
+            .is_some_and(|t| needs_remote(&t.provider))
+    {
+        let remote = match session.remote.as_deref() {
+            Some(remote) => public_remote(remote),
+            // Old sessions did not record where they started.
+            None => configured_remote(hub),
+        };
+        if let Some(remote) = remote {
+            input["remote"] = json!(remote);
+        }
     }
     input["job"] = json!(offer.job);
     input["id"] = json!(session.id);
@@ -393,4 +493,70 @@ pub fn hear(p: &mut Round, errand: &mut Option<Errand>, wait: bool, hub: &Hub) -
         hub.text(&[&argv[..], &[TAKING]].concat(), &[])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::public_remote;
+
+    #[test]
+    fn a_hosted_remote_keeps_the_repository_but_not_the_authority_details() {
+        for (remote, path) in [
+            ("https://github.com/Owner/Repo", "Owner/Repo"),
+            ("http://github.com:80/a/b.git/", "a/b.git"),
+            ("ssh://git@github.com:22/a/b", "a/b"),
+            ("git://github.com/a/b", "a/b"),
+            ("git@github.com:a/b.git", "a/b.git"),
+            ("https://user:synthetic@github.com/a/b.git", "a/b.git"),
+            ("ssh://github.com:٢٢/a/b", "a/b"),
+            ("https://github.com:99999/a/b", "a/b"),
+            ("https://github.com/a/.git", "a/.git"),
+            ("https://github.com/a/b.git.git", "a/b.git.git"),
+            ("https://github.com/a_.-/b_-.", "a_.-/b_-."),
+        ] {
+            assert_eq!(
+                public_remote(remote),
+                Some(format!("https://github.com/{path}")),
+                "{remote}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_hosted_remotes_are_not_turned_into_github_repositories() {
+        for remote in [
+            "https://@github.com/a/b",
+            "https://user@@github.com/a/b",
+            "https://one@two@github.com/a/b",
+            "https://user/name@github.com/a/b",
+            "@github.com:a/b",
+            "one@two@github.com:a/b",
+            "user:secret@github.com:a/b",
+            "user/name@github.com:a/b",
+            "github.com:a/b",
+            "ftp://github.com/a/b",
+            "https://evil.com/a/b",
+            "https://github.com.evil.com/a/b",
+            "https://github.com:abc/a/b",
+            "https://github.com:/a/b",
+            "https://github.com:²/a/b",
+            "https://github.com:22:80/a/b",
+            "https://github.com/:22/a/b",
+            "https://github.com//b",
+            "https://github.com/a/",
+            "https://github.com/./b",
+            "https://github.com/../b",
+            "https://github.com/a/.",
+            "https://github.com/a/..",
+            "https://github.com/a/..git",
+            "https://github.com/a/...git",
+            "https://github.com/a/b/c",
+            "https://github.com/a/b//",
+            "https://github.com/a/b?x=synthetic",
+            "https://github.com/a/b#synthetic",
+            "https://github.com/a/b%20c",
+        ] {
+            assert_eq!(public_remote(remote), None, "{remote}");
+        }
+    }
 }
