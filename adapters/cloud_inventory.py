@@ -291,7 +291,7 @@ def help_fields(text, usage):
     return set(flags), set(commands)
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=1)
 def cached_help_fields(text, usage, windows):
     plain = re.sub(r"\x1b\[[0-9;:]*m", "", text) if "\x1b" in text else text
     if "\r\n" in plain:

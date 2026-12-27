@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
+import weakref
 
 import cloud_inventory as cloud
 import together
@@ -1105,6 +1106,18 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(flags, {"json-cache"})
         self.assertEqual(commands, {"inventorycache"})
         self.assertEqual(walked, [1])
+
+    def test_help_parsing_keeps_only_the_latest_page(self):
+        class Text(str):
+            pass
+
+        pages = []
+        for index in range(16):
+            text = Text(f"Usage: codex\nOptions:\n  --kept-page-{index}\n")
+            pages.append(weakref.ref(text))
+            cloud.help_fields(text, "codex")
+        del text
+        self.assertEqual(sum(page() is not None for page in pages), 1)
 
     def test_plain_help_output_skips_ansi_stripping(self):
         calls = []
