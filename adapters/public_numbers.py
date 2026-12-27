@@ -450,28 +450,66 @@ def picture(numbers, dark=False):
 
 
 def star_picture(history, dark=False):
-    ink, soft, line, dye = ("#f2f4fa", "#a6acc4", "#30343f", "#a2afff") if dark else ("#171a3d", "#575c7c", "#dfe2f2", "#3f4bd1")
+    """A dated sample chart, with no line across a day that was not observed."""
+    bg, ink, soft, grid, axis, dye = (
+        ("#0d1117", "#f0f6fc", "#b1bac4", "#30363d", "#8b949e", "#ff7b72")
+        if dark else
+        ("#ffffff", "#171717", "#525252", "#e5e5e5", "#737373", "#dc2626")
+    )
     rows, count = history["rows"], history["count"]
     start, end = seconds(rows[0][0]), seconds(rows[-1][0])
-    most = max(1, *(value for _, value in rows))
-    left, right, top, bottom = 12, 468, 64, 142
-    x = lambda at: left + (right - left) * (seconds(at) - start) / max(1, end - start)
-    y = lambda value: bottom - (bottom - top) * value / most
+    # Integer, round-number ticks, including zero and one for a new repository.
+    peak = max(1, *(value for _, value in rows))
+    target = (peak + 4) // 5
+    magnitude = 10 ** (len(str(target)) - 1)
+    step = next(n * magnitude for n in (1, 2, 5, 10) if n * magnitude >= target)
+    ceiling = ((peak + step - 1) // step) * step
+    left, right, top, bottom = 64, 462, 92, 231
+    x = lambda at: left + (right - left) * (seconds(at) - start) / (end - start) if end > start else (left + right) / 2
+    y = lambda value: bottom - (bottom - top) * value / ceiling
     points = [(x(at), y(value)) for at, value in rows]
-    path = "M" + "L".join(f"{a:.1f} {b:.1f}" for a, b in points)
+
+    def tick_label(value):
+        for unit, suffix in ((10**15, "P"), (10**12, "T"), (10**9, "B"), (10**6, "M"), (10**3, "k")):
+            if value >= unit:
+                whole, rest = divmod(value, unit)
+                fraction = f"{rest:0{len(str(unit)) - 1}d}".rstrip("0")
+                return f"{whole}{'.' + fraction if fraction else ''}{suffix}"
+        return str(value)
+
+    # Observations on consecutive UTC dates may be joined. A disconnected point
+    # (or segment) means the intervening dates were not measured.
+    path = []
+    previous = None
+    for (at, _), (a, b) in zip(rows, points):
+        day = seconds(at[:10] + "T00:00:00Z")
+        move = "L" if previous is not None and day - previous == DAY else "M"
+        path.append(f"{move}{a:.1f} {b:.1f}")
+        previous = day
     text = lambda at, height, size, color, words, extra="": f'<text x="{at}" y="{height}" font-size="{size}" fill="{color}"{extra}>{words}</text>'
     when = history["observed_at"].replace("T", " ").replace("Z", " UTC")
     first, last = rows[0][0][:10], rows[-1][0][:10]
-    label = f"{count:,} GitHub stars; observed {when}. Sampled counts, not daily totals."
+    label = f"{count:,} GitHub stars; observed {when}. Latest sample per UTC day; gaps are not measured."
+    ticks = []
+    for value in range(0, ceiling + 1, step):
+        level = y(value)
+        ticks += [f'<path d="M{left} {level:.1f}H{right}" stroke="{grid}"/>',
+                  text(left - 9, f"{level + 5:.1f}", 15, soft, tick_label(value), ' text-anchor="end"')]
+    dates = [text(left, 253, 15, soft, first), text(right, 253, 15, soft, last, ' text-anchor="end"')] if first != last else [
+        text((left + right) / 2, 253, 15, soft, first, ' text-anchor="middle"')]
     return "".join([
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 180" width="480" height="180" role="img" aria-label="{label}" font-family="system-ui, sans-serif" fill="none">',
-        text(12, 30, 28, ink, f"{count:,} GitHub stars", ' font-weight="650"'),
-        text(12, 49, 13, soft, f"Observed {when}"),
-        f'<path d="M{left} {bottom}H{right}" stroke="{line}"/><path d="{path}" stroke="{dye}" stroke-width="3" stroke-linejoin="round"/>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" width="480" height="300" role="img" aria-label="{label}" font-family="system-ui, sans-serif" fill="none">',
+        f'<rect width="480" height="300" rx="8" fill="{bg}"/>',
+        text(16, 29, 24, ink, "Star history", ' font-weight="650"'),
+        text(16, 51, 18, ink, f"{count:,} GitHub stars", ' font-weight="600"'),
+        text(16, 72, 14, soft, f"Observed {when}"),
+        *ticks,
+        f'<path d="M{left} {top}V{bottom}H{right}" stroke="{axis}" stroke-width="1.4"/>',
+        f'<path data-series="stars" d="{"".join(path)}" stroke="{dye}" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>',
         *(f'<circle cx="{a:.1f}" cy="{b:.1f}" r="3" fill="{dye}"/>' for a, b in points),
-        text(left, 158, 12, soft, first),
-        text(right, 158, 12, soft, last, ' text-anchor="end"') if first != last else "",
-        text(left, 176, 12, soft, "Latest observed count per UTC day; gaps are not measured."),
+        *dates,
+        text((left + right) / 2, 273, 14, soft, "Date (UTC)", ' text-anchor="middle"'),
+        text(16, 291, 13, soft, "One sample per UTC day; gaps are not measured."),
         "</svg>\n"])
 
 
