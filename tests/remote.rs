@@ -914,6 +914,9 @@ fn a_page_file_that_a_phone_has_already_is_not_sent_again() {
         let tag = head.lines().find_map(|line| line.strip_prefix("etag: "));
         let tag = tag.unwrap_or("\"none\"");
         again += fetch(path, &format!("If-None-Match: {tag}\r\n")).1.len();
+        let (head, cached) = fetch(path, "If-None-Match: *\r\n");
+        assert!(head.starts_with("HTTP/1.1 304 "), "{head}");
+        assert!(cached.is_empty(), "{path}");
         // A copy from an older Spool is replaced.
         let (head, new) = fetch(path, "If-None-Match: \"old\"\r\n");
         assert!(head.starts_with("HTTP/1.1 200 "), "{head}");

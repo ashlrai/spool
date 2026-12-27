@@ -801,7 +801,7 @@ impl Server {
             && let Some(mut reply) = asset(&request.path)
         {
             let tag = http::tag(&reply.body);
-            if request.cached.as_ref().is_some_and(|c| c.contains(&tag)) {
+            if request.cached.as_ref().is_some_and(|c| c == "*" || c.contains(&tag)) {
                 reply.status = 304;
             }
             return reply;
