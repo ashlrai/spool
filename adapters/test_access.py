@@ -528,6 +528,16 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(access.Unavailable):
             access.classify("codex", 1, "\nNot logged in")
 
+    def test_extra_blank_lines_after_a_status_are_not_hidden(self):
+        fake = Mock(returncode=1, stdout=io.BytesIO(b"Not logged in\n\n"))
+        fake.wait.return_value = 1
+        with patch.object(access.subprocess, "Popen", return_value=fake):
+            code, text = access.run(self.root, "codex", ("login", "status"), self.root,
+                                    time.monotonic()+2)
+        self.assertEqual((code, text), (1, "Not logged in\n\n"))
+        with self.assertRaises(access.Unavailable):
+            access.classify("codex", code, text)
+
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
         steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
