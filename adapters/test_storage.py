@@ -2275,6 +2275,17 @@ class StorageTests(unittest.TestCase):
         listed.assert_called_once_with(str(root))
         self.assertEqual(models.found[str(root / "own")]["ids"], [("oMLX", "own")])
 
+    def test_a_malformed_omlx_model_folder_hides_no_valid_folder(self):
+        base = self.home / ".omlx"
+        kept = self.root / "kept"
+        self.file(kept / "own/model.safetensors")
+        self.file(base / "settings.json", json.dumps({
+            "model": {"model_dirs": [None, str(kept)]}
+        }).encode())
+        report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["own"])
+        self.assertEqual(report["refused"], {})
+
     def test_omlx_model_folders_given_as_text_are_not_walked_as_letters(self):
         base = self.home / ".omlx"
         self.file(base / "models/own/model.safetensors")

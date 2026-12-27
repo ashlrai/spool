@@ -458,7 +458,7 @@ class Models:
             ancestors.update(other_path[:end + 1] for end, char in enumerate(other_path) if char == os.sep)
         roots = settings.get("model", {})
         roots = roots.get("model_dirs") if isinstance(roots, dict) else []
-        if not isinstance(roots, list) or not all(isinstance(root, str) for root in roots):
+        if not isinstance(roots, list):
             roots = []
         roots = [root for root in roots if absolute(root)]
         for root in dict.fromkeys(roots or [os.path.join(base, "models")]):
