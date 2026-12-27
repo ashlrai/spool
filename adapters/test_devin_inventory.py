@@ -1754,6 +1754,19 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
         self.assertLessEqual(max(asked), devin.LIMIT // 100)
 
+    def test_incomplete_command_output_is_rejected(self):
+        class ShortOutput(BytesIO):
+            def read(self, size=-1):
+                return b""
+
+        with (
+            patch.object(devin.tempfile, "TemporaryFile", side_effect=lambda **_: ShortOutput()),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertIn("Could not read temporary storage", str(stopped.exception))
+        self.assertEqual(self.args, [["--help"]])
+
     def test_command_output_is_not_read_again_once_it_is_complete(self):
         read = []
 

@@ -366,6 +366,11 @@ def inventory(included_only=False):
                         "Could not read temporary storage for Devin output; "
                         "check the temporary directory and free disk space and try again"
                     ) from None
+                if len(raw) < size <= LIMIT:
+                    raise FailedCommand(
+                        "Could not read temporary storage for Devin output; "
+                        "check the temporary directory and free disk space and try again"
+                    )
                 if size > LIMIT or not (0 < len(raw) <= LIMIT):
                     reason = "produced too much output" if size > LIMIT or raw else "produced no output"
                     raise failed(f"{reason}; check the Devin CLI installation and try again")
