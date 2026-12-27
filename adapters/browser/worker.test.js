@@ -1100,6 +1100,24 @@ test("unreadable dashboard guidance names only the settings each source uses", a
   ]);
 });
 
+test("a slowly loaded page without a reading names the settings to check", async () => {
+  const w = worker({
+    open: (tab, { chrome, wait }) => {
+      tab.status = "loading";
+      wait(6000).then(() => {
+        tab.status = "complete";
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+    },
+    read: ({ result }) => { result.result = null; },
+  });
+  await w.click();
+  assert.equal(w.sent[0].payload.rows, null);
+  assert.deepEqual(w.closed, [1]);
+  assert.match(w.titles.at(-1), /check sign-in and the time zone in browser\.json/);
+  assert.doesNotMatch(w.titles.at(-1), /restart Chrome/);
+});
+
 test("only credit pages say that a used-up credit needs no repair", async () => {
   const profiles = [
     profile,

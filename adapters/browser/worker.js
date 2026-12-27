@@ -176,7 +176,8 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         return null;
       }
       const { offer, rows } = offers ? entry.result ?? {} : { rows: entry.result };
-      if (rows == null) {
+      lease.unreadable = rows == null;
+      if (lease.unreadable) {
         previous = undefined;
         continue;
       }
@@ -262,7 +263,8 @@ async function sample(profile, ticket) {
     if (open) return note;
     if (lease.denied) return "dashboard unavailable. Site access is off. In chrome://extensions, open Spool Usage details and allow site access.";
     if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. " + retry;
-    if (lease.timedOut) return "dashboard unavailable. The page stayed unreadable or kept changing for 15 seconds. " + retry;
+    // A page that answered without a reading needs its settings checked, however slowly it loaded.
+    if (lease.timedOut && !lease.unreadable) return "dashboard unavailable. The page stayed unreadable or kept changing for 15 seconds. " + retry;
     if (!reading) {
       const setting = profile.source === "claude" ? "the time zone" :
         profile.source === "grok" ? "the account text" : "the account text and time zone";
