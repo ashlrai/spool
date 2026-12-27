@@ -283,29 +283,27 @@ def inventory(included_only=False):
         else {"start_new_session": True}
     )
     deadline = time.monotonic() + 20
-    storage_failure = (
-        "Could not create temporary storage for Devin output; "
-        "check the temporary directory and free disk space and try again"
-    )
-    try:
-        scratch = tempfile.TemporaryDirectory(prefix="spool-devin-")
-    except OSError:
-        raise FailedCommand(storage_failure) from None
+
+    def stored(step, *args, errors=OSError, **options):
+        try:
+            return step(*args, **options)
+        except errors:
+            raise FailedCommand(
+                "Could not create temporary storage for Devin output; "
+                "check the temporary directory and free disk space and try again"
+            ) from None
+
+    scratch = stored(tempfile.TemporaryDirectory, prefix="spool-devin-")
+
     class Storage:
         def __init__(self, storage):
             self.storage = storage
 
-        def call(self, method, *args):
-            try:
-                return method(*args)
-            except (OSError, ValueError):
-                raise FailedCommand(storage_failure) from None
-
         def __enter__(self):
-            return self.call(self.storage.__enter__)
+            return stored(self.storage.__enter__, errors=(OSError, ValueError))
 
         def __exit__(self, *exc):
-            return self.call(self.storage.__exit__, *exc)
+            return stored(self.storage.__exit__, *exc, errors=(OSError, ValueError))
 
     with Storage(scratch) as tmp:
 
@@ -316,11 +314,7 @@ def inventory(included_only=False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(TIMEOUT_MESSAGE)
-            try:
-                output = tempfile.TemporaryFile(dir=tmp)
-            except OSError:
-                raise FailedCommand(storage_failure) from None
-            with Storage(output) as f:
+            with Storage(stored(tempfile.TemporaryFile, dir=tmp)) as f:
                 try:
                     result = subprocess.run(
                         [binary, *args],
