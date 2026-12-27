@@ -84,6 +84,18 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(json.loads(child.stdout)["status"], "installed")
         self.assertEqual(self.worker.read_bytes(), NEW)
 
+    def test_an_empty_python_path_entry_does_not_import_from_the_starting_folder(self):
+        for name in ("json.py", "ctypes.py"):
+            (self.home / name).write_text("raise SystemExit('planted module ran')\n")
+        source = Path(peer.__file__).read_text(encoding="utf-8")
+        line = f"works = lambda: False\nmain({AFTER!r}, 'absent', {PAYLOAD!r})"
+        for path in ("/nonexistent" + os.pathsep, "."):
+            child = subprocess.run([sys.executable, "-S", "-"], input=source + "\n" + line,
+                                   capture_output=True, text=True, timeout=10, cwd=self.home,
+                                   env={"HOME": str(self.home), "PYTHONPATH": path})
+            self.assertEqual((child.returncode, child.stderr), (0, ""))
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_read_builds_the_initial_metadata_stamp_once(self):
         self.prior()
         fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)

@@ -5,6 +5,11 @@ import sys
 # Read from stdin, Python looks for modules first where it starts: HOME over SSH.
 if __name__ == "__main__" and sys.path[:1] == [""]:
     del sys.path[0]
+    # PYTHONPATH can name it again, by an empty or relative entry.
+    if "posix" in sys.builtin_module_names:
+        import posix
+        here = posix.getcwd()
+        sys.path[:] = [path for path in sys.path if path.startswith("/") and path != here]
 
 from contextlib import ExitStack, suppress
 import errno
