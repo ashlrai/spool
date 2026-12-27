@@ -318,3 +318,80 @@ fn invalid_configuration_cannot_be_charged() {
     assert!(u.charge(&p, "a", 0).is_err());
     assert!(u.is_empty());
 }
+
+#[test]
+fn unbound_observed_window_marks_display_only_without_repurposing_effective_balance() -> Result<()>
+{
+    let bound: Pool = serde_json::from_value(json!({
+        "version":1, "default":"run",
+        "windows":{"week":{"kind":"observed","limit":100,"max_age_seconds":60}},
+        "groups":{
+            "paid":{"slots":2,"billing":"credit","limit":999,"windows":["week"]},
+            "preview":{"slots":2,"billing":"local","limit":999,"windows":[]}
+        },
+        "resources":{
+            "paid_w":{"group":"paid","units":10,"command":["paid"],"context_bytes":1},
+            "free_w":{"group":"preview","units":1,"command":["free"],"context_bytes":1}
+        },
+        "actions":{"run":{"writer":"free_w"}}
+    }))
+    .unwrap();
+    bound.validate().unwrap();
+    let mut unbound = bound.clone();
+    unbound.groups.get_mut("paid").unwrap().windows.clear();
+    unbound.validate().unwrap();
+
+    // No observation: marked display_only with missing-observation error, never false availability.
+    let mut u = Usage::default();
+    let unread = &u.report(&unbound, 100)["week"];
+    assert_eq!(unread["display_only"], true);
+    assert_eq!(unread["used"], Value::Null);
+    assert_eq!(unread["remaining"], 0);
+    assert_eq!(unread["observed_remaining_bps"], Value::Null);
+    assert_eq!(unread["error"], "missing observation for week");
+
+    // Partially used provider reading (90% left) followed by local debits exhausting effective balance.
+    u.observe(&bound, "week", 9_000, 700_000, 100, 100)?;
+    for i in 0..9 {
+        u.charge(&bound, "paid_w", 101 + i)?;
+    }
+    assert_eq!(u.remaining(&bound, "week", 110)?, 0);
+    assert!(u.report(&bound, 110)["week"]["display_only"].is_null());
+
+    // Unbind window (free preview workers have no window); fresh provider reading says 80% left.
+    assert!(u.charge(&unbound, "free_w", 111).is_ok());
+    u.observe(&unbound, "week", 8_000, 700_000, 120, 120)?;
+    let fresh = &u.report(&unbound, 120)["week"];
+    assert_eq!(fresh["used"], 100);
+    assert_eq!(fresh["remaining"], 0);
+    assert_eq!(fresh["observed_remaining_bps"], 8_000);
+    assert_eq!(fresh["observed_at"], 120);
+    assert_eq!(fresh["error"], Value::Null);
+    assert_eq!(fresh["expired"], false);
+    assert_eq!(fresh["display_only"], true);
+
+    // Stale and expired readings preserve existing validity fields alongside display_only.
+    let stale = &u.report(&unbound, 180)["week"];
+    assert_eq!(stale["used"], Value::Null);
+    assert_eq!(stale["remaining"], 0);
+    assert_eq!(stale["expired"], false);
+    assert_eq!(stale["error"], "stale observation for week");
+    assert_eq!(stale["display_only"], true);
+
+    let expired = &u.report(&unbound, 700_000)["week"];
+    assert_eq!(expired["used"], Value::Null);
+    assert_eq!(expired["remaining"], 0);
+    assert_eq!(expired["expired"], true);
+    assert_eq!(expired["error"], "stale observation for week");
+    assert_eq!(expired["display_only"], true);
+
+    // Reattachment to paid route keeps eligibility/charge blocked and omits display_only.
+    assert_eq!(u.remaining(&bound, "week", 125)?, 0);
+    assert_eq!(u.priority(&bound, "paid_w", 125), None);
+    assert!(u.charge(&bound, "paid_w", 125).is_err());
+    let reattached = &u.report(&bound, 125)["week"];
+    assert_eq!(reattached["used"], 100);
+    assert_eq!(reattached["remaining"], 0);
+    assert!(reattached["display_only"].is_null());
+    Ok(())
+}
