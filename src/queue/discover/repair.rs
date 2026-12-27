@@ -813,6 +813,13 @@ pub(in crate::queue) fn run(
         report["granted_units"] = json!(if owned { grant.units } else { 0 });
         return Ok(report);
     }
+    let next = |state: &str| {
+        json!(if state == "paused" {
+            "resume the queue, then retry --submit with this job"
+        } else {
+            "wait for the consumer to stop, then retry --submit with this job"
+        })
+    };
     if submit.is_some() {
         let state = if q.stopping()? && q.consumer_active()? {
             Some("stopped")
@@ -831,11 +838,7 @@ pub(in crate::queue) fn run(
             };
             report["state"] = json!(state);
             report["job"] = json!(job);
-            report["next"] = json!(if state == "paused" {
-                "resume the queue, then retry --submit with this job"
-            } else {
-                "wait for the consumer to stop, then retry --submit with this job"
-            });
+            report["next"] = next(state);
             report["granted_units"] = json!(granted);
             return Ok(report);
         }
@@ -854,7 +857,7 @@ pub(in crate::queue) fn run(
         id,
         profile: Source::Repair {
             mission: Box::new(mission),
-            expected: job,
+            expected: job.clone(),
         },
         plan: submit.is_none(),
         for_seconds: 0,
@@ -925,6 +928,11 @@ pub(in crate::queue) fn run(
         report["next"] = json!(
             "the check neither passed nor reported an approved failure consistently; it runs in a temporary directory with only the --write and --context files, so list the files it needs there, then make it print the exact --failure-line and exit 1, or report a --hint ID"
         );
+    }
+    // The queue can also pause or stop while the check runs.
+    if let Some(state @ ("paused" | "stopped")) = item["state"].as_str() {
+        report["job"] = json!(job);
+        report["next"] = next(state);
     }
     for key in ["job", "diagnostics", "status", "campaign"] {
         if let Some(value) = item.get(key) {

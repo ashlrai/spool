@@ -1971,6 +1971,46 @@ fn paused_repair_submit_reads_no_other_jobs_and_runs_no_checks() {
 }
 
 #[test]
+fn pausing_during_a_submit_check_names_the_job_and_retry_step() {
+    let r = Repo::new();
+    let root_line = "root = pathlib.Path(__file__).parent\n";
+    let wait = "import time\nif (root / 'slow').exists():\n    (root / 'started').touch()\n    while (root / 'slow').exists():\n        time.sleep(0.05)\n";
+    let script = r.read("check script.py");
+    r.write(
+        "check script.py",
+        &script.replace(root_line, &format!("{root_line}{wait}")),
+    );
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    r.write("slow", "");
+    let paused = std::thread::scope(|s| {
+        let submitted = s.spawn(|| r.repair(&submit, 0));
+        for _ in 0..600 {
+            if r.root().join("started").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        r.call(&["pause"], 0);
+        fs::remove_file(r.root().join("slow")).unwrap();
+        submitted.join().unwrap()
+    });
+    assert!(r.root().join("started").exists());
+    assert_eq!(paused["state"], "paused");
+    assert_eq!(paused["job"], job);
+    assert!(
+        paused["next"]
+            .as_str()
+            .unwrap()
+            .contains("resume the queue, then retry --submit")
+    );
+    assert_eq!(paused["granted_units"], 0);
+    r.call(&["resume"], 0);
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+}
+
+#[test]
 fn resubmitting_a_queued_repair_while_paused_reports_duplicate() {
     let r = Repo::new();
     let plan = r.repair(&[], 0);
