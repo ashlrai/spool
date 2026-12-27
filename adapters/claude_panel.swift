@@ -523,8 +523,8 @@ func grantRows<Element: Equatable>(
     try check(!partial, .partialGrants)
 
     var controlCache = [String:Bool](), textCache = [String:String]()
-    func value(_ node: Element) throws -> String {
-        try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
+    func value(_ node: Element, roleChecked: Bool = false) throws -> String {
+        try check((roleChecked || field(node,"AXRole") == "AXStaticText") && field(node,kAXElementBusyAttribute) == nil)
         let raw = try field(node,"AXValue").unwrap()
         try check(raw.utf8.count <= 1024 && !hasControls(raw,cache:&controlCache))
         return cached(raw, cache: &textCache) { normalize($0) }
@@ -536,7 +536,7 @@ func grantRows<Element: Equatable>(
         let cells = try items(header)
         guard !cells.isEmpty, field(cells[0],"AXRole") == "AXCell",
               let firstLeaves = try Optional(items(cells[0])), let start = firstLeaves.first, field(start,"AXRole") == "AXStaticText",
-              try value(start) == headings[0] else { continue }
+              try value(start,roleChecked:true) == headings[0] else { continue }
         // A matching first column with a changed layout is ambiguous.
         try check(cells.count == headings.count)
         for (index,cell) in cells.enumerated() {
@@ -594,7 +594,7 @@ func grantRows<Element: Equatable>(
             if j == (openAI ? 2 : 1) {
                 // Chrome can split "$x of $y" into four leaves, one blank.
                 try check((1...4).contains(leaves.count))
-                label = try leaves.map(value).filter{!$0.isEmpty}.joined(separator:" ")
+                label = try leaves.map{try value($0)}.filter{!$0.isEmpty}.joined(separator:" ")
                 let amounts = label.components(separatedBy:openAI ? " / " : " of ")
                 try check(amounts.count == 2)
                 let left = try cents(amounts[0]), total = try cents(amounts[1])

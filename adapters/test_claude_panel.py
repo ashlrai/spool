@@ -1063,9 +1063,11 @@ for name in Array(repeating:" Export  CSV ",count:100) + Array(repeating:" Next\
 }
 precondition(paginationChecks == 2 && normalizations == 2)
 var headerReads = 0, headerValueReads = 0, headerRoleReads = 0, rowCountReads = [String:Int]()
+var headingRoleReads = 0
 let counted = try grantRows(area,site:site,account:label,field:{ node, key in
     if node === headers.items[0] && key == "AXRole" { headerRoleReads += 1 }
     if node === headers.items[0].items[0] && key == "AXValue" { headerValueReads += 1 }
+    if key == "AXRole" && (node === headers.items[0].items[0] || node === invoices.items[0].items[0].items[0]) { headingRoleReads += 1 }
     if node === table && ["AXRowCount","AXARIARowCount"].contains(key) {
         rowCountReads[key,default:0] += 1
         return String(table.items.count)
@@ -1077,6 +1079,7 @@ let counted = try grantRows(area,site:site,account:label,field:{ node, key in
 })
 precondition(counted.rows == expected && headerReads == 1 && headerValueReads == 1 && headerRoleReads == 1)
 precondition(rowCountReads == ["AXRowCount":1,"AXARIARowCount":1])
+precondition(headingRoleReads == 2)
 let originalRows = table.items
 let repeatName = openAI ? "Active" : "Trial"
 let repeatedRows = (1...30).map { day in
