@@ -1150,7 +1150,6 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         pool_hash(pool)?
     };
     let evidence = if options.refresh || options.capture {
-        let duet = tracks_duet(pool);
         let mut saved = None;
         let (p, _guard) = if let Some(reading) = native {
             reading
@@ -1159,6 +1158,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             check_panel(&p, now())?;
             (p, offer_lock()?)
         };
+        let duet = tracks_duet(pool);
         let mut requested = None;
         if !redeem {
             let mut ledger = Ledger::load(state)?;

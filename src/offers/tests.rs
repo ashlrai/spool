@@ -3345,6 +3345,31 @@ fn older_browser_captures_do_not_open_a_ledger_change() {
 }
 
 #[test]
+fn empty_browser_captures_skip_duet_tracking_checks() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let key = hash(&p).unwrap();
+    DUET_TRACKING_CHECKS.with(|count| count.set(0));
+    for _ in 0..20 {
+        let options = Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(key.clone()),
+            all_in: false,
+        };
+        let error = run_with(&p, dir.path(), options, &b""[..]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "browser reader closed without a reading; run it again"
+        );
+    }
+    assert_eq!(DUET_TRACKING_CHECKS.with(|count| count.get()), 0);
+}
+
+#[test]
 fn unchanged_captures_check_duet_tracking_once_each() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();
