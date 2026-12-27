@@ -37,6 +37,7 @@ RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e]")
 NEWLINES = bytes.maketrans(b"\v\f\x1c\x1d\x1e", b"\n" * 5)
 TURN_ENDS = re.compile(rb'"type"\s*:\s*"(?:turn\.completed|turn\.failed)"')
 THREAD_STARTS = re.compile(rb'"type"\s*:\s*"(?:thread\.started)"')
+UNICODE_ENDS = re.compile("[\x85\u2028\u2029]")
 
 
 if not globals().get("READY"):
@@ -180,7 +181,7 @@ def codex_events(lines, *kinds):
             text = line.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        if any(end in text for end in ("\x85", "\u2028", "\u2029")):
+        if UNICODE_ENDS.search(text):
             continue
         for part in text.splitlines():
             try:

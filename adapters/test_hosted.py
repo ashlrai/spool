@@ -1622,6 +1622,24 @@ class CodexTests(unittest.TestCase):
         event = dict(type="turn.started")
         self.assertEqual(list(hosted.codex_events([json.dumps(event).encode()], "turn.started")), [event])
 
+    def test_codex_scans_a_log_line_once_for_unicode_line_ends(self):
+        scans = []
+
+        class Text(str):
+            def __contains__(self, needle):
+                scans.append(len(self))
+                return super().__contains__(needle)
+
+        class Line(bytes):
+            def decode(self, encoding):
+                return Text(super().decode(encoding))
+
+        event = dict(type="turn.completed", text="done")
+        line = Line(json.dumps(event).encode() + b"\n")
+        events = hosted.codex_events([line], "turn.completed", "turn.failed")
+        self.assertEqual(list(events), [event])
+        self.assertLessEqual(len(scans), 1)
+
     def test_codex_only_parses_log_lines_for_needed_events(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
