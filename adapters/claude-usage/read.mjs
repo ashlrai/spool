@@ -179,7 +179,7 @@ function inventory(rows) {
     if (id !== key && unmatched.has(id)) continue;
     const prev = seen.get(key);
     if (prev === id) continue;
-    const match = id.length <= 128 && (id === key ? keyMatch : EXACT_MODEL.exec(id));
+    const match = id.length <= 128 && (id === key ? keyMatch : (matches[id] ??= EXACT_MODEL.exec(id)));
     if (!match) {
       if (id !== key) unmatched.add(id);
       continue;
