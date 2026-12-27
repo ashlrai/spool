@@ -1,74 +1,1015 @@
 //! A shift that let go of the queue and still finishes the jobs it had begun.
 //! The next one leaves those alone for as long as this one lives.
-use super::Queue;
-use crate::{
-    spec::read,
-    store::{held, lock, now, save},
-};
-use anyhow::Result;
+use super::{Queue, open_receipt};
+use crate::store::{now, replace, sync_directory};
+use anyhow::{Result, anyhow, ensure};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs::{self, File},
-    path::PathBuf,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::Duration,
 };
+
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_STEM_ATTEMPTS: usize = 1024;
+const LOCK_ATTEMPTS: usize = 40;
+const LOCK_WAIT: Duration = Duration::from_millis(1);
+
+/// Checked view of jobs owned by older shifts. `Unknown` fails closed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Inventory {
+    Known(BTreeSet<String>),
+    Unknown,
+}
+
+impl Inventory {
+    pub(crate) fn is_known(&self) -> bool {
+        matches!(self, Self::Known(_))
+    }
+
+    pub(crate) fn protects(&self, id: &str) -> bool {
+        match self {
+            Self::Known(jobs) => jobs.contains(id),
+            Self::Unknown => true,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Known(jobs) if jobs.is_empty())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileId {
+    #[cfg(unix)]
+    fn of_file(file: &File) -> Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        ensure!(meta.is_file(), "expected regular finishing file");
+        Ok(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+
+    #[cfg(windows)]
+    fn of_file(file: &File) -> Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns its open handle and info is a writable typed buffer.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        ensure!(
+            file.metadata()?.is_file() && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "expected regular finishing file"
+        );
+        Ok(Self {
+            dev: u64::from(info.dwVolumeSerialNumber),
+            ino: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        })
+    }
+
+    #[cfg(unix)]
+    fn of_path_nofollow(path: &Path) -> Result<Option<Self>> {
+        use std::os::unix::fs::MetadataExt;
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => Ok(Some(Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            })),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    #[cfg(windows)]
+    fn of_path_nofollow(path: &Path) -> Result<Option<Self>> {
+        match open_finishing_file(path, false) {
+            Ok(file) => Ok(Some(Self::of_file(&file)?)),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Pair {
+    json: Option<PathBuf>,
+    lock: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy)]
+enum EntryKind {
+    Json,
+    Lock,
+}
+
+fn is_digits(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn valid_stem(stem: &str) -> bool {
+    let mut parts = stem.split('-');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(a), Some(b), None, None) => is_digits(a) && is_digits(b),
+        (Some(a), Some(b), Some(c), None) => is_digits(a) && is_digits(b) && is_digits(c),
+        _ => false,
+    }
+}
+
+/// Legacy v0.1.x `store::save` staged `.tmpXXXXXX` files directly in `finishing/`.
+fn is_legacy_temp_name(name: &OsStr) -> bool {
+    let Some(rest) = name.to_str().and_then(|s| s.strip_prefix(".tmp")) else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn parse_entry_name(name: &OsStr) -> Option<(&str, EntryKind)> {
+    let name = name.to_str()?;
+    if let Some(stem) = name.strip_suffix(".json") {
+        valid_stem(stem).then_some((stem, EntryKind::Json))
+    } else if let Some(stem) = name.strip_suffix(".lock") {
+        valid_stem(stem).then_some((stem, EntryKind::Lock))
+    } else {
+        None
+    }
+}
+
+fn is_absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+fn create_exclusive_lock(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+#[cfg(unix)]
+fn open_finishing_file(path: &Path, write: bool) -> Result<File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = File::options()
+        .read(true)
+        .write(write)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.nlink() == 1,
+        "aliased finishing file"
+    );
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_finishing_file(path: &Path, write: bool) -> Result<File> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+    let file = File::options()
+        .read(true)
+        .write(write)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns its open handle and info is a writable typed buffer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    ensure!(
+        file.metadata()?.is_file()
+            && info.nNumberOfLinks == 1
+            && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "aliased finishing file"
+    );
+    Ok(file)
+}
+
+fn same_single_link_file(path: &Path, expected: FileId) -> bool {
+    open_finishing_file(path, false)
+        .and_then(|file| FileId::of_file(&file))
+        .is_ok_and(|id| id == expected)
+}
+
+fn write_list_with(
+    stage_dir: &Path,
+    folder: &Path,
+    list: &Path,
+    jobs: &BTreeSet<&str>,
+    sync: impl FnOnce(&Path) -> Result<()>,
+) -> std::result::Result<FileId, (anyhow::Error, Option<FileId>)> {
+    let raw = serde_json::to_vec_pretty(jobs).map_err(|e| (e.into(), None))?;
+    let mut temp = tempfile::NamedTempFile::new_in(stage_dir).map_err(|e| (e.into(), None))?;
+    temp.write_all(&raw).map_err(|e| (e.into(), None))?;
+    let list_id = FileId::of_file(temp.as_file()).map_err(|e| (e, None))?;
+    crate::io_counts::written(raw.len());
+    replace(temp, list).map_err(|e| (e, None))?;
+    if let Err(err) = sync(folder) {
+        return Err((err, Some(list_id)));
+    }
+    Ok(list_id)
+}
+
+fn read_list(path: &Path) -> Result<(FileId, BTreeSet<String>)> {
+    let mut file = open_receipt(path)?;
+    let id = FileId::of_file(&file)?;
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)?;
+    Ok((id, serde_json::from_str(&raw)?))
+}
+
+/// Unlinks `path` only if its no-follow identity matches `expected`.
+/// Returns true only when `path` is positively absent afterward.
+fn unlink_if_same(path: &Path, expected: FileId) -> bool {
+    if is_absent(path) {
+        return true;
+    }
+    if !matches!(FileId::of_path_nofollow(path), Ok(Some(id)) if id == expected) {
+        return false;
+    }
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+fn release_lock_if_same(lock_path: &Path, lock_id: FileId, lock: &mut Option<File>) {
+    #[cfg(windows)]
+    {
+        if matches!(FileId::of_path_nofollow(lock_path), Ok(Some(id)) if id == lock_id) {
+            lock.take();
+            let _ = unlink_if_same(lock_path, lock_id);
+        } else {
+            lock.take();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = unlink_if_same(lock_path, lock_id);
+        lock.take();
+    }
+}
+
+fn acquire_exclusive_lock(lock: &File, attempts: usize, wait: Duration) -> Result<()> {
+    for attempt in 0..attempts {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if attempt + 1 < attempts => thread::sleep(wait),
+            Err(e) => return Err(anyhow!("failed to lock finishing shift: {e}")),
+        }
+    }
+    Err(anyhow!("failed to lock finishing shift: would block"))
+}
+
+fn allocate_stem(
+    folder: &Path,
+    stamp: u64,
+    pid: u32,
+    counter: &AtomicU64,
+    max_attempts: usize,
+) -> Result<(PathBuf, PathBuf, File)> {
+    for _ in 0..max_attempts {
+        let seq = counter.fetch_add(1, Ordering::Relaxed);
+        let stem = if seq == 0 {
+            format!("{stamp}-{pid}")
+        } else {
+            format!("{stamp}-{pid}-{seq}")
+        };
+        let lock_path = folder.join(format!("{stem}.lock"));
+        let list = folder.join(format!("{stem}.json"));
+        // Create a fresh stem only when both paths are absent; preserve any orphan .json.
+        match fs::symlink_metadata(&list) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => continue,
+            Err(e) => return Err(e.into()),
+        }
+        match create_exclusive_lock(&lock_path) {
+            Ok(file) => return Ok((lock_path, list, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(anyhow!("failed to allocate unique finishing stem"))
+}
 
 /// Its jobs, beside a lock that ends with the process.
 pub(super) struct Finishing {
+    dir: PathBuf,
     list: PathBuf,
-    _lock: File,
+    lock_path: PathBuf,
+    lock_id: FileId,
+    list_id: FileId,
+    lock: Option<File>,
 }
 
 impl Finishing {
     /// The caller holds the edit lock and the queue itself.
     pub(super) fn new(queue: &Queue, jobs: &BTreeSet<&str>) -> Result<Self> {
-        let folder = queue.dir.join("finishing");
-        fs::create_dir_all(&folder)?;
-        let name = format!("{}-{}", now(), std::process::id());
-        let list = folder.join(name).with_extension("json");
-        save(&list, jobs)?;
-        let _lock = lock(&list.with_extension("lock"))?;
-        Ok(Self { list, _lock })
+        Self::new_with_sync(queue, jobs, sync_directory)
     }
+
+    fn new_with_sync(
+        queue: &Queue,
+        jobs: &BTreeSet<&str>,
+        sync: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Self> {
+        let folder = queue.dir.join("finishing");
+        match fs::symlink_metadata(&folder) {
+            Ok(meta) => ensure!(meta.is_dir(), "invalid finishing folder"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&folder)?,
+            Err(e) => return Err(e.into()),
+        }
+        let (lock_path, list, lock) = allocate_stem(
+            &folder,
+            now(),
+            std::process::id(),
+            &NEXT_SEQ,
+            MAX_STEM_ATTEMPTS,
+        )?;
+        let lock_id = FileId::of_file(&lock)?;
+        let mut lock = Some(lock);
+        if let Err(err) = acquire_exclusive_lock(
+            lock.as_ref().expect("finishing lock open"),
+            LOCK_ATTEMPTS,
+            LOCK_WAIT,
+        ) {
+            if is_absent(&list) {
+                release_lock_if_same(&lock_path, lock_id, &mut lock);
+            }
+            return Err(err);
+        }
+        let list_id = match write_list_with(&queue.dir, &folder, &list, jobs, sync) {
+            Ok(id) => id,
+            Err((err, placed_id)) => {
+                let json_absent = match placed_id {
+                    Some(id) => unlink_if_same(&list, id),
+                    None => is_absent(&list),
+                };
+                if json_absent {
+                    release_lock_if_same(&lock_path, lock_id, &mut lock);
+                }
+                return Err(err);
+            }
+        };
+        Ok(Self {
+            dir: queue.dir.clone(),
+            list,
+            lock_path,
+            lock_id,
+            list_id,
+            lock,
+        })
+    }
+
     /// Only after the receipts of the others say how they ended.
-    pub(super) fn keep(&self, jobs: &BTreeSet<&str>) -> Result<()> {
-        save(&self.list, jobs)
+    pub(super) fn keep(&mut self, jobs: &BTreeSet<&str>) -> Result<()> {
+        self.keep_with_sync(jobs, sync_directory)
+    }
+
+    fn keep_with_sync(
+        &mut self,
+        jobs: &BTreeSet<&str>,
+        sync: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(
+            same_single_link_file(&self.lock_path, self.lock_id),
+            "finishing lock was replaced"
+        );
+        ensure!(
+            same_single_link_file(&self.list, self.list_id),
+            "finishing receipt was replaced"
+        );
+        let folder = self.dir.join("finishing");
+        match write_list_with(&self.dir, &folder, &self.list, jobs, sync) {
+            Ok(id) => {
+                self.list_id = id;
+                Ok(())
+            }
+            Err((err, placed_id)) => {
+                if let Some(id) = placed_id {
+                    self.list_id = id;
+                }
+                Err(err)
+            }
+        }
     }
 }
 
 impl Drop for Finishing {
     fn drop(&mut self) {
-        for end in ["json", "lock"] {
-            let _ = fs::remove_file(self.list.with_extension(end));
+        if unlink_if_same(&self.list, self.list_id) {
+            release_lock_if_same(&self.lock_path, self.lock_id, &mut self.lock);
         }
+        self.lock.take();
     }
 }
 
 impl Queue<'_> {
-    fn finishing_lists(&self) -> Vec<PathBuf> {
-        let files = fs::read_dir(self.dir.join("finishing"));
-        let files = files.into_iter().flatten().filter_map(Result::ok);
-        let files = files.map(|file| file.path());
-        files
-            .filter(|path| path.extension() == Some(OsStr::new("json")))
-            .collect()
-    }
-    /// The jobs that an older shift still works on.
-    pub(crate) fn finishing(&self) -> BTreeSet<String> {
-        let lists = self.finishing_lists().into_iter();
-        // Without the lock its shift has died, and its jobs are open like any other.
-        let live = lists.filter(|list| held(&list.with_extension("lock")));
-        // A list that is gone by now belongs to a shift that is done.
-        let jobs = live.filter_map(|list| read::<BTreeSet<String>>(&list).ok());
-        jobs.flatten().collect()
-    }
-    /// Remove what shifts that died have left. The caller holds the edit lock.
-    pub(super) fn forget_dead_shifts(&self) {
-        for list in self.finishing_lists() {
-            let lock = list.with_extension("lock");
-            if !held(&lock) {
-                let _ = fs::remove_file(list).and_then(|()| fs::remove_file(lock));
+    fn scan_finishing_entries(&self) -> Result<BTreeMap<String, Pair>> {
+        let folder = self.dir.join("finishing");
+        match fs::symlink_metadata(&folder) {
+            Ok(meta) => ensure!(meta.is_dir(), "invalid finishing folder"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(e.into()),
+        }
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut pairs: BTreeMap<String, Pair> = BTreeMap::new();
+        for item in entries {
+            let entry = item?;
+            ensure!(entry.file_type()?.is_file(), "unsafe finishing entry");
+            let file_name = entry.file_name();
+            if is_legacy_temp_name(&file_name) {
+                continue;
+            }
+            let Some((stem, kind)) = parse_entry_name(&file_name) else {
+                anyhow::bail!("unsafe finishing entry name");
+            };
+            let slot = pairs.entry(stem.to_owned()).or_default();
+            match kind {
+                EntryKind::Json => slot.json = Some(entry.path()),
+                EntryKind::Lock => slot.lock = Some(entry.path()),
             }
         }
+        Ok(pairs)
+    }
+
+    /// The jobs that an older shift still works on.
+    pub(crate) fn finishing(&self) -> Inventory {
+        let Ok(pairs) = self.scan_finishing_entries() else {
+            return Inventory::Unknown;
+        };
+        let folder = self.dir.join("finishing");
+        let mut live = BTreeSet::new();
+        for (stem, pair) in pairs {
+            match (pair.json, pair.lock) {
+                (Some(json_path), Some(lock_path)) => {
+                    let Ok(lock_file) = open_finishing_file(&lock_path, false) else {
+                        return Inventory::Unknown;
+                    };
+                    let Ok(lock_id) = FileId::of_file(&lock_file) else {
+                        return Inventory::Unknown;
+                    };
+                    let is_held = match lock_file.try_lock_shared() {
+                        Ok(()) => false,
+                        Err(fs::TryLockError::WouldBlock) => true,
+                        Err(_) => return Inventory::Unknown,
+                    };
+                    let Ok((_, jobs)) = read_list(&json_path) else {
+                        return Inventory::Unknown;
+                    };
+                    if !same_single_link_file(&lock_path, lock_id) {
+                        return Inventory::Unknown;
+                    }
+                    if is_held {
+                        live.extend(jobs);
+                    }
+                }
+                (None, Some(lock_path)) => {
+                    // A stable dead lock-only file carries no live jobs once verified unlocked
+                    // under shared lock with fresh absent-list evidence and single-link identity.
+                    // Leave the lock file for later exclusive cleanup in forget_dead_shifts.
+                    let Ok(lock_file) = open_finishing_file(&lock_path, false) else {
+                        return Inventory::Unknown;
+                    };
+                    let Ok(lock_id) = FileId::of_file(&lock_file) else {
+                        return Inventory::Unknown;
+                    };
+                    if lock_file.try_lock_shared().is_err() {
+                        return Inventory::Unknown;
+                    }
+                    let json_path = folder.join(format!("{stem}.json"));
+                    if !is_absent(&json_path) || !same_single_link_file(&lock_path, lock_id) {
+                        return Inventory::Unknown;
+                    }
+                }
+                (Some(_), None) | (None, None) => return Inventory::Unknown,
+            }
+        }
+        Inventory::Known(live)
+    }
+
+    /// Remove what shifts that died have left. The caller holds the edit lock.
+    pub(super) fn forget_dead_shifts(&self) {
+        let folder = self.dir.join("finishing");
+        if !fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&folder) else {
+            return;
+        };
+        let mut pairs: BTreeMap<String, Pair> = BTreeMap::new();
+        for item in entries.flatten() {
+            if !item.file_type().is_ok_and(|ft| ft.is_file()) {
+                continue;
+            }
+            let file_name = item.file_name();
+            if is_legacy_temp_name(&file_name) {
+                continue;
+            }
+            let Some((stem, kind)) = parse_entry_name(&file_name) else {
+                continue;
+            };
+            let slot = pairs.entry(stem.to_owned()).or_default();
+            match kind {
+                EntryKind::Json => slot.json = Some(item.path()),
+                EntryKind::Lock => slot.lock = Some(item.path()),
+            }
+        }
+        for (stem, pair) in pairs {
+            let Some(lock_path) = pair.lock else {
+                continue;
+            };
+            let Ok(lock_file) = open_finishing_file(&lock_path, true) else {
+                continue;
+            };
+            if lock_file.try_lock().is_err() {
+                continue;
+            }
+            let Ok(lock_id) = FileId::of_file(&lock_file) else {
+                continue;
+            };
+            let mut lock = Some(lock_file);
+            match pair.json {
+                Some(json_path) => {
+                    let Ok((json_id, _)) = read_list(&json_path) else {
+                        continue;
+                    };
+                    if !same_single_link_file(&lock_path, lock_id) {
+                        continue;
+                    }
+                    if unlink_if_same(&json_path, json_id) {
+                        release_lock_if_same(&lock_path, lock_id, &mut lock);
+                    }
+                }
+                None => {
+                    // Clean known-dead lock-only entries only under exclusive lock
+                    // with fresh absent-list evidence.
+                    let json_path = folder.join(format!("{stem}.json"));
+                    if !is_absent(&json_path) || !same_single_link_file(&lock_path, lock_id) {
+                        continue;
+                    }
+                    release_lock_if_same(&lock_path, lock_id, &mut lock);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn normal_handover_keep_and_release_clean_up_completely() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let mut first = Finishing::new(&queue, &BTreeSet::from(["job-a", "job-b"])).unwrap();
+        let second = Finishing::new(&queue, &BTreeSet::from(["job-c"])).unwrap();
+        assert_ne!(first.list, second.list);
+
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from([
+                "job-a".into(),
+                "job-b".into(),
+                "job-c".into()
+            ]))
+        );
+
+        first.keep(&BTreeSet::from(["job-b"])).unwrap();
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from(["job-b".into(), "job-c".into()]))
+        );
+
+        drop(first);
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from(["job-c".into()]))
+        );
+
+        drop(second);
+        assert_eq!(queue.finishing(), Inventory::Known(BTreeSet::new()));
+        assert_eq!(
+            fs::read_dir(queue.dir.join("finishing")).unwrap().count(),
+            0
+        );
+    }
+
+    #[test]
+    fn concurrent_writer_partial_receipt_window_fails_closed_without_cleanup() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let folder = queue.dir.join("finishing");
+        fs::create_dir_all(&folder).unwrap();
+
+        let lock_path = folder.join("100-42.lock");
+        let lock = create_exclusive_lock(&lock_path).unwrap();
+        lock.try_lock().unwrap();
+
+        assert_eq!(queue.finishing(), Inventory::Unknown);
+        assert!(queue.finishing().protects("any-job"));
+        assert!(!queue.finishing().is_empty());
+
+        queue.forget_dead_shifts();
+        assert!(lock_path.exists());
+
+        let json_path = folder.join("100-42.json");
+        write_list_with(
+            &queue.dir,
+            &folder,
+            &json_path,
+            &BTreeSet::from(["live-job"]),
+            sync_directory,
+        )
+        .unwrap();
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from(["live-job".into()]))
+        );
+        drop(lock);
+    }
+
+    #[test]
+    fn live_lock_rename_fails_closed_and_never_unlinks_replacement() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let finishing = Finishing::new(&queue, &BTreeSet::from(["active-job"])).unwrap();
+
+        let moved_lock = queue.dir.join("finishing").join("999-999.lock");
+        fs::rename(&finishing.lock_path, &moved_lock).unwrap();
+        assert_eq!(queue.finishing(), Inventory::Unknown);
+        assert!(queue.finishing().protects("active-job"));
+
+        queue.forget_dead_shifts();
+        assert!(finishing.list.exists());
+        assert!(moved_lock.exists());
+
+        let replacement_list = finishing.list.clone();
+        let replacement_lock = finishing.lock_path.clone();
+        let staged_list = dir.path().join("replacement.json");
+        let staged_lock = dir.path().join("replacement.lock");
+        fs::write(&staged_list, "[\"replacement-job\"]").unwrap();
+        fs::write(&staged_lock, "replacement-lock").unwrap();
+        fs::rename(&staged_list, &replacement_list).unwrap();
+        fs::rename(&staged_lock, &replacement_lock).unwrap();
+
+        drop(finishing);
+        assert_eq!(
+            fs::read_to_string(&replacement_list).unwrap(),
+            "[\"replacement-job\"]"
+        );
+        assert_eq!(
+            fs::read_to_string(&replacement_lock).unwrap(),
+            "replacement-lock"
+        );
+    }
+
+    #[test]
+    fn drop_never_removes_lock_when_json_unlink_is_refused() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let finishing = Finishing::new(&queue, &BTreeSet::from(["active-job"])).unwrap();
+        let list_path = finishing.list.clone();
+        let lock_path = finishing.lock_path.clone();
+
+        // Replace JSON with a guaranteed distinct inode so unlink_if_same(list) refuses.
+        let staged = dir.path().join("other.json");
+        fs::write(&staged, "[\"other-job\"]").unwrap();
+        fs::rename(&staged, &list_path).unwrap();
+
+        drop(finishing);
+        // Because list was not positively removed, lock must NOT be unlinked into an orphan.
+        assert!(list_path.exists());
+        assert!(lock_path.exists());
+    }
+
+    #[test]
+    fn write_after_rename_sync_failure_reconciles_new_and_keep() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+
+        // In Finishing::new, sync failure after rename rolls back both JSON and lock cleanly.
+        let err = Finishing::new_with_sync(&queue, &BTreeSet::from(["job-a"]), |_| {
+            anyhow::bail!("simulated sync_directory failure")
+        });
+        assert!(err.is_err());
+        assert_eq!(
+            fs::read_dir(queue.dir.join("finishing")).unwrap().count(),
+            0
+        );
+        assert_eq!(queue.finishing(), Inventory::Known(BTreeSet::new()));
+
+        // In Finishing::keep, sync failure after rename updates list_id so Drop still cleans up.
+        let mut live = Finishing::new(&queue, &BTreeSet::from(["job-a", "job-b"])).unwrap();
+        let err = live.keep_with_sync(&BTreeSet::from(["job-b"]), |_| {
+            anyhow::bail!("simulated sync_directory failure")
+        });
+        assert!(err.is_err());
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from(["job-b".into()]))
+        );
+        drop(live);
+        assert_eq!(
+            fs::read_dir(queue.dir.join("finishing")).unwrap().count(),
+            0
+        );
+    }
+
+    #[test]
+    fn keep_refuses_to_overwrite_replaced_paths() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let mut finishing = Finishing::new(&queue, &BTreeSet::from(["job-a", "job-b"])).unwrap();
+
+        let staged = dir.path().join("other.json");
+        fs::write(&staged, "[\"other\"]").unwrap();
+        fs::rename(&staged, &finishing.list).unwrap();
+        assert!(finishing.keep(&BTreeSet::from(["job-b"])).is_err());
+        assert_eq!(fs::read_to_string(&finishing.list).unwrap(), "[\"other\"]");
+    }
+
+    #[test]
+    fn legacy_temp_files_ignored_without_deletion_while_unsafe_names_fail_closed() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let folder = queue.dir.join("finishing");
+        fs::create_dir_all(&folder).unwrap();
+
+        let legacy_tmp = folder.join(".tmpAb12Cd");
+        fs::write(&legacy_tmp, "partial legacy save").unwrap();
+        assert_eq!(queue.finishing(), Inventory::Known(BTreeSet::new()));
+        queue.forget_dead_shifts();
+        assert!(legacy_tmp.exists());
+
+        // Malformed .tmp.json / unsafe names still fail closed.
+        let bad_tmp = folder.join(".tmp.json");
+        fs::write(&bad_tmp, "[\"job-x\"]").unwrap();
+        assert_eq!(queue.finishing(), Inventory::Unknown);
+        fs::remove_file(&bad_tmp).unwrap();
+
+        let bad_name = folder.join("evil..name.json");
+        fs::write(&bad_name, "[\"job-x\"]").unwrap();
+        assert_eq!(queue.finishing(), Inventory::Unknown);
+        queue.forget_dead_shifts();
+        assert!(bad_name.exists());
+        fs::remove_file(&bad_name).unwrap();
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("outside.json");
+            fs::write(&target, "[\"job-x\"]").unwrap();
+            let link = folder.join("100-1.json");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            fs::write(folder.join("100-1.lock"), "").unwrap();
+            assert_eq!(queue.finishing(), Inventory::Unknown);
+            fs::remove_file(&link).unwrap();
+            fs::remove_file(folder.join("100-1.lock")).unwrap();
+
+            let real = folder.join("100-2.json");
+            fs::write(&real, "[\"job-x\"]").unwrap();
+            fs::write(folder.join("100-2.lock"), "").unwrap();
+            let alias = dir.path().join("hardlink.json");
+            fs::hard_link(&real, &alias).unwrap();
+            assert_eq!(queue.finishing(), Inventory::Unknown);
+        }
+    }
+
+    #[test]
+    fn stale_dead_pairs_and_dead_lock_only_are_cleaned_while_json_orphans_are_preserved() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let folder = queue.dir.join("finishing");
+        fs::create_dir_all(&folder).unwrap();
+
+        // Stale dead complete pair.
+        let dead_json = folder.join("100-1.json");
+        let dead_lock = folder.join("100-1.lock");
+        fs::write(&dead_json, "[\"dead-job\"]").unwrap();
+        fs::write(&dead_lock, "").unwrap();
+
+        // Known-dead lock-only entry (unlocked, absent .json) reports known no live jobs
+        // so an existing running consumer is not wedged, while leaving the lock for cleanup.
+        let dead_lock_only = folder.join("100-2.lock");
+        fs::write(&dead_lock_only, "").unwrap();
+
+        let live = Finishing::new(&queue, &BTreeSet::from(["live-job"])).unwrap();
+
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from(["live-job".into()]))
+        );
+        assert!(dead_lock_only.exists());
+
+        #[cfg(unix)]
+        {
+            // An aliased (hard-linked) dead lock-only entry must still fail closed.
+            let alias = dir.path().join("lock-alias");
+            fs::hard_link(&dead_lock_only, &alias).unwrap();
+            assert_eq!(queue.finishing(), Inventory::Unknown);
+            fs::remove_file(&alias).unwrap();
+            assert_eq!(
+                queue.finishing(),
+                Inventory::Known(BTreeSet::from(["live-job".into()]))
+            );
+        }
+
+        queue.forget_dead_shifts();
+        assert!(!dead_json.exists());
+        assert!(!dead_lock.exists());
+        assert!(!dead_lock_only.exists());
+        assert!(live.list.exists());
+        assert!(live.lock_path.exists());
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from(["live-job".into()]))
+        );
+
+        // JSON-only orphan is never cleaned and keeps finishing() unknown.
+        let orphan_json = folder.join("100-3.json");
+        fs::write(&orphan_json, "[\"orphan-job\"]").unwrap();
+        assert_eq!(queue.finishing(), Inventory::Unknown);
+        queue.forget_dead_shifts();
+        assert!(orphan_json.exists());
+        assert_eq!(queue.finishing(), Inventory::Unknown);
+    }
+
+    #[test]
+    fn new_stem_preserves_existing_orphan_json() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let folder = queue.dir.join("finishing");
+        fs::create_dir_all(&folder).unwrap();
+
+        let stamp = 424_241;
+        let pid = 776;
+        let counter = AtomicU64::new(0);
+        let orphan = folder.join(format!("{stamp}-{pid}.json"));
+        fs::write(&orphan, "[\"orphan-job\"]").unwrap();
+
+        let (_lock_path, list, _lock) =
+            allocate_stem(&folder, stamp, pid, &counter, MAX_STEM_ATTEMPTS).unwrap();
+        assert_ne!(list, orphan);
+        assert_eq!(fs::read_to_string(&orphan).unwrap(), "[\"orphan-job\"]");
+    }
+
+    #[test]
+    fn stem_allocation_fails_fast_on_error_and_bounds_collisions() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let folder = queue.dir.join("finishing");
+        fs::create_dir_all(&folder).unwrap();
+
+        // Bounded collision retry: pre-seed two consecutive stems and cap attempts at 2.
+        let stamp = 424_242;
+        let pid = 777;
+        let counter = AtomicU64::new(0);
+        fs::write(folder.join(format!("{stamp}-{pid}.json")), "[\"orphan\"]").unwrap();
+        fs::write(folder.join(format!("{stamp}-{pid}-1.json")), "[\"orphan\"]").unwrap();
+        let err = allocate_stem(&folder, stamp, pid, &counter, 2);
+        assert!(err.is_err());
+
+        // Non-NotFound metadata error (inaccessible directory) returns immediately instead of spinning.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let restricted = dir.path().join("restricted");
+            fs::create_dir_all(&restricted).unwrap();
+            fs::set_permissions(&restricted, fs::Permissions::from_mode(0o000)).unwrap();
+            let result = allocate_stem(&restricted, stamp, pid, &counter, MAX_STEM_ATTEMPTS);
+            fs::set_permissions(&restricted, fs::Permissions::from_mode(0o755)).unwrap();
+            if unsafe { libc::geteuid() } != 0 {
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn exclusive_lock_acquisition_waits_for_brief_shared_reader_and_bounds_contention() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempdir().unwrap();
+        let lock_path = dir.path().join("100-1.lock");
+        let writer = create_exclusive_lock(&lock_path).unwrap();
+
+        // Cooperative case: a concurrent shared-lock reader releases within the bounded window.
+        let held = Arc::new(Barrier::new(2));
+        let reader_path = lock_path.clone();
+        let reader_held = Arc::clone(&held);
+        let reader = thread::spawn(move || {
+            let file = open_finishing_file(&reader_path, false).unwrap();
+            file.try_lock_shared().unwrap();
+            reader_held.wait();
+            thread::sleep(Duration::from_millis(5));
+            drop(file);
+        });
+        held.wait();
+        acquire_exclusive_lock(&writer, LOCK_ATTEMPTS, LOCK_WAIT).unwrap();
+        reader.join().unwrap();
+        drop(writer);
+
+        // Bounded negative control: persistent shared lock fails fast instead of waiting forever.
+        let writer = open_finishing_file(&lock_path, true).unwrap();
+        let start = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let reader_path = lock_path.clone();
+        let reader_start = Arc::clone(&start);
+        let reader_release = Arc::clone(&release);
+        let reader = thread::spawn(move || {
+            let file = open_finishing_file(&reader_path, false).unwrap();
+            file.try_lock_shared().unwrap();
+            reader_start.wait();
+            reader_release.wait();
+            drop(file);
+        });
+        start.wait();
+        assert!(acquire_exclusive_lock(&writer, 3, Duration::from_millis(1)).is_err());
+        release.wait();
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn mixed_old_and_new_versions_interoperate_in_both_directions() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let folder = queue.dir.join("finishing");
+        fs::create_dir_all(&folder).unwrap();
+
+        // Legacy writer creates `<secs>-<pid>.lock` + `<secs>-<pid>.json`.
+        let old_lock_path = folder.join("1700000000-4242.lock");
+        let old_json_path = folder.join("1700000000-4242.json");
+        let old_lock = crate::store::lock(&old_lock_path).unwrap();
+        crate::store::save(&old_json_path, &BTreeSet::from(["legacy-job"])).unwrap();
+
+        let new_shift = Finishing::new(&queue, &BTreeSet::from(["new-job"])).unwrap();
+
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from(["legacy-job".into(), "new-job".into()]))
+        );
+
+        let raw = fs::read_to_string(&new_shift.list).unwrap();
+        let old_reader_view: BTreeSet<String> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(old_reader_view, BTreeSet::from(["new-job".into()]));
+        assert!(crate::store::held(&new_shift.lock_path));
+
+        drop(old_lock);
+        assert_eq!(
+            queue.finishing(),
+            Inventory::Known(BTreeSet::from(["new-job".into()]))
+        );
+        queue.forget_dead_shifts();
+        assert!(!old_json_path.exists());
+        assert!(!old_lock_path.exists());
+        assert!(new_shift.list.exists());
+    }
+
+    #[test]
+    fn status_report_preserves_numeric_finishing_contract() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+
+        let live = Finishing::new(&queue, &BTreeSet::from(["job-a", "job-b"])).unwrap();
+        let mut known_report = serde_json::json!({});
+        queue.tell_hold(&mut known_report).unwrap();
+        assert_eq!(known_report["finishing"], serde_json::json!(2));
+        assert!(known_report.get("finishing_unknown").is_none());
+        drop(live);
+
+        let folder = queue.dir.join("finishing");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("100-1.json"), "[\"orphan\"]").unwrap();
+        let mut unknown_report = serde_json::json!({});
+        queue.tell_hold(&mut unknown_report).unwrap();
+        assert!(unknown_report.get("finishing").is_none());
+        assert_eq!(unknown_report["finishing_unknown"], serde_json::json!(true));
     }
 }
