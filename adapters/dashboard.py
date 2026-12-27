@@ -71,7 +71,7 @@ def zone_names(local, zone):
     # Only newer ones write GMT as GMT+0.
     local = local.replace(tzinfo=zone)
     offset = local.strftime("%z")
-    offset = f"GMT{offset[0]}{int(offset[1:3])}:{offset[3:]}".removesuffix(":00")
+    offset = f"GMT{offset[0]}{int(offset[1:3])}:{offset[3:5]}".removesuffix(":00")
     return local.tzname(), offset, offset.removesuffix("+0")
 
 

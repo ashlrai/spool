@@ -1086,6 +1086,14 @@ class Dashboard(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         D["date_time"](label + other, ZoneInfo(name))
 
+    def test_browser_offset_omits_historical_offset_seconds(self):
+        zone = ZoneInfo("Europe/Paris")
+        local = datetime.datetime(1900, 1, 1, 12, tzinfo=zone)
+        self.assertEqual(
+            D["date_time"]("Jan 1, 1900, 12:00 PM GMT+0:09", zone),
+            int(local.timestamp()),
+        )
+
     def test_command_says_when_the_displayed_time_zone_does_not_match(self):
         row = ["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030, 2:23 PM GMT"]
         argv = [
