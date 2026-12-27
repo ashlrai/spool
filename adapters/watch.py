@@ -139,7 +139,8 @@ def directory(path, follow=True):
     try:
         info = os.stat(path) if follow else os.lstat(path)
     except PermissionError:
-        raise Refused("unreadable", "source_root") from None
+        raise Refused("unreadable", "source_root",
+                      action="restore source directory search permissions, then restart watch") from None
     except OSError:
         return None
     return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None

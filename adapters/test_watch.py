@@ -2176,6 +2176,24 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(raised.exception.fields["component"], "source_root")
                 self.assertFalse(self.calls.exists())
 
+    def test_directory_access_error_explains_search_permissions(self):
+        for follow in (True, False):
+            with self.subTest(follow=follow):
+                with patch.object(
+                    watch.os, "stat" if follow else "lstat",
+                    side_effect=PermissionError("PRIVATE"),
+                ):
+                    with self.assertRaises(watch.Refused) as raised:
+                        watch.directory(self.source.parent, follow=follow)
+                self.assertEqual(
+                    raised.exception.fields,
+                    dict(
+                        reason="unreadable",
+                        component="source_root",
+                        action="restore source directory search permissions, then restart watch",
+                    ),
+                )
+
     @unittest.skipUnless(os.name == "posix", "POSIX search permission")
     def test_source_root_that_turns_unreadable_is_named(self):
         parent = self.root / "parent"
@@ -2196,7 +2214,7 @@ class WatchTests(unittest.TestCase):
             dict(
                 reason="unreadable",
                 component="source_root",
-                action="make it readable or correct its path, then restart watch",
+                action="restore source directory search permissions, then restart watch",
             ),
         )
         pins.check()
