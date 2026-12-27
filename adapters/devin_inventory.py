@@ -154,8 +154,10 @@ def project(raw, plan):
         obj = unique_pairs(pairs, lambda: require(False))
         kept = {key: obj[key] for key in ("families", "slug", "variants", "model_uid", "cost_tier") if key in obj}
         # The same few tiers repeat for every model, so keep one copy of each.
-        if isinstance(kept.get("cost_tier"), str):
-            kept["cost_tier"] = sys.intern(kept["cost_tier"])
+        # Any other text is dropped here, so it never enters the process-wide intern table.
+        if "cost_tier" in kept:
+            cost = kept["cost_tier"]
+            kept["cost_tier"] = sys.intern(cost) if isinstance(cost, str) and cost in PRICE else None
         return kept
 
     families = field(

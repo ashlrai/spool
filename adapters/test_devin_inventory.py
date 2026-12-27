@@ -579,6 +579,13 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(len(tiers), 200)
         self.assertEqual(len({id(tier) for tier in tiers}), 2)
 
+    def test_project_never_interns_unrecognized_cost_tier_text(self):
+        raw = payload(family("swe", model(HIGH, PRIVATE), model(MAX, [PRIVATE])))
+        with patch.object(devin.sys, "intern", wraps=sys.intern) as intern:
+            report = devin.project(raw, "max")
+        intern.assert_not_called()
+        self.assertEqual(report["families"][0]["tiers"], {"unknown": [HIGH, MAX]})
+
     def test_project_rejects_non_json_constants_in_model_fields(self):
         raw = (
             '{"families":[{"slug":"swe","variants":[{"model_uid":"swe-2-1-high",'
