@@ -1852,7 +1852,11 @@ esac
     fs::write(&tool, script).unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
     let id = root.join("id");
-    fs::write(&id, "#!/bin/sh\necho 'root;echo controlled > controlled;#'\n").unwrap();
+    fs::write(
+        &id,
+        "#!/bin/sh\necho 'root;echo controlled > controlled;#'\n",
+    )
+    .unwrap();
     fs::set_permissions(&id, fs::Permissions::from_mode(0o700)).unwrap();
 
     let out = factory.command(&["remote", "pair"]).output().unwrap();
