@@ -106,7 +106,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const match = possibleAmount ? /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line) : null;
         const label = (overlong || match) ? null : line.replace(/\s*:$/, '');
         const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : waiting.length > 0)
-                             ) : namePattern.test(label));
+                             ) : true);
         const skip = !usable || isExcluded(el);
         const known = skip || concealed.get(el) || invisible.get(el) || blank.get(el);
         if (!match || skip) {
@@ -134,6 +134,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&
+            namePattern.test(prior.label) &&
             !hidden(prior.el) && !blank.get(prior.el);
         // An amount with no label of its own or above it needs no style read.
         if (!match[1] && !paired) continue;

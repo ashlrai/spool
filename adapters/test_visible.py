@@ -633,7 +633,7 @@ if (split.reads !== 2) process.exit(4);
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
 function capture() {
-    let reads = 0, next = 0, current = null;
+    let reads = 0, names = 0, next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
@@ -647,12 +647,19 @@ function capture() {
         createRange:()=>({selectNodeContents:()=>null,
             getClientRects:()=>{ reads++; return [rect]; }}),
         elementFromPoint:()=>root};
+    const original = RegExp.prototype.test;
+    RegExp.prototype.test = function(value) {
+        if (this.source.startsWith('^[A-Za-z0-9]')) names++;
+        return original.call(this, value);
+    };
     const result = BODY;
-    return {reads, result};
+    RegExp.prototype.test = original;
+    return {reads, names, result};
 }
-const {reads, result} = capture();
+const {reads, names, result} = capture();
 if (result !== '[["Promotional credits","$5"]]') process.exit(1);
 if (reads !== 2) process.exit(2);
+if (names !== 1) process.exit(3);
 """
         self.node(harness, body)
 
