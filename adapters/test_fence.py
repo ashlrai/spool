@@ -313,6 +313,23 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(kill.call_count, 3)
         sleep.assert_called_once_with(0.1)
 
+    def test_a_process_that_stays_refused_is_not_listed_ten_times_a_second(self):
+        slept = [0]
+
+        def sleep(seconds):
+            slept[0] += seconds
+
+        def ps(*_, **__):
+            return Mock(stdout=b" 7\n" if slept[0] < 10 else b" 1\n")
+
+        refusal = PermissionError(errno.EPERM, "Operation not permitted")
+        with patch("fence.select"), patch("ctypes.CDLL") as library, patch("time.sleep", side_effect=sleep), \
+                patch("subprocess.run", side_effect=ps) as run, patch("os.kill", side_effect=refusal):
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        self.assertLess(run.call_count, 20)
+
     def test_what_is_left_ends_when_a_starter_is_already_gone(self):
         listings = [Mock(stdout=b" 7\n"), Mock(stdout=b" 1\n")]
         with patch("fence.select") as events, patch("ctypes.CDLL") as library, \

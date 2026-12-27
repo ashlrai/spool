@@ -139,12 +139,14 @@ def end_the_rest(name, *starters):
     def refused(pid, service):  # 2 asks about a service, 1 << 30 keeps it out of the system's log.
         return ask(pid, b"mach-lookup", 2 | 1 << 30, service)
 
+    pause = 0.1
     while True:
         listed = []
         with suppress(OSError, subprocess.CalledProcessError):  # Those that are left may have used up all the processes that the user can have.
             listed = subprocess.run(["/bin/ps", "-Axo", "pid="], stdout=subprocess.PIPE, check=True).stdout.split()
         if not listed:  # It lists at least itself, so it failed. That does not mean that all are gone.
-            time.sleep(0.1)
+            time.sleep(pause)
+            pause = min(2 * pause, 1)
             continue
         # Another fence may refuse everything. Only this one tells the two names apart.
         inside = [pid for pid in map(int, listed) if refused(pid, own) > 0 and refused(pid, other) == 0]
@@ -159,7 +161,8 @@ def end_the_rest(name, *starters):
         if not inside:
             return
         if held:
-            time.sleep(0.1)
+            time.sleep(pause)
+            pause = min(2 * pause, 1)
 
 
 def on_mac(folders, program, local=False):
