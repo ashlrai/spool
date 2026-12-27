@@ -955,6 +955,21 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(method["error"]["code"], -32601)
             self.assertIn("Use initialize, ping, tools/list, or tools/call.", method["error"]["message"])
 
+    def test_a_name_of_100_characters_is_answered_in_full(self):
+        name = "x" * 100
+        frames = (dict(id=1, method="tools/call", params=dict(name=name, arguments=dict(command="true"))),
+                  dict(id=2, method=name))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])):
+            with patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+        tool, method = map(json.loads, said.getvalue().splitlines())
+        self.assertEqual(tool["result"]["content"][0]["text"],
+                         f'Unknown tool {name!r}. Call "run" instead.')
+        self.assertEqual(method["error"]["message"],
+                         f"Method not found: {name!r}. Use initialize, ping, tools/list, or tools/call.")
+
     def test_a_call_with_a_non_string_tool_name_follows_the_schema(self):
         for name in None, 7, ["run"]:
             call = dict(id=1, method="tools/call", params=dict(name=name, arguments=dict(command="true")))
