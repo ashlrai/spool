@@ -721,6 +721,17 @@ class CodexTests(unittest.TestCase):
         self.assertIn("It said: Cannot connect with proxy=[hidden]@proxy.example:8080.", said["why"])
         self.assertNotIn("hunter2", said["why"])
 
+    def test_a_refused_codex_start_hides_proxy_passwords_after_empty_or_equals_ending_user_names(self):
+        for user in ("", "dXNlcg=="):
+            for prefix in ("", "proxy="):
+                with self.subTest(user=user, prefix=prefix):
+                    self.env["HTTPS_PROXY"] = f"{user}:hunter2@proxy.example:8080"
+                    how = f"Cannot connect with {prefix}{self.env['HTTPS_PROXY']}"
+                    said = self.say(how, "codex", "--environment", ENVIRONMENT, "start")
+                    self.assertEqual(said["state"], "refused")
+                    self.assertNotIn("hunter2", said["why"])
+                    self.assertIn("[hidden]@proxy.example:8080.", said["why"])
+
     def test_a_refused_codex_start_hides_all_of_a_key_that_begins_with_the_other(self):
         self.env.update(OPENAI_API_KEY=KEY, CODEX_API_KEY=KEY + "-tail")
         said = self.say(f"Key {KEY}-tail failed", "codex", "--environment", ENVIRONMENT, "start")
