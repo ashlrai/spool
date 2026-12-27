@@ -214,24 +214,23 @@ def eligible(report, uid, preview):
     free = getattr(report, "_free", None)
     if free is not None:
         family = free.get(uid)
-    else:
-        family = None
-        for entry in report["families"]:
-            for tier, names in entry["tiers"].items():
-                if not isinstance(names, list):
+        return family is not None and (preview is None or not re.match(r"swe(?:$|[._-])", family))
+    family = None
+    for entry in report["families"]:
+        for tier, names in entry["tiers"].items():
+            if not isinstance(names, list):
+                return False
+            matches = names.count(uid)
+            if matches:
+                if (
+                    matches != 1
+                    or tier != "free"
+                    or family is not None
+                    or (preview is not None and re.match(r"swe(?:$|[._-])", entry["id"]))
+                ):
                     return False
-                matches = names.count(uid)
-                if matches:
-                    if (
-                        matches != 1
-                        or tier != "free"
-                        or family is not None
-                        or (preview is not None and re.match(r"swe(?:$|[._-])", entry["id"]))
-                    ):
-                        return False
-                    family = entry["id"]
-        return family is not None
-    return family is not None and (preview is None or not re.match(r"swe(?:$|[._-])", family))
+                family = entry["id"]
+    return family is not None
 
 
 def inventory(included_only=False):
