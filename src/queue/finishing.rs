@@ -206,6 +206,15 @@ fn open_finishing_file(path: &Path, write: bool) -> Result<File> {
     Ok(file)
 }
 
+/// A read-only shared guard on an existing regular lock, with its identity checked.
+/// This does not create the lock or wait for a writer.
+pub(super) fn read_guard(path: &Path) -> Option<File> {
+    let file = open_finishing_file(path, false).ok()?;
+    let id = FileId::of_file(&file).ok()?;
+    file.try_lock_shared().ok()?;
+    same_single_link_file(path, id).then_some(file)
+}
+
 fn same_single_link_file(path: &Path, expected: FileId) -> bool {
     open_finishing_file(path, false)
         .and_then(|file| FileId::of_file(&file))

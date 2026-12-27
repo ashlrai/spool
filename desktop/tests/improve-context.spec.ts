@@ -1,0 +1,30 @@
+import {expect,test,visit} from './app'
+import {demo} from './demo'
+
+const now=Math.floor(Date.now()/1000)
+const job='improve-main-ship-1'
+const why='Input too large on every considered route: writer minimum request 426911 bytes, largest rejected limit 393216 bytes. Split into smaller jobs with the same checks.'
+const guidance='The request is frozen and still reserves its area. A running improvement loop reads its program once. A narrower program only affects new requests; review the old job and preserve its checks and intent before replacing it.'
+const report={version:1,pool_sha256:'b'.repeat(64),as_of:now,paused:false,running:true,waiting:0,branch:'spool/improve',
+  landed:0,refused:0,nothing:0,broke:0,overtaken:0,granted_units:2,lines:0,
+  open:[{job,area:'ship',angle:'idea',at:now,state:'writing'}],landings:[],refusals:[],workers:[],
+  areas:[{id:'ship',landed:0,closed:0,resting:false}],delivery:{stage:'checking',why:'Checks running'},trouble:null}
+
+test('Improve names a frozen oversized request without saying delivery stopped',async({page})=>{
+  await demo(page,{improve:{...report,blocked_context:[{job,area:'ship',why,guidance,observed_at:now}]}},now)
+  await visit(page,'Improve')
+  const holds=page.locator('.imHolds')
+  await expect(holds).toContainText(job)
+  await expect(holds).toContainText(why)
+  await expect(holds).toContainText(guidance)
+  await expect(holds).not.toContainText('Nothing goes out to GitHub')
+  await expect(holds.getByRole('button',{name:/Retry|Cancel|Replace/})).toHaveCount(0)
+})
+
+test('unknown or absent context evidence is not called an oversized request',async({page})=>{
+  await demo(page,{improve:{...report,blocked_context:null}},now)
+  await visit(page,'Improve')
+  await expect(page.getByRole('heading',{name:'Improve',exact:true})).toBeVisible()
+  await expect(page.locator('.imHolds')).not.toContainText('Input too large')
+  await expect(page.locator('.imHolds')).not.toContainText('The request is frozen')
+})
