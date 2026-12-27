@@ -451,7 +451,7 @@ def server(child, found):
                 code = frame["error"].get("code")
                 require(type(code) is int)
                 raise Unsupported() if code == -32601 else MethodFailed()
-            if not isinstance(frame["result"], dict):
+            if not isinstance(frame.get("result"), dict):
                 raise MethodFailed()
             return frame["result"]
         raise ValueError()
