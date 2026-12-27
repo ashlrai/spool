@@ -24,6 +24,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 
 
@@ -40,6 +41,7 @@ MAX_PAGES = 16
 LIVE_TIMEOUT = 72
 LOCAL_TIMEOUT = 18
 running = set()  # One kill function for each CLI still being read.
+launching = threading.Lock()  # Held until a new CLI is in running.
 
 # Only these literal labels may cross the boundary. Match complete public
 # names (including common runtime spellings), never substrings or free text.
@@ -513,15 +515,26 @@ def server(child, found):
 def run_cli(command, cwd, env, deadline, found=None):
     if time.monotonic() >= deadline:
         raise FutureTimeout()
-    child = subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        start_new_session=not WINDOWS,
-        stdin=subprocess.PIPE if found is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    with launching:
+        child = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            start_new_session=not WINDOWS,
+            stdin=subprocess.PIPE if found is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+
+        def kill():
+            with suppress(OSError):
+                if not WINDOWS:
+                    os.killpg(child.pid, signal.SIGKILL)
+                elif not exited.done():
+                    child.kill()
+
+        exited = background(child.wait)
+        running.add(kill)
 
     def read():
         # The reader closes the pipes. Closing from another thread can hang
@@ -534,15 +547,6 @@ def run_cli(command, cwd, env, deadline, found=None):
             require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
             return raw
 
-    def kill():
-        with suppress(OSError):
-            if not WINDOWS:
-                os.killpg(child.pid, signal.SIGKILL)
-            elif not exited.done():
-                child.kill()
-
-    exited = background(child.wait)
-    running.add(kill)
     job = background(read)
     try:
         # A helper can hold the output open after its CLI has answered and exited.
@@ -683,6 +687,8 @@ def inventory(refresh):
         wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
     except KeyboardInterrupt:
         # A CLI has its own session, so Ctrl-C never reaches it.
+        # Wait for a launch under way. Never released, so no other CLI can start.
+        launching.acquire()
         for kill in list(running):
             kill()
         raise

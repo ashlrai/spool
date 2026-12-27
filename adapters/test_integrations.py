@@ -2211,15 +2211,20 @@ class Integrations(unittest.TestCase):
 
         def spawn(*args, **kwargs):
             children.append(real_popen(*args, **kwargs))
+            started.set()
+            scan.time.sleep(0.3)  # The interrupt lands before the launch is recorded.
             return children[-1]
 
         def linger(cli, binary, keys, deadline, path=None):
-            scan.run_cli(command, str(ROOT), {}, deadline)
+            try:
+                scan.run_cli(command, str(ROOT), {}, deadline)
+            finally:
+                # A scan can go on to its next CLI.
+                scan.run_cli(command, str(ROOT), {}, deadline)
 
         def interrupt(jobs, **kwargs):
             # run_cli waits on a list; inventory waits on its jobs.
             if isinstance(jobs, list):
-                started.set()
                 return real_wait(jobs, **kwargs)
             self.assertTrue(started.wait(5))
             raise KeyboardInterrupt
@@ -2233,6 +2238,8 @@ class Integrations(unittest.TestCase):
             patch("integrations.scan", side_effect=linger),
             patch("integrations.subprocess.Popen", side_effect=spawn),
             patch("integrations.wait", side_effect=interrupt),
+            # An interrupt keeps the lock, so other tests need their own.
+            patch("integrations.launching", threading.Lock(), create=True),
         ):
             try:
                 with self.assertRaises(KeyboardInterrupt):
@@ -2241,6 +2248,8 @@ class Integrations(unittest.TestCase):
                     children[0].wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     self.fail("the CLI kept running after the interrupt")
+                scan.time.sleep(0.5)
+                self.assertEqual(len(children), 1, "a CLI started after the interrupt")
             finally:
                 for child in children:
                     child.kill()
