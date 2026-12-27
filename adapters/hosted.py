@@ -716,7 +716,12 @@ def answer(args):
                                              f"started a session. The session may still start. Look for one at "
                                              f"{PAGES[args.maker]} before trying again.")
         except Exception as failed:
-            detail = f"{failed} " if isinstance(failed, InvalidReply) else ""
+            if isinstance(failed, InvalidReply):
+                detail = f"{failed} "
+            elif isinstance(failed, OSError) and str(failed).isdigit():
+                detail = f"The service answered with status {failed}. "
+            else:
+                detail = ""
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:

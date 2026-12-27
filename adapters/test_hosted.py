@@ -1999,6 +1999,15 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("did not send a complete answer", said["why"])
         self.assertIn(hosted.PAGES["grok"], said["why"])
 
+    def test_an_unclear_start_names_the_http_status(self):
+        for status in (408, 503):
+            with self.subTest(status=status):
+                self.replies = [(status, {})]
+                said = self.say(*self.DEVIN, "start")
+                self.assertEqual(said["state"], "unclear")
+                self.assertIn(f"answered with status {status}", said["why"])
+                self.assertIn(hosted.PAGES["devin"], said["why"])
+
     def test_a_refused_session_check_or_stop_says_what_to_check(self):
         for action, state in [("look", "unknown"), ("stop", "by_hand")]:
             with self.subTest(action):
