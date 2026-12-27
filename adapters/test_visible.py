@@ -1678,6 +1678,28 @@ if (project(true) !== "") process.exit(2);
 """
         self.node(harness, visible._METERS)
 
+    def test_meter_inside_a_form_rejects_the_dashboard(self):
+        harness = r"""
+function project(form) {
+    const meter = {getAttribute:()=>"38% used"};
+    const card = {innerText:"This week\nResets Monday 3:30 PM",
+        querySelectorAll:()=>[meter], querySelector:()=>null};
+    const panel = {closest:()=>null,
+        querySelector:s => form && s.split(",").includes('form div[role="meter"]') ? meter : null,
+        querySelectorAll:s => s.startsWith("h1") ? [{closest:()=>panel}] : [meter]};
+    meter.parentElement = card;
+    card.parentElement = panel;
+    meter.closest = () => panel;
+    const visible = () => true, clean = s => s.trim(), text = () => "Usage", rows = [];
+    const document = {querySelectorAll:()=>[panel]};
+    BODY
+    return JSON.stringify(rows);
+}
+if (project(false) !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
+if (project(true) !== "") process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
     def test_meter_ancestor_without_inner_text_does_not_crash(self):
         harness = r"""
 const all = e => [e, ...e.kids.flatMap(all)];
