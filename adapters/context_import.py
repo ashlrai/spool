@@ -438,6 +438,8 @@ def section(lines, title):
             continue
         if fence is not None:
             continue
+        # A fence mark inside a raw XML block is no fence and could hide the next heading.
+        require(not stripped.startswith(("<?", "<!")), "unsupported_format")
         if stripped.startswith("#"):
             match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:

@@ -661,6 +661,20 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
         self.assertFalse(self.output.exists())
 
+    def test_raw_xml_block_cannot_hide_the_next_section(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        for start, end in (("<?php", "?>"), ("<![CDATA[", "]]>"), ("<!NOTE", ">")):
+            self.note.write_text("# Summary\n" + ANS + "\n" + start + "\n```\n" + end
+                                 + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
+            with self.subTest(start=start):
+                with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        self.assertFalse(self.output.exists())
+        chosen = "# Summary\n```php\n<?php\n# code\n```\n" + ANS
+        self.note.write_text(chosen + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
+        self.assertEqual(self.write(args)["text"], chosen)
+
     def test_nonbreaking_space_does_not_close_a_code_fence(self):
         chosen = "# Summary\n" + ANS
         self.note.write_text("```\n```\u00a0\n# Summary\nPRIVATE_CODE\n```\n" + chosen
