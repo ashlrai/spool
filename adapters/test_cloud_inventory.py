@@ -643,8 +643,17 @@ class InventoryTests(unittest.TestCase):
         with patch.object(cloud, "SEARCH", folders), patch.object(cloud, "WINDOWS", True):
             self.assertEqual(cloud.executable("codex"), shim)
 
+    def test_windows_shim_in_program_files_x86_is_found(self):
+        folder = self.root / "Program Files (x86)"
+        folder.mkdir()
+        shim = folder / "codex.cmd"
+        shim.write_bytes(b"never execute")
+        shim.chmod(0o700)
+        with patch.object(cloud, "SEARCH", (folder,)), patch.object(cloud, "WINDOWS", True):
+            self.assertEqual(cloud.executable("codex"), shim)
+
     def test_windows_shim_path_rejects_command_metacharacters(self):
-        for char in '&|<>^()%!"':
+        for char in '&|<>^%!"':
             with self.subTest(char=char):
                 folder = self.root / ("bad" + char + "path")
                 with patch.object(cloud, "folder_entries", return_value={"codex.cmd"}), \
