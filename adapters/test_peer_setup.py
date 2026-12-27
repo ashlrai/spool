@@ -1033,6 +1033,19 @@ class PeerSetupTests(unittest.TestCase):
         self.worker.chmod(0o600)
         self.call("different", current=BEFORE)
 
+    def test_an_unsafe_folder_says_which_one_to_fix(self):
+        self.prior()
+        for path, shown in ((self.home, "~"), (self.folder, "~/spool-home")):
+            path.chmod(0o770)
+            stream = io.StringIO()
+            with redirect_stderr(stream):
+                self.call("unsafe")
+            self.assertEqual(stream.getvalue(),
+                             f"{shown} must be a folder with no setuid bit, that you own and can read and enter "
+                             "and only you can write; fix it, then retry\n")
+            path.chmod(0o700)
+        self.call("different", current=BEFORE)
+
     def test_conflicting_backup_is_reported_before_scanning_workers(self):
         self.prior()
         self.backup.write_bytes(b"existing")

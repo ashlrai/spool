@@ -306,12 +306,16 @@ def setup(worker_sha256, expected, payload_hex):
     require(home.startswith("/") and not home.startswith("//")
             and os.path.normpath(home) == home)
     with ExitStack() as handles:
-        def directory(name, parent=None):
+        def directory(shown, name, parent):
             fd = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
             handles.callback(os.close, fd)
             info = os.fstat(fd)
-            owned(info)
-            require(info.st_mode & 0o500 == 0o500)
+            try:
+                owned(info)
+                require(info.st_mode & 0o500 == 0o500)
+            except ValueError:
+                raise Unsafe(f"{shown} must be a folder with no setuid bit, that you own and can read and enter "
+                             "and only you can write; fix it, then retry") from None
             return fd, identity(info)
 
         # A symlink in any part would name a different folder.
@@ -325,7 +329,7 @@ def setup(worker_sha256, expected, payload_hex):
                 info = os.fstat(parent)
                 require(info.st_uid in (0, os.geteuid()))
                 require(not info.st_mode & 0o022 or info.st_mode & 0o1000)
-            root, root_id = directory(parts[-1], parent)
+            root, root_id = directory("~", parts[-1], parent)
         except FileNotFoundError:
             require(lookup(None, home) is not None)
             raise
@@ -346,7 +350,7 @@ def setup(worker_sha256, expected, payload_hex):
                     os.mkdir(FOLDER, mode=0o700, dir_fd=root)
             finally:
                 os.umask(umask)
-        folder, folder_id = directory(FOLDER, root)
+        folder, folder_id = directory(f"~/{FOLDER}", FOLDER, root)
         if initial is not None:
             unchanged(identity(initial) == folder_id)
         lock = fcntl.LOCK_EX if install else fcntl.LOCK_SH
