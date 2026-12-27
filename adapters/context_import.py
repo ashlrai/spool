@@ -272,9 +272,6 @@ def archive_entries(stream):
         span = finish - start
         if span < 4097 * 46:
             return entries
-        if start >= base:
-            require(tail.count(b"PK\x01\x02", start - base, pos) <= 4096, "archive_size")
-            return entries
     count(start, span)
     return entries
 
@@ -287,13 +284,9 @@ def archive_member(stream, name, limit):
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")
-        matches = []
-        for entry in members:
-            if entry.filename == name:
-                matches.append(entry)
-                if len(matches) == 2:
-                    break
-        item = only(matches, "select_one_member")
+        matches = (entry for entry in members if entry.filename == name)
+        item = next(matches, None)
+        require(item is not None and next(matches, None) is None, "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)
