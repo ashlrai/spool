@@ -1161,6 +1161,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(calls, ["  exec  Run"])
 
+    def test_repeated_command_rows_match_once(self):
+        text = "Usage: codex\nCommands:\n" + "  exec  Run\n" * 16
+        with patch.object(cloud.re, "match", wraps=cloud.re.match) as match:
+            _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(match.call_count, 1)
+
     def test_deeply_indented_command_lines_skip_row_matching(self):
         calls = []
         real_match = cloud.re.match
