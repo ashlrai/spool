@@ -1911,12 +1911,19 @@ class VisibleTests(unittest.TestCase):
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
-        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)"),
-                             (7, "../private")):
+        for index, value in ((1, "CHROME"), (7, "../private")):
             previous = self.args[index]
             self.args[index] = value
             self.observe(error=INVALID_OPTIONS)
             self.args[index] = previous
+        self.spawn.assert_not_called()
+
+    def test_invalid_label_option_says_what_to_correct(self):
+        for label in ("Promotional credits:", "", "a\nb", "a'; alert(1)"):
+            self.args[5] = label
+            self.observe(error=(
+                "Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
+                "start with a letter or digit and omit surrounding spaces.\n"))
         self.spawn.assert_not_called()
 
     def test_oversized_grant_limit_says_what_to_correct(self):

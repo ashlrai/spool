@@ -361,6 +361,10 @@ def require_option(ok):
                        "with --help, correct them, and retry.")
 
 
+_INVALID_LABEL = ("Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
+                  "start with a letter or digit and omit surrounding spaces.")
+
+
 def _valid_label(label):
     return (isinstance(label, str) and label == label.strip() and
             bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
@@ -439,8 +443,7 @@ def read_visible(browser, url, label):
     if url not in PAGES:
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
-        raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
-                         "start with a letter or digit and omit surrounding spaces.")
+        raise ValueError(_INVALID_LABEL)
     try:
         value = _read(browser, _SCRIPT, url, 64, label)
         require(re.fullmatch(
@@ -544,7 +547,8 @@ def observe(argv):
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
     require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
-    require_option(_valid_label(args.label))
+    if not _valid_label(args.label):
+        raise _Problem(_INVALID_LABEL)
     if args.limit_cents is not None and args.limit_cents > 10**14:
         raise _Problem("The grant limit exceeds 100000000000000 cents. Check the original grant "
                        "and enter --limit-cents in cents within that limit, then retry.")
