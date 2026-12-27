@@ -1756,6 +1756,28 @@ class WatchTests(unittest.TestCase):
                 pins.check()
         clock.sleep.assert_called_once_with(1)
 
+    def test_input_touched_while_rehashing_is_read_again(self):
+        pins = watch.Pins()
+        pins.pin(self.guard, "verify_file")
+        info = self.guard.stat()
+
+        def touch(seconds):
+            os.utime(self.guard, ns=(info.st_atime_ns, info.st_mtime_ns + seconds * 10**9))
+
+        touch(2)
+        later = iter([4])
+        real_open = os.open
+
+        def open_then_touch(path, flags):
+            fd = real_open(path, flags)
+            for seconds in later:
+                touch(seconds)
+            return fd
+
+        with patch.object(watch.os, "open", open_then_touch):
+            pins.check()
+        self.assertEqual(pins.files[self.guard][1], watch.stamp(self.guard))
+
     def test_touched_verify_file_is_not_statted_twice_before_rehashing(self):
         pins = watch.Pins()
         pins.pin(self.guard, "verify_file")

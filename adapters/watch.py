@@ -262,11 +262,15 @@ class Pins:
                     changed = (info.st_dev, info.st_ino) != before[:2]
                 if changed:
                     require(path.resolve(strict=True) == target)
-                    now = None
-                    if path in self.verify_files:
+                    for retries in (2, 1, 0):
                         now = stamp(target)
-                        require(now[5] == 1)
-                    now, current = fingerprint(target, None, now)
+                        require(path not in self.verify_files or now[5] == 1)
+                        try:
+                            now, current = fingerprint(target, None, now)
+                            break
+                        except ValueError:
+                            # A touch or save during the read proves nothing. Read it again.
+                            require(retries and not unchanged(target, now))
                     require(digest == current)
             except PermissionError:
                 raise Refused("unreadable", kind) from None
