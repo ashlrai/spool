@@ -1841,6 +1841,25 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
         self.assertFalse(aside.exists())
 
+    def test_a_folder_that_cannot_be_put_back_says_where_it_lies(self):
+        folder = self.target()
+        told, row = self.seen(folder)
+        rename = os.rename
+
+        def denied(source, target):
+            if target == folder.name:
+                raise PermissionError(13, "Permission denied")
+            return rename(source, target)
+
+        with patch.object(storage, "opened", return_value=None), patch.object(storage.os, "rename", denied):
+            self.assertEqual(told.remove(row), 0)
+        aside, = folder.parent.iterdir()
+        self.assertFalse(told.complete)
+        self.assertEqual(told.refused, {
+            str(folder): f"could not be put back (Permission denied), look for it in {aside} "
+                         "and move it back before you clean again"})
+        self.assertTrue((aside / "debug/deps/libapp.rlib").exists())
+
     def test_a_disk_error_marks_a_measurement_incomplete(self):
         folder = self.target()
         told = storage.Storage(60)

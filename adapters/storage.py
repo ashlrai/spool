@@ -833,7 +833,12 @@ class Storage:
                         "was still being measured again when time ran out, so its removal was stopped, "
                         "clean again with more seconds")
                 if not os.path.lexists(name):
-                    patiently(os.rename, aside, name)
+                    try:
+                        patiently(os.rename, aside, name)
+                    except OSError as denied:
+                        self.refuse(row.path,
+                            f"could not be put back ({denied.strerror}), look for it in {os.path.join(parent, aside)} "
+                            "and move it back before you clean again")
                 return 0
             try:
                 if row.build and os.path.lexists(name + ".json"):
