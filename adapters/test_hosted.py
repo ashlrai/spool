@@ -532,6 +532,13 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "refused")
         self.assertEqual(len(self.called()), 2)
 
+    def test_a_codex_start_keeps_its_deadline_when_codex_does_not_read_the_task(self):
+        (self.root / "codex").write_text(f"#!{sys.executable} -IS\nimport time\ntime.sleep(10)\n")
+        self.job["task"] = "x" * (1 << 20)
+        said = self.say("deaf", "codex", "--environment", ENVIRONMENT, "--seconds", "1", "start")
+        self.assertEqual(said["state"], "unclear")
+        self.assertIn("did not say within 1 seconds", said["why"])
+
     def test_a_refused_codex_start_says_what_codex_said(self):
         said = self.say("The model `gpt-99` does not exist.", "codex", "--environment", ENVIRONMENT, "start")
         self.assertEqual(said["state"], "refused")

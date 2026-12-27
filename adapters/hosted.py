@@ -19,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -239,18 +240,16 @@ def codex_start(args, job):
                    or key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY",
                               "LC_NUMERIC", "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION",
                               "LC_MEASUREMENT", "LC_NAME", "LC_PAPER", "LC_TELEPHONE")}
-            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True, env=env,
-                                   stdin=subprocess.PIPE, stdout=log, stderr=log)
+            with tempfile.TemporaryFile() as given:  # A pipe would wait for Codex to read a long task.
+                given.write(task)
+                given.seek(0)
+                run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True, env=env,
+                                       stdin=given, stdout=log, stderr=log)
         except OSError as failed:
             run = failed
     if isinstance(run, OSError):
         path.unlink(missing_ok=True)
         raise Refused(f"`codex` could not be started: {run.strerror or run}.") from None
-    try:
-        run.stdin.write(task)
-        run.stdin.close()
-    except BrokenPipeError:
-        pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
     over, pending, signed_out, last, delay = False, bytearray(), False, "nothing", 0.2
     with codex_read(path) as log:
