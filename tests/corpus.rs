@@ -277,9 +277,7 @@ fn equal_text_in_two_buffers_is_fingerprinted_once_per_buffer() {
 fn empty_examples_at_different_addresses_are_fingerprinted_once() {
     use std::cell::Cell;
     let bytes = vec![0; 500];
-    let examples: Vec<&[u8]> = (0..500)
-        .flat_map(|i| [&bytes[i..i], &b"x"[..]])
-        .collect();
+    let examples: Vec<&[u8]> = (0..500).flat_map(|i| [&bytes[i..i], &b"x"[..]]).collect();
     let calls = Cell::new(0);
     let (_, ranges, runs) = odd::pack_with(examples, |text| {
         calls.set(calls.get() + 1);
