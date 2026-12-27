@@ -250,6 +250,8 @@ async function sample(profile, ticket) {
       return "dashboard unavailable. It retries automatically. If it continues, check sign-in and " + setting +
         " in browser.json, and that the page is in English" +
         (profile.source === "grok" ? "." : " with US dollars.") +
+        // The reader also returns nothing when every credit is used up.
+        (["openai", "anthropic"].includes(profile.source) ? " If no credit is left there, nothing needs fixing." : "") +
         " After editing browser.json, unregister the reader and prepare a new one in a new folder.";
     }
     if (!reply || typeof reply !== "object" || typeof reply.ok !== "boolean") {

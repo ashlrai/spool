@@ -1063,8 +1063,23 @@ test("unreadable dashboard guidance names only the settings each source uses", a
     "grok: dashboard unavailable. It retries automatically. If it continues, check sign-in and the account text " +
       "in browser.json, and that the page is in English." + next,
     "openai: dashboard unavailable. It retries automatically. If it continues, check sign-in and the account text " +
-      "and time zone in browser.json, and that the page is in English with US dollars." + next,
+      "and time zone in browser.json, and that the page is in English with US dollars." +
+      " If no credit is left there, nothing needs fixing." + next,
   ]);
+});
+
+test("only credit pages say that a used-up credit needs no repair", async () => {
+  const profiles = [
+    profile,
+    { source: "grok", account: "Example Org", labels: ["weekly"] },
+    { source: "openai", account: "Example Org", labels: ["credit"] },
+    { source: "anthropic", account: "Example Org", labels: ["credit"] },
+  ];
+  const w = worker({ profiles, read: ({ result }) => { result.result = null; } });
+  await w.click();
+  const lines = w.titles.at(-1).split("\n").slice(1);
+  assert.deepEqual(lines.map(line => line.includes("If no credit is left there, nothing needs fixing.")),
+    [false, false, true, true]);
 });
 
 test("an unopened browser tab is named and the next poll retries it", async () => {
