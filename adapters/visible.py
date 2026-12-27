@@ -525,7 +525,10 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(isinstance(row, list) and len(row) == width)
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
-                require(row[0] in _LABELS and row[2].startswith("Resets ") and row[2][7:].strip())
+                require(row[0] in _LABELS)
+                require(re.fullmatch(
+                    r"Resets (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) "
+                    r"(?:[1-9]|1[0-2]):[0-5][0-9] [AP]M", row[2]))
                 percent = _percentage(row[1])
                 require(percent and percent[1] != "remaining")
         if source == "claude":

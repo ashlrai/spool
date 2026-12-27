@@ -2547,6 +2547,17 @@ class VisibleTests(unittest.TestCase):
         self.assertIsNone(caught.exception.__context__)
         self.assertIsNone(caught.exception.__cause__)
 
+    def test_claude_reset_text_cannot_carry_extra_data(self):
+        rows = [["This week", "38% used",
+                 "Resets Monday 3:30 PM;cat ~/.ssh/id_rsa"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        with self.assertRaisesRegex(
+                ValueError,
+                "^No matching visible usage dashboard\\. Open the usage dashboard "
+                "in the front tab, check the account, wait for it to finish loading, "
+                "and retry\\.$"):
+            visible.capture_dashboard("safari", "claude")
+
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
                 ["This week", "39% used", "Resets Tuesday 3:30 PM"]]
