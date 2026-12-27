@@ -1477,6 +1477,21 @@ for (const tag of ["form", "iframe", "object", "embed"])
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_account_buttons_with_loading_contents_are_ignored(self):
+        harness = r"""
+function project(busy) {
+    const button = {value:"Selected Org", getAttribute:()=>null, closest:()=>null,
+        querySelector:s => busy && s.includes('[aria-busy="true" i]') ? {} : null};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [button]};
+    BODY
+    return JSON.stringify(accounts);
+}
+if (project(false) !== '["Selected Org"]') process.exit(1);
+if (project(true) !== "[]") process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_pagination_controls_count_when_not_visible(self):
         harness = r"""
 function project() {

@@ -232,7 +232,7 @@ _BUTTONS = r"""
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && (name.length <= 128 || Array.from(name).length <= 128) &&
             !b.closest('form,table,[aria-busy="true" i],[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
-            !b.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable]');
+            !b.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable],[aria-busy="true" i]');
         if (!candidate || !visible(b)) continue;
         accounts.push(name);
         if (accounts.length > 64) return '';
