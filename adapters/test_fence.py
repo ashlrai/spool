@@ -1707,6 +1707,17 @@ class CommandTests(unittest.TestCase):
         exception = '(allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))'
         self.assertLess(rules.index("(deny mach-register)"), rules.index(exception))
 
+    def test_mach_services_are_closed_even_when_the_network_is_allowed(self):
+        with patch("os.open", side_effect=OSError(errno.ENXIO, "no terminal")), patch("fence.aside"):
+            argv = fence.on_mac({}, ["true"])
+        rules = argv[argv.index("-p") + 1]
+        self.assertIn("(deny mach-lookup)", rules)
+        self.assertIn('(global-name (string-append (param "NAME") "-"))', rules)
+        self.assertLess(
+            rules.index("(deny mach-lookup)"),
+            rules.index('(allow mach-lookup (global-name "com.apple.FSEvents")'),
+        )
+
     def test_macos_rules_are_not_copied_again_for_every_folder(self):
         copied = [0]
 
@@ -1953,6 +1964,7 @@ attempt("child", lambda: os.waitpid(-1, os.WNOHANG))
     @unittest.skipUnless(MAC, "these are ways of macOS")
     def test_no_app_disk_or_setting_changes_for_it(self):
         ways = [(way, 0) for way in "lsopen appleevent-send job-creation user-preference-write file-mount mach-priv-task-port".split()]
+        ways.append(("mach-lookup", 2, "com.apple.pasteboard.1"))
         ways.append(("mach-lookup", 12, "com.example.helper"))  # An XPC service. It would run outside.
         ways.append(("mach-register", 2, "com.example.own"))
         self.assertEqual(self.refused(*ways, ("file-read-data", 0)), ways)
