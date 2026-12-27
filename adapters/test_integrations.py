@@ -1672,6 +1672,32 @@ class Integrations(unittest.TestCase):
             )
             self.assertEqual(out.getvalue(), "")
 
+    def test_interrupted_report_write_says_to_run_again_without_a_traceback(self):
+        class Interrupted(io.StringIO):
+            def flush(self):
+                raise KeyboardInterrupt
+
+            def close(self):
+                # A real stream closes even when its last flush fails.
+                io.StringIO.close(self)
+
+        out, err = Interrupted(), io.StringIO()
+        with (
+            patch("integrations.inventory", return_value={}),
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
+            try:
+                status = scan.main([])
+            except KeyboardInterrupt:
+                self.fail("the interrupt escaped as a traceback")
+        self.assertEqual(status, 130)
+        self.assertTrue(out.closed)
+        self.assertEqual(
+            err.getvalue(),
+            "Integration inventory interrupted. Run the same command again to get a report.\n",
+        )
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Run python3 -I -S integrations.py to check local SDKs only."),

@@ -754,10 +754,11 @@ def main(args):
     if args not in ([], ["--refresh"]):
         complain("Unknown arguments. Run integrations.py with no arguments or with --refresh.")
         return 2
+    interrupted = "Integration inventory interrupted. Run the same command again to get a report."
     try:
         report = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
     except KeyboardInterrupt:
-        complain("Integration inventory interrupted. Run the same command again to get a report.")
+        complain(interrupted)
         return 130
     except Exception as error:
         hint = (
@@ -773,10 +774,13 @@ def main(args):
             raise OSError()
         # A buffered write can fail as late as exit, so flush while it can be reported.
         print(report, flush=True)
-    except (OSError, ValueError):
+    except (KeyboardInterrupt, OSError, ValueError) as error:
         # Closing drops the unsent text, so exit does not try to write it again.
         with suppress(OSError, AttributeError):
             sys.stdout.close()
+        if isinstance(error, KeyboardInterrupt):
+            complain(interrupted)
+            return 130
         complain(
             "Integration inventory was not written. Check the output pipe or disk, "
             "then run integrations.py again."
