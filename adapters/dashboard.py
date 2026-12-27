@@ -352,7 +352,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     def grant_scopes(text):
         parts = [part.strip() for part in text.split(",")]
         require(all(parts) and len(set(parts)) == len(parts))
-        return sorted(parts)
+        return parts
 
     cell_text = cache(require_text)
 
@@ -411,7 +411,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     if evidence is not None:
         def identity(end):
             _, start, total, scopes = issued[end]
-            return fingerprint(["row-v1", evidence["scope_sha256"], start, end, total, scopes])
+            return fingerprint(["row-v1", evidence["scope_sha256"], start, end, total, sorted(scopes)])
 
         evidence["row_sha256"] = identity(first)
         evidence["depleted"] = sorted(identity(end) for end in issued if end < first and not issued[end][0])

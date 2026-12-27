@@ -932,6 +932,23 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(calls), 21)
         self.assertEqual(calls.count("$120"), 1)
 
+    def test_grant_scopes_are_sorted_only_for_recorded_identities(self):
+        rows = [
+            ["Promo", "$1 of $10", f"API, Scope {i}", f"Jan {i + 2}, 2030", "Dec 1, 2029"]
+            for i in range(20)
+        ]
+        counted = mock.Mock(wraps=sorted)
+        with mock.patch.dict(D["grants"].__globals__, {"sorted": counted}):
+            self.assertEqual(D["grants"]("anthropic", rows, ZONE, NOW, "Promo")[0], 1000)
+        self.assertEqual(counted.call_count, 0)
+        seen = []
+        for scope in ("API, Batch API", "Batch API, API"):
+            evidence = {"scope_sha256": "x"}
+            rows[0][2] = scope
+            D["grants"]("anthropic", rows[:1], ZONE, NOW, "Promo", evidence=evidence)
+            seen.append(evidence)
+        self.assertEqual(seen[0], seen[1])
+
     def test_shared_grant_scopes_are_parsed_once_per_table(self):
         splits = 0
 
