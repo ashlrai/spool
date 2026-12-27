@@ -255,6 +255,11 @@ def report(rows, now, plan=None):
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
         label, value, hint = row
+        if not all(isinstance(part, str) for part in row):
+            raise Failure(
+                "No display reading. desktop.swift printed a quota row with a nontext value. "
+                "Restore the original file or use an offline mode listed in --help."
+            )
         # A failed lookup would carry unknown panel text in its KeyError.
         require(label in LABELS)
         key = LABELS[label]

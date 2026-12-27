@@ -297,6 +297,23 @@ class DesktopTests(unittest.TestCase):
         ):
             self.display([DAY, [WEEK[0], WEEK[1], hint]])
 
+    def test_nontext_panel_row_values_are_named(self):
+        expected = (
+            "No display reading. desktop.swift printed a quota row with a nontext value. "
+            "Restore the original file or use an offline mode listed in --help.\n"
+        )
+        for row in (
+            [None, WEEK[1], WEEK[2]],
+            [WEEK[0], None, WEEK[2]],
+            [WEEK[0], WEEK[1], None],
+        ):
+            self.read.side_effect = [json.dumps([row]).encode(), b""]
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), expected)
+
     def test_malformed_helper_output_is_named(self):
         for payload in (b"\xff", b"{"):
             self.read.side_effect = [payload, b""]
