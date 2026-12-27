@@ -376,20 +376,28 @@ def chatgpt(raw, args):
 def section(lines, title):
     require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
     start = depth = end = None
-    fence = None
+    fence, inset = None, 0
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
         if "<" in line:
             require(not re.search(r"<(?:script|pre|style|textarea)(?:\s|>|$)", line, re.IGNORECASE),
                     "unsupported_format")
         stripped = line.lstrip(" ")
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(("```", "~~~")) else None
+        # A line left of its list item ends that item and the fence inside it.
+        if fence is not None and stripped and len(line) - len(stripped) < inset:
+            fence = None
+        marker = None
+        if stripped.startswith(("```", "~~~")):
+            if len(line) - len(stripped) <= (3 if fence is None else inset + 3):
+                marker = re.match(r"(`{3,}|~{3,})(.*)$", stripped)
+        elif fence is None and ("```" in stripped or "~~~" in stripped):
+            marker = re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(`{3,}|~{3,})(.*)$", line)
         if marker:
             mark = marker[1]
             if fence is None:
                 # Backticks closed on the same line are inline code, not a fence.
                 if mark[0] == "~" or "`" not in marker[2]:
-                    fence = mark
+                    fence, inset = mark, marker.start(1)
             elif mark.startswith(fence) and not marker[2].strip(" \t"):
                 fence = None
             continue

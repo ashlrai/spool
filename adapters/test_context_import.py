@@ -479,6 +479,16 @@ class Import(unittest.TestCase):
         note = self.write(self.args("markdown", self.note, "--heading", "Summary"))
         self.assertEqual(note["text"], chosen)
 
+    def test_code_fence_in_a_list_item_does_not_extend_selected_section(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        for item, pad in (("- ", "  "), ("10. ", "    ")):
+            opened = "# Summary\n" + ANS + "\n" + item + "```sh\n" + pad + "# code"
+            for chosen in (opened + "\n" + pad + "```", opened):
+                self.note.write_text(chosen + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
+                with self.subTest(chosen=chosen):
+                    self.assertEqual(self.convert(*args)["memories"][0]["sha256"],
+                                     converter.digest(chosen.encode()))
+
     def test_underlined_heading_ends_the_selected_section(self):
         chosen = "## Summary\n" + ANS + "\n\n---\n- item\n---"
         args = self.args("markdown", self.note, "--heading", "Summary")
