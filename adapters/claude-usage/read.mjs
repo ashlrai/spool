@@ -293,7 +293,6 @@ export async function collect(query, options, config) {
     );
   }
   let timer;
-  let finish;
   let answered;
   let sent;
   let listed;
@@ -359,7 +358,18 @@ export async function collect(query, options, config) {
         );
       }
     })();
-    for await (const event of events) {
+    // Leaving the loop asks the stream to end, but never waits for it. That can
+    // hang, and must not hold back a good reading or make a refusal look late.
+    const source = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => events.next(),
+        return: async () => {
+          events.return().catch(() => {});
+          return {};
+        },
+      }),
+    };
+    for await (const event of source) {
       if (closed) return;
       if (showsOnly(event)) {
         const eventSession = event.session_id;
@@ -426,17 +436,13 @@ export async function collect(query, options, config) {
       const sample = observation(report, options, observed);
       const models = names && (await Promise.race([names, undefined]));
       complete = true;
-      // Leaving the loop waits for the stream to end. That can hang, and must
-      // not hold back a reading that passed every check.
-      finish(models ? { ...sample, models: { claude: models } } : sample);
-      return;
+      return models ? { ...sample, models: { claude: models } } : sample;
     }
     const what = answered ? "finished" : "answered";
     throw late(`Claude Code closed the connection before it ${what} /usage. ` + RETRY);
   };
   try {
-    const timeout = new Promise((done, reject) => {
-      finish = done;
+    const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
         const what = answered ? "finish /usage" : "answer";
         let why =

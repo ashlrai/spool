@@ -1661,6 +1661,30 @@ test("an event stream that hangs as it closes still returns the reading", async 
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("an event stream that hangs as it closes cannot make paid usage look late", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = {};
+  let closing = false;
+  async function* data() {
+    const paid = events();
+    paid[1].usage_report.rate_limits.extra_usage.is_enabled = true;
+    try {
+      yield* paid;
+    } finally {
+      closing = true;
+      await new Promise(() => {});
+    }
+  }
+  const reading = collect(mock([builtin], data(), state), {}, {}).catch((e) => e);
+  while (!closing) await new Promise((done) => setImmediate(done));
+  await new Promise((done) => setImmediate(done));
+  t.mock.timers.tick(30000);
+  const end = await reading;
+  assert.deepEqual([end.constructor.name, end.exitCode], ["Told", undefined], String(end));
+  assert.match(end.message, /^Paid extra usage is switched on/);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("a client that fails as it closes still returns the reading", async () => {
   const state = {};
   const query = mock([builtin], events(), state);
