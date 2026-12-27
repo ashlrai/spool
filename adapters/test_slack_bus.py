@@ -634,6 +634,27 @@ class SlackTests(unittest.TestCase):
                 self.assertEqual(receipt["text"], text)
                 self.assertNotIn("PRIVATE_FILE", json.dumps(receipt))
 
+    def test_a_file_reply_with_only_whitespace_does_not_block_later_replies(self):
+        root, shared, answer = (f"1700000000.00000{n}" for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        rows = [dict(ts=root, text=BODY),
+                dict(ts=shared, thread_ts=root, text=" \n", subtype="file_share", files=[{}]),
+                dict(ts=answer, thread_ts=root, text="answer")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (2, answer))
+        self.assertEqual([row["text"] for row in pages[0]["rows"]], ["[file not imported]", "answer"])
+
     def test_reply_attachments_are_ignored_but_post_attachments_still_hold(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         reply = dict(ts="1700000000.000002", thread_ts=packet["external_id"],

@@ -327,7 +327,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
           and (reply or not row.get("files") and not row.get("attachments")))
     message = row.get("text")
     # A shared file is never imported, but it must not hold the replies after it.
-    if reply and message in (None, "") and row.get("files"):
+    if reply and row.get("files") and (message in (None, "") or isinstance(message, str) and message.isspace()):
         message = "[file not imported]"
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message != packet["text"] and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
