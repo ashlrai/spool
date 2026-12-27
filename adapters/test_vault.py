@@ -207,6 +207,12 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path in ("/tab-escape", "/space-escape"):
+            self.send_response(302)
+            self.send_header("Location", ".\t./api.other.dev/v1/x" if self.path == "/tab-escape" else "/next/.. ")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/ports":
             self.send_response(302)
             host = self.headers["Host"]
@@ -1191,6 +1197,13 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/escape", Authorization=TICKET)
         error = reply.read()
         self.assertEqual((reply.status, b".. path segments" in error), (502, True))
+
+    def test_a_moved_page_that_hides_parent_segments_in_whitespace_is_refused(self):
+        for path in ("tab-escape", "space-escape"):
+            with self.subTest(path=path):
+                reply = self.ask(f"/{self.host}/{path}", Authorization=TICKET)
+                error = reply.read()
+                self.assertEqual((reply.status, b".. path segments" in error), (502, True))
 
     def test_parent_text_outside_link_paths_is_allowed(self):
         reply = self.ask(f"/{self.host}/query-links", Authorization=TICKET)

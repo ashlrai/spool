@@ -583,7 +583,8 @@ class Door(BaseHTTPRequestHandler):
                 continue
             if lower in ("link", "location"):
                 targets = (value,) if lower == "location" else re.findall(r"<([^>]*)>", value)
-                if any(PARENT.search(target.partition("?")[0].partition("#")[0]) for target in targets):
+                # Clients drop tabs and outer spaces from a URL, so ".\t." is ".." to them.
+                if any(PARENT.search(target.replace("\t", "").strip().partition("?")[0].partition("#")[0]) for target in targets):
                     raise Refused(502, "the service sent a link target with .. path segments, which could reach another service behind the door; configure the service to send plain paths")
                 # Stay on this path while the service moves or continues a page.
                 if there is None:
