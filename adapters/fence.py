@@ -381,7 +381,9 @@ class Call:
                 environment = {key: os.environ[key] for key in inherit if key in os.environ}
                 enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True, environment=environment, bwrap=bwrap)
             except Exception as error:
-                print(f"The command did not start, so it changed nothing: {error}", file=sys.stderr, flush=True)
+                long = getattr(error, "errno", None) == errno.E2BIG
+                advice = ". Write long text to files in parts and use those in a shorter command." if long else ""
+                print(f"The command did not start, so it changed nothing: {error}{advice}", file=sys.stderr, flush=True)
             finally:
                 os._exit(69)
         os.close(theirs)

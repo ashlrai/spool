@@ -823,6 +823,20 @@ class CommandTests(unittest.TestCase):
         self.assertIn("The command did not start, so it changed nothing: ", said.getvalue())
         self.assertIn("Argument list too long", said.getvalue())
 
+    def test_a_command_that_is_too_long_says_how_to_shorten_it(self):
+        advice = "Write long text to files in parts and use those in a shorter command."
+        for number, told in (errno.E2BIG, True), (errno.ENOENT, False):
+            said = io.StringIO()
+            with self.subTest(number), patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
+                    patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), patch("os.close"), \
+                    patch("fence.enter", side_effect=OSError(number, os.strerror(number))), \
+                    patch("os._exit", side_effect=SystemExit(69)), redirect_stderr(said):
+                with self.assertRaises(SystemExit):
+                    fence.Call(1, {}, ".", "true", 1)
+            with self.subTest(number):
+                self.assertIn(os.strerror(number), said.getvalue())
+                self.assertEqual(advice in said.getvalue(), told)
+
     def test_a_file_descriptor_from_the_launcher_does_not_enter_the_fence(self):
         held = os.open(os.devnull, os.O_RDONLY)
         self.addCleanup(os.close, held)
