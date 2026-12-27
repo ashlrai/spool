@@ -317,11 +317,10 @@ def codex_look(args, job):
         at, ended = old["at"], old["end"]
         seen = old.get("seen")
         if (type(at) is not int or at < 0 or type(ended) is not bool
-                or type(seen) is not int or seen < at):
+                or type(seen) is not int or seen < at or seen > size
+                or old.get("dev") != checked.st_dev or old.get("ino") != checked.st_ino):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
-        at, ended, seen = None, False, None
-    if seen is not None and (seen > size or old.get("dev") != checked.st_dev or old.get("ino") != checked.st_ino):
         at, ended, seen = None, False, None
     if ended:
         return dict(state="ended")
