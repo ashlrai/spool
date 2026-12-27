@@ -193,7 +193,7 @@ def fetch(connections=None, *, key=None):
         close_connection(connection)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=32)
 def short_string(text):
     return text
 

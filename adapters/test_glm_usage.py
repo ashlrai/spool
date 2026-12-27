@@ -1207,7 +1207,21 @@ class GlmTests(unittest.TestCase):
         names = [item["modelCode"] for item in rows[0]["usageDetails"]]
         self.assertEqual(len(names), 100)
         self.assertEqual(len({id(name) for name in names}), 1)
-        self.assertEqual(glm_usage.short_string.cache_info().maxsize, 8)
+        self.assertEqual(glm_usage.short_string.cache_info().maxsize, 32)
+
+    def test_recurring_model_names_survive_larger_usage_details(self):
+        glm_usage.short_string.cache_clear()
+        self.addCleanup(glm_usage.short_string.cache_clear)
+        names = ["model-" + str(count) for count in range(16)]
+        details = [
+            {"modelCode": name, "usage": count}
+            for count, name in enumerate(names * 100)
+        ]
+        raw = json.dumps(envelope(dict(MCP, usageDetails=details))).encode()
+        rows = glm_usage.limits(raw)
+        actual = [item["modelCode"] for item in rows[0]["usageDetails"]]
+        self.assertEqual(actual, names * 100)
+        self.assertEqual(len({id(name) for name in actual}), 16)
 
     def test_integer_percentages_do_not_build_fractions(self):
         raw = json.dumps(envelope(SHORT, WEEK)).encode()
