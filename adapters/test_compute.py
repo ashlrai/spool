@@ -1714,6 +1714,20 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(), 0)
                 self.assertEqual(json.loads(out.getvalue()), {"version": 1, **({"spool": said} if said else {})})
 
+    def test_the_spool_update_record_is_not_read_through_a_symlink(self):
+        record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}}}
+        with tempfile.TemporaryDirectory() as home:
+            folder = Path(home, ".local/share/spool/updates")
+            folder.mkdir(parents=True)
+            target = Path(home, "target.json")
+            target.write_text(json.dumps(record))
+            try:
+                os.symlink(target, folder / "auto.json")
+            except (NotImplementedError, OSError):
+                self.skipTest("symlinks are unavailable")
+            with patch.object(m.Path, "home", return_value=Path(home)):
+                self.assertIsNone(m.optional(m.spool))
+
     def test_an_oversized_spool_update_record_is_left_out(self):
         record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}},
                   "padding": "x" * 70000}

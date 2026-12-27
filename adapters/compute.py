@@ -11,6 +11,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 import sys
@@ -864,7 +865,16 @@ def collect(disk_only=False):
 
 def spool():
     # What Spool's own updater wrote down about the command line here.
-    with (home() / ".local/share/spool/updates/auto.json").open("rb") as file:
+    # Open the regular file that was seen, never a symlink put in its place.
+    path = home() / ".local/share/spool/updates/auto.json"
+    before = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as file:
+        after = os.fstat(file.fileno())
+        if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after):
+            raise ValueError
         raw = file.read(64 * 1024 + 1)
     if len(raw) > 64 * 1024:
         raise ValueError
