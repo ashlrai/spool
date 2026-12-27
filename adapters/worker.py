@@ -1697,18 +1697,22 @@ def common(event):
         yield event
 
 
-def stream_reply(provider, output):
+def stream_reply(provider, output, reading=None):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
+    reading = reading or Reading()
     said = first = None
     finished, wrong, steps = False, {}, Steps()
     for line in output:
+        reading.stage = "stream_decode"
         if first is None:
             with suppress(ValueError):
                 first = json.loads(line)
             if not isinstance(first, dict) or not first.keys() & {"type", "method"}:
                 return None
-        for event in common(decode(line.decode())):
+        value = decode(line.decode())
+        reading.stage = "event_shape"
+        for event in common(value):
             with suppress(Exception):
                 steps.spend(event)
             kind = event.get("type")
@@ -1724,6 +1728,7 @@ def stream_reply(provider, output):
                 said = event["result"] if provider == "claude" else said or event.get("result")
             elif kind in ("turn.completed", "turn.failed"):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
+    reading.stage = "terminal"
     if first is None:
         return None
     if not finished:
@@ -1881,8 +1886,13 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
-        reply = None if args.quota_events else stream_reply(args.provider, output)
+        # These fixed Codex stages distinguish an ended CLI from a bad stream.
+        # Its health/cooldown policy still treats them like an unexplained transport stop.
+        reading = args.reading if args.provider == "codex" else None
+        reply = None if args.quota_events else stream_reply(args.provider, output, reading)
         if not args.quota_events:
+            if reading is not None:
+                reading.stage = "terminal"
             completed.check_returncode()
         if reply:
             return reply[0], completed.returncode, reply[1]
