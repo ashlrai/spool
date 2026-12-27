@@ -411,6 +411,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(argv[at + 1], "/tmp/user/1000")
         self.assertGreater(at, argv.index("/tmp"))
 
+    def test_a_temporary_folder_that_leaves_tmp_is_not_made(self):
+        with patch.dict(os.environ, TMPDIR="/tmp/../outside"), patch("fence.aside") as aside:
+            argv = fence.on_linux({}, ["true"], bwrap="/usr/bin/bwrap")
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertNotIn("--dir", argv)
+
     def test_a_temporary_folder_in_shared_memory_is_made_again(self):
         with patch.dict(os.environ, TMPDIR="/dev/shm/user"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
                 patch("fence.aside") as aside:

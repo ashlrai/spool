@@ -280,7 +280,7 @@ def on_linux(folders, program, local=False, bwrap=None):
     # Sockets of other programs are mostly in these two.
     places = "/tmp", "/run" if local else "/run/user"
     hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]
-    temporary = os.environ.get("TMPDIR", "")  # A program counts on this one being there.
+    temporary = os.path.normpath(os.environ.get("TMPDIR", ""))  # A program counts on this one being there.
     hidden += [word for place in (*places, "/dev/shm") if Path(temporary).is_relative_to(place) for word in ("--dir", temporary)]
     binds = ["--unshare-net"] * local
     # By its name, a folder could be another one by the next call of a server.
