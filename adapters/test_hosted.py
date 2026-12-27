@@ -1759,6 +1759,15 @@ class ServiceTests(unittest.TestCase):
         self.assertIn(f"Open {hosted.PAGES['devin']} to stop it", said["why"])
         self.assertEqual(self.asked, [("DELETE", self.PLACE + "/devin-1?archive=true", None)])
 
+    def test_a_devin_look_or_stop_without_an_organization_names_the_setting(self):
+        for args in (["devin"], ["devin", "--organization", "../other"]):
+            for action, state in (("look", "unknown"), ("stop", "by_hand")):
+                with self.subTest(args=args, action=action):
+                    said = self.say(*args, action)
+                    self.assertEqual(said["state"], state)
+                    self.assertIn("--organization", said.get("why", ""))
+        self.assertEqual(self.asked, [])
+
     def test_grok_refuses_a_commit_that_is_not_a_hash(self):
         self.replies = [(200, dict(agent=dict(id="bc-1")))]
         self.job["commit"] = "refs/heads/evil"

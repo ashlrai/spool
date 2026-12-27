@@ -534,7 +534,11 @@ def claude_start(args, job):
 
 
 def devin(args, method, path="", body=None):
-    return api(DEVIN, DEVIN_KEY, method, f"/v3/organizations/{identity(args.organization)}/sessions{path}", body)
+    try:
+        organization = identity(args.organization)
+    except (TypeError, ValueError):
+        raise Refused("Missing or invalid devin setting: --organization. See docs/hosted.md.") from None
+    return api(DEVIN, DEVIN_KEY, method, f"/v3/organizations/{organization}/sessions{path}", body)
 
 
 def devin_start(args, job):
