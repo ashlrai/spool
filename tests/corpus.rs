@@ -121,6 +121,16 @@ fn corpus(root: &Path, verb: &str, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn one_example_run_needs_no_search() {
+    let positions = odd::Positions::from_runs(vec![(0, 1_000)], 1, 1_000);
+    let mut searched = 0;
+    for i in 0..1_000 {
+        assert_eq!(positions.get_with(i, || searched += 1), 0);
+    }
+    assert_eq!(searched, 0);
+}
+
+#[test]
 fn packed_examples_are_counted_when_fingerprints_collide() {
     let (bytes, ranges, runs) = odd::pack_with(vec![b"a", b"b", b"b"], |_| [0, 0]);
     assert_eq!(runs, 2);

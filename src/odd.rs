@@ -616,7 +616,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     );
 }
 
-enum Positions {
+pub(crate) enum Positions {
     Runs(Vec<(usize, usize)>),
     Packed {
         table: Vec<u8>,
@@ -626,7 +626,7 @@ enum Positions {
 }
 
 impl Positions {
-    fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
+    pub(crate) fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
         if distinct > 1 && distinct <= 32768 {
             let bits = distinct.next_power_of_two().trailing_zeros() as usize;
             if let Some(packed_bits) = total.checked_mul(bits) {
@@ -661,9 +661,17 @@ impl Positions {
     }
 
     fn get(&self, i: usize) -> usize {
+        self.get_with(i, || {})
+    }
+
+    pub(crate) fn get_with(&self, i: usize, mut searched: impl FnMut()) -> usize {
         match self {
+            Self::Runs(runs) if runs.len() == 1 && i < runs[0].1 => runs[0].0,
             Self::Runs(runs) => {
-                let run = runs.partition_point(|&(_, end)| end <= i);
+                let run = runs.partition_point(|&(_, end)| {
+                    searched();
+                    end <= i
+                });
                 runs[run].0
             }
             Self::Packed { table, bits, mask } => {
