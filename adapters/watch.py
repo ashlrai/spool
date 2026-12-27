@@ -154,7 +154,12 @@ def fingerprint(path, collect=None, before=None):
         before = stamp(path)
     # A rename between lstat and open must not redirect us to a link or block on a FIFO.
     fd = os.open(path, open_flags())
-    with os.fdopen(fd, "rb") as stream:
+    try:
+        stream = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with stream:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
         require(info.st_nlink == before[5])

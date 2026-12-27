@@ -2429,6 +2429,21 @@ class WatchTests(unittest.TestCase):
                 watch.fingerprint(self.source, collected)
         self.assertEqual(collected, b"")
 
+    def test_fingerprint_closes_descriptor_if_fdopen_fails(self):
+        descriptors = []
+
+        def fail(fd, mode):
+            descriptors.append(fd)
+            raise OSError(errno.EMFILE, "PRIVATE")
+
+        with patch.object(watch.os, "fdopen", fail):
+            with self.assertRaises(OSError):
+                watch.fingerprint(self.source)
+        self.assertEqual(len(descriptors), 1)
+        with self.assertRaises(OSError) as raised:
+            os.fstat(descriptors[0])
+        self.assertEqual(raised.exception.errno, errno.EBADF)
+
     def test_fingerprint_rejects_premature_eof(self):
         real_fdopen = os.fdopen
 
