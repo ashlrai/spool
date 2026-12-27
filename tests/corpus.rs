@@ -2294,6 +2294,13 @@ fn odd_text_has_numbers_at_each_limit_and_just_past_it() {
     let texts: std::collections::HashSet<Vec<u8>> = (0..8192)
         .map(|seed| odd::Odd::new(seed).text(&["1"]))
         .collect();
+    let minimum = i64::MIN as i128;
+    for number in [minimum, minimum - 1] {
+        assert!(
+            texts.contains(number.to_string().as_bytes()),
+            "no odd text was {number}"
+        );
+    }
     for limit in [
         u8::MAX as u128,
         u32::MAX as u128,
