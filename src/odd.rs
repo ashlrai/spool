@@ -424,14 +424,12 @@ thread_local! {
 
 struct Reading {
     done: mpsc::Sender<Outcome>,
-    outcome: Option<Outcome>,
+    outcome: Outcome,
 }
 
 impl Drop for Reading {
     fn drop(&mut self) {
-        if let Some(outcome) = self.outcome.take() {
-            let _ = self.done.send(outcome);
-        }
+        let _ = self.done.send(self.outcome);
     }
 }
 
@@ -657,7 +655,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         hide_reader_panics();
         FINISH.with(|finish| {
             if let Some(reading) = finish.borrow_mut().as_mut() {
-                reading.outcome = Some(outcome);
+                reading.outcome = outcome;
             }
         });
     });
@@ -688,8 +686,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         }
         name
     };
-    let mut progress = (0, 0, None);
-    let mut preparation = 0;
+    let mut progress = ((0, 0, None), 0);
     let mut idle = Instant::now();
     let took = loop {
         match end.recv_timeout(patience.min(POLL)) {
@@ -700,10 +697,9 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             ),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let now = *given.lock().unwrap();
-                let count = prepared.load(Ordering::Acquire);
-                if now != progress || count != preparation {
-                    progress = now;
-                    preparation = count;
+                let seen = (now, prepared.load(Ordering::Acquire));
+                if seen != progress {
+                    progress = seen;
                     idle = Instant::now();
                 } else if idle.elapsed() >= patience {
                     stop.store(true, Ordering::Release);
