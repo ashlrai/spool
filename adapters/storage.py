@@ -452,6 +452,7 @@ class Models:
         roots = roots.get("model_dirs") if isinstance(roots, dict) else []
         if not isinstance(roots, list) or not all(isinstance(root, str) for root in roots):
             roots = []
+        roots = [root for root in roots if absolute(root)]
         for root in dict.fromkeys(roots or [os.path.join(base, "models")]):
             try:
                 names = sorted(os.listdir(root)) if os.path.isdir(root) else []

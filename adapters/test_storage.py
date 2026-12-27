@@ -2175,6 +2175,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(listed, [str(base / "models")])
         self.assertIn(str(base / "models/own"), models.found)
 
+    def test_a_relative_omlx_model_folder_does_not_reach_the_working_directory(self):
+        base = self.home / ".omlx"
+        self.file(self.root / "job/another-job/model.safetensors")
+        self.file(base / "settings.json", json.dumps({
+            "model": {"model_dirs": ["job"]}
+        }).encode())
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        self.assertNotIn("another-job", self.models())
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
