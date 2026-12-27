@@ -465,7 +465,7 @@ def advertised(text, usage, name):
     if agy_root:
         heading += "|available subcommands:"
     return bool(re.search(
-        rf"(?im)^(?:{heading})(?:\n(?!(?:[ \t]+(?:(?-i:[A-Z])[^:\n]*|[^\s:\n]+):)[ \t]*$)(?:[^\S\n].*)?)*\n[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        rf"(?im)^(?:{heading})(?:\n(?!(?:[ \t]+(?:(?-i:[A-Z])[^:\n]*|[^\s:\n]+):)[ \t]*$)(?:[^\S\n].*)?)*\n[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|[ \t]*$)",
         text,
     ))
 
