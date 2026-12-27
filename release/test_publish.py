@@ -1749,6 +1749,15 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_a_draft_without_checksums_is_not_published(self):
+        tag = f"v{self.now}"
+        draft = self.draft(tag)
+        draft["assets"][-3] = dict(name="unrelated", size=1)
+        self.rows, self.tags = [draft], {tag: NEW}
+        with self.assertRaisesRegex(publish.ReleaseError, "missing SHA256SUMS. Delete the draft and run this again"):
+            self.run_all()
+        self.assertEqual(self.out, [])
+
     def test_an_incomplete_draft_says_to_delete_it_and_run_again(self):
         tag = f"v{self.now}"
         draft = self.draft(tag)
