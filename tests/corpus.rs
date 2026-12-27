@@ -397,6 +397,26 @@ fn odd_change_scans_for_a_word_only_when_replacing_one() {
 }
 
 #[test]
+fn a_byte_change_with_no_byte_to_change_stays_a_no_op() {
+    let seed = (0..1024u64)
+        .find(|&seed| {
+            let mut probe = odd::Odd::new(seed);
+            probe.below(1);
+            probe.below(24);
+            probe.below(10) == 0
+        })
+        .expect("no seed chose a byte change");
+    let mut scanned = false;
+    let mut text = Vec::new();
+    odd::Odd::new(seed).change_with(&mut text, b"other", |bytes, at| {
+        scanned = true;
+        odd::word(bytes, at)
+    });
+    assert!(!scanned, "seed {seed} scanned for a word");
+    assert!(text.is_empty(), "seed {seed} changed empty text");
+}
+
+#[test]
 fn quoted_text_is_one_word() {
     let text = br#"xx "a b" yy"#;
     assert_eq!(odd::word(text, 4), 3..8);
