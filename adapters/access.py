@@ -180,7 +180,8 @@ def executable(name):
             listed = entries(parent) if entries else None
         except PermissionError:
             unreadable = True
-            continue
+            # Search permission alone still runs a program. Check for the file itself.
+            listed = None
         # Path.is_file can raise on an unreadable PATH entry and end the search.
         if listed is None or folded in listed:
             candidate = parent / program

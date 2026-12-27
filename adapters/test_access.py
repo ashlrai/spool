@@ -855,6 +855,12 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
                 self.assertEqual(run.call_args.args[0], exe)
 
+    def test_a_path_folder_that_cannot_be_listed_still_finds_its_program(self):
+        exe = self.stub("codex")
+        with patch.object(access.os, "listdir", side_effect=PermissionError(13, "Permission denied")), \
+                patch.object(access.PATH_LISTINGS, "current", access.path_listings(), create=True):
+            self.assertEqual(access.executable("codex"), exe)
+
     def test_a_case_only_path_listing_difference_reaches_the_file_check(self):
         program = "codex.exe" if access.WINDOWS else "codex"
         (self.root / ("Codex.exe" if access.WINDOWS else "Codex")).touch()
