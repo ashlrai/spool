@@ -311,12 +311,7 @@ fn answer(wrong: &Value) -> String {
 /// How to make a factory with what is installed on this computer.
 pub fn make() -> String {
     let mut agents = vec!["claude", "codex", "agy", "grok"];
-    let dirs = env::var_os("PATH").unwrap_or_default();
-    let here = |name: &&str| {
-        let file = format!("{name}{}", env::consts::EXE_SUFFIX);
-        env::split_paths(&dirs).any(|dir| dir.join(&file).is_file())
-    };
-    agents.retain(here);
+    agents.retain(|name| crate::transport::program(name).is_some());
     if agents.is_empty() {
         return "Spool found no claude, codex, agy or grok on your PATH.\n\
                 Install one and run spool again, or use a local model:\n  \
