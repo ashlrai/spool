@@ -949,16 +949,16 @@ def main(argv=()):
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
-            if report["disk_pressure"] == "unknown":
-                optional(lambda: print("Compute sampling could not read the disk of the home folder. "
-                                       "Check that HOME (USERPROFILE on Windows) is the full path of a "
-                                       "readable folder and try again.", file=sys.stderr))
         elif argv:
             print("Compute sampling does not understand its arguments. "
                   "Run it with no arguments, or with --disk-only for only disk data.", file=sys.stderr)
             raise ExplainedError
         else:
             report = {**collect(), **(optional(spool) or {})}
+        if report.get("disk_pressure") == "unknown":
+            optional(lambda: print("Compute sampling could not read the disk of the home folder. "
+                                   "Check that HOME (USERPROFILE on Windows) is the full path of a "
+                                   "readable folder and try again.", file=sys.stderr))
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
         status = 0
     except Exception as error:

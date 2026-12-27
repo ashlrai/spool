@@ -121,6 +121,22 @@ class ComputeTests(unittest.TestCase):
                                          "Check that HOME (USERPROFILE on Windows) is the full path of a "
                                          "readable folder and try again.\n")
 
+    def test_an_unknown_disk_in_a_full_sample_says_what_to_check(self):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(m.sys, "platform", "linux"), \
+                patch.object(m, "Linux", return_value=Fixture()), \
+                patch.object(m, "running", return_value=[]), \
+                patch.object(m.time, "sleep"), \
+                patch.object(m.Path, "home", return_value=Path("work")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(m.main(), 0)
+        row = json.loads(out.getvalue())
+        self.assertEqual(row["disk_pressure"], "unknown")
+        self.assertEqual(row["ram_total_bytes"], 8 * m.GIB)
+        self.assertEqual(err.getvalue(), "Compute sampling could not read the disk of the home folder. "
+                                         "Check that HOME (USERPROFILE on Windows) is the full path of a "
+                                         "readable folder and try again.\n")
+
     def test_disk_only_reading_does_not_require_full_compute_support(self):
         for platform in ("freebsd14", "cygwin"):
             out, err = io.StringIO(), io.StringIO()
