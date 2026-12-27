@@ -650,7 +650,11 @@ fn record_submitted(state: &Path, end: u64) -> Result<Option<Evidence>> {
         c.status = "submitted".into();
         // The receipt made before the request already bars a second one. Failing to
         // update it must not lose the confirmed submission.
-        if state.join("offers").symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        if state
+            .join("offers")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+        {
             let _ = save(&receipt(state, end), c);
         }
         saved = ledger.claude_offer.clone();
