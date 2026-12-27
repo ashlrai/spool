@@ -184,6 +184,7 @@ class GlmTests(unittest.TestCase):
         for reset, state in (
             (None, "reset_missing"),
             (NOW * 1000, "reset_elapsed"),
+            (NOW * 1000 + 1, "reset_invalid"),
             ((NOW - 30) * 1000, "reset_elapsed"),
             (NOW + 5, "reset_invalid"),
             ((NOW + 5 * 3600 + 1) * 1000, "reset_invalid"),

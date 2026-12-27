@@ -267,7 +267,7 @@ def summary_state(milliseconds, used, reset, now, period):
         return "exhausted" if used == 100 else "reported"
     if milliseconds is None:
         return "unused" if used == 0 else "reset_missing"
-    if type(milliseconds) is int and now - DURATIONS[period] <= reset_seconds(milliseconds) <= now:
+    if type(milliseconds) is int and (now - DURATIONS[period]) * 1000 <= milliseconds <= now * 1000:
         return "reset_elapsed"
     return "reset_invalid"
 
