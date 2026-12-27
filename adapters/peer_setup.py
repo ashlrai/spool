@@ -296,12 +296,11 @@ def works():
                 if count % 16 == 0 and time.monotonic() >= deadline:
                     expired(None, None)
                 with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
-                    owner = os.fstat(called.fileno()).st_uid
-                    if owner == uid:
+                    if os.fstat(called.fileno()).st_uid == uid:
                         cmdline = called.read(LIMIT + 1)
                         require(len(cmdline) <= LIMIT)
                         if basename in cmdline:
-                            require(os.fstat(called.fileno()).st_uid == owner)
+                            require(os.fstat(called.fileno()).st_uid == uid)
                             if pattern is None:
                                 pattern = re.compile(rb"(?<![^\0])[^\0]*" + re.escape(basename) + rb"[^\0]*")
                             for arg in re.finditer(pattern, cmdline):
