@@ -140,11 +140,8 @@ def posix_user():
 def posix_home():
     try:
         import pwd
-    except ImportError:
-        return ""
-    try:
         return pwd.getpwuid(os.geteuid()).pw_dir
-    except (KeyError, OSError):
+    except (ImportError, KeyError, OSError):
         return ""
 
 
