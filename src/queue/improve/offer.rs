@@ -85,7 +85,7 @@ pub struct Watch {
     /// Nothing is tried before, because something just failed.
     rest: Option<Instant>,
     pub proof: Option<pulls::Proof>,
-    pub errand: Option<cloud::Errand>,
+    pub errands: cloud::Errands,
 }
 
 pub fn check(p: &Program, pool: &Pool) -> Result<()> {
@@ -501,7 +501,7 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
     let (tree, dir) = (p.tree.clone(), p.dir.clone());
     let hub = Hub::new(&ship, &tree, &dir);
     // What goes wrong with one of these does not keep the others from going on.
-    let mut done = cloud::hear(p, &mut watch.offers.errand, false, &hub);
+    let mut done = cloud::hear(p, &mut watch.offers.errands, false, &hub);
     done = done.and(pulls::hear(p, &mut watch.offers.proof, false));
     if watch.offers.next.is_none_or(|t| Instant::now() >= t) {
         watch.offers.next = Some(Instant::now() + LOOK);
@@ -532,7 +532,7 @@ pub fn finish(p: &mut Round, watch: &mut Watch) {
     let Some(ship) = ship else {
         return;
     };
-    let heard = cloud::hear(p, &mut watch.errand, true, &Hub::new(&ship, &tree, &dir));
+    let heard = cloud::hear(p, &mut watch.errands, true, &Hub::new(&ship, &tree, &dir));
     if let Err(error) = heard.and(pulls::hear(p, &mut watch.proof, true)) {
         issues::note(&mut p.progress.tracker.offers.why, &error);
     }

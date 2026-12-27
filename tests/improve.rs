@@ -4616,6 +4616,220 @@ fn hosted_starts_and_later_looks_use_the_same_public_repository() {
 }
 
 #[cfg(unix)]
+fn due_hosted_offers(count: u64, delay_ms: u64) -> Factory {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    let root = f.root();
+    fs::write(
+        root.join("pulls"),
+        json!({"open":{"nodes":[]},"merged":{"nodes":[]}}).to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("look-delay"), delay_ms.to_string()).unwrap();
+    fs::write(
+        root.join("hosted-fixture.py"),
+        r#"
+import json, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+job = json.load(sys.stdin)
+action = sys.argv[-1]
+with (root / "hosted-calls").open("ab", buffering=0) as log:
+    def record(event):
+        log.write(f"{event} {job['id']}\n".encode())
+    record(action)
+    if action == "stop":
+        print(json.dumps(dict(version=1, state="stopped")))
+        sys.exit(0)
+    assert action == "look" and job["remote"] == "https://github.com/acme/app.git"
+    time.sleep(int((root / "look-delay").read_text()) / 1000)
+    record("done")
+print(json.dumps(dict(version=1, state="waiting",
+    pull_request=f"https://github.com/acme/app/pull/{job['id']}")))
+"#,
+    )
+    .unwrap();
+    f.issues(
+        &(1..=count)
+            .map(|number| issue(number, "Hosted work", &[]))
+            .collect::<Vec<_>>(),
+    );
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        *jobs = json!({});
+        for number in 1..=count {
+            let id = number.to_string();
+            let looked = at - if number > count / 2 { 600 } else { 500 };
+            jobs[&id] = json!({
+                "job":format!("offer-{number}"),"area":"mean","angle":"simplify","source":"",
+                "at":at,"title":"Hosted work","heard":0,"pulls":{},"withdrawn":false,"judged":0,
+                "session":{"worker":"cloud","units":1,"at":at,"looked":looked,"id":id,
+                    "waits":false,"over":false,"remote":"https://github.com/acme/app.git"}
+            });
+        }
+    });
+    f
+}
+
+#[cfg(unix)]
+fn hosted_call_counts(f: &Factory) -> (std::collections::BTreeSet<u64>, usize, usize, usize) {
+    use std::collections::BTreeSet;
+
+    let (mut seen, mut running) = (BTreeSet::new(), BTreeSet::new());
+    let (mut peak, mut duplicate, mut starts) = (0, 0, 0);
+    let calls = fs::read_to_string(f.root().join("hosted-calls")).unwrap();
+    for call in calls.lines() {
+        let (action, id) = call.split_once(' ').unwrap();
+        match action {
+            "look" => {
+                let id = id.parse::<u64>().unwrap();
+                duplicate += usize::from(!seen.insert(id));
+                assert!(running.insert(id), "{call}");
+                peak = peak.max(running.len());
+            }
+            "done" => assert!(running.remove(&id.parse().unwrap()), "{call}"),
+            "start" => starts += 1,
+            _ => panic!("unexpected hosted call: {call}"),
+        }
+    }
+    assert!(running.is_empty());
+    (seen, peak, duplicate, starts)
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_looks_take_the_oldest_due_batch_and_drain_it() {
+    for count in [100, 1000] {
+        let f = due_hosted_offers(count, 20);
+        f.hosted_pass();
+        let (seen, peak, duplicate, starts) = hosted_call_counts(&f);
+        assert_eq!(seen, (count / 2 + 1..=count / 2 + 16).collect());
+        assert!((1..=16).contains(&peak));
+        assert_eq!((duplicate, starts), (0, 0));
+        f.remember(|old| {
+            for number in 1..=count {
+                let session = &old["tracker"]["offers"]["jobs"][number.to_string()]["session"];
+                assert_eq!(session["waits"], seen.contains(&number), "{number}");
+                if seen.contains(&number) {
+                    assert_eq!(
+                        session["pull"],
+                        format!("https://github.com/acme/app/pull/{number}")
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_stops_stay_serial_while_other_sessions_are_polled() {
+    let f = due_hosted_offers(6, 0);
+    f.remember(|old| {
+        for id in ["1", "2"] {
+            let job = &mut old["tracker"]["offers"]["jobs"][id];
+            job["over"] = job["at"].clone();
+        }
+    });
+    let calls = f.root().join("hosted-calls");
+    f.hosted_pass();
+    let first = fs::read_to_string(&calls).unwrap();
+    let mut actions: Vec<_> = first
+        .lines()
+        .filter(|line| !line.starts_with("done "))
+        .collect();
+    actions.sort_unstable();
+    assert_eq!(actions, ["look 3", "look 4", "look 5", "look 6", "stop 1"]);
+    fs::write(&calls, "").unwrap();
+    f.hosted_pass();
+    assert_eq!(fs::read_to_string(calls).unwrap(), "stop 2\n");
+}
+
+#[cfg(unix)]
+fn measure_hosted_looks(count: u64, delay_ms: u64) {
+    let f = due_hosted_offers(count, delay_ms);
+    let git = f.root().join("bin/git");
+    let script = fs::read_to_string(&git).unwrap();
+    // Give the children a chance to reply before the next iteration's idle wait.
+    fs::write(
+        &git,
+        script.replace(
+            "PATH=${PATH#*:}",
+            r#"case " $* " in
+    *" log --merges "*" -9 ") sleep 0.04;;
+esac
+PATH=${PATH#*:}"#,
+        ),
+    )
+    .unwrap();
+    let mut run = f.spool(&[
+        "--kept",
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "360",
+        "--interval-seconds",
+        "1",
+    ]);
+    run.env("HOME", f.root())
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    let began = Instant::now();
+    let mut child = run.spawn().unwrap();
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    loop {
+        let saved: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+        let jobs = saved["tracker"]["offers"]["jobs"].as_object().unwrap();
+        if jobs.len() == count as usize && jobs.values().all(|job| job["session"]["waits"] == true)
+        {
+            break;
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "polling loop exited early"
+        );
+        sleep(Duration::from_millis(25));
+    }
+    let elapsed = began.elapsed();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let (seen, peak, duplicate, starts) = hosted_call_counts(&f);
+    println!(
+        "{count} sessions, {delay_ms} ms adapter delay: {:.3} s, peak {peak}, distinct {}, duplicates {duplicate}, starts {starts}",
+        elapsed.as_secs_f64(),
+        seen.len()
+    );
+    assert_eq!(seen, (1..=count).collect());
+    assert_eq!((duplicate, starts), (0, 0));
+    assert!((1..=16).contains(&peak));
+    f.remember(|old| {
+        for number in 1..=count {
+            assert_eq!(
+                old["tracker"]["offers"]["jobs"][number.to_string()]["session"]["pull"],
+                format!("https://github.com/acme/app/pull/{number}")
+            );
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "measures full hosted poll throughput"]
+fn hosted_poll_throughput_100() {
+    measure_hosted_looks(100, 20);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "measures full hosted poll throughput"]
+fn hosted_poll_throughput_1000() {
+    measure_hosted_looks(1000, 5);
+}
+
+#[cfg(unix)]
 impl Factory {
     fn hosted_pass(&self) {
         let out = self

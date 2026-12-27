@@ -1155,6 +1155,11 @@ fn admit(
     // Clearing a past stop and taking ownership are ordered with queue stop.
     if coordinator.is_none() {
         let edit = queue.edit()?;
+        queue.forget_dead_shifts();
+        ensure!(
+            queue.finishing().is_known(),
+            "finishing shift ownership cannot be verified"
+        );
         return Ok(Some((edit, lock(&worker)?)));
     }
     let mut waiting = false;
@@ -1165,6 +1170,7 @@ fn admit(
             if ENDED.load(Ordering::Acquire) > 0 || generation.is_some_and(|at| at != current) {
                 return Ok(None);
             }
+            queue.forget_dead_shifts();
             if (coordinator != Some(Coordinator::Standby) || !held(primary))
                 && queue.finishing().is_empty()
             {
@@ -1183,6 +1189,10 @@ fn admit(
         }
         thread::sleep(Duration::from_millis(75));
     }
+}
+
+fn can_launch_producers(elsewhere: &finishing::Inventory, running: usize) -> bool {
+    elsewhere.is_known() && running < MAX_PRODUCERS
 }
 
 struct Drain {
@@ -1381,6 +1391,7 @@ fn consume(
     };
     // Set once a new shift may have the queue.
     let mut finishing: Option<Finishing> = None;
+    let mut handover_failed = false;
     // When a job whose calls broke off last went on without an answer of any agent.
     let mut tried = None;
     // Held together with other shifts, and let go while new jobs wait for an update.
@@ -1465,7 +1476,7 @@ fn consume(
                         "job changed during execution"
                     );
                     let receipt = queue.dropped(receipt)?;
-                    if let Some(finishing) = &finishing {
+                    if let Some(finishing) = &mut finishing {
                         finishing.keep(&names(&active))?;
                     }
                     // Notify only after the receipt exposing the free slot is durable.
@@ -1539,16 +1550,29 @@ fn consume(
                 ready.extend(notices.recv_timeout(Duration::from_millis(500)));
                 continue;
             }
-            if stopping && opts.coordinator.is_none() && queue.hand_over_requested()? {
+            if !handover_failed
+                && stopping
+                && opts.coordinator.is_none()
+                && queue.hand_over_requested()?
+            {
                 // What looks for work or answers questions would do it twice.
                 cancelled.store(true, Ordering::Release);
                 if producers.is_empty() && signals.looks.load(Ordering::Acquire) == 0 {
                     beside = Beside::quiet(pool, opts);
                     crate::again::leave();
                     let _edit = queue.edit()?;
-                    finishing = Some(Finishing::new(queue, &names(&active))?);
-                    drop(signals.consumer.lock().expect("lock of the queue").take());
-                    continue;
+                    match Finishing::new(queue, &names(&active)) {
+                        Ok(shift) => {
+                            finishing = Some(shift);
+                            drop(signals.consumer.lock().expect("lock of the queue").take());
+                            continue;
+                        }
+                        Err(_) => {
+                            // Keep worker.lock and drain active jobs in this shift rather than
+                            // dropping receipt processing when handover setup fails.
+                            handover_failed = true;
+                        }
+                    }
                 }
             }
             let holding = queue.holding()?;
@@ -1616,9 +1640,12 @@ fn consume(
             {
                 // Windows reset on whole seconds, so always look right then.
                 next_scan = Instant::now() + next_second().min(Duration::from_millis(500));
+                // Check finisher ownership before producers or receipts so unknown
+                // ownership blocks all new mutations while active jobs still finish.
+                let elsewhere = queue.finishing();
                 // Keep local verifier latency off the dispatch thread. At most
                 // one generation per plan can be in production at a time.
-                if producers.len() < MAX_PRODUCERS {
+                if can_launch_producers(&elsewhere, producers.len()) {
                     for id in inbox.ready(queue, &digest, &mut skipped)? {
                         if producers.iter().any(|(name, _)| name == &id) {
                             continue;
@@ -1646,8 +1673,6 @@ fn consume(
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
                 let calls = Ledger::load(queue.state)?;
-                // Before the receipts, so that one which is not here any more is final.
-                let elsewhere = queue.finishing();
                 let entries = queue.active_entries()?;
                 let ids: BTreeSet<_> = entries.iter().map(|e| e.id.as_str()).collect();
                 meter_keys.retain(|id, _| ids.contains(id.as_str()));
@@ -1662,7 +1687,7 @@ fn consume(
                         continue;
                     }
                     if (!timed && paused.contains(&e.id))
-                        || elsewhere.contains(&e.id)
+                        || elsewhere.protects(&e.id)
                         || active.iter().any(|a| a.entry.id == e.id)
                         // A child receipt can appear before the plan has
                         // acknowledged it. Avoid caching a blocked result
@@ -1927,6 +1952,10 @@ fn consume(
                         if cancelled.load(Ordering::Acquire) || (timed && Instant::now() >= end) {
                             break;
                         }
+                        if queue.finishing().protects(&e.id) {
+                            checked.remove(&e.id);
+                            continue;
+                        }
                         if !queue.replace(&e, &task.entry, Some(pool), task.staged.as_ref())? {
                             checked.remove(&e.id);
                             continue;
@@ -2066,6 +2095,43 @@ mod tests {
             Some(generation),
         )?;
         assert!(admitted.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn manual_admit_and_producers_fail_closed_on_unknown_finishing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let queue = Queue::new(dir.path());
+        let folder = queue.dir.join("finishing");
+        fs::create_dir_all(&folder)?;
+        let primary = queue.dir.join("primary.lock");
+
+        // Orphan JSON makes finishing inventory unknown; manual admit must refuse.
+        let orphan = folder.join("100-1.json");
+        fs::write(&orphan, "[\"hold\"]")?;
+        assert!(admit(&queue, None, &primary, None).is_err());
+        assert!(!queue.consumer_active()?);
+        assert!(!can_launch_producers(&queue.finishing(), 0));
+        assert!(queue.finishing().protects("any-job"));
+        fs::remove_file(&orphan)?;
+
+        // Known-dead lock-only entry is cleaned during admit and does not wedge recovery.
+        let dead_lock = folder.join("100-2.lock");
+        fs::write(&dead_lock, "")?;
+        let admitted = admit(&queue, None, &primary, None)?;
+        assert!(admitted.is_some());
+        assert!(!dead_lock.exists());
+        drop(admitted);
+
+        // Live known handover still permits manual admit and producer launch.
+        let live = Finishing::new(&queue, &BTreeSet::from(["hold"]))?;
+        assert!(can_launch_producers(&queue.finishing(), 0));
+        assert!(queue.finishing().protects("hold"));
+        assert!(!queue.finishing().protects("other"));
+        let admitted = admit(&queue, None, &primary, None)?;
+        assert!(admitted.is_some());
+        drop(admitted);
+        drop(live);
         Ok(())
     }
 
