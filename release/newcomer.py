@@ -387,13 +387,13 @@ def describe(failing, link):
     grouped = {}
     for system, failed in failing.items():
         grouped.setdefault(tuple(sorted(failed.items())), []).append(system)
-    shown = {SEEN: SEEN}
+    shown = {}
     for systems in grouped.values():
         names = ", ".join(systems)
         parts.append("### " + names)
         for step, log in failing[systems[0]].items():
             parts.append(STEPS[step])
-            part = shown.get(log)
+            part = SEEN if log is None else shown.get(log)
             if part is None:
                 part = tail(log, most)
                 shown[log] = f"    The same log as for {names} above." if part else ""
@@ -405,11 +405,14 @@ def describe(failing, link):
 def news(failing, last):
     """The same failures, without the logs of those that the last state names."""
     try:
-        known = {(system, step) for system, steps in json.loads(last).items() for step in steps}
+        told = json.loads(last)
+        if not isinstance(told, dict) or any(not isinstance(steps, list) for steps in told.values()):
+            raise ValueError("not a state")
+        known = {(system, step) for system, steps in told.items() for step in steps}
     except (ValueError, AttributeError, TypeError):
         # A state that cannot be read must not hide a log.
         known = set()
-    return {system: {step: SEEN if log and (system, step) in known else log for step, log in failed.items()}
+    return {system: {step: None if log and (system, step) in known else log for step, log in failed.items()}
             for system, failed in failing.items()}
 
 

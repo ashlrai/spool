@@ -285,6 +285,18 @@ class IssueTests(unittest.TestCase):
                 ((_, _, comment),) = newcomer.decide(failing, [(3, [f"<!-- newcomer {last} -->"])], LINK)
                 self.assertEqual(comment["body"], whole)
 
+    def test_a_new_log_with_the_placeholder_text_is_shown_as_a_log(self):
+        failing = {FEDORA: {"demo": newcomer.SEEN}}
+        ((_, _, comment),) = newcomer.decide(failing, [(3, ["<!-- newcomer {} -->"])], LINK)
+        self.assertIn(f"{newcomer.STEPS['demo']}\n\n    {newcomer.SEEN}", comment["body"])
+
+    def test_a_state_whose_steps_are_not_lists_hides_no_logs(self):
+        failing = {FEDORA: {"demo": "no Python"}}
+        last = '{"Fedora on Arm": {"demo": 1}}'
+        said = [f"<!-- newcomer {last} -->"]
+        ((_, _, comment),) = newcomer.decide(failing, [(3, said)], LINK)
+        self.assertIn("    no Python", comment["body"])
+
     def test_an_empty_log_is_not_referenced_as_shown_above(self):
         failing = {
             FEDORA: {"demo": "", "install": "no curl"},
