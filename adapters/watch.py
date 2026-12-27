@@ -355,9 +355,12 @@ class Mission:
         updates = {}
         try:
             if self.missing is not None:
+                if ("missing", self.missing) in seen:
+                    return None
                 try:
                     stamp(self.missing)
                 except (OSError, ValueError, RuntimeError):
+                    seen["missing", self.missing] = True
                     return None
                 self.missing = None
             self.check_dirs(seen)

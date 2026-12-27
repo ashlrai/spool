@@ -1340,6 +1340,16 @@ class WatchTests(unittest.TestCase):
                 self.assertIsNone(mission.sample({}))
         self.assertEqual(read.call_count, 1)
 
+    def test_missions_sharing_a_missing_source_stat_it_once_per_tick(self):
+        self.source.unlink()
+        pins = watch.Pins()
+        missions = [watch.Mission(self.mission, pins, {}) for _ in range(15)]
+        with patch.object(watch, "stamp", wraps=watch.stamp) as stat:
+            seen = {}
+            for mission in missions:
+                self.assertIsNone(mission.sample(seen))
+        self.assertEqual(stat.call_count, 1)
+
     def test_missing_source_does_not_restat_the_others_every_tick(self):
         other = self.source.parent / "b"
         other.write_text("ok")
