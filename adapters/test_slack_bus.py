@@ -880,6 +880,30 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(result["after"], rows[-1]["ts"])
         self.assertTrue(pages[1]["more"])
 
+    def test_action_replies_do_not_block_later_replies(self):
+        root, action, answer = (f"1700000000.00000{n}" for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        rows = [dict(ts=root, text=BODY),
+                dict(ts=action, thread_ts=root, text="checks the repair", subtype="me_message"),
+                dict(ts=answer, thread_ts=root, text="answer")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (2, answer))
+        self.assertEqual([row["text"] for row in pages[0]["rows"]],
+                         ["checks the repair", "answer"])
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(packet, dict(ts=root, text=BODY, subtype="me_message"))
+
     def test_replies_also_sent_to_the_channel_are_received_and_do_not_block_the_thread(self):
         root = "1700000000.000001"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

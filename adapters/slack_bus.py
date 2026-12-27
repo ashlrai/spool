@@ -326,7 +326,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
           and row.get("type") in (None, "message")
           # A reply also sent to the channel is still a reply in this thread.
           and (row.get("subtype") in (None, "bot_message")
-               or reply and row.get("subtype") in ("thread_broadcast", "file_share"))
+               or reply and row.get("subtype") in ("thread_broadcast", "file_share", "me_message"))
           and (reply or not row.get("files") and not row.get("attachments")))
     message = row.get("text")
     # A shared file or attachment is never imported, but it must not hold the replies after it.
