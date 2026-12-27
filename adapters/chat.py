@@ -541,6 +541,18 @@ def html_text(raw):
         def __init__(self):
             super().__init__(convert_charrefs=True)
             self.parts, self.hidden, self.kept = [], [], 0
+            self.hiding = {}
+
+        def hide(self, tag):
+            self.hidden.append(tag)
+            self.hiding[tag] = self.hiding.get(tag, 0) + 1
+
+        def unhide(self):
+            tag = self.hidden.pop()
+            self.hiding[tag] -= 1
+            if not self.hiding[tag]:
+                del self.hiding[tag]
+            return tag
 
         def handle_data(self, data):
             if not self.hidden:
@@ -554,10 +566,10 @@ def html_text(raw):
                 return
             # HTML lets a mail leave `</head>` out. The body ends it.
             if self.hidden[-1:] == ["head"] and (tag == "body" or tag in self.blocks):
-                self.hidden.pop()
+                self.unhide()
             if (self.hidden or tag in self.skip or tag == "blockquote"
                     or any(key == "hidden" for key, _ in attrs) or self._marked(attrs)):
-                self.hidden.append(tag)
+                self.hide(tag)
             elif tag in self.blocks:
                 self.parts.append("\n")
 
@@ -567,10 +579,10 @@ def html_text(raw):
             if tag in self.void:
                 return
             if self.hidden and self.hidden[-1] == tag:
-                self.hidden.pop()
-            elif tag in self.hidden:
+                self.unhide()
+            elif tag in self.hiding:
                 # Mail often leaves inner tags open. The outer one ends them.
-                while self.hidden.pop() != tag:
+                while self.unhide() != tag:
                     pass
             elif not self.hidden and tag in self.blocks:
                 self.parts.append("\n")
