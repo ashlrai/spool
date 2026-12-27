@@ -2217,7 +2217,10 @@ def hands_request(args, request, tmp):
     # A reviewer should know when a change leans on a file that is not kept.
     others = [name for name in changed() if name not in edits] if edits else []
     if others and edits:
-        brief += "\n\nAlso changed, but not kept: " + ", ".join(others[:20])
+        note = ("\n\nAlso changed, but not kept: " + ", ".join(others[:20])).encode()[:1024]
+        # A long brief is cut at its end, so cut the agent's words here and keep the note.
+        most = 4096 - len(note) - len(("\n\n" + question).encode()[:2048])
+        brief = (brief.encode()[:most] + note).decode(errors="ignore")
     brief = "\n\n".join(part for part in (brief, question) if part)
     return json.dumps({"brief": brief, "edits": edits}, ensure_ascii=False), tokens
 

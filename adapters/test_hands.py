@@ -346,6 +346,15 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
         self.assertEqual(reply["brief"], "I looked.\n\nAlso changed, but not kept: tool.py\n\n" + ask)
 
+    def test_a_long_answer_does_not_cut_off_what_was_not_kept(self):
+        for end in "", "\n\nAsk the operator: May it be negative?":
+            with self.subTest(end):
+                do = f"text = 'a' * 5000 + {end!r}; pathlib.Path('sum.py').write_text('x'); pathlib.Path('tool.py').write_text('x')"
+                code, reply = self.work(do)
+                self.assertEqual(code, 0)
+                self.assertTrue(reply["brief"].endswith("\n\nAlso changed, but not kept: tool.py" + end), reply["brief"][-100:])
+                self.assertLessEqual(len(reply["brief"].encode()), 4096)
+
     def test_nothing_the_agent_leaves_for_git_runs(self):
         # It would run without the agent's sandbox, as the person.
         ran, trap = self.home / "ran", self.home / "trap"
