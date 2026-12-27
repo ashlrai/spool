@@ -132,7 +132,6 @@ impl Focus {
         let mut chain = Vec::new();
         let mut current = Some(&self.id);
         let mut external_copy = false;
-        let queue = crate::queue::Queue::new(state);
         while let Some(id) = current {
             let row = &team.messages[id];
             // Parent acknowledgments can advance without changing authorship.
@@ -150,16 +149,23 @@ impl Focus {
                     .iter()
                     .all(|(prev, ..)| *prev != id)
                     && !id.starts_with("inbound-")
-                    && !team.bus.outgoing(id)
-                    && !team.promoted.contains_key(id)
-                    && !queue.has_job(&promote::job_id(&team.pool_sha256, id))?,
-                "cannot focus an external thread or linked job"
+                    && !team.bus.outgoing(id),
+                "cannot focus an external thread, select a local message"
             );
             if row.relay.is_some() {
                 ensure!(mcp && msg.to == OPERATOR, "invalid relay reply");
                 external_copy = true;
             }
             current = row.reply_to.as_ref();
+        }
+        // Each lookup reads the disk, so only a thread that passed gets them.
+        let queue = crate::queue::Queue::new(state);
+        for (id, ..) in &chain {
+            ensure!(
+                !team.promoted.contains_key(*id)
+                    && !queue.has_job(&promote::job_id(&team.pool_sha256, id))?,
+                "cannot focus an external thread or linked job"
+            );
         }
         ensure!(
             msg.acknowledged_at.is_none(),
