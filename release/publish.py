@@ -789,13 +789,12 @@ def publish(given, every=0, at_once=False):
     require(not remote or remote == head, f"{tag} does not point to {head}. Run this again.")
     require(remote or release.get("target_commitish") == head,
             f"The draft of {tag} targets {release.get('target_commitish') or 'nothing'} instead of {head}. Delete the draft and run this again.")
-    require(len({asset["name"] for asset in release["assets"]}) == len(release["assets"]),
+    present = {asset["name"] for asset in release["assets"]}
+    require(len(present) == len(release["assets"]),
             f"{tag} has duplicate file names. Delete the draft and run this again.")
     require(len(release["assets"]) == ASSETS,
             f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
-    required = {name for target in PLATFORMS for name in asset_names(tag, target)}
-    present = {asset["name"] for asset in release["assets"]}
-    require(required <= present,
+    require({name for target in PLATFORMS for name in asset_names(tag, target)} <= present,
             f"{tag} is missing a package. Delete the draft and run this again.")
     require("SHA256SUMS" in present,
             f"{tag} is missing SHA256SUMS. Delete the draft and run this again.")
