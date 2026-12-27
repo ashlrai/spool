@@ -455,6 +455,36 @@ test("pass the private temporary folder to Claude Code in its environment", (t) 
   }
 });
 
+test("a full disk is late and says to free some space", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-full-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  writeFileSync(join(sdk, "read.mjs"), "export function query() {}");
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root, USER: "someone" };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const preload =
+    "import fs from'node:fs';" +
+    "import{syncBuiltinESMExports}from'node:module';" +
+    "fs.mkdtempSync=()=>{throw Object.assign(new Error('PRIVATE'),{code:'ENOSPC'})};" +
+    "syncBuiltinESMExports()";
+  const end = spawnSync(
+    process.execPath,
+    ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, join(root, "read.mjs")],
+    { cwd: root, env, timeout: 5000, encoding: "utf8" },
+  );
+  assert.equal(end.status, 75, end.stdout + end.stderr);
+  assert.match(
+    JSON.parse(end.stdout).reason,
+    /^The disk with the temporary folder for Claude Code is full\. Free some space on it\. Run spool usage --refresh/,
+  );
+  assert.ok(!(end.stdout + end.stderr).includes("PRIVATE"));
+});
+
 test("drop relative and empty PATH entries before passing PATH to Claude Code", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-path-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
