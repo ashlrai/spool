@@ -528,7 +528,7 @@ def main():
         raise Refused("not_executable", "spool")
     seen = {}
     missions = [Mission(path, pins, seen) for path in app.mission]
-    if len({m.path for m in missions}) != len(missions):
+    if len({pins.files[path][1][:2] for path in app.mission}) != len(missions):
         cli.error("mission")
     pins.contents.clear()
     while True:

@@ -565,7 +565,9 @@ class WatchTests(unittest.TestCase):
     def test_duplicate_mission_option_is_explained(self):
         alias = self.root / "alias.json"
         alias.symlink_to(self.mission)
-        for duplicate in (self.mission, alias):
+        linked = self.root / "linked.json"
+        os.link(self.mission, linked)
+        for duplicate in (self.mission, alias, linked):
             with self.subTest(duplicate=duplicate.name):
                 (refusal,) = self.once("--mission", duplicate, code=2)
                 self.assertEqual(
