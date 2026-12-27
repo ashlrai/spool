@@ -464,7 +464,7 @@ def main(argv):
         reason = str(error)
     except (Deadline, TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
-    except InterruptedError:
+    except (InterruptedError, KeyboardInterrupt):
         reason = "The quota check was interrupted. Try again."
     except socket.gaierror:
         reason = "Could not resolve api.z.ai. Check your network and DNS settings, then try again."

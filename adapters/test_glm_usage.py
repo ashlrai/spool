@@ -1330,6 +1330,18 @@ class GlmTests(unittest.TestCase):
                 self.invoke(b"", *args, reason="interrupted. Try again.")
         self.https.assert_not_called()
 
+    def test_keyboard_interrupt_while_waiting_for_stdin_is_explained(self):
+        class Pending:
+            def result(self, timeout):
+                raise KeyboardInterrupt(PRIVATE)
+
+        with patch.object(glm_usage, "background", lambda work: Pending()):
+            for args in ((), ("--summary",), MAPS):
+                with self.subTest(args=args):
+                    self.invoke(b"", *args, reason="interrupted. Try again.")
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
+
     def test_closed_stdin_reports_standard_input_error(self):
         self.stdin.isatty.side_effect = ValueError(PRIVATE)
         for args in ((), ("--summary",), MAPS):
