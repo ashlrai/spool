@@ -425,6 +425,15 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.classify("grok", 0, f"{error}\nYou are not authenticated.")
 
+    def test_a_sign_out_that_cannot_read_the_keychain_is_unknown(self):
+        for tool, code, text in [
+            ("codex", 1, "WARNING: could not create PATH; cannot read keychain\nNot logged in"),
+            ("devin", 0, "Not logged in.\nCannot read keychain"),
+            ("grok", 0, "Cannot read keychain\nYou are not authenticated."),
+        ]:
+            with self.subTest(tool=tool), self.assertRaises(access.Unavailable):
+                access.classify(tool, code, text)
+
     def test_grok_status_rejects_a_malformed_second_claim(self):
         for claim in ("You are logged in with   .", "You are not authenticated",
                       "You are using XAI_API_KEY. extra"):

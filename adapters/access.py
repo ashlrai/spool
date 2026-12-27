@@ -25,7 +25,7 @@ PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
 NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
-ERRORS = r"error|failed|denied|locked|unavailable|unable|timeout|timed out|expired|revoked|invalid|unauthorized|forbidden|unauthenticated|offline"
+ERRORS = r"error|failed|cannot|denied|locked|unavailable|unable|timeout|timed out|expired|revoked|invalid|unauthorized|forbidden|unauthenticated|offline"
 # Those that have a command which tells it and asks no model.
 COMMANDS = {
     "codex": (("login", "status"), rf"codex-cli ({VERSION})"),
