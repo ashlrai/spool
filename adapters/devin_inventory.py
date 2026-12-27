@@ -402,7 +402,7 @@ def newest(report, name):
         best = latest.get(suffix)
         return best[1] if best else name
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
-    candidates = (uid for uid in free if uid.startswith("swe-") and uid.endswith(suffix))
+    candidates = (uid for uid in free if uid.startswith("swe-") and (not suffix or uid.endswith(suffix)))
     same = (m for m in map(SWE.fullmatch, candidates) if m and m[3] == suffix)
     best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
     return best[0] if best else name

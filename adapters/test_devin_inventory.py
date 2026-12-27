@@ -776,6 +776,21 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "swe-high"), HIGH)
         self.assertEqual(calls, 1)
 
+    def test_newest_skips_empty_suffix_checks_in_plain_dict_reports(self):
+        class Counted(str):
+            calls = 0
+
+            def endswith(self, *args):
+                Counted.calls += 1
+                return super().endswith(*args)
+
+        names = [Counted(f"swe-{i}") for i in range(1, 101)] + [Counted(HIGH)]
+        report = {"families": [{"id": "swe", "tiers": {"free": names}}]}
+        self.assertEqual(devin.newest(report, "swe"), "swe-100")
+        self.assertEqual(Counted.calls, 0)
+        self.assertEqual(devin.newest(report, "swe-high"), HIGH)
+        self.assertEqual(Counted.calls, len(names))
+
     def test_newest_falls_back_to_families_for_plain_dict_reports(self):
         models = [model(f"swe-{i}-high") for i in range(1, 101)]
         report = json.loads(json.dumps(devin.project(payload(family("swe", *models)), "max")))
