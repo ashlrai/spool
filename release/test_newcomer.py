@@ -1824,6 +1824,24 @@ class LookTests(unittest.TestCase):
                 exec(newcomer.LOOK, {})
         self.assertEqual(out.getvalue(), "")
 
+    def test_a_file_removed_during_inspection_is_reported_as_missing(self):
+        with tempfile.TemporaryDirectory() as room:
+            path = Path(room) / "spool"
+            path.write_bytes(b"installed")
+            real_open = open
+
+            def missing(file, mode="r", *args, **kwargs):
+                if str(file) == str(path) and mode == "rb":
+                    raise FileNotFoundError(2, "No such file or directory", str(file))
+                return real_open(file, mode, *args, **kwargs)
+
+            out = io.StringIO()
+            with patch("builtins.open", missing), \
+                    patch.object(sys, "argv", ["look", str(path)]), \
+                    contextlib.redirect_stdout(out):
+                exec(newcomer.LOOK, {})
+        self.assertEqual(out.getvalue(), "")
+
     def test_each_inspection_reads_file_metadata_once(self):
         with tempfile.TemporaryDirectory() as room:
             program = Path(room) / "spool"
