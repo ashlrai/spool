@@ -215,6 +215,13 @@ class CodexTests(unittest.TestCase):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state=state))
             self.assertTrue(0 < sum(read) <= 1 << 16, sum(read))
 
+    def test_a_first_look_reads_a_completion_at_the_start_of_a_full_piece(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        ending = b'{"type":"turn.completed"}\n'
+        path.write_bytes(ending + b"x" * ((1 << 16) - len(ending)))
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_codex_first_look_ignores_a_partial_log_line(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

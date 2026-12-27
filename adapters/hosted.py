@@ -336,7 +336,7 @@ def codex_step(job, kept):
         return dict(state="working")
     first = seen is None
     if first:
-        at = seen = max(0, size - (1 << 16) + 1)
+        at = seen = 0 if size <= 1 << 16 else size - (1 << 16) + 1
     fresh = data = b""
     if seen < size:
         with codex_read(path, checked) as log:
