@@ -43,8 +43,7 @@ def check(condition, reason="invalid_packet"):
 
 def unique(items):
     # Every valid packet is flat and has exactly these fields.
-    check(len(items) == len(FIELDS) and all(key in FIELDS for key, value in items))
-    check(len(obj := dict(items)) == len(items))
+    check(len(items) == len(FIELDS) and all(key in FIELDS for key, _ in items) and len(obj := dict(items)) == len(items))
     return obj
 
 
