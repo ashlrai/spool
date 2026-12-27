@@ -1363,6 +1363,23 @@ test("lines for a display never hide a report, not even before the first event",
   }
 });
 
+test("API time and model use are never skipped as display lines", async () => {
+  const [init, usage, result] = events();
+  for (const activity of [{ total_api_duration_ms: 1 }, { model_usage: { someModel: {} } }]) {
+    const extra = { type: "another", session_id: "s", ...activity };
+    for (const bad of [
+      [extra, init, usage, result],
+      [init, extra, usage, result],
+      [init, usage, extra, result],
+    ]) {
+      await assert.rejects(
+        collect(mock([builtin], bad, {}), {}, {}),
+        (err) => err.constructor === Error,
+      );
+    }
+  }
+});
+
 test("hooks, tools, tasks, persisted files and streamed replies are never skipped as display lines", async () => {
   const [init, usage, result] = events();
   const forbidden = [
