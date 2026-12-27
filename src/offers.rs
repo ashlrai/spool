@@ -514,9 +514,9 @@ fn decide(
     {
         Some(
             old.filter(|e| e.fresh(at) && e.matched && same_panel(e, key, p, native))
-            .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
-            .filter(|&t| t <= p.observed_at && p.due(t))
-            .unwrap_or(p.observed_at),
+                .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
+                .filter(|&t| t <= p.observed_at && p.due(t))
+                .unwrap_or(p.observed_at),
         )
     } else {
         None
