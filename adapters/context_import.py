@@ -220,7 +220,9 @@ def archive_entries(stream):
                 and not int.from_bytes(tail[20:22], "little")):
             directory = int.from_bytes(tail[12:16], "little")
             offset = int.from_bytes(tail[16:20], "little")
-            if offset + directory == size - 22:
+            # zipfile follows a ZIP64 record instead of these fields.
+            stream.seek(max(0, size - 42))
+            if offset + directory == size - 22 and stream.read(4) != b"PK\x06\x07":
                 count(offset, directory)
                 return int.from_bytes(tail[10:12], "little")
     width = min(size, 65535 + 22)
@@ -240,12 +242,13 @@ def archive_entries(stream):
             comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
             if pos + 22 + comment == len(tail):
                 finish = base + pos
-                if offset + directory == finish:
+                zip64 = pos < 20 or tail.startswith(b"PK\x06\x07", pos - 20)
+                if offset + directory == finish and not zip64:
                     entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
                     start = offset
                 else:
                     entries = None
-                    if pos < 20 or tail[pos - 20:pos].startswith(b"PK\x06\x07"):
+                    if zip64:
                         break
                     start = max(0, finish - directory)
                 span = finish - start

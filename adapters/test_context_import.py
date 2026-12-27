@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -562,6 +563,21 @@ class Import(unittest.TestCase):
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
             self.assertEqual(converter.section(shallow, "Summary"), shallow[:-2])
         self.assertEqual(match.call_count, 0)
+
+    def test_zip64_record_cannot_hide_entries_from_the_directory_cap(self):
+        bundle = self.root / "export.zip"
+        raw = archive([(f"{i}.md", "") for i in range(4097)])
+        end = raw.rfind(b"PK\x05\x06")
+        size, offset = struct.unpack("<2L", raw[end + 12:end + 20])
+        head = (raw[:end] + struct.pack("<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 4097, 4097, size, offset)
+                + struct.pack("<4sLQL", b"PK\x06\x07", 0, end, 1))
+        args = self.args("claude-memory", bundle, "--member", "0.md")
+        for comment in (b"", b"x"):
+            # The ordinary end record claims an empty directory.
+            last = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 0, 0, 0, len(head), len(comment))
+            bundle.write_bytes(head + last + comment)
+            with self.subTest(comment=comment), self.assertRaisesRegex(converter.Refused, "^archive_size$"):
+                self.convert(*args)
 
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
