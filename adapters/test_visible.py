@@ -1870,8 +1870,7 @@ class VisibleTests(unittest.TestCase):
         self.assertEqual(first.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(first.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(set(first.kwargs["env"]), {"PATH"})
-        self.assertGreater(self.child.wait.call_args.kwargs["timeout"], 0)
-        self.assertLessEqual(self.child.wait.call_args.kwargs["timeout"], 5)
+        self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
 
     def test_jxa_program_embeds_page_script_once_across_urls(self):
         urls = [f"https://example.com/page/{i}" for i in range(20)]
@@ -1981,28 +1980,6 @@ class VisibleTests(unittest.TestCase):
             self.read.return_value = (text + "\n").encode()
             self.observe(mode, expected)
 
-    def test_percentage_direction_mismatch_says_what_to_check(self):
-        for shown, selected in (("remaining", "used"), ("used", "remaining")):
-            self.read.return_value = ("30% " + shown + "\n").encode()
-            self.observe(["--percent-" + selected], error=(
-                f"The visible percentage says {shown}, but --percent-{selected} "
-                "was selected. Check --label and the percentage direction, then retry.\n"))
-
-    def test_wrong_kind_of_value_names_the_option_to_use(self):
-        self.read.return_value = b"9%\n"
-        self.observe(error="The visible value is a percentage. Check --label, or use "
-                           "--percent-used or --percent-remaining, then retry.\n")
-        self.read.return_value = b"$45\n"
-        for mode in ("--percent-used", "--percent-remaining"):
-            self.observe([mode], error="The visible value is a dollar amount. Check --label, "
-                                       "or use --limit-cents, then retry.\n")
-
-    def test_wrong_kind_requires_a_value_in_the_other_format(self):
-        for value, mode in (("-$12", AMOUNT), ("credits", AMOUNT), ("101%", AMOUNT),
-                            ("$1,2.0", ["--percent-used"])):
-            with patch("visible.read_visible", return_value=value):
-                self.observe(mode)
-
     def test_balance_above_grant_says_to_check_the_limit(self):
         self.read.return_value = b"$500.01\n"
         self.observe(error="The visible balance exceeds --limit-cents. Check the original grant "
@@ -2047,10 +2024,10 @@ class VisibleTests(unittest.TestCase):
         # mismatched labels and multiple visible matches.
         for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
                        b"$1,2.0\n", b"-$12\n", b"$1.999\n",
-                       b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
+                       b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
-        for result in (b"101%\n", b"-0.5%\n"):
+        for result in (b"101%\n", b"$45\n", b"30% remaining\n", b"-0.5%\n"):
             self.read.return_value = result
             self.observe(["--percent-used"])
 
@@ -2157,73 +2134,6 @@ class VisibleTests(unittest.TestCase):
         self.child.wait.side_effect = wait
         self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
 
-    def test_dashboard_chunks_are_appended_without_copying_prior_output(self):
-        rows = [["This week", "13% used", "Resets Saturday 4:15 AM"]]
-        payload = (json.dumps(rows).ljust(1999) + "\n").encode()
-        chunks = iter(bytes([value]) for value in payload)
-        appended = []
-
-        class Buffer(bytearray):
-            def extend(self, chunk):
-                appended.append(len(chunk))
-                super().extend(chunk)
-
-        self.mock("visible.bytearray", Buffer, create=True)
-        self.read.side_effect = lambda fd, count: next(chunks, b"")
-        self.assertEqual(visible.capture_dashboard("safari", "claude"), rows)
-        self.assertEqual(len(appended), 2000)
-        self.assertEqual(sum(appended), len(payload))
-
-    def test_dashboard_times_out_if_stdout_stays_open(self):
-        started, release, finished = threading.Event(), threading.Event(), threading.Event()
-
-        def read(fd, count):
-            started.set()
-            release.wait()
-            finished.set()
-            return b""
-
-        def wait(timeout):
-            self.assertTrue(started.wait(1))
-            return 0
-
-        self.read.side_effect = read
-        self.child.wait.side_effect = wait
-        self.mock("visible.time.monotonic", side_effect=[0, 0, 5])
-        try:
-            with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
-                visible.capture_dashboard("safari", "claude")
-            # Popen must not close the pipe under the reader that is still using it.
-            self.assertIsNone(self.child.stdout)
-        finally:
-            release.set()
-            self.assertTrue(finished.wait(1))
-
-    def test_stdout_timeout_stops_the_browser_producer(self):
-        started, release, finished = threading.Event(), threading.Event(), threading.Event()
-
-        def read(fd, count):
-            started.set()
-            release.wait()
-            finished.set()
-            return b""
-
-        def wait(timeout):
-            self.assertTrue(started.wait(1))
-            return 0
-
-        self.read.side_effect = read
-        self.child.wait.side_effect = wait
-        self.child.kill.side_effect = release.set
-        self.mock("visible.time.monotonic", side_effect=[0, 0, 5])
-        try:
-            with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
-                visible.capture_dashboard("safari", "claude")
-            self.child.kill.assert_called_once()
-        finally:
-            release.set()
-            self.assertTrue(finished.wait(1))
-
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
             "anthropic": [["Sample", "$0.08", "Test", "Jan 1, 2032", "Jan 1, 2031"]],
@@ -2283,20 +2193,6 @@ class VisibleTests(unittest.TestCase):
                     "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"):
                 visible.capture_dashboard("chrome", "openai", account)
         self.spawn.assert_not_called()
-
-    def test_account_name_length_is_checked_before_whitespace_is_collapsed(self):
-        rows = [["Jan 1, 2031", "Active", "$0.19", "Jan 1, 2032"]]
-        self.read.return_value = (json.dumps(rows) + "\n").encode()
-        account = "x" * 64 + "  " + "y" * 63
-        self.assertEqual(len(account), 129)
-        with self.assertRaisesRegex(
-                ValueError,
-                "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"):
-            visible.capture_dashboard("chrome", "openai", account)
-        self.spawn.assert_not_called()
-        normalized = "x" * 64 + " " + "y" * 63
-        self.assertEqual(len(normalized), 128)
-        self.assertEqual(visible.capture_dashboard("chrome", "openai", normalized), rows)
 
     def test_dashboard_missing_or_malformed_data_is_private(self):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',

@@ -179,7 +179,7 @@ function inventory(rows) {
     if (id !== key && unmatched.has(id)) continue;
     const prev = seen.get(key);
     if (prev === id) continue;
-    const match = id.length <= 128 && (id === key ? keyMatch : (matches[id] ??= EXACT_MODEL.exec(id)));
+    const match = id.length <= 128 && (id === key ? keyMatch : EXACT_MODEL.exec(id));
     if (!match) {
       if (id !== key) unmatched.add(id);
       continue;
@@ -396,7 +396,7 @@ export async function collect(query, options, config) {
       }
       check(event.session_id === session);
       if (event.type === "assistant") {
-        check(sent && !answered && !event.error && !event.parent_tool_use_id);
+        check(!answered && !event.error && !event.parent_tool_use_id);
         answered = true;
         report = event.usage_report;
         // The result can follow late. Date the reading by its own arrival.

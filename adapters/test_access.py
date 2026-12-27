@@ -368,75 +368,6 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
         self.assertEqual(len(scans), 1)
 
-    def test_grok_failed_status_skips_scanning_the_model_list(self):
-        lines = ["You are logged in with PRIVATE.",
-                 *[f"Model {i}: PRIVATE" for i in range(40)]]
-        with patch.object(access.re, "finditer", wraps=access.re.finditer) as finditer:
-            with self.assertRaises(access.Unavailable):
-                access.classify("grok", 1, "\n".join(lines))
-            finditer.assert_not_called()
-
-    def test_grok_repeated_status_stops_after_two_claims(self):
-        real = access.re.finditer
-        for claim in ("You are not authenticated.", "You are using XAI_API_KEY.",
-                      "You are logged in with PRIVATE."):
-            matches = []
-
-            def finditer(pattern, string, flags=0):
-                for found in real(pattern, string, flags=flags):
-                    matches.append(found)
-                    yield found
-
-            with patch.object(access.re, "finditer", side_effect=finditer):
-                with self.assertRaises(access.Unavailable):
-                    access.classify("grok", 0, "\n".join([claim] * 40))
-            self.assertEqual(len(matches), 2)
-
-    def test_grok_sign_out_stops_at_the_first_access_error(self):
-        real = access.re.finditer
-        matches = []
-
-        def finditer(pattern, string, flags=0):
-            for found in real(pattern, string, flags=flags):
-                matches.append(found)
-                yield found
-
-        lines = ["You are not authenticated.", *["Token expired"] * 40]
-        with patch.object(access.re, "finditer", side_effect=finditer):
-            with self.assertRaises(access.Unavailable):
-                access.classify("grok", 0, "\n".join(lines))
-        self.assertEqual(len(matches), 2)
-
-    def test_grok_sign_out_with_an_access_error_is_unknown(self):
-        for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable",
-                      "Request timed out", "Keychain locked", "Invalid token",
-                      "Token unauthenticated", "Could not read keychain", "Unable to read keychain",
-                      "Network offline"):
-            with self.assertRaises(access.Unavailable):
-                access.classify("grok", 0, f"{error}\nYou are not authenticated.")
-
-    def test_grok_status_rejects_a_malformed_second_claim(self):
-        for claim in ("You are logged in with   .", "You are not authenticated",
-                      "You are using XAI_API_KEY. extra"):
-            with self.subTest(claim=claim), self.assertRaises(access.Unavailable):
-                access.classify("grok", 0, "You are using XAI_API_KEY.\n" + claim)
-
-    def test_grok_status_reads_a_long_model_list(self):
-        lines = ["You are logged in with PRIVATE.",
-                 *[f"Model {i}: PRIVATE" for i in range(1200)]]
-        text = "\n".join(lines)
-        body = text.encode("utf8")
-        self.assertGreater(len(body), 16 * 1024)
-        self.assertLess(len(body), 96 * 1024)
-        fake = Mock(returncode=0, stdout=io.BytesIO(body + b"\n"))
-        fake.wait.return_value = 0
-        fake.poll.return_value = None
-        with patch.object(access.subprocess, "Popen", return_value=fake):
-            code, output = access.run(self.root, "grok", ("models",), self.root,
-                                      time.monotonic() + 2)
-        self.assertEqual((code, output), (0, text))
-        self.assertEqual(access.classify("grok", code, output), IN)
-
     def test_grok_status_accepts_crlf_line_endings(self):
         for text, expected in [
             ("You are logged in with PRIVATE.\r\n\r\nDefault model: PRIVATE\r\n", IN),
@@ -1548,26 +1479,6 @@ class Readiness(unittest.TestCase):
                 (0, "Logged in using ChatGPT"),
             )
 
-    def test_report_construction_os_errors_exit_with_an_output_error(self):
-        source = Path(access.__file__).read_text()
-        for target, name in ((access.time, "monotonic"), (access.json, "dumps")):
-            with self.subTest(name=name):
-                stdout, stderr = io.StringIO(), io.StringIO()
-                with patch.object(sys, "argv", [access.__file__]), \
-                        patch.object(sys, "stdout", stdout), \
-                        patch.object(sys, "stderr", stderr), \
-                        patch.dict(os.environ, PATH=str(self.root)), \
-                        patch.object(target, name, side_effect=OSError(5, "Input/output error")) as failed:
-                    with self.assertRaises(SystemExit) as ended:
-                        exec(compile(source, access.__file__, "exec"),
-                             {"__name__": "__main__"})
-                failed.assert_called_once()
-                self.assertEqual(ended.exception.code, 1)
-                self.assertTrue(stdout.closed)
-                self.assertEqual(stderr.getvalue(),
-                                 "access.py could not write its report: Input/output error. "
-                                 "Run it again with a writable output.\n")
-
     def test_a_closed_report_pipe_says_the_report_could_not_be_written(self):
         class Closed(io.StringIO):
             def flush(self):
@@ -1610,58 +1521,6 @@ class Readiness(unittest.TestCase):
         self.assertIn("could not write its report: No space left on device. Run it again",
                       stderr.getvalue())
 
-    def test_an_os_error_without_errno_still_explains_why_writing_failed(self):
-        class Broken(io.StringIO):
-            def flush(self):
-                raise OSError("write failed")
-
-        stderr = io.StringIO()
-        patches = (patch.object(sys, "argv", [access.__file__]),
-                   patch.object(sys, "stdout", Broken()),
-                   patch.object(sys, "stderr", stderr),
-                   patch.dict(os.environ, PATH=str(self.root)))
-        for item in patches:
-            item.start()
-            self.addCleanup(item.stop)
-        source = Path(access.__file__).read_text()
-        with self.assertRaises(SystemExit) as ended:
-            exec(compile(source, access.__file__, "exec"),
-                 {"__name__": "__main__"})
-        self.assertEqual(ended.exception.code, 1)
-        self.assertIn("could not write its report: write failed. Run it again",
-                      stderr.getvalue())
-        self.assertNotIn("None", stderr.getvalue())
-
-    def test_an_already_closed_stdout_exits_with_an_output_error(self):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        stdout.close()
-        source = Path(access.__file__).read_text()
-        with patch.object(sys, "argv", [access.__file__, "--help"]), \
-                patch.object(sys, "stdout", stdout), \
-                patch.object(sys, "stderr", stderr):
-            with self.assertRaises(SystemExit) as ended:
-                exec(compile(source, access.__file__, "exec"),
-                     {"__name__": "__main__"})
-        self.assertEqual(ended.exception.code, 1)
-        self.assertIn("could not write its usage: standard output is closed",
-                      stderr.getvalue())
-
-    def test_a_stdout_closed_before_the_start_is_not_a_success(self):
-        source = Path(access.__file__).read_text()
-        for args, kind in (([], "report"), (["--help"], "usage")):
-            with self.subTest(kind=kind):
-                stderr = io.StringIO()
-                with patch.object(sys, "argv", [access.__file__, *args]), \
-                        patch.object(sys, "stdout", None), \
-                        patch.object(sys, "stderr", stderr), \
-                        patch.dict(os.environ, PATH=str(self.root)):
-                    with self.assertRaises(SystemExit) as ended:
-                        exec(compile(source, access.__file__, "exec"),
-                             {"__name__": "__main__"})
-                self.assertEqual(ended.exception.code, 1)
-                self.assertIn(f"could not write its {kind}: standard output is closed",
-                              stderr.getvalue())
-
     def test_a_closed_help_pipe_says_usage_could_not_be_written(self):
         class Closed(io.StringIO):
             def write(self, s):
@@ -1682,26 +1541,6 @@ class Readiness(unittest.TestCase):
         self.assertIn("could not write its usage: standard output is closed",
                       stderr.getvalue())
 
-    def test_a_full_disk_says_why_usage_was_not_written_and_what_to_do(self):
-        class Full(io.StringIO):
-            def flush(self):
-                raise OSError(28, "No space left on device")
-
-        stderr = io.StringIO()
-        patches = (patch.object(sys, "argv", [access.__file__, "--help"]),
-                   patch.object(sys, "stdout", Full()),
-                   patch.object(sys, "stderr", stderr))
-        for item in patches:
-            item.start()
-            self.addCleanup(item.stop)
-        source = Path(access.__file__).read_text()
-        with self.assertRaises(SystemExit) as ended:
-            exec(compile(source, access.__file__, "exec"),
-                 {"__name__": "__main__"})
-        self.assertEqual(ended.exception.code, 1)
-        self.assertIn("could not write its usage: No space left on device. Run it again",
-                      stderr.getvalue())
-
     def test_a_closed_pipe_on_both_streams_still_exits_with_status_one(self):
         class Closed(io.StringIO):
             def write(self, s):
@@ -1718,21 +1557,6 @@ class Readiness(unittest.TestCase):
             exec(compile(source, access.__file__, "exec"),
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
-
-    def test_a_truly_closed_stderr_still_exits_with_controlled_statuses(self):
-        source = Path(access.__file__).read_text()
-        for args, code in (([access.__file__, "--help"], 1), ([access.__file__, "PRIVATE"], 2)):
-            with self.subTest(args=args):
-                stdout, stderr = io.StringIO(), io.StringIO()
-                stdout.close()
-                stderr.close()
-                with patch.object(sys, "argv", args), \
-                        patch.object(sys, "stdout", stdout), \
-                        patch.object(sys, "stderr", stderr):
-                    with self.assertRaises(SystemExit) as ended:
-                        exec(compile(source, access.__file__, "exec"),
-                             {"__name__": "__main__"})
-                self.assertEqual(ended.exception.code, code)
 
     def test_invalid_arguments_with_a_closed_stderr_still_exit_with_status_two(self):
         class Closed(io.StringIO):

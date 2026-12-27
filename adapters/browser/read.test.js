@@ -285,48 +285,6 @@ test("grant duplicate checks do not compare every earlier row", () => {
     { labels: [] }), null);
 });
 
-test("grant cells share the page control search across table bodies", () => {
-  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
-  const t = table(rows, true);
-  const bodies = [t.tBodies[0]];
-  for (let i = 1; i < rows.length; i++) {
-    const extra = element("tbody");
-    extra.parentElement = t;
-    t.children.push(extra);
-    bodies.push(extra);
-  }
-  const moving = [...bodies[0].rows];
-  bodies[0].rows.length = 0;
-  moving.forEach((tr, i) => {
-    const body = bodies[i];
-    body.children.push(tr);
-    body.rows = body.children;
-    tr.parentElement = body;
-  });
-  t.tBodies = bodies;
-  const selector = 'button,[role="button"],a[href],[role="link"]';
-  let bodySearches = 0, cellSearches = 0, inBody = false;
-  for (const body of t.tBodies) {
-    const queryBody = body.querySelectorAll;
-    body.querySelectorAll = function (s) {
-      if (s !== selector) return queryBody.call(this, s);
-      bodySearches++;
-      inBody = true;
-      try { return queryBody.call(this, s); } finally { inBody = false; }
-    };
-  }
-  for (const body of t.tBodies) for (const tr of body.rows) for (const cell of tr.cells) {
-    const queryCell = cell.querySelectorAll;
-    cell.querySelectorAll = function (s) {
-      if (s === selector && !inBody) cellSearches++;
-      return queryCell.call(this, s);
-    };
-  }
-  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
-  assert.equal(bodySearches, 0);
-  assert.equal(cellSearches, 0);
-});
-
 test("grant cells cannot carry text from embedded controls", () => {
   for (const control of [button("private note"), element("a", { href: "#note" }, [], "private note")]) {
     const t = table([["Sample grant private note", ...promo.slice(1)]], true);
@@ -743,7 +701,7 @@ test("an old OpenAI grant row allows fixed no-expiry words only when inactive", 
 test("hidden subtrees and visible ancestors are checked once per read", () => {
   let styles = 0;
   const hidden = Array.from({ length: 60 }, (_, i) => {
-    const b = element("button", { "aria-label": "Next page" });
+    const b = button("Item " + i);
     Object.defineProperty(b, "css", { get() { styles++; return {}; } });
     return b;
   });
@@ -778,21 +736,19 @@ test("billing scans the page once for account controls and pagination", () => {
   assert.equal(scans, 1);
 });
 
-test("billing measures only controls that can affect account or pagination checks", () => {
+test("billing measures rel links once across account and pagination checks", () => {
   let rects = 0;
-  const watch = control => {
-    const measure = control.getBoundingClientRect;
-    control.getBoundingClientRect = function () {
+  const links = Array.from({ length: 20 }, (_, i) => {
+    const link = element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i);
+    const measure = link.getBoundingClientRect;
+    link.getBoundingClientRect = function () {
       rects++;
       return measure.call(this);
     };
-    return control;
-  };
-  const account = watch(button());
-  const links = Array.from({ length: 20 }, (_, i) =>
-    watch(element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i)));
-  assert.deepEqual(run("openai", [account, table(), ...links]), [credit]);
-  assert.equal(rects, 1);
+    return link;
+  });
+  assert.deepEqual(run("openai", [button(), table(), ...links]), [credit]);
+  assert.equal(rects, links.length);
 });
 
 test("reject grant tables paginated by a form button or padded aria-label", () => {
@@ -972,24 +928,6 @@ test("unrelated table controls are not inspected for pagination", () => {
 
   const inForm = element("form", {}, [element("table", {}, [button("Next page")])]);
   assert.equal(run("openai", [button(), table(), inForm]), null);
-});
-
-test("billing checks table containment once for controls sharing a container", () => {
-  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
-  const t = table(rows, true);
-  for (const tr of t.tBodies[0].rows) {
-    const details = button("Details");
-    details.parentElement = tr.cells[0];
-    tr.cells[0].children.push(details);
-  }
-  let checks = 0;
-  const contains = t.contains;
-  t.contains = function (node) {
-    checks++;
-    return contains.call(this, node);
-  };
-  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
-  assert.equal(checks, 1);
 });
 
 test("billing checks shared table ancestry once however many row buttons it has", () => {

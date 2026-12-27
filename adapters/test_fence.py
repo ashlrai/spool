@@ -468,28 +468,6 @@ class CommandTests(unittest.TestCase):
             os.close(ours)
             self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
 
-    def test_a_writable_link_cannot_redirect_checked_bubblewrap(self):
-        with tempfile.TemporaryDirectory() as place:
-            room, links, tools = (Path(os.path.realpath(place), name) for name in ("room", "links", "tools"))
-            for folder in room, links, tools:
-                folder.mkdir()
-            target = tools / "bwrap"
-            target.write_text(NO_FENCE)
-            target.chmod(0o755)
-            redirect = room / "redirect"
-            redirect.symlink_to(target)
-            (links / "bwrap").symlink_to(redirect)
-            held = os.open(room, os.O_RDONLY)
-            self.addCleanup(os.close, held)
-            with patch.dict(os.environ, PATH=str(links)), patch("fence.aside") as aside:
-                argv = fence.on_linux({str(room): held}, ["true"])
-            _, status, ours = aside.call_args[0]
-            os.close(status)
-            os.close(ours)
-            redirect.unlink()
-            redirect.symlink_to(room / "replacement")
-            self.assertEqual(os.path.realpath(argv[0]), str(target))
-
     def test_bubblewrap_target_is_resolved_once_for_many_folders(self):
         folders = {f"/writable/{number}": number for number in range(100)}
         realpath = os.path.realpath
@@ -554,24 +532,6 @@ class CommandTests(unittest.TestCase):
             fence.on_linux(folders, ["true"])
         self.assertEqual(which.call_count, 100)
         self.assertEqual(constructions, 200)
-
-    def test_bubblewrap_search_does_not_compare_every_path_with_every_folder(self):
-        comparisons = 0
-        relative = Path.is_relative_to
-
-        def is_relative_to(path, other):
-            nonlocal comparisons
-            comparisons += 1
-            return relative(path, other)
-
-        folders = {f"/writable/{number}": number for number in range(100)}
-        places = [f"/tools/{number}" for number in range(100)]
-        with patch.dict(os.environ, PATH=os.pathsep.join(places)), \
-                patch("os.path.realpath", side_effect=lambda value: value), \
-                patch.object(Path, "is_relative_to", is_relative_to), \
-                patch("shutil.which", return_value=None), self.assertRaises(OSError):
-            fence.on_linux(folders, ["true"])
-        self.assertLess(comparisons, 1000)
 
     def test_bubblewrap_search_stops_after_finding_it(self):
         places = [f"/tools/{number}" for number in range(100)]

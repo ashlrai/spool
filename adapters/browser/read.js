@@ -80,8 +80,10 @@ function readDashboard(source, account, labels, offers) {
       const title = g.getAttribute("aria-label");
       const target = title === "Weekly reset" ? item :
         title === "2x usage and a free reset" ? promos : null;
-      if (target && !under.has(g) && !inside(g, blocked) && rendered(g) &&
-          target.push(g) > 1) return null;
+      if (target && !under.has(g) && !inside(g, blocked) && rendered(g)) {
+        if (target.length) return null;
+        target.push(g);
+      }
     }
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
@@ -139,7 +141,8 @@ function readDashboard(source, account, labels, offers) {
       if (!nodes.some(h =>
         h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage")) continue;
       if (!rendered(d)) continue;
-      if (matches.push({ d, nodes, under, blocked }) > 1) return null;
+      matches.push({ d, nodes, under, blocked });
+      if (matches.length > 1) return null;
     }
     if (matches.length !== 1 || matches[0].d.closest(busy) || matches[0].nodes.some(n => n.matches(busy))) return null;
     const { d: panel, nodes, under, blocked } = matches[0];
@@ -204,42 +207,33 @@ function readDashboard(source, account, labels, offers) {
 
   const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
 
-  function scanAccountControls(table) {
+  function matchesAccount(table) {
     const wanted = typeof account === "string" ? clean(account) : "";
-    if (!valid(wanted) || wanted.length > 128) return null;
+    if (!valid(wanted) || wanted.length > 128) return false;
     const button = 'button,[role="button"]';
     const control = table ? button + ',a[href],[role="link"]' : button;
     const paging = '[aria-label*="pagination" i],a[rel]';
     const controls = new Set(document.querySelectorAll(table ? control + "," + paging : control));
-    const inTable = new Set();
-    const containers = new Map();
     let controlCount = 0;
     let count = 0;
     const owners = new Map();
     for (const b of controls) {
       const isPaging = table && b.matches(paging);
       const isControl = !table || !isPaging || b.matches(control);
-      if (isControl && ++controlCount > 64) return null;
-      if (isPaging && (b.matches('[aria-label*="pagination" i]') || pageLink(b)) &&
-          rendered(b)) return null;
+      if (isControl && ++controlCount > 64) return false;
+      if (isPaging && rendered(b) &&
+          (b.matches('[aria-label*="pagination" i]') || pageLink(b))) return false;
       if (!isControl) continue;
       const container = b.closest("form,table");
-      if (table && container) {
-        if (!containers.has(container)) containers.set(container, table.contains(container));
-        if (containers.get(container)) inTable.add(b);
-      }
       if (!container) {
-        const label = text(b);
-        const pagingControl = table && turnsPage(b, label);
-        const accountControl = label === wanted && (!table || b.matches(button));
-        if (!pagingControl && !accountControl) continue;
         if (!rendered(b)) continue;
-        if (pagingControl) return false;
-        if (accountControl) {
+        const label = text(b);
+        if (table && turnsPage(b, label)) return false;
+        if (label === wanted && (!table || b.matches(button))) {
           const hit = b.querySelector(unsafe + "," + modal + "," + busy + ',[role="progressbar"]') ||
             b.closest(unsafe + "," + modal + "," + busy + ',[role="progressbar"]');
-          if (hit?.closest(busy) || (hit && b.querySelector(busy))) return null;
-          if (!hit && ++count > 1) return null;
+          if (hit?.closest(busy) || (hit && b.querySelector(busy))) return false;
+          if (!hit && ++count > 1) return false;
         }
       } else if (table) {
         if (!owners.has(container)) {
@@ -247,13 +241,13 @@ function readDashboard(source, account, labels, offers) {
           for (let p = container; !owner && p; p = p.parentElement) if (p === table) owner = p;
           owners.set(container, owner);
         }
-        if (owners.get(container) && rendered(b) && turnsPage(b)) return null;
+        if (owners.get(container) && rendered(b) && turnsPage(b)) return false;
       }
     }
-    return count === 1 ? inTable : null;
+    return count === 1;
   }
 
-    function singleRendered(nodes, label) {
+  function singleRendered(nodes, label) {
     let found = null;
     for (const node of nodes) {
       if ((label && node.getAttribute("aria-label") !== label) || !rendered(node)) continue;
@@ -264,7 +258,7 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function weekly() {
-    if (labels.length !== 1 || labels[0] !== "weekly" || scanAccountControls(null) === null) return null;
+    if (labels.length !== 1 || labels[0] !== "weekly" || !matchesAccount(null)) return null;
     const label = "Weekly included usage";
     const section = singleRendered(document.querySelectorAll('div[role="region"]'), label);
     if (!section) return null;
@@ -298,7 +292,8 @@ function readDashboard(source, account, labels, offers) {
         rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
         !cell.querySelector(unsafe + "," + modal) && (headers[i] === null ?
           /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]))) {
-        if (tables.push(table) > 1) return null;
+        tables.push(table);
+        if (tables.length > 1) return null;
       }
     }
     if (tables.length !== 1) return null;
@@ -308,31 +303,15 @@ function readDashboard(source, account, labels, offers) {
     if (columns !== null && columns !== String(headers.length)) return null;
     const index = table.tHead.rows[0].getAttribute("aria-rowindex");
     if (index !== null && index !== "1") return null;
-    const tableControls = scanAccountControls(table);
-    if (!tableControls || table.closest('[aria-busy="true"]') ||
+    if (!matchesAccount(table) || table.closest('[aria-busy="true"]') ||
         table.querySelector(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]')) return null;
     if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
-    const bodies = new Set([...table.tBodies]);
-    const controlsByBody = new Map();
-    for (const control of tableControls) {
-      for (let p = control.parentElement; p && p !== table; p = p.parentElement) {
-        if (!bodies.has(p)) continue;
-        if (!controlsByBody.has(p)) controlsByBody.set(p, []);
-        controlsByBody.get(p).push(control);
-      }
-    }
     const rows = [];
     const seen = new Set();
     const deadlines = new Set();
     let positive = false;
     const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
     for (const body of table.tBodies) {
-      const controls = new Map();
-      for (const control of controlsByBody.get(body) || []) {
-        const cell = control.closest("td,th");
-        if (!controls.has(cell)) controls.set(cell, []);
-        controls.get(cell).push(control);
-      }
       for (const tr of body.rows) {
         const cells = [...tr.cells];
         const index = tr.getAttribute("aria-rowindex");
@@ -340,7 +319,7 @@ function readDashboard(source, account, labels, offers) {
         if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
             !cells.every(c => rendered(c) && c.colSpan === 1 && c.rowSpan === 1)) return null;
         const row = cells.map(text);
-        if (cells.some((cell, i) => (controls.get(cell) || [])
+        if (cells.some((cell, i) => [...cell.querySelectorAll('button,[role="button"],a[href],[role="link"]')]
           .some(control => rendered(control) && text(control) && row[i].includes(text(control))))) return null;
         const key = JSON.stringify(row);
         if (!row.every(valid) || row.some(v => /^(?:loading(?:\.\.\.|…)?|\.\.\.|…)$/i.test(v)) ||

@@ -28,7 +28,6 @@ import json
 import os
 import re
 import secrets
-import signal
 import stat
 import subprocess
 import time
@@ -219,47 +218,36 @@ def works():
     try:
         basename = name.rpartition(b"/")[2]
         suffix = b"/" + name
-        cached = {}
-
-        def matches(arg):
-            if arg not in cached:
-                cached[arg] = os.path.normpath(arg)
-            return cached[arg] == name or cached[arg].endswith(suffix)
-
         if sys.platform != "linux":
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
                                   capture_output=True, env={}, timeout=20, check=True).stdout
-            if basename in args:
-                for arg in re.finditer(rb"(?<!\S)\S*" + re.escape(basename) + rb"\S*", args):
-                    if matches(arg.group()):
-                        return True
+            cached = (None, None)
+            for arg in args.split():
+                if basename not in arg:
+                    continue
+                if arg != cached[0]:
+                    cached = arg, os.path.normpath(arg)
+                arg = cached[1]
+                if arg == name or arg.endswith(suffix):
+                    return True
             return False
         # A small Linux has no ps.
         uid = os.geteuid()
-        def expired(signum, frame):
-            raise ValueError()
-
-        with ExitStack() as handles:
-            # Interrupt blocked process-table reads as well as a long scan.
-            require(signal.getitimer(signal.ITIMER_REAL) == (0, 0))
-            previous = signal.signal(signal.SIGALRM, expired)
-            handles.callback(signal.signal, signal.SIGALRM, previous)
-            handles.callback(signal.setitimer, signal.ITIMER_REAL, 0)
-            deadline = time.monotonic() + 20
-            signal.setitimer(signal.ITIMER_REAL, 20)
-            for number in filter(str.isdecimal, os.listdir("/proc")):
-                require(time.monotonic() < deadline)
-                with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
-                    owner = os.fstat(called.fileno()).st_uid
-                    if owner == uid:
-                        cmdline = called.read(LIMIT + 1)
-                        require(len(cmdline) <= LIMIT)
-                        require(os.fstat(called.fileno()).st_uid == owner)
-                        if basename in cmdline:
-                            for arg in re.finditer(rb"(?<![^\0])[^\0]*" + re.escape(basename) + rb"[^\0]*", cmdline):
-                                if matches(arg.group()):
-                                    return True
+        deadline = time.monotonic() + 20
+        cached = (None, None)
+        for number in filter(str.isdecimal, os.listdir("/proc")):
             require(time.monotonic() < deadline)
+            with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
+                if os.fstat(called.fileno()).st_uid == uid:
+                    for arg in called.read().split(b"\0"):
+                        if basename not in arg:
+                            continue
+                        if arg != cached[0]:
+                            cached = arg, os.path.normpath(arg)
+                        arg = cached[1]
+                        if arg == name or arg.endswith(suffix):
+                            return True
+        require(time.monotonic() < deadline)
     except FileNotFoundError:
         if sys.platform == "linux":
             raise Unsafe("cannot scan for running workers without /proc; mount /proc, then retry")

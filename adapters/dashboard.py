@@ -458,28 +458,19 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         require(isinstance(rows, (list, tuple)))
         checked_rows = {}
         check = lru_cache(maxsize=32)(require_text)
-        duplicated = {}
-        try:
-            for row in rows:
-                _, checked = checked_rows.get(id(row), (None, None))
-                if checked is None:
-                    checked = meter_row(row, check)
-                    if isinstance(row, tuple):
-                        if len(checked_rows) == 32:
-                            del checked_rows[next(iter(checked_rows))]
-                        checked_rows[id(row)] = row, checked
-                label = checked[0]
-                if label in mapped:
-                    if label in by_label:
-                        duplicated[label] = None
-                        if len(duplicated) == len(mapped):
-                            break
-                    by_label[label] = checked
-        except ValueError:
-            if not duplicated:
-                raise
-        if duplicated:
-            raise DuplicateMeter(*duplicated)
+        for row in rows:
+            _, checked = checked_rows.get(id(row), (None, None))
+            if checked is None:
+                checked = meter_row(row, check)
+                if isinstance(row, tuple):
+                    if len(checked_rows) == 32:
+                        del checked_rows[next(iter(checked_rows))]
+                    checked_rows[id(row)] = row, checked
+            label = checked[0]
+            if label in mapped:
+                if label in by_label:
+                    raise DuplicateMeter(label)
+                by_label[label] = checked
         missing = [key for key in mapped if key not in by_label]
         if missing:
             raise MeterMissing(", ".join(map(repr, missing)))
@@ -495,11 +486,9 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                         today = datetime.fromtimestamp(now, zone).date()
                     end = resets[reset] = next_reset(reset, zone, now, today=today)
                 if key == "24-hour limit":
-                    require(
-                        end <= now + 86400
-                        or datetime.fromtimestamp(end, zone).replace(tzinfo=None)
-                        <= datetime.fromtimestamp(now, zone).replace(tzinfo=None) + timedelta(days=1)
-                    )
+                    end_local = datetime.fromtimestamp(end, zone).replace(tzinfo=None)
+                    now_local = datetime.fromtimestamp(now, zone).replace(tzinfo=None)
+                    require(end <= now + 86400 or end_local <= now_local + timedelta(days=1))
             else:
                 require(value.endswith("% used"))
                 match = re.fullmatch(
@@ -676,7 +665,7 @@ if __name__ == "__main__":
                     "Focus the provider's usage page or correct the LABEL in --map."
                 ),
                 DuplicateMeter: (
-                    "The page was read, but more than one meter labeled {0} is visible. "
+                    "The page was read, but more than one meter labeled {0!r} is visible. "
                     "Narrow the focused page or choose a unique LABEL in --map."
                 ),
                 UnclearDeadline: (
@@ -720,9 +709,5 @@ if __name__ == "__main__":
             message = templates.get(
                 type(error),
                 "Check the focused page, account, grant and displayed time zone.",
-            )
-            if "{0" in message:
-                message = message.format(
-                    ", ".join(map(repr, error.args)) if isinstance(error, DuplicateMeter) else str(error)
-                )
+            ).format(str(error))
         sys.exit(f"No observation. {message}")

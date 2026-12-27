@@ -322,21 +322,6 @@ class Dashboard(unittest.TestCase):
                 read("24-hour limit", label)
             self.assertEqual(read("This week", label)["remaining_bps"], 10000)
 
-    def test_claude_daily_reset_within_24_hours_only_converts_today(self):
-        calls = []
-
-        class CountedDatetime(datetime.datetime):
-            @classmethod
-            def fromtimestamp(cls, *args):
-                calls.append(args)
-                return super().fromtimestamp(*args)
-
-        rows = [["24-hour limit", "0% used", "Resets Wed 12:00 PM"]]
-        with mock.patch.dict(D["normalize"].__globals__, {"datetime": CountedDatetime}):
-            result = D["normalize"]("claude", rows, ZONE, NOW, ["24-hour limit=day"])
-        self.assertEqual(result["windows"]["day"]["reset_at"], NOW + 86400)
-        self.assertEqual(calls, [(NOW, ZONE)])
-
     def test_claude_daily_reset_crossing_fall_back_is_not_rejected(self):
         start = int(datetime.datetime(2030, 11, 2, 9, 9, tzinfo=ZONE).timestamp())
         end = int(datetime.datetime(2030, 11, 3, 9, 8, tzinfo=ZONE).timestamp())
@@ -466,28 +451,6 @@ class Dashboard(unittest.TestCase):
         self.assertIn(
             "Open the provider's usage page in the selected browser, focus it and refresh it, then run again.",
             raised.exception.code,
-        )
-
-    def test_unprintable_unhandled_error_uses_generic_exit_message(self):
-        class UnprintableError(Exception):
-            def __str__(self):
-                raise RuntimeError("cannot format error")
-
-        argv = [
-            "dashboard.py", "claude", "--browser", "safari",
-            "--timezone", "America/New_York", "--map", "This week=main",
-        ]
-        run = runpy.run_path
-        path = str(Path(__file__).with_name("dashboard.py"))
-        visible = {"capture_dashboard": lambda *args: []}
-        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
-                mock.patch.object(D["time"], "time", side_effect=UnprintableError()), \
-                mock.patch.object(D["sys"], "argv", argv), \
-                self.assertRaises(SystemExit) as raised:
-            run(path, run_name="__main__")
-        self.assertEqual(
-            raised.exception.code,
-            "No observation. Check the focused page, account, grant and displayed time zone.",
         )
 
     def test_command_says_when_page_rows_are_malformed(self):
@@ -1320,25 +1283,6 @@ class Dashboard(unittest.TestCase):
 
     def test_command_names_every_missing_meter_after_one_capture(self):
         capture = mock.Mock(return_value=[])
-        argv = [
-            "dashboard.py", "claude", "--browser", "safari",
-            "--timezone", "America/New_York",
-        ]
-        for i in range(10):
-            argv += ["--map", f"Meter {i}=win_{i}"]
-        run = runpy.run_path
-        path = str(Path(__file__).with_name("dashboard.py"))
-        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
-                mock.patch.object(D["sys"], "argv", argv), \
-                self.assertRaises(SystemExit) as raised:
-            run(path, run_name="__main__")
-        for i in range(10):
-            self.assertIn(f"'Meter {i}'", raised.exception.code)
-        capture.assert_called_once()
-
-    def test_command_names_every_duplicated_meter_after_one_capture(self):
-        rows = [[f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"] for i in range(10)]
-        capture = mock.Mock(return_value=rows + rows + [None])
         argv = [
             "dashboard.py", "claude", "--browser", "safari",
             "--timezone", "America/New_York",

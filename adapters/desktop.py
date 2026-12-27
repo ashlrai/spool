@@ -93,27 +93,34 @@ def regular_file(path):
         return None
     except OSError:
         return False
+    try:
+        folder = path.parent.lstat()
+    except OSError:
+        return False
     writable = stat.S_IWGRP | stat.S_IWOTH
     owners = (0, os.geteuid())
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid not in owners
-        or info.st_mode & writable
-        or not os.access(path, os.R_OK)
-    ):
-        return False
-    for i, folder in enumerate(path.absolute().parents):
+    ancestor = os.path.dirname(os.path.realpath(path.parent))
+    while True:
         try:
-            info = folder.lstat()
+            info_ancestor = os.stat(ancestor)
         except OSError:
             return False
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or info.st_uid not in owners
-            or (info.st_mode & writable and (i == 0 or not info.st_mode & stat.S_ISVTX))
-        ):
+        if (not stat.S_ISDIR(info_ancestor.st_mode) or info_ancestor.st_uid not in owners
+                or (info_ancestor.st_mode & writable and not info_ancestor.st_mode & stat.S_ISVTX)):
             return False
-    return True
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            break
+        ancestor = parent
+    return (
+        stat.S_ISREG(info.st_mode)
+        and stat.S_ISDIR(folder.st_mode)
+        and os.access(path, os.R_OK)
+        and info.st_uid in owners
+        and folder.st_uid in owners
+        and not (info.st_mode & writable)
+        and not (folder.st_mode & writable)
+    )
 
 
 def read_rows():

@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 import tempfile
@@ -419,16 +418,14 @@ def received(folder, errors=None):
     for system in SYSTEMS:
         path = Path(folder) / system / "result.json"
         try:
-            try:
-                meta = path.lstat()
-            except (FileNotFoundError, NotADirectoryError):
+            if not path.is_symlink() and not path.exists():
                 continue
-            if not stat.S_ISREG(meta.st_mode):
+            if path.resolve() != root / system / "result.json":
+                raise ValueError("points to another file")
+            if not path.is_file():
                 raise ValueError("not a regular file")
             if meta.st_nlink != 1:
                 raise ValueError("linked to another file")
-            if path.resolve() != root / system / "result.json":
-                raise ValueError("points to another file")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("failed"), dict)

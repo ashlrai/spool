@@ -80,15 +80,6 @@ fn future(end: u64, at: u64, days: u64) -> bool {
     end > at && end - at <= days * 86400u64
 }
 
-fn duet_reading_valid(k: &str, r: &Reading, at: u64) -> bool {
-    r.remaining_bps <= 10_000
-        && match k {
-            "duet-week" => future(r.reset_at, at, 7),
-            "duet-day" => future(r.reset_at, at, 1),
-            _ => false,
-        }
-}
-
 impl Panel {
     fn valid(&self, at: u64) -> bool {
         self.version == 1
@@ -105,7 +96,15 @@ impl Panel {
                     .is_some_and(|(a, b)| a <= b))
     }
     fn duet_valid(&self, at: u64) -> bool {
-        self.duet.len() == 2 && self.duet.iter().all(|(k, r)| duet_reading_valid(k, r, at))
+        self.duet.len() == 2
+            && self.duet.iter().all(|(k, r)| {
+                r.remaining_bps <= 10_000
+                    && match k.as_str() {
+                        "duet-week" => future(r.reset_at, at, 7),
+                        "duet-day" => future(r.reset_at, at, 1),
+                        _ => false,
+                    }
+            })
     }
     fn due(&self, at: u64) -> bool {
         self.weekly_expires_at.is_some_and(|end| {
@@ -364,7 +363,6 @@ thread_local! {
     static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static DUET_TRACKING_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_DIR_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -514,7 +512,6 @@ fn decide(
                     && e.source == "macos"
                     && e.reset_at == p.reset_at
                     && e.weekly_expires_at == p.weekly_expires_at
-                    && e.boost_until == p.boost_until
                     && e.holiday_weekly == p.holiday_weekly
                     && e.remaining_bps == p.remaining_bps
             })
@@ -656,18 +653,11 @@ fn panel(options: &Options) -> Result<Panel> {
     transport::object(&result.stdout).context("invalid offer reading")
 }
 fn capture(input: impl Read) -> Result<Panel> {
-    let mut bytes = [0; 8193];
-    let mut input = input.take(8193);
-    let mut len = 0;
-    while len < bytes.len() {
-        match input.read(&mut bytes[len..]) {
-            Ok(0) => break,
-            Ok(n) => len += n,
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => bail!("browser reader output could not be read; run it again"),
-        }
-    }
-    let bytes = &bytes[..len];
+    let mut bytes = Vec::with_capacity(8193);
+    input
+        .take(8193)
+        .read_to_end(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("browser reader output could not be read; run it again"))?;
     ensure!(
         bytes.len() <= 8192,
         "browser reader output exceeds 8192 bytes; check the browser reader and run it again"
@@ -676,32 +666,33 @@ fn capture(input: impl Read) -> Result<Panel> {
         !bytes.trim_ascii().is_empty(),
         "browser reader closed without a reading; run it again"
     );
-    transport::object(bytes).context("invalid browser offer reading; run the browser reader again")
+    transport::object(&bytes).context("invalid browser offer reading; run the browser reader again")
 }
 
 /// Whether anybody wants to know what Duet has left. Only this page says it.
 pub(crate) fn tracks_duet(pool: &Pool) -> bool {
-    #[cfg(test)]
-    DUET_TRACKING_CHECKS.with(|count| count.set(count.get() + 1));
     ["duet-week", "duet-day"]
         .iter()
         .all(|id| pool.windows.contains_key(*id))
 }
 
 /// Why a page that was read did not say what Duet has left.
-fn unread(p: &Panel, e: &Evidence, at: u64, current: bool) -> &'static str {
+fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
     if !e.matched {
         if !current {
-            "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree. Check that Claude Code is signed in, then take new readings."
+            "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree."
         } else {
-            "The usage page and Claude Code show different numbers. Check that both use the same account, then take new readings."
+            "The usage page and Claude Code show different numbers. Are both signed in to the same account?"
         }
     } else if p.duet.is_empty() {
         "Claude's usage page shows no numbers for Duet."
-    } else if p.duet.iter().any(|(k, r)| !duet_reading_valid(k, r, at)) {
+    } else if (p.duet.len() == 2
+        || p.duet
+            .values()
+            .any(|r| r.remaining_bps > 10_000 || r.reset_at <= e.observed_at))
+        && !p.duet_valid(e.observed_at)
+    {
         "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
-    } else if p.duet.len() != 2 {
-        "Claude's usage page shows incomplete numbers for Duet. Spool looks again."
     } else {
         "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     }
@@ -839,12 +830,7 @@ fn reserve_with(
         check_file(&path, m, "offer receipt path")?;
         claim.status = "review".into();
     } else {
-        save(&path, &claim).with_context(|| {
-            format!(
-                "could not save offer receipt {}; no reset was requested; check the state directory and retry",
-                path.display()
-            )
-        })?;
+        save(&path, &claim)?;
         prune(dir, at);
     }
     e.claim = Some(claim);
@@ -896,25 +882,21 @@ fn prune(dir: &Path, at: u64) {
     }
 }
 
-/// What is at the state path, if anything. A link there is refused.
-fn state_meta(state: &Path) -> Result<Option<fs::Metadata>> {
-    let found = meta(state).with_context(|| {
+fn create_state(state: &Path) -> Result<()> {
+    if let Some(m) = meta(state).with_context(|| {
         format!(
             "could not check state directory {}; check the state path and retry",
             state.display()
         )
-    })?;
-    ensure!(
-        !found.as_ref().is_some_and(|m| m.file_type().is_symlink()),
-        "state path {} is a symbolic link; remove or replace it and retry",
-        state.display()
-    );
-    Ok(found)
-}
-
-fn create_state(state: &Path) -> Result<()> {
-    if state_meta(state)?.is_some_and(|m| m.is_dir()) {
-        return Ok(());
+    })? {
+        ensure!(
+            !m.file_type().is_symlink(),
+            "state path {} is a symbolic link; remove or replace it and retry",
+            state.display()
+        );
+        if m.is_dir() {
+            return Ok(());
+        }
     }
     fs::create_dir_all(state).with_context(|| {
         format!(
@@ -964,8 +946,13 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     );
     if !options.refresh
         && !options.capture
-        && let Some(m) = state_meta(state)?
+        && let Some(m) = meta(state)?
     {
+        ensure!(
+            !m.file_type().is_symlink(),
+            "state path {} is a symbolic link; remove or replace it and retry",
+            state.display()
+        );
         ensure!(
             m.is_dir(),
             "state path {} is not a directory; remove or replace it and retry",
@@ -1020,7 +1007,6 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         pool_hash(pool)?
     };
     let evidence = if options.refresh || options.capture {
-        let duet = tracks_duet(pool);
         let mut saved = None;
         let (p, _guard) = if let Some(reading) = native {
             reading
@@ -1040,14 +1026,10 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             if let Some(prev) = ledger.claude_offer.as_ref()
                 && same_panel(prev, &key, &p, options.refresh)
                 && !prev.duet
-                && (!duet
-                    || same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, at, true))
+                && (!tracks_duet(pool)
+                    || same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, true))
                     || (!prev.matched
-                        && same_missed(
-                            ledger.claude_page.as_ref(),
-                            at,
-                            unread(&p, prev, at, false),
-                        )))
+                        && same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, false))))
             {
                 let prev = prev.clone();
                 let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
@@ -1055,11 +1037,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                     // A rejected reading can still contribute to the usage history.
                     && ledger.heard.is_empty()
                     && observed == prev
-                    && (!duet
+                    && (!tracks_duet(pool)
                         || same_missed(
                             ledger.claude_page.as_ref(),
                             at,
-                            unread(&p, &observed, at, updated || current),
+                            unread(&p, &observed, updated || current),
                         ))
                 {
                     saved = Some(observed);
@@ -1072,8 +1054,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
                 if observed.duet {
                     ledger.claude_page = None;
-                } else if duet {
-                    let why = unread(&p, &observed, at, updated || current).into();
+                } else if tracks_duet(pool) {
+                    let why = unread(&p, &observed, updated || current).into();
                     ledger.claude_page = Some(Missed { at, why });
                 }
                 if redeem {

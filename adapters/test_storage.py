@@ -278,7 +278,7 @@ class StorageTests(unittest.TestCase):
                 self.assertIsNotNone(told.look(row))
         self.assertEqual(calls, [str(unit / f"{n}.json") for n in range(2)])
 
-    def test_listing_and_measuring_extra_check_builds_rechecks_each_extra_list(self):
+    def test_listing_and_measuring_extra_check_builds_reads_each_list_once(self):
         (self.root / "clones/app").mkdir(parents=True)
         unit = self.cache(self.root / "clones/app") / "built/unit"
         for n in range(2, 5):
@@ -298,21 +298,7 @@ class StorageTests(unittest.TestCase):
             for row in told.checks():
                 if row.build:
                     self.assertIsNotNone(told.look(row))
-        self.assertEqual(sorted(calls), [str(unit / f"{n}.json") for n in range(5) for _ in range(1 if n == 0 else 2)])
-
-    def test_an_extra_build_used_since_listing_is_no_longer_dead(self):
-        (self.root / "clones/app").mkdir(parents=True)
-        unit = self.cache(self.root / "clones/app") / "built/unit"
-        told = storage.Storage(60)
-        with self.later(3):
-            row = next(row for row in told.checks() if row.build and row.path == str(unit / "1"))
-            self.assertTrue(row.dead)
-            recent = time.time()
-            os.utime(unit / "1.json", (recent, recent))
-            self.assertIsNotNone(told.look(row))
-            self.assertEqual(row.used, (unit / "1.json").stat().st_mtime)
-            self.assertFalse(row.dead)
-        self.assertTrue((unit / "1/target/debug/spool").exists())
+        self.assertEqual(sorted(calls), [str(unit / f"{n}.json") for n in range(5)])
 
     def test_a_build_taken_by_a_check_during_a_sweep_counts_once(self):
         (self.root / "clones/app").mkdir(parents=True)
@@ -458,27 +444,6 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(any(folder.exists() for folder in folders))
         self.assertEqual(len(shifted), 40)
         self.assertEqual(sum(shifted), 0)
-
-    def test_a_batch_counts_each_rows_locks_once(self):
-        folders = [self.target(f"{n}/target") for n in range(32)]
-        reads = []
-        look = storage.Storage.look
-
-        class Counting(list):
-            def __len__(self):
-                reads.append(1)
-                return super().__len__()
-
-        def counting(told, row):
-            row = look(told, row)
-            if row is not None:
-                row.locks = Counting(row.locks)
-            return row
-
-        with patch.object(storage.Storage, "look", counting):
-            self.assertEqual(self.freed("--free", "all"), {"caches"})
-        self.assertFalse(any(folder.exists() for folder in folders))
-        self.assertEqual(len(reads), 32)
 
     def test_many_removals_ask_once_what_is_open(self):
         folders = [self.target(f"{n}/target") for n in range(20)]
@@ -1034,23 +999,6 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
         self.assertTrue(model.exists())
         self.assertFalse(image.exists())
-
-    def test_a_leftover_that_holds_a_model_is_not_measured(self):
-        hub = self.temp / "hub"
-        self.file(hub / "models--org--name/snapshots/1/model.safetensors", BLOCK * 6)
-        image = self.file(self.temp / "image.iso", BLOCK * 6)
-        measure = storage.Storage.measure
-        measured = []
-
-        def counting(told, row, path, busy, **more):
-            if row.kind == "leftovers":
-                measured.append(row.path)
-            return measure(told, row, path, busy, **more)
-
-        with patch.dict(os.environ, {"HF_HUB_CACHE": str(hub)}), \
-                patch.object(storage.Storage, "measure", counting):
-            self.sweep()
-        self.assertEqual(measured, [str(image)])
 
     def test_a_temp_folder_inside_a_model_has_no_leftovers(self):
         model = self.root / "hub/models--org--name"

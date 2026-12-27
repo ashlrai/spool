@@ -387,22 +387,17 @@ def publish(local, token, msg, digest, sender):
 
 def reconcile(local, token, msg, digest, stamp, sender):
     check(_matches(STAMP, stamp))
-    current = tuple(map(int, stamp.split(".")))
     packet = local.call("pending", msg)
     check(packet["expect"] == digest, "preview_changed")
     check(_valid_text(packet.get("text")))
     root = packet.get("thread")
-    parent = None
     if root is not None:
-        check(_matches(STAMP, root))
-        parent = tuple(map(int, root.split(".")))
-        check(current > parent)
+        check(_matches(STAMP, root) and tuple(map(int, stamp.split("."))) > tuple(map(int, root.split("."))))
     check(_matches(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     floor = packet.get("service_time")
     if floor is None:
-        floor = packet.get("submitted")
-    check(type(floor) is int, "invalid_receipt")
-    check(current[0] >= floor, "different_sender_or_time")
+        floor = packet["submitted"]
+    check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
     user = pending_sender(packet, token)
     check(user == sender, "different_sender")
     fields = {"channel": packet["target"], "latest": stamp,
@@ -417,8 +412,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
     rows = [row for row in rows if row.get("ts") != root]
     check(len(rows) == 1 and rows[0].get("ts") == stamp and rows[0].get("user") == user)
     return local.call("deliver", msg, digest,
-                      proof(packet, rows[0], senders={user: packet.get("sender_sha256")},
-                            parent=parent, current=current))
+                      proof(packet, rows[0], senders={user: packet.get("sender_sha256")}))
 
 
 def stamp(value):

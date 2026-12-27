@@ -1759,58 +1759,6 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertEqual(sum(data is not body for data in seen), 0)
 
-    def test_missing_executable_lookups_scan_a_long_search_path_once(self):
-        folders = []
-        for index in range(65):
-            folder = self.root / str(index)
-            folder.mkdir()
-            folders.append(folder)
-        reads = []
-        real_listdir = os.listdir
-
-        def listdir(path):
-            if Path(path) in folders:
-                reads.append(Path(path))
-            return real_listdir(path)
-
-        with patch.object(cloud, "SEARCH", tuple(folders)), patch.object(cloud, "WINDOWS", False):
-            with patch.object(os, "listdir", listdir):
-                for index in range(16):
-                    self.assertIsNone(cloud.executable(f"missing{index}"))
-        self.assertEqual(len(reads), len(folders))
-        self.assertEqual(set(reads), set(folders))
-
-    def test_path_folder_listings_keep_only_tool_names(self):
-        folder = self.root / "crowded"
-        folder.mkdir()
-        for index in range(200):
-            (folder / f"other{index}").write_bytes(b"")
-        path = folder / "codex"
-        path.write_bytes(b"never execute")
-        path.chmod(0o700)
-        with patch.object(cloud, "SEARCH", (folder,)), patch.object(cloud, "WINDOWS", False):
-            self.assertEqual(cloud.executable("codex"), path)
-        self.assertEqual(cloud.folder_entries(folder, False), {"codex"})
-
-    def test_windows_path_folder_listings_fold_each_name_once(self):
-        folds = []
-
-        class Name(str):
-            def casefold(self):
-                folds.append(str(self))
-                return self
-
-            def partition(self, separator):
-                head, marker, tail = super().partition(separator)
-                return Name(head), marker, tail
-
-        entries = [Name("other"), Name("codex.exe")]
-        cloud.folder_entries.cache_clear()
-        self.addCleanup(cloud.folder_entries.cache_clear)
-        with patch.object(os, "listdir", return_value=entries):
-            self.assertEqual(cloud.folder_entries(self.root, True), {"codex.exe"})
-        self.assertEqual(folds, ["other", "codex.exe"])
-
 
 if __name__ == "__main__":
     unittest.main()

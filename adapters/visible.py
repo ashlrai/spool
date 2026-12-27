@@ -383,8 +383,9 @@ def _read(browser, script, url, limit, *extra):
                               stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
-            data = bytearray()
+            data = b""
             errors = []
+            stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
 
             def stop():
@@ -393,37 +394,24 @@ def _read(browser, script, url, limit, *extra):
                 except ProcessLookupError:
                     pass
 
-            def drain(pipe):
+            def drain():
                 try:
-                    while len(data) <= utf8_limit and (chunk := os.read(pipe.fileno(), utf8_limit + 1 - len(data))):
-                        data.extend(chunk)
+                    while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
+                        data += chunk
                         if len(data) > utf8_limit:
                             stop()
                 except OSError as error:
                     errors.append(error)
                     stop()
 
-            deadline = time.monotonic() + 5
-            reader = threading.Thread(target=drain, args=(process.stdout,), daemon=True)
+            reader = threading.Thread(target=drain, daemon=True)
             reader.start()
-
-            def leave_pipe():
-                # Closing a pipe still being read would let another file take its number.
-                if reader.is_alive():
-                    process.stdout = None
-
             try:
-                status = process.wait(timeout=max(0, deadline - time.monotonic()))
+                status = process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 stop()
-                reader.join(0.1)
-                leave_pipe()
                 raise
-            reader.join(max(0, deadline - time.monotonic()))
-            if reader.is_alive():
-                stop()
-                leave_pipe()
-                raise subprocess.TimeoutExpired(argv, 5)
+            reader.join()
             if errors:
                 raise errors[0]
             if status != 0 and len(data) <= utf8_limit:
@@ -482,11 +470,12 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
+    extra = []
     if account is not None:
         name = " ".join(account.split()) if isinstance(account, str) and account.isprintable() else ""
-        if not name or len(account) > 128:
+        if not (0 < len(name) <= 128 and name.isprintable()):
             raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
-    extra = [name] if account is not None else []
+        extra.append(name)
     try:
         url, width = _PROFILES[source]
         program = _PROGRAMS[source, account is not None]
@@ -510,29 +499,18 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 
 def remaining(value, args):
-    dollars = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
-    percentage = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
-    if percentage and Fraction(percentage[1] + (percentage[2] or "")) > 100:
-        percentage = None
     if args.limit_cents is not None:
-        if percentage:
-            raise _Problem("The visible value is a percentage. Check --label, or use "
-                           "--percent-used or --percent-remaining, then retry.")
-        require(dollars)
-        cents = int(dollars[1].replace(",", "")) * 100 + int(dollars[2] or 0)
+        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
+        require(match)
+        cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
         if cents > args.limit_cents:
             raise _Problem("The visible balance exceeds --limit-cents. Check the original grant "
                            "and --limit-cents, then retry.")
         return cents * 10000 // args.limit_cents
-    if dollars:
-        raise _Problem("The visible value is a dollar amount. Check --label, or use "
-                       "--limit-cents, then retry.")
-    require(percentage)
-    direction = "used" if args.percent_used else "remaining"
-    if percentage[3] not in (None, direction):
-        raise _Problem(f"The visible percentage says {percentage[3]}, but --percent-{direction} "
-                       "was selected. Check --label and the percentage direction, then retry.")
-    percent = Fraction(percentage[1] + (percentage[2] or ""))
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
+    require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
+    percent = Fraction(match[1] + (match[2] or ""))
+    require(percent <= 100)
     return int((100 - percent if args.percent_used else percent) * 100)
 
 

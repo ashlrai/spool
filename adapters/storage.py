@@ -509,9 +509,7 @@ class Storage:
         if row.kind == "leftovers" and not stat.S_ISDIR(top.st_mode):
             row.used = max(row.used, top.st_atime)
         if row.build and not moved:
-            taken, row.listed = laid(path)
-            if row.laid is not None:
-                row.dead = taken < time.time() - 2 * HOUR
+            taken, row.listed = laid(path) if row.laid is None else row.laid
             row.used = max(row.used, taken)
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):
@@ -706,7 +704,7 @@ class Storage:
                         stack.append((item.path, inside))
         return found.values()
 
-    def leftovers(self, held=()):
+    def leftovers(self):
         """What lies in the temp folder. Only what is large and was left alone
         for half a day can go."""
         base = os.path.realpath(GIVEN["TEMP"] or TEMPS[0])
@@ -731,7 +729,7 @@ class Storage:
                             "check that it is yours and can be read")
                         continue
                     aside = ASIDE.fullmatch(item.name)
-                    if (item.path not in held and not item.is_symlink()
+                    if (not item.is_symlink()
                             and not ((item.name.startswith("spool-") or aside) and noted(item.path))
                             and not (aside and item.is_dir(follow_symlinks=False) and empty(item.path))):
                         rows.append(Row("leftovers", item.path, quiet=12 * HOUR))
@@ -883,8 +881,8 @@ def main():
         storage.begin()
         idle = sorted(idle, key=lambda row: (not row.dead, row.used), reverse=True)
         while idle:
-            batch, ahead, locks = [], freed, 0
-            while idle and len(batch) < BATCH and locks < 100:
+            batch, ahead = [], freed
+            while idle and len(batch) < BATCH and sum(len(row.locks) for row in batch) < 100:
                 row = idle[-1]
                 # Another disk gains nothing when this one is short of room.
                 enough = ahead >= want or want < float("inf") and row.key[0] != disk
@@ -894,7 +892,6 @@ def main():
                         idle.clear()
                         break
                     batch.append(row)
-                    locks += len(row.locks)
                     ahead += row.bytes if row.key[0] == disk else 0
                 elif ahead > freed:
                     break  # See first whether the batch frees enough.
@@ -912,15 +909,19 @@ def main():
         # When all that was not enough, at least tell what else takes the room.
         if want is None or freed < want:
             kinds["leftovers"] = dict(NONE)
-            model_paths = {path for path in models.found if isinstance(path, str)}
             held = set()  # Every model and every folder above one.
-            for path in model_paths:
-                while path not in held:
+            model_paths = set()
+            for path in models.found:
+                if isinstance(path, str):
+                    model_paths.add(path)
+                while isinstance(path, str) and path not in held:
                     held.add(path)
                     path = os.path.dirname(path)
             temp = os.path.realpath(GIVEN["TEMP"] or TEMPS[0])
-            rows = [] if within(temp, model_paths) else storage.leftovers(held)
-            sweep(lambda: rows, args.leftovers)
+            inside_model = within(temp, model_paths)
+            rows = [] if inside_model else storage.leftovers()
+            sweep(lambda: [row for row in rows if row.path not in held],
+                  args.leftovers)
     print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
                           busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
                           models=[*models.found.values()])))

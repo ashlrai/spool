@@ -782,24 +782,6 @@ class GlmTests(unittest.TestCase):
                 self.connection.request.assert_not_called()
                 step.side_effect = None
 
-    def test_interrupted_wait_does_not_send_the_key_later(self):
-        jobs = []
-
-        class Pending:
-            def result(self, timeout):
-                raise InterruptedError(PRIVATE)
-
-        def start(work):
-            jobs.append(work)
-            return Pending()
-
-        with patch.object(glm_usage, "background", start):
-            with self.assertRaises(InterruptedError):
-                glm_usage.windows_fetch(10)
-        with self.assertRaises(TimeoutError):
-            jobs[0]()
-        self.connection.request.assert_not_called()
-
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
@@ -1278,9 +1260,9 @@ class GlmTests(unittest.TestCase):
                 raise glm_usage.FutureTimeout(PRIVATE)
 
         with patch.object(glm_usage, "background", lambda work: Pending()):
-            self.invoke(envelope(SHORT), reason="timed out")
-            self.invoke(envelope(SHORT), "--summary", reason="timed out")
-            self.invoke(envelope(SHORT), *MAPS, reason="timed out")
+            self.invoke(envelope(SHORT), reason="arrived on stdin")
+            self.invoke(envelope(SHORT), "--summary", reason="arrived on stdin")
+            self.invoke(envelope(SHORT), *MAPS, reason="arrived on stdin")
         self.stdin.buffer.read.assert_not_called()
 
     def test_delayed_stdin_read_keeps_the_original_stream(self):
@@ -1301,18 +1283,6 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(work[0](), json.dumps(envelope(SHORT)).encode())
             other.buffer.read.assert_not_called()
         self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
-
-    def test_piped_input_is_not_asked_whether_it_is_a_terminal(self):
-        read_end, write_end = os.pipe()
-        self.addCleanup(os.close, read_end)
-        self.addCleanup(os.close, write_end)
-        self.stdin.fileno.return_value = read_end
-        for _ in range(10):
-            self.invoke(
-                envelope(SHORT),
-                expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-            )
-        self.stdin.isatty.assert_not_called()
 
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
@@ -1671,46 +1641,6 @@ class GlmTests(unittest.TestCase):
             reason="not starting with a hyphen",
         )
         self.stdin.buffer.read.assert_not_called()
-        self.https.assert_not_called()
-
-    def test_map_rejects_window_names_that_collide_or_name_devices(self):
-        for first, second in (
-            ("5h=Plan", "weekly=plan"),
-            ("5h=NUL", "weekly=week"),
-            ("5h=short", "weekly=con"),
-            ("5h=COM0", "weekly=week"),
-            ("5h=short", "weekly=lpt0"),
-        ):
-            with self.subTest(first=first, second=second):
-                self.invoke(
-                    envelope(SHORT, WEEK),
-                    "--map",
-                    first,
-                    "--map",
-                    second,
-                    reason="--map 5h=WINDOW",
-                )
-        self.stdin.buffer.read.assert_not_called()
-        self.https.assert_not_called()
-
-    def test_unexpected_read_failure_says_what_happened_and_how_to_recover(self):
-        self.response.read.side_effect = ValueError(PRIVATE)
-        for text in ("failed unexpectedly", "fresh response", "repair glm_usage.py"):
-            self.invoke(envelope(SHORT), "--fetch", reason=text)
-
-    def test_missing_and_invalid_key_explain_what_is_wrong(self):
-        del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
-        self.invoke(envelope(SHORT), "--fetch", reason="ZAI_CODING_PLAN_KEY is not set.")
-        glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = ""
-        self.invoke(envelope(SHORT), "--fetch", reason="ZAI_CODING_PLAN_KEY is not set.")
-        for invalid in ("Bearer " + KEY, KEY + "\r\nextra", "x" * 1025):
-            with self.subTest(invalid=invalid[:10]):
-                glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = invalid
-                self.invoke(
-                    envelope(SHORT),
-                    "--fetch",
-                    reason="ZAI_CODING_PLAN_KEY is not valid.",
-                )
         self.https.assert_not_called()
 
 

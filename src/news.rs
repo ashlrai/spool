@@ -299,38 +299,17 @@ struct Row {
 
 impl News {
     fn load(state: &Path) -> Result<Self> {
-        let path = state.join("news.json");
-        match fs::read(&path) {
+        match fs::read(state.join("news.json")) {
             Ok(raw) => {
-                let value: Value = transport::object(&raw)
-                    .with_context(|| format!("invalid changelog record in {}", path.display()))?;
-                if let Some(version) = value.get("version").and_then(Value::as_u64) {
-                    ensure!(
-                        version == 1,
-                        "unsupported changelog record version in {}; update Spool to read it",
-                        path.display()
-                    );
-                }
-                serde_json::from_value(value)
-                    .with_context(|| format!("invalid changelog record in {}", path.display()))
+                let news: Self = transport::object(&raw).context("invalid changelog record")?;
+                ensure!(news.version == 1, "unsupported changelog record version");
+                Ok(news)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                match fs::symlink_metadata(&path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
-                        version: 1,
-                        ..Default::default()
-                    }),
-                    Ok(_) => anyhow::bail!(
-                        "cannot read changelog record in {}: target is missing",
-                        path.display()
-                    ),
-                    Err(e) => Err(e).with_context(|| {
-                        format!("cannot read changelog record in {}", path.display())
-                    }),
-                }
-            }
-            Err(e) => Err(e)
-                .with_context(|| format!("cannot read changelog record in {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                version: 1,
+                ..Default::default()
+            }),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -433,38 +412,18 @@ impl News {
                 .entries
                 .iter()
                 .filter(|(key, e)| e.source == id && standing.contains(*key))
-                .filter_map(|(_, e)| Some((&e.title, &e.url, e.text.as_ref()?)))
+                .filter_map(|(_, e)| Some((e.title.clone(), e.url.clone(), e.text.clone()?)))
                 .collect();
-            let mut indexed: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
-            for (title, url, text) in &newer {
-                indexed
-                    .entry(title.as_str())
-                    .or_default()
-                    .push((url.as_str(), text.as_str()));
-            }
-            let covered: Vec<_> = self
-                .entries
-                .iter()
-                .filter_map(|(key, e)| {
-                    (e.source == id
-                        && !standing.contains(key)
-                        && e.text.as_ref().is_some_and(|old| {
-                            !old.is_empty()
-                                && e.title.len() < 200
-                                && !e.url.is_empty()
-                                && indexed.get(e.title.as_str()).is_some_and(|matches| {
-                                    matches.iter().any(|(url, text)| {
-                                        *url == e.url.as_str()
-                                            && text[..floor(text, excerpt(2_000))]
-                                                .contains(old.as_str())
-                                    })
-                                })
-                        }))
-                    .then(|| key.clone())
-                })
-                .collect();
-            for key in covered {
-                self.entries.get_mut(&key).unwrap().text = None;
+            for (key, e) in &mut self.entries {
+                let covered = e.text.as_ref().is_some_and(|old| {
+                    !old.is_empty()
+                        && newer.iter().any(|(title, url, text)| {
+                            *title == e.title && *url == e.url && text.contains(old.as_str())
+                        })
+                });
+                if covered && e.source == id && !standing.contains(key) {
+                    e.text = None;
+                }
             }
             prune(&mut self.entries, &id, since, Some(&standing));
             feed.undated.retain(|key| !self.entries.contains_key(key));
@@ -485,16 +444,15 @@ impl News {
         while !by.is_empty() {
             by.retain(|_, rows| {
                 if let Some((id, e)) = rows.pop() {
-                    let text = e.text.as_deref().unwrap_or("");
-                    let shown = &text[..floor(text, excerpt(room))];
-                    let mut size = json!({"change":out.len(),"source":e.source,"title":e.title,
-                        "published":date(e.at),"text":shown})
-                    .to_string()
-                    .len()
-                        + 1;
-                    if text.len() > 100 {
-                        size = size.max(shown.len() + 200);
-                    }
+                    let size = if matches!(e.text.as_deref(), Some("")) {
+                        json!({"change":out.len(),"source":e.source,"title":e.title,
+                            "published":date(e.at),"text":""})
+                        .to_string()
+                        .len()
+                            + 1
+                    } else {
+                        e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200
+                    };
                     if size <= left && out.len() < 480 {
                         left -= size;
                         out.push((id, e));
@@ -878,11 +836,11 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             .join(", ")
     );
     let batch = news.batch(room);
-    ensure!(
-        !batch.is_empty(),
-        "unread changelog entries do not fit in the readers' input context ({}); choose a reader with more input context and run `spool news read --resource ID --live` again",
-        active.join(", ")
-    );
+    if batch.is_empty() {
+        let mut view = news.view(pool);
+        view["status"] = json!("nothing_new");
+        return Ok(view);
+    }
     let ids: Vec<String> = batch.iter().map(|(id, _)| (*id).clone()).collect();
     let seen: BTreeMap<String, String> = batch
         .iter()
@@ -1078,7 +1036,7 @@ pub(crate) fn brief(state: &Path) -> Result<Vec<Value>> {
         .collect();
     // Later readings win ties; the stable sort keeps each reader's order.
     let mut readings = BTreeMap::new();
-    for (n, f) in open.iter().enumerate() {
+    for (n, f) in news.findings.iter().enumerate() {
         readings.insert((f.found_at, &f.reading), n);
     }
     open.sort_by_key(|f| std::cmp::Reverse((f.found_at, readings[&(f.found_at, &f.reading)])));
@@ -1122,13 +1080,14 @@ pub(crate) fn maintain(
             .iter()
             .filter_map(|f| f.job.as_ref())
             .any(|job| queue.unfinished(job));
-        if !busy
-            && let Some(f) = news
+        if !busy {
+            if let Some(f) = news
                 .findings
                 .iter()
                 .find(|f| f.spool && !f.dismissed && f.job.is_none())
-        {
-            out["queued"] = improve(pool, state, &f.id, with)?["job"]["id"].clone();
+            {
+                out["queued"] = improve(pool, state, &f.id, with)?["job"]["id"].clone();
+            }
         }
     }
     Ok(out)
@@ -1275,15 +1234,11 @@ pub(crate) fn wiki(repository: &str, question: &str) -> Result<String> {
     let said: Value = transport::object(&out.stdout).context("DeepWiki did not answer")?;
     reported(&said, "DeepWiki did not answer")?;
     let answer = said["answer"].as_str().context("DeepWiki did not answer")?;
-    let answer: String = answer
-        .chars()
-        .filter(|c| !hidden(*c) || *c == '\n' || *c == '\t')
-        .collect();
     ensure!(
         !answer.trim().is_empty(),
         "DeepWiki returned an empty answer; try a narrower question"
     );
-    Ok(answer)
+    Ok(answer.into())
 }
 
 #[derive(clap::Args)]

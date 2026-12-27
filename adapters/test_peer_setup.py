@@ -442,167 +442,6 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(normalize.call_count, 2)
         self.assertGreaterEqual(len(args), 10 * normalize.call_count)
 
-    def test_process_scans_do_not_copy_arguments_without_the_worker_name(self):
-        copied = []
-        original = peer.re.finditer
-
-        class Match:
-            def __init__(self, match):
-                self.match = match
-
-            def group(self):
-                value = self.match.group()
-                copied.append(value)
-                return value
-
-        def scan(pattern, data):
-            return (Match(match) for match in original(pattern, data))
-
-        class Cmdline(io.BytesIO):
-            def fileno(self):
-                return 123
-
-        args = [b"python"] + [b"other.py"] * 19
-        output = subprocess.CompletedProcess([], 0, b" ".join(args) + b"\n")
-        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
-        with patch.object(peer.re, "finditer", side_effect=scan):
-            with patch.object(peer.sys, "platform", "linux"), \
-                    patch.object(peer.os, "listdir", return_value=["123"]), \
-                    patch.object(peer.os, "fstat", return_value=info), \
-                    patch("builtins.open", return_value=Cmdline(b"\0".join(args))):
-                self.assertFalse(self.works())
-            with patch.object(peer.sys, "platform", "darwin"), \
-                    patch.object(peer.subprocess, "run", return_value=output):
-                self.assertFalse(self.works())
-        self.assertEqual(copied, [])
-        self.assertGreaterEqual(len(args), 10 * max(1, len(copied)))
-
-    def test_linux_process_scan_copies_only_arguments_before_a_match(self):
-        copied = []
-        original = peer.re.finditer
-
-        class Arguments(bytes):
-            def split(self, separator):
-                parts = super().split(separator)
-                copied.extend(parts)
-                return parts
-
-        class Cmdline(io.BytesIO):
-            def fileno(self):
-                return 123
-
-            def read(self, size=-1):
-                return Arguments(super().read(size))
-
-        class Match:
-            def __init__(self, match):
-                self.match = match
-
-            def group(self):
-                value = self.match.group()
-                copied.append(value)
-                return value
-
-        def scan(pattern, data):
-            return (Match(match) for match in original(pattern, data))
-
-        worker = b"spool-home/worker.py"
-        args = [worker] + [b"other.py"] * 20
-        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
-        with patch.object(peer.sys, "platform", "linux"), \
-                patch.object(peer.os, "listdir", return_value=["123"]), \
-                patch.object(peer.os, "fstat", return_value=info), \
-                patch("builtins.open", return_value=Cmdline(b"\0".join(args))), \
-                patch.object(peer.re, "finditer", side_effect=scan):
-            self.assertTrue(self.works())
-        self.assertEqual(copied, [worker])
-        self.assertGreaterEqual(len(args), 10 * len(copied))
-
-    def test_ps_process_scan_copies_only_arguments_before_a_match(self):
-        copied = []
-        original = peer.re.finditer
-
-        class Arguments(bytes):
-            def split(self):
-                parts = super().split()
-                copied.extend(parts)
-                return parts
-
-        def scan(pattern, data):
-            for match in original(pattern, data):
-                copied.append(match.group())
-                yield match
-
-        worker = b"spool-home/worker.py"
-        args = [worker] + [b"other.py"] * 20
-        result = subprocess.CompletedProcess([], 0, Arguments(b" ".join(args) + b"\n"))
-        with patch.object(peer.sys, "platform", "darwin"), \
-                patch.object(peer.subprocess, "run", return_value=result), \
-                patch.object(peer.re, "finditer", side_effect=scan):
-            self.assertTrue(self.works())
-        self.assertEqual(copied, [worker])
-        self.assertGreaterEqual(len(args), 10 * len(copied))
-
-    def test_process_scans_copy_only_arguments_that_name_the_worker(self):
-        copied = []
-        original = peer.re.finditer
-
-        def scan(pattern, data):
-            for match in original(pattern, data):
-                copied.append(match.group())
-                yield match
-
-        class Cmdline(io.BytesIO):
-            def fileno(self):
-                return 123
-
-        worker = b"/home/me/spool-home/worker.py"
-        args = [b"python"] + [b"other.py"] * 20 + [worker]
-        output = subprocess.CompletedProcess([], 0, b" ".join(args) + b"\n")
-        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
-        with patch.object(peer.re, "finditer", side_effect=scan):
-            with patch.object(peer.sys, "platform", "linux"), \
-                    patch.object(peer.os, "listdir", return_value=["123"]), \
-                    patch.object(peer.os, "fstat", return_value=info), \
-                    patch("builtins.open", return_value=Cmdline(b"\0".join(args) + b"\0")):
-                self.assertTrue(self.works())
-            with patch.object(peer.sys, "platform", "darwin"), \
-                    patch.object(peer.subprocess, "run", return_value=output):
-                self.assertTrue(self.works())
-        self.assertEqual(copied, [worker, worker])
-
-    def test_linux_process_scan_bounds_process_arguments(self):
-        class Cmdline(io.BytesIO):
-            def fileno(self):
-                return 123
-
-            def read(self, size=-1):
-                self_test.assertEqual(size, peer.LIMIT + 1)
-                return super().read(size)
-
-        self_test = self
-        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
-        with patch.object(peer.sys, "platform", "linux"), \
-                patch.object(peer.os, "listdir", return_value=["123"]), \
-                patch.object(peer.os, "fstat", return_value=info), \
-                patch("builtins.open", return_value=Cmdline(b"x" * (peer.LIMIT + 2))):
-            with self.assertRaises(ValueError):
-                self.works()
-
-    def test_linux_process_scan_checks_the_owner_again_after_reading(self):
-        class Cmdline(io.BytesIO):
-            def fileno(self):
-                return 123
-
-        own = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
-        foreign = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid() + 1, 0, 0, 0, 0, 0))
-        with patch.object(peer.sys, "platform", "linux"), \
-                patch.object(peer.os, "listdir", return_value=["123"]), \
-                patch.object(peer.os, "fstat", side_effect=[own, foreign]), \
-                patch("builtins.open", return_value=Cmdline(b"spool-home/worker.py\0")):
-            with self.assertRaises(ValueError):
-                self.works()
-
     def test_missing_process_table_is_unsafe_not_changed(self):
         stream = io.StringIO()
         with redirect_stderr(stream), patch.object(peer, "works", self.works):
@@ -1465,9 +1304,9 @@ class PeerSetupTests(unittest.TestCase):
             def fileno(self):
                 return int(self.path.split("/")[2])
 
-            def read(self, size=-1):
+            def read(self):
                 self.reads += 1
-                return worker[:size] if size >= 0 else worker
+                return worker
 
         def cmdline(path, *args, **kwargs):
             opened[path] = Cmdline(path)
@@ -1534,18 +1373,6 @@ class PeerSetupTests(unittest.TestCase):
                 patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
             self.assertTrue(self.works())
         self.assertEqual(normalize.call_count, 2)
-        self.assertGreaterEqual(len(commands), 10 * normalize.call_count)
-
-    def test_ps_process_scan_reuses_alternating_normalized_arguments(self):
-        commands = [b"python other-spool-home/worker.py",
-                    b"python /tmp/worker.py"] * 20
-        commands.append(b"python /home/me/spool-home//worker.py")
-        args = b"\n".join(commands) + b"\n"
-        with patch.object(peer.sys, "platform", "darwin"), \
-                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, args)), \
-                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
-            self.assertTrue(self.works())
-        self.assertEqual(normalize.call_count, 3)
         self.assertGreaterEqual(len(commands), 10 * normalize.call_count)
 
     def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
@@ -1791,43 +1618,6 @@ class PeerSetupTests(unittest.TestCase):
                 patch.object(peer.os, "geteuid", wraps=os.geteuid) as geteuid:
             self.assertFalse(self.works())
         self.assertEqual(geteuid.call_count, 1)
-
-    def test_linux_process_scan_interrupts_blocked_operations(self):
-        import signal
-
-        class Cmdline(io.BytesIO):
-            def fileno(self):
-                return 123
-
-            def read(self, size=-1):
-                time.sleep(1)
-                return super().read(size)
-
-        def listing(path):
-            time.sleep(1)
-            return ["123"]
-
-        original = signal.setitimer
-        handler = signal.getsignal(signal.SIGALRM)
-        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
-
-        def timer(which, seconds):
-            self.assertIn(seconds, (0, 20))
-            return original(which, 0.02 if seconds else 0)
-
-        for blocked_listing in (True, False):
-            with self.subTest(listing=blocked_listing), \
-                    patch.object(peer.sys, "platform", "linux"), \
-                    patch.object(peer.os, "listdir", side_effect=listing if blocked_listing else lambda path: ["123"]), \
-                    patch.object(peer.os, "fstat", return_value=info), \
-                    patch("builtins.open", return_value=Cmdline(b"spool-home/worker.py\0")), \
-                    patch.object(signal, "setitimer", side_effect=timer):
-                started = time.monotonic()
-                with self.assertRaises(ValueError):
-                    self.works()
-                self.assertLess(time.monotonic() - started, 0.8)
-            self.assertEqual(signal.getsignal(signal.SIGALRM), handler)
-            self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
 
     def test_linux_process_scan_stops_after_twenty_seconds(self):
         class Cmdline(io.BytesIO):

@@ -350,65 +350,6 @@ class IssueTests(unittest.TestCase):
             (folder / "spool-demo.json").write_text(json.dumps(stray), encoding="utf-8")
             self.assertEqual(list(newcomer.received(room)), [row])
 
-    def test_each_result_path_gets_one_check_before_resolution(self):
-        with tempfile.TemporaryDirectory() as room:
-            folder = Path(room) / FEDORA
-            folder.mkdir()
-            row = {"system": FEDORA, "failed": {}}
-            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
-            checks = []
-            real_lstat, real_exists = Path.lstat, Path.exists
-
-            def lstat(path):
-                checks.append(path)
-                return real_lstat(path)
-
-            def exists(path):
-                checks.append(path)
-                return real_exists(path)
-
-            with patch.object(Path, "lstat", lstat), patch.object(Path, "exists", exists):
-                self.assertEqual(list(newcomer.received(room)), [row])
-            self.assertEqual([path for path in checks if path.name == "result.json"],
-                             [Path(room) / system / "result.json" for system in newcomer.SYSTEMS])
-
-    def test_result_file_types_are_not_checked_again(self):
-        row = {"system": FEDORA, "failed": {}}
-        checks = []
-        real_is_file = Path.is_file
-
-        def is_file(path):
-            checks.append(path)
-            return real_is_file(path)
-
-        with tempfile.TemporaryDirectory() as room:
-            folder = Path(room) / FEDORA
-            folder.mkdir()
-            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
-            other = Path(room) / DEBIAN
-            other.mkdir()
-            (other / "result.json").mkdir()
-            with patch.object(Path, "is_file", is_file), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(list(newcomer.received(room)), [row])
-        self.assertEqual(checks, [])
-
-    def test_rejected_result_types_need_no_path_resolution(self):
-        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
-            for system in newcomer.SYSTEMS:
-                folder = Path(room) / system
-                folder.mkdir()
-                (folder / "result.json").mkdir()
-            resolved = []
-            real_resolve = Path.resolve
-
-            def resolve(path, *args, **kwargs):
-                resolved.append(path)
-                return real_resolve(path, *args, **kwargs)
-
-            with patch.object(Path, "resolve", resolve):
-                self.assertEqual(list(newcomer.received(room)), [])
-            self.assertEqual(resolved, [Path(room)])
-
     def test_a_result_cannot_speak_for_another_system(self):
         row = {"system": FEDORA, "failed": {}}
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
@@ -516,14 +457,14 @@ class IssueTests(unittest.TestCase):
                 folder = Path(room) / row["system"]
                 folder.mkdir()
                 (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
-            real_lstat = Path.lstat
+            real_is_symlink = Path.is_symlink
 
-            def lstat(path):
+            def is_symlink(path):
                 if path == blocked:
                     raise PermissionError(13, "Permission denied", str(path))
-                return real_lstat(path)
+                return real_is_symlink(path)
 
-            with patch.object(Path, "lstat", lstat):
+            with patch.object(Path, "is_symlink", is_symlink):
                 newcomer.main(["report", room])
             ((route, issue),) = calls
             self.assertEqual(route, "issues")

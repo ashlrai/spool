@@ -255,7 +255,7 @@ def run(exe, tool, args, folder, deadline):
                              stderr=subprocess.STDOUT if status or tool == "agy" else subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
                              creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
-    limit = 96 * 1024 if not status or tool == "grok" else 16 * 1024
+    limit = 16 * 1024 if status else 96 * 1024
 
     def read(pieces, lock):
         with child.stdout as stream:
@@ -363,22 +363,15 @@ def classify(tool, code, text):
         warnings = rf"(?:WARNING: (?![^\r\n]*\b(?i:error|failed|denied|locked|unavailable|unable|timeout|timed out|expired|revoked|invalid|unauthorized|forbidden|unauthenticated|offline)\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (r"Logged in using (?=[^\r\n]*\S)[^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
-        require(code == 0)
         said, error = [], False
         for found in re.finditer(
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with (?=[^\r\n]*\S[ \t]*\.\r?$)[^\r\n]{1,512})\.\r?$"
-                r"|(?m:^(You are (?:not authenticated|using XAI_API_KEY|logged in with)[^\r\n]*)\r?$)"
-                r"|(?i:\b(?:error|failed|denied|unauthorized|forbidden|unavailable|timeout|timed out|expired|revoked|locked"
-                r"|invalid|unauthenticated|unable|could not|offline)\b)", text):
-            require(not found.group(2))
+                r"|(?i:\b(?:error|failed)\b)", text):
             if found.group(1):
-                require(not said)
                 said.append(found.group(1))
             else:
                 error = True
-            # A sign-out with an error is already unusable.
-            require(said != ["not authenticated"] or not error)
-        require(len(said) == 1)
+        require(code == 0 and len(said) == 1)
         signed_in = said != ["not authenticated"]
     else:
         # Devin can exit successfully even when it reports no login.
@@ -512,27 +505,12 @@ if __name__ == "__main__":
         sys.stderr = open(os.devnull, "w")
 
     def closed_pipe(kind, why="standard output is closed"):
-        with suppress(OSError, ValueError):
-            print(f"access.py could not write its {kind}: {why or 'output failed'}. Run it again with a writable output.",
+        with suppress(OSError):
+            print(f"access.py could not write its {kind}: {why}. Run it again with a writable output.",
                   file=sys.stderr)
-        with suppress(AttributeError, OSError):
+        with suppress(OSError):
             sys.stdout.close()
         raise SystemExit(1)
-
-    def write(kind, text):
-        try:
-            # Closed before Python started, it is None and print() drops the text without an error.
-            if sys.stdout is None:
-                raise BrokenPipeError()
-            print(text(), flush=True)
-        except BrokenPipeError:
-            closed_pipe(kind)
-        except ValueError:
-            if not sys.stdout.closed:
-                raise
-            closed_pipe(kind)
-        except OSError as error:
-            closed_pipe(kind, error.strerror or str(error))
 
     helping = sys.argv[1:] in (["-h"], ["--help"])
     if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
@@ -553,11 +531,19 @@ if __name__ == "__main__":
                  "Otherwise, run the program's own sign-in status command to diagnose it. "
                  f"The commands are: {checks}.")
         if helping:
-            write("usage", lambda: usage)
+            try:
+                print(usage, flush=True)
+            except BrokenPipeError:
+                closed_pipe("usage")
             raise SystemExit(0)
-        with suppress(OSError, ValueError):
+        with suppress(OSError):
             print("No programs were checked: names must start with a lowercase letter and contain "
                   "only lowercase letters, digits or hyphens, up to 32 characters.", file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
-    write("report", lambda: json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
+    try:
+        print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
+    except BrokenPipeError:
+        closed_pipe("report")
+    except OSError as error:
+        closed_pipe("report", error.strerror)

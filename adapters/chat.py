@@ -219,19 +219,12 @@ class Telegram:
         self.token = field(setup, "secret", r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", "bad_secret")
         # `after` is the offset Telegram has been allowed to forget.
         # `pending` has been handed to the engine and is not stored yet.
-        try:
-            if isinstance(setup.get("cursor"), bool):
-                raise ValueError("boolean cursor")
-            self.after = max(0, int(setup.get("cursor") or 0))
-        except (TypeError, ValueError, OverflowError):
-            self.after = 0
+        self.after = int(setup.get("cursor") or 0)
         self.pending = self.after
         self.gate = threading.Condition()
 
     def confirm(self, cursor):
         try:
-            if isinstance(cursor, bool):
-                return
             cursor = int(cursor)
         except (TypeError, ValueError, OverflowError):
             return
@@ -316,15 +309,7 @@ class Discord:
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         self.app = self.name = None
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
-        cursor = setup.get("cursor")
-        try:
-            if isinstance(cursor, bool):
-                raise ValueError("boolean cursor")
-            self.after = int(recent if cursor is None else cursor)
-            if self.after < 0 or (isinstance(cursor, float) and cursor < 0):
-                raise ValueError("negative cursor")
-        except (TypeError, ValueError, OverflowError):
-            self.after = recent
+        self.after = int(setup.get("cursor") or recent)
 
     def api(self, method, path, body=None):
         status, data = call(self.host, method, "/api/v10" + path, self.headers, body)
@@ -369,10 +354,7 @@ class Discord:
                 if snowflake <= after:
                     continue
                 after = snowflake
-                if (m["author"]["id"] == self.person and m.get("content")
-                        and "message_snapshots" not in m):
-                    if not isinstance(m["content"], str):
-                        raise TypeError("bad text")
+                if m["author"]["id"] == self.person and m.get("content"):
                     found.append(dict(
                         id=m["id"], sender=self.person, chat=room,
                         at=((snowflake >> 22) + self.epoch) // 1000,
@@ -409,20 +391,7 @@ class Slack:
         token = field(setup, "secret", r"xoxb-[A-Za-z0-9-]{20,200}", "bad_secret")
         self.person = field(setup, "person", r"[UW][A-Z0-9]{7,23}", "bad_person")
         self.headers = {"Authorization": "Bearer " + token}
-        self.identity = None
-        recent = f"{int(time.time()) - 600}.000000"
-        cursor = setup.get("cursor")
-        try:
-            if isinstance(cursor, bool):
-                raise ValueError("boolean cursor")
-            ts = float(cursor)
-            if ts != ts or abs(ts) == float("inf"):
-                raise ValueError("non-finite")
-            if ts < 0:
-                raise ValueError("negative cursor")
-            self.after = str(cursor)
-        except (TypeError, ValueError, OverflowError):
-            self.after = recent
+        self.after = setup.get("cursor") or f"{int(time.time()) - 600}.000000"
 
     def api(self, method, get=False, **params):
         path = "/api/" + method
@@ -436,15 +405,11 @@ class Slack:
         return data
 
     def open(self):
-        # Retried until the person can be reached, so keep what does not change.
-        if self.identity is None:
-            me = self.api("auth.test")
-            self.identity = me["user"], me["team_id"]
-        name, team = self.identity
+        me = self.api("auth.test")
         self.room = self.api("conversations.open", users=self.person)["channel"]["id"]
         link = "https://slack.com/app_redirect?" + urlencode(
-            dict(team=team, channel=self.room))
-        return dict(name=name, chat=self.room, link=link)
+            dict(team=me["team_id"], channel=self.room))
+        return dict(name=me["user"], chat=self.room, link=link)
 
     def read(self):
         # The newest page comes back first. Read every page back to the cursor
@@ -478,10 +443,7 @@ class Slack:
                 continue
             latest = m["ts"]
             after = ts
-            if (m.get("user") == self.person
-                    and m.get("subtype") in (None, "", "file_share")
-                    and not m.get("bot_id") and not m.get("app_id")
-                    and m.get("text")):
+            if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
                 # Slack escapes exactly these three.
                 text = m["text"]
                 if not isinstance(text, str):
@@ -516,8 +478,7 @@ def html_text(raw):
         skip = {"script", "style", "head", "template", "title"}
         blocks = {"p", "div", "tr", "li", "h1", "h2", "h3", "h4", "table"}
         # These do not end. Leaving <br> on the stack would hide the rest.
-        void = {"area", "base", "br", "col", "embed", "hr", "img", "input",
-                "link", "meta", "param", "source", "track", "wbr"}
+        void = {"br", "img", "hr", "meta", "link", "wbr"}
 
         def __init__(self):
             super().__init__(convert_charrefs=True)
@@ -530,14 +491,13 @@ def html_text(raw):
 
         def handle_starttag(self, tag, attrs):
             if tag in self.void:
-                if not self.hidden and tag in ("br", "hr"):
+                if not self.hidden and tag == "br":
                     self.parts.append("\n")
                 return
             # HTML lets a mail leave `</head>` out. The body ends it.
             if self.hidden[-1:] == ["head"] and (tag == "body" or tag in self.blocks):
                 self.hidden.pop()
-            if (self.hidden or tag in self.skip or tag == "blockquote"
-                    or any(key == "hidden" for key, _ in attrs) or self._marked(attrs)):
+            if self.hidden or tag in self.skip or tag == "blockquote" or self._marked(attrs):
                 self.hidden.append(tag)
             elif tag in self.blocks:
                 self.parts.append("\n")
@@ -547,9 +507,7 @@ def html_text(raw):
         def handle_endtag(self, tag):
             if tag in self.void:
                 return
-            if self.hidden and self.hidden[-1] == tag:
-                self.hidden.pop()
-            elif tag in self.hidden:
+            if tag in self.hidden:
                 # Mail often leaves inner tags open. The outer one ends them.
                 while self.hidden.pop() != tag:
                     pass
@@ -561,9 +519,8 @@ def html_text(raw):
             blob = " ".join(
                 value or "" for key, value in attrs if key.lower() in ("class", "id")
             ).lower()
-            # Mail apps mark the copied thread this way instead of a blockquote.
-            return ("gmail_quote" in blob or "gmail_attr" in blob
-                    or "divrplyfwdmsg" in blob)
+            # Gmail marks the copied thread this way instead of a blockquote.
+            return "gmail_quote" in blob or "gmail_attr" in blob
 
     parser = Plain()
     for start in range(0, len(raw), 4096):
@@ -609,13 +566,8 @@ class Email:
         raw = setup.get("cursor")
         if raw:
             first, sep, uid = str(raw).partition(":")
-            try:
-                self.validity, self.after = (int(first) if sep else None,
-                                            int(uid if sep else first))
-                if self.after < 0 or (self.validity is not None and self.validity <= 0):
-                    raise ValueError("bad cursor")
-            except (ValueError, OverflowError):
-                self.validity, self.after = None, 0
+            self.validity = int(first) if sep else None
+            self.after = int(uid if sep else first)
         self.subjects = {}
 
     def inbox(self):
@@ -807,11 +759,6 @@ class Email:
             ) or "X-Spool" in m:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
-            for part in m.walk():
-                # An attached file is not the owner's words, even when shown inline.
-                if part.get_filename():
-                    del part["Content-Disposition"]
-                    part["Content-Disposition"] = "attachment"
             part = m.get_body(("plain",))
             text = part.get_content() if part is not None else ""
             if not text or text.isspace():

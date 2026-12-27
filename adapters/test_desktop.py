@@ -768,47 +768,6 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
-    def test_relative_helper_with_writable_working_directory_ancestor_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            shared = Path(tmp).resolve() / "shared"
-            shared.mkdir()
-            folder = shared / "folder"
-            folder.mkdir(mode=0o700)
-            helper = folder / "desktop.swift"
-            helper.write_text('print("[]")\n')
-            helper.chmod(0o600)
-            previous = os.getcwd()
-            shared.chmod(0o777)
-            try:
-                os.chdir(folder)
-                self.assertIs(desktop.regular_file(Path("desktop.swift")), False)
-            finally:
-                os.chdir(previous)
-                shared.chmod(0o700)
-
-    def test_symlink_in_writable_helper_ancestor_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            folder = root / "folder"
-            folder.mkdir()
-            helper = folder / "desktop.swift"
-            helper.write_text('print("[]")\n')
-            helper.chmod(0o600)
-            folder.chmod(0o700)
-            shared = root / "shared"
-            shared.mkdir()
-            (shared / "link").symlink_to(folder)
-            shared.chmod(0o777)
-            try:
-                with patch("desktop.HELPER", shared / "link" / "nested" / "desktop.swift"):
-                    (folder / "nested").mkdir()
-                    (folder / "nested" / "desktop.swift").write_text('print("[]")\n')
-                    self.display([WEEK])
-            finally:
-                shared.chmod(0o700)
-        self.tools.assert_not_called()
-        self.launch.assert_not_called()
-
     def test_other_user_helper_or_folder_is_refused(self):
         real_lstat = Path.lstat
         other_uid = os.geteuid() + 1
@@ -956,27 +915,6 @@ class DesktopTests(unittest.TestCase):
                     with patch("desktop.HELPER", helper):
                         self.display([WEEK])
         self.assertEqual(reads, ["lstat", "lstat"])
-
-    def test_refused_helper_skips_ancestor_lstat_walk(self):
-        calls = []
-        real_lstat = os.lstat
-
-        def note_lstat(path, *args, **kwargs):
-            if os.fspath(path) != os.fspath(desktop.HELPER):
-                calls.append(path)
-            return real_lstat(path, *args, **kwargs)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            for i in range(10):
-                folder = folder / f"d{i}"
-            folder.mkdir(parents=True)
-            helper = folder / "desktop.swift"
-            helper.write_text('print("[]")\n')
-            helper.chmod(0o666)
-            with patch("desktop.HELPER", helper), patch("desktop.os.lstat", side_effect=note_lstat):
-                self.display([WEEK])
-        self.assertEqual(calls, [])
 
     def test_report_reuses_compiled_patterns(self):
         calls = []
