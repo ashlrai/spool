@@ -1354,6 +1354,19 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
 
+    def test_invalid_topic_or_author_reason_says_what_to_use(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        end = "_letters_digits_hyphens_or_underscores_starting_with_letter_or_digit"
+        for flag, values, reason in (
+            ("--topic", ("Weekly Plan", "_plan", "x" * 33), "invalid_topic_use_1_to_32_lowercase" + end),
+            ("--author", ("alice@example", "_alice", "x" * 65), "invalid_author_use_1_to_64" + end),
+        ):
+            for value in values:
+                with self.subTest(flag=flag, value=value):
+                    self.assertEqual(self.run_adapter([*args, flag, value], ok=False)["reason"], reason)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.write([*args, "--topic", "weekly_plan", "--author", "alice"])["text"], ANS)
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 

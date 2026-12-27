@@ -544,7 +544,10 @@ def write_packet(path, packet):
 
 
 def convert(args):
-    require(TOPIC.fullmatch(args.topic) and KEY.fullmatch(args.author), "invalid_provenance")
+    require(TOPIC.fullmatch(args.topic),
+            "invalid_topic_use_1_to_32_lowercase_letters_digits_hyphens_or_underscores_starting_with_letter_or_digit")
+    require(KEY.fullmatch(args.author),
+            "invalid_author_use_1_to_64_letters_digits_hyphens_or_underscores_starting_with_letter_or_digit")
     if not re.fullmatch(r"[a-f0-9]{32}", args.topic):
         safe_text(args.topic)
     # Spool can assign a 32-hex-character opaque alias to an observed
