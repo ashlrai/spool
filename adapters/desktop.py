@@ -157,11 +157,13 @@ def read_rows():
         try:
             for number in stops:
                 if signal.getsignal(number) == signal.SIG_DFL:
+                    # Record first: the signal can arrive as soon as its handler is installed.
+                    caught.append(number)
                     try:
                         signal.signal(number, exit_on_signal)
                     except ValueError:
+                        caught.pop()
                         break  # Only the main thread may set handlers.
-                    caught.append(number)
             try:
                 fd = child.stdout.fileno()
                 read = os.read

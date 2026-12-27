@@ -748,6 +748,29 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(results, [[WEEK], KeyboardInterrupt])
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
+    def test_signal_during_handler_installation_restores_default(self):
+        real_signal = signal.signal
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(real_signal, number, real_signal(number, signal.SIG_DFL))
+
+        for target in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(target=target):
+                self.killpg.reset_mock()
+
+                def install(number, handler, target=target):
+                    previous = real_signal(number, handler)
+                    if number == target and handler is desktop.exit_on_signal:
+                        handler(number, None)
+                    return previous
+
+                with patch("desktop.signal.signal", side_effect=install):
+                    with self.assertRaises(SystemExit) as stopped:
+                        desktop.read_rows()
+                self.assertEqual(stopped.exception.code, 128 + target)
+                self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+                self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+                self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
+
     def test_timed_out_reader_that_already_exited_still_reports_timeout(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.killpg.side_effect = ProcessLookupError()
