@@ -608,11 +608,8 @@ def main():
             result = drain(local, token, args.id, args.after, args.replay)
         print(json.dumps(result))
         return 0
-    except Hold as err:
-        state = str(err)
-        details = err.details
     except Exception as err:
-        state = "unavailable"
+        state = str(err) if isinstance(err, Hold) else "unavailable"
         details = getattr(err, "details", {})
     output = {"state": state}
     if state == "reconcile_required":
