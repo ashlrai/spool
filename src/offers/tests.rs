@@ -2361,6 +2361,27 @@ fn a_submitted_reset_without_a_matching_claim_says_what_to_check() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_submitted_reset_does_not_write_through_a_linked_receipt_directory() {
+    let (_, l) = claimed();
+    let mut offer = l.claude_offer.unwrap();
+    offer.claim.as_mut().unwrap().status = "unconfirmed".into();
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    store::change(dir.path(), |saved| {
+        saved.claude_offer = Some(offer);
+        Ok(())
+    })
+    .unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("offers")).unwrap();
+
+    record_submitted(dir.path(), 1200).unwrap();
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    let saved = Ledger::load(dir.path()).unwrap().claude_offer.unwrap();
+    assert_eq!(saved.claim.unwrap().status, "submitted");
+}
+
 #[test]
 fn a_submitted_reset_is_recorded_when_its_receipt_cannot_be_saved() {
     let (_, l) = claimed();
