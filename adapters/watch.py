@@ -322,8 +322,9 @@ class Mission:
         seen_dirs = {self.root}
         for name in dict.fromkeys(files):
             windows = PureWindowsPath(name)
+            # Windows drops trailing dots and spaces, so ".git." opens .git there.
             if "\\" in name or ":" in name or windows.is_absolute() or windows.drive or not all(
-                p.casefold() not in ("", ".", "..", ".git", ".spool") for p in name.split("/")
+                p.rstrip(". ").casefold() not in ("", ".git", ".spool") for p in name.split("/")
             ):
                 raise Refused("invalid", "mission")
             path = paths[name]

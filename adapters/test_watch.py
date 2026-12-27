@@ -2245,6 +2245,19 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_windows_spellings_of_metadata_are_refused(self):
+        spec = json.loads(self.mission.read_text())
+        for folder in (".git.", ".git ", ".spool. "):
+            name = folder + "/config"
+            (self.source.parent / folder).mkdir()
+            (self.source.parent / name).write_text("PRIVATE")
+            with self.subTest(folder=folder):
+                self.mission.write_text(json.dumps(dict(spec, files=[name])))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(refusal["reason"], "invalid")
+                self.assertEqual(refusal["component"], "mission")
+        self.assertFalse(self.calls.exists())
+
     def test_mission_inside_git_cannot_use_its_source_root(self):
         git = self.root / ".git"
         (git / "src").mkdir(parents=True)
