@@ -1557,6 +1557,17 @@ class Import(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertEqual(self.convert(*save)["status"], "written")
 
+    def test_output_descriptor_is_closed_if_stream_creation_fails(self):
+        packet = converter.encode({"version": 1})
+        with mock.patch.object(converter.os, "fdopen", side_effect=OSError("stream failed")), \
+                mock.patch.object(converter.os, "close", wraps=converter.os.close) as close:
+            with self.assertRaisesRegex(OSError, "stream failed"):
+                converter.write_packet(self.output, packet)
+        close.assert_called_once()
+        with self.assertRaises(OSError):
+            os.fstat(close.call_args[0][0])
+        self.assertFalse(self.output.exists())
+
     def test_windows_path_creation_time_and_handle_change_time_are_distinct(self):
         # Windows path stat can expose creation time as ctime while fstat
         # reports metadata change time. Both readings must retain identity.

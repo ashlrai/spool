@@ -486,8 +486,10 @@ def write_packet(path, packet):
         if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
             raise Refused("output_full_free_space_and_retry")
         raise
+    target = None
     try:
-        with os.fdopen(fd, "wb") as target:
+        target = os.fdopen(fd, "wb")
+        with target:
             view = memoryview(packet + b"\n")
             written = 0
             while written < len(view):
@@ -498,6 +500,8 @@ def write_packet(path, packet):
             target.flush()
             os.fsync(target.fileno())
     except BaseException as exc:
+        if target is None:
+            os.close(fd)
         try:
             os.unlink(path)
         except OSError:
