@@ -1392,6 +1392,18 @@ class ServiceTests(unittest.TestCase):
                 self.assertIn(key, said["why"])
         self.assertEqual(self.asked, [])
 
+    def test_a_look_or_stop_without_a_usable_session_id_says_what_to_use(self):
+        original = self.job
+        self.job = {part: value for part, value in original.items() if part != "id"}
+        for maker, args in (("devin", self.DEVIN), ("grok", ["grok"])):
+            for action, state in (("look", "unknown"), ("stop", "by_hand")):
+                with self.subTest(maker=maker, action=action):
+                    said = self.say(*args, action)
+                    self.assertEqual(said["state"], state)
+                    self.assertIn("no usable session id", said["why"])
+                    self.assertIn("start returned", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_routine_of_claude_gets_the_task(self):
         claude, link = ["claude", "--routine", ROUTINE], "https://claude.ai/code/session_01Synthetic"
         self.replies = [(200, dict(type="routine_fire", claude_code_session_id="session_01Synthetic",

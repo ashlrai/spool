@@ -599,6 +599,12 @@ def answer(args):
         return dict(state=fallback,
                     why=f"Spool cannot {args.action} a {args.maker} session. "
                         f"Open {PAGES[args.maker]} to {'check' if args.action == 'look' else 'stop'} it.")
+    if args.action in ("look", "stop") and args.maker in ("devin", "grok"):
+        try:
+            identity(job.get("id", ""))
+        except (TypeError, ValueError):
+            return dict(state=fallback,
+                        why="The job has no usable session id. Use the id that start returned.")
     if args.action == "start":
         try:
             missing = lacks(args)
