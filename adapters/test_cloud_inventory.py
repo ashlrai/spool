@@ -2123,6 +2123,25 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(cloud.executable("codex"), path)
         self.assertEqual(cloud.folder_entries(folder, False), {"codex"})
 
+    def test_nonwindows_path_folder_listings_do_not_split_file_names(self):
+        splits = []
+
+        class Name(str):
+            def casefold(self):
+                return self
+
+            def partition(self, separator):
+                splits.append(str(self))
+                return super().partition(separator)
+
+        entries = [Name(f"other{index}") for index in range(16)]
+        entries.append(Name("codex"))
+        cloud.folder_entries.cache_clear()
+        self.addCleanup(cloud.folder_entries.cache_clear)
+        with patch.object(os, "listdir", return_value=entries):
+            self.assertEqual(cloud.folder_entries(self.root, False), {"codex"})
+        self.assertEqual(splits, [])
+
     def test_windows_path_folder_listings_fold_each_name_once(self):
         folds = []
 

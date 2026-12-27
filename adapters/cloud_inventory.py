@@ -65,7 +65,7 @@ def folder_entries(folder, windows):
     try:
         found = (name.casefold() for name in os.listdir(folder))
         return frozenset(name for name in found
-                         if name.partition(".")[0] in NAMES)
+                         if (name.partition(".")[0] if windows else name) in NAMES)
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return frozenset()
     except OSError:
