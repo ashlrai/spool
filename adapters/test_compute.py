@@ -2714,6 +2714,16 @@ class ComputeTests(unittest.TestCase):
                 self.assertNotIn(identifier, json.dumps(said))
         self.assertIsNone(m.PRIVATE.search("0.2.0+" + "a1" * 20))
 
+    def test_email_addresses_in_hardware_labels_stay_private(self):
+        for text in ("alice@example.com", "Workstation alice@example.com", "alice@office"):
+            with self.subTest(text=text):
+                self.assertIsNone(m.label(text))
+                said = m.windows_identity(lambda _path, _name: text)
+                self.assertEqual(said, {"model": None, "processor": None})
+                self.assertNotIn(text, json.dumps(said))
+        cpu = "Intel(R) Core(TM) i7-8650U CPU @ 1.90GHz"
+        self.assertEqual(m.label(cpu), cpu)
+
     def test_password_bearing_hardware_labels_stay_private(self):
         secret = "password=private-value"
         self.assertIsNone(m.label(secret))
