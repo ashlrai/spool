@@ -142,6 +142,21 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(newcomer.latest([comment]), "{}")
         self.assertEqual(scanned, [len(marker)])
 
+    def test_reading_a_state_does_not_copy_the_log_after_it(self):
+        copied = []
+
+        class Counted(str):
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                if isinstance(key, slice):
+                    copied.append(len(value))
+                return value
+
+        marker = "<!-- newcomer {} -->"
+        comment = Counted(marker + "\n" + "Someone looks into it.\n" * 1000)
+        self.assertEqual(newcomer.latest([comment]), "{}")
+        self.assertEqual(sum(copied), len(marker))
+
     def test_plain_lines_after_a_state_need_no_pattern_checks(self):
         comment = "<!-- newcomer {} -->\n" + "Someone looks into it.\n" * 1000
         checked = []

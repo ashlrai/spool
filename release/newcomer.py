@@ -434,7 +434,8 @@ def latest(said):
             start = text.rfind("\n<!-- newcomer ", 0, end) + 1
             if not start and not text.startswith("<!-- newcomer ", 0, end):
                 break
-            if told := STATE.findall(text[start:end].partition("\n")[0]):
+            line_end = text.find("\n", start, end)
+            if told := STATE.findall(text[start:end if line_end < 0 else line_end]):
                 return told[-1]
             end = start
     return None
