@@ -318,7 +318,6 @@ def setup(worker_sha256, expected, payload_hex):
         except FileNotFoundError:
             require(lookup(None, home) is not None)
             raise
-        created = False
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
@@ -334,7 +333,6 @@ def setup(worker_sha256, expected, payload_hex):
             try:
                 with suppress(FileExistsError):
                     os.mkdir(FOLDER, mode=0o700, dir_fd=root)
-                    created = True
             finally:
                 os.umask(umask)
         folder, folder_id = directory(FOLDER, root)
