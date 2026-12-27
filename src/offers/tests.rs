@@ -179,6 +179,16 @@ fn unconfirmed_reset_submissions_ask_for_review_before_retrying() {
 }
 
 #[test]
+fn reset_submission_errors_do_not_expose_transport_diagnostics() {
+    let error = confirm_submission(Err(anyhow::anyhow!("private transport diagnostic")))
+        .unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "could not confirm free reset submission; review the prior reset before retrying"
+    );
+}
+
+#[test]
 fn failed_reset_submissions_skip_read_classification() {
     SWIFT_CLASSIFICATIONS.with(|count| count.set(0));
     for _ in 0..20 {

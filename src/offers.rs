@@ -617,9 +617,9 @@ fn missed_reason(error: &anyhow::Error, obstacle: impl FnOnce() -> Option<String
 }
 
 fn confirm_submission(result: Result<Vec<u8>>) -> Result<()> {
-    let output = result.context(
-        "could not confirm free reset submission; review the prior reset before retrying",
-    )?;
+    let output = result.map_err(|_| {
+        anyhow::anyhow!("could not confirm free reset submission; review the prior reset before retrying")
+    })?;
     ensure!(
         output.trim_ascii() == b"submitted",
         "free reset submission was not confirmed; review the prior reset before retrying"
