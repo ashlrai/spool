@@ -2334,6 +2334,25 @@ fn reserve_waits_for_an_active_reset_hold_to_end() {
 }
 
 #[test]
+fn a_submitted_reset_is_recorded_when_its_receipt_cannot_be_saved() {
+    let (_, l) = claimed();
+    let mut offer = l.claude_offer.unwrap();
+    offer.claim.as_mut().unwrap().status = "unconfirmed".into();
+    let dir = tempfile::tempdir().unwrap();
+    store::change(dir.path(), |saved| {
+        saved.claude_offer = Some(offer);
+        Ok(())
+    })
+    .unwrap();
+    fs::write(dir.path().join("offers"), "not a directory").unwrap();
+
+    let reported = record_submitted(dir.path(), 1200).unwrap().unwrap();
+    assert_eq!(reported.claim.unwrap().status, "submitted");
+    let saved = Ledger::load(dir.path()).unwrap().claude_offer.unwrap();
+    assert_eq!(saved.claim.unwrap().status, "submitted");
+}
+
+#[test]
 fn touch_explains_when_the_marker_cannot_be_checked() {
     let d = tempfile::tempdir().unwrap();
     let state = d.path().join("state");

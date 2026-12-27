@@ -637,6 +637,25 @@ fn confirm_submission(result: Result<Vec<u8>>) -> Result<()> {
     Ok(())
 }
 
+fn record_submitted(state: &Path, end: u64) -> Result<Option<Evidence>> {
+    let mut saved = None;
+    change_ledger(state, |ledger| {
+        let c = ledger
+            .claude_offer
+            .as_mut()
+            .and_then(|e| e.claim.as_mut())
+            .filter(|c| c.expires_at == end)
+            .context("review prior reset")?;
+        c.status = "submitted".into();
+        // The receipt made before the request already bars a second one. Failing to
+        // update it must not lose the confirmed submission.
+        let _ = save(&receipt(state, end), c);
+        saved = ledger.claude_offer.clone();
+        Ok(())
+    })?;
+    Ok(saved)
+}
+
 fn swift(args: &[&str]) -> Result<Vec<u8>> {
     ensure!(
         cfg!(target_os = "macos"),
@@ -1147,18 +1166,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 &p.remaining_bps.to_string(),
             ]);
             confirm_submission(result)?;
-            change_ledger(state, |ledger| {
-                let c = ledger
-                    .claude_offer
-                    .as_mut()
-                    .and_then(|e| e.claim.as_mut())
-                    .filter(|c| c.expires_at == end)
-                    .context("review prior reset")?;
-                c.status = "submitted".into();
-                save(&receipt(state, end), c)?;
-                saved = ledger.claude_offer.clone();
-                Ok(())
-            })?;
+            saved = record_submitted(state, end)?;
         }
         saved
     } else if supported {
