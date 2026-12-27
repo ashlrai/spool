@@ -488,6 +488,14 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(list(m.running()), [(3 * m.GIB // 2, 1, "omlx-server"),
                                                  (2 * m.GIB, 2, "ollama")])
 
+    def test_malformed_shortened_memory_sizes_are_skipped(self):
+        text = (b"1e2g 0:01 omlx-server\n"
+                b"1_024m 0:02 ollama serve\n"
+                b"+2t 0:03 vllm serve\n"
+                b"1.5g 0:04 omlx-server\n")
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(list(m.running()), [(3 * m.GIB // 2, 4, "omlx-server")])
+
     def test_malformed_program_rows_are_skipped_without_hiding_the_rest(self):
         text = (b"bad 0:01.00 omlx-server\n"
                 b"-5 0:01.00 omlx-server\n"
