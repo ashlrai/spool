@@ -59,7 +59,7 @@ def icon(name):
     return ET.tostring(tree, encoding='unicode')
 
 
-def draw(dark, motion):
+def draw(dark, motion, teaser=False):
     paper, ink, quiet, edge = ('#17191e', '#f2f4fa', '#b4bbd2', '#3a3d51') if dark else ('#f8f9ff', '#171a3d', '#4e557b', '#d8dcf1')
     front, back = ('#7283ef', '#3b478c') if dark else ('#3f4bd1', '#a2afff')
     pills = []
@@ -67,8 +67,11 @@ def draw(dark, motion):
         initial = spot(i / len(TOOLS))
         animation = ''
         if motion:
-            trail = ';'.join(spot(i / len(TOOLS) + j / 192) for j in range(193))
-            animation = f'<animateTransform attributeName="transform" type="translate" dur="20s" repeatCount="indefinite" calcMode="linear" values="{trail}"/>'
+            # About a quarter of the normal circuit, then freeze. Keep the
+            # same speed; default README motion never lasts beyond five seconds.
+            trail = ';'.join(spot(i / len(TOOLS) + j / 192) for j in range(47 if teaser else 193))
+            timing = 'dur="4.8s" fill="freeze"' if teaser else 'dur="20s" repeatCount="indefinite"'
+            animation = f'<animateTransform attributeName="transform" type="translate" {timing} calcMode="linear" values="{trail}"/>'
         pills.append(f'<g id="bead-{name}" transform="translate({initial})">{animation}<title>{name}: {count} illustrative jobs</title><circle r="25" fill="#fff" stroke="{front}" stroke-width="2.5"/>{icon(name)}<rect x="-15" y="8" width="30" height="18" rx="9" fill="#171a3d"/><text y="22" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">{count}</text></g>')
     # Odd seat count is deliberate, as in the real Home loop: crossing takes turns.
     return f'''<svg xmlns="{NS}" viewBox="0 0 640 500" width="640" height="500" role="img" aria-labelledby="title desc" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
@@ -96,10 +99,10 @@ def check_geometry():
 def main():
     check_geometry()
     for dark in (False, True):
-        for motion in (True, False):
-            name = 'readme-factory-loop' + ('' if motion else '-still') + ('-dark' if dark else '') + '.svg'
+        for mode in ('full', 'teaser', 'still'):
+            name = 'readme-factory-loop' + ('' if mode == 'full' else '-'+mode) + ('-dark' if dark else '') + '.svg'
             path = OUT / name
-            image = draw(dark, motion)
+            image = draw(dark, mode != 'still', mode == 'teaser')
             if '--check' in sys.argv:
                 assert path.read_text() == image, name
             else:

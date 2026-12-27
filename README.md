@@ -1,9 +1,9 @@
 <picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/story-still-dark.svg">
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/story-still.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-dark.svg">
-  <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a night and end as beads on one endless loop.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-still-dark.svg">
+  <img src="docs/images/story-still.svg" alt="Every tool in one loop: a still from Spool’s animated story.">
 </picture>
+
+[Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg)
 
 # Spool
 
@@ -25,11 +25,13 @@ source, for macOS, Linux and Windows.
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/readme-factory-loop-still-dark.svg">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme-factory-loop-still.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-factory-loop-dark.svg">
-  <img src="docs/images/readme-factory-loop.svg" alt="Illustrative Spool factory: 30 example jobs grouped by coding-tool and persistent-agent marks, circulating around the infinity loop. Subscriptions, hosted agents, local models and three computers are represented. Not live data.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-factory-loop-teaser-dark.svg">
+  <img src="docs/images/readme-factory-loop-teaser.svg" alt="Illustrative Spool factory: 30 example jobs grouped by coding-tool and persistent-agent marks, circulating around the infinity loop. Subscriptions, hosted agents, local models and three computers are represented. Not live data.">
 </picture>
 
-*Illustration based on Spool's Home loop; counts and motion are an example, not live telemetry.*
+*Illustration based on Spool's Home loop; counts and motion are an example, not live telemetry.* The brief animation stops on its own.
+
+[Watch the continuous loop (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/readme-factory-loop.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/readme-factory-loop-dark.svg)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-live-dark.webp">
@@ -136,10 +138,15 @@ change.
 
 ## Then let it work
 
+<details>
+<summary>Explore the animated factory map: computers, accounts, agents and models</summary>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/map-dark.svg">
   <img src="docs/images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
 </picture>
+
+</details>
 
 *Historical app-drawn factory map from December 23, 2026.*
 
@@ -153,10 +160,15 @@ together](docs/claude-code-and-codex.md), [a weekly limit before it
 resets](docs/weekly-limit.md), [work overnight](docs/overnight.md), and [a strong or a cheap
 model](docs/strong-or-cheap.md).
 
+<details>
+<summary>Explore the animated resource spools: remaining plan allowance and reset times</summary>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/spools-dark.svg">
   <img src="docs/images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
 </picture>
+
+</details>
 
 What is left of a plan when it starts over is lost. So a plan that would keep some goes
 first, one that runs out anyway waits, and a model of your own takes what no plan can.
