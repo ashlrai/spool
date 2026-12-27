@@ -32,6 +32,7 @@ function readDashboard(source, account, labels, offers) {
   const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
   const visible = new Map();
   const outcomes = new Map();
+  const controlled = new Set();
 
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
@@ -40,8 +41,13 @@ function readDashboard(source, account, labels, offers) {
     let p = el;
     for (; p && !visible.has(p); p = p.parentElement) path.push(p);
     let ok = !p || visible.get(p);
+    let control = controlled.has(p);
     for (let i = path.length - 1; i >= 0; i--) {
       const node = path[i];
+      if (source === "claude" && (control || node.matches(clickable))) {
+        control = true;
+        controlled.add(node);
+      }
       if (ok) {
         if (node.matches(hidden)) {
           ok = false;
@@ -191,11 +197,11 @@ function readDashboard(source, account, labels, offers) {
     }
     const found = new Map();
     for (const bar of meters) {
-      if (inside(bar, blocked) || !rendered(bar)) continue;
+      if (inside(bar, blocked) || !rendered(bar) || controlled.has(bar)) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || counts.get(p) !== bar || p.matches(clickable)) break;
+        if (!p || p === panel || counts.get(p) !== bar) break;
         if (!rendered(p)) continue;
         const lines = (p.innerText ?? "").split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));

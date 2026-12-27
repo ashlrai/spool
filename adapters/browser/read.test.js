@@ -1341,6 +1341,17 @@ test("Claude usage rejects a meter supplied by a control", () => {
   }
 });
 
+test("Claude usage rejects a complete card wrapped in a control", () => {
+  for (const [tag, attrs] of [["button", {}], ["a", {}],
+    ["div", { role: "button" }], ["div", { role: "link" }]]) {
+    const p = panel();
+    const control = element(tag, attrs, [p.children[1]]);
+    control.parentElement = p;
+    p.children[1] = control;
+    assert.equal(run("claude", [p]), null);
+  }
+});
+
 test("Claude usage rejects a reset supplied by a nested dialog", () => {
   const p = panel();
   const card = p.children[1];
