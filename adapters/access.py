@@ -88,18 +88,17 @@ def path_listings(names=None):
             if name in self.ascii_by_length.get(len(name), ()):
                 return True
             folded = self.folded_by_length.get(len(name))
-            if folded is not None and self.folded_other is not None:
-                return name in folded or name in self.folded_other
-            with self.lock:
-                folded = self.folded_by_length.get(len(name))
-                if folded is None:
-                    entries = self.ascii_by_length.pop(len(name), ())
-                    folded = {entry.casefold() for entry in entries}
-                    self.folded_by_length[len(name)] = folded
-                if self.folded_other is None:
-                    self.folded_other = {entry.casefold() for entry in self.other}
-                    self.other = ()
-                return name in folded or name in self.folded_other
+            if folded is None or self.folded_other is None:
+                with self.lock:
+                    folded = self.folded_by_length.get(len(name))
+                    if folded is None:
+                        entries = self.ascii_by_length.pop(len(name), ())
+                        folded = {entry.casefold() for entry in entries}
+                        self.folded_by_length[len(name)] = folded
+                    if self.folded_other is None:
+                        self.folded_other = {entry.casefold() for entry in self.other}
+                        self.other = ()
+            return name in folded or name in self.folded_other
 
     def entries(parent):
         with lock:
