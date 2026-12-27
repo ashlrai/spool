@@ -280,6 +280,8 @@ test("pass USERNAME to Claude Code and name it when missing on Windows", (t) => 
   const ok = run({ USERNAME: "someone" });
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.equal(JSON.parse(ok.stdout).windows["claude-week"].remaining_bps, 3998);
+  const preferred = run({ USER: "wrong", USERNAME: "someone" });
+  assert.equal(preferred.status, 0, preferred.stdout + preferred.stderr);
 });
 
 test("without a full HOME or PATH it says what is missing instead of blaming Claude Code", (t) => {

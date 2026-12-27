@@ -551,7 +551,7 @@ async function main() {
         "pool.json.",
     );
   }
-  let username = process.env.USER || (windows && process.env.USERNAME);
+  let username = (windows && process.env.USERNAME) || process.env.USER;
   try {
     username = userInfo().username || username;
   } catch {
