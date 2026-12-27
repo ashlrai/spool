@@ -241,7 +241,8 @@ fn outside(url: &str) -> Result<String> {
         .to_owned();
     ensure!(
         host.split_once(':').is_none_or(|(_, port)| {
-            !port.is_empty()
+            // A browser drops a leading zero, so its Host would never match.
+            !port.starts_with('0')
                 && port.bytes().all(|b| b.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|port| port != 0)
         }) && !host.is_empty()

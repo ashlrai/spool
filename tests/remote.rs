@@ -834,6 +834,23 @@ echo '{"Web":{"studio.tail1.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0
 }
 
 #[test]
+fn a_port_that_a_browser_would_write_differently_is_refused() {
+    let factory = Factory::new(&[]);
+    for port in ["08443", "0443"] {
+        let url = format!("https://phone.example.test:{port}");
+        let out = factory
+            .command(&["remote", "pair", "--url", &url])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{url}");
+    }
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
+}
+
+#[test]
 fn the_usual_https_port_is_the_same_as_no_port() {
     let factory = Factory::new(&[]);
     let token = factory.join();
