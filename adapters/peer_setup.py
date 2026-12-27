@@ -157,9 +157,10 @@ def move(folder, source, target, exchange):
         RENAME[sys.platform] = (libc, rename, create)
     _, rename, create = RENAME[sys.platform]
     if rename(folder, os.fsencode(source), folder, os.fsencode(target), 2 if exchange else create) != 0:
-        if c.get_errno() in (errno.EEXIST, errno.ENOENT):
+        code = c.get_errno()
+        if code in (errno.EEXIST, errno.ENOENT):
             raise Changed()
-        raise OSError()
+        raise OSError(code, os.strerror(code))
 
 
 def publish(folder, name, payload, previous, guard):
