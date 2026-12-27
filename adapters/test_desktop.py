@@ -1047,6 +1047,13 @@ class DesktopTests(unittest.TestCase):
             ),
         )
 
+    def test_unlisted_mode_is_named_when_stdout_is_missing(self):
+        err = io.StringIO()
+        with patch("desktop.sys.stdout", None), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin", "--plan", "pro", PRIVATE]), 1)
+        self.assertEqual(err.getvalue(), "No reading. The mode is not one listed in --help.\n")
+        self.launch.assert_not_called()
+
     def test_missing_stderr_does_not_send_failure_to_stdout(self):
         out = io.StringIO()
         with patch("desktop.sys.stderr", None), redirect_stdout(out):

@@ -351,6 +351,8 @@ def main(argv):
             output = __doc__
         elif argv != ["devin"]:
             require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
+            if len(argv) == 4 and argv[3] not in ("--demo", "--stdin", "--unavailable"):
+                raise Failure("No reading. The mode is not one listed in --help.")
             plan = argv[2]
         if output is not None:
             pass
@@ -436,14 +438,12 @@ def main(argv):
                         "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
                     )
                 result = normalize(data, plan, time.time())
-            elif argv[3] == "--unavailable":
+            else:
                 result = {
                     "version": 1,
                     "observed_at": int(time.time()),
                     "windows": list(PLANS[plan].values()),
                 }
-            else:
-                raise Failure("No reading. The mode is not one listed in --help.")
         else:
             message = (
                 "No display reading. This computer is not macOS. "
