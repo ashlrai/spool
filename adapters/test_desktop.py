@@ -1967,6 +1967,35 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(result, dict(pairs))
         self.assertEqual(len(wrapped), 0)
 
+    def test_unique_looks_up_setdefault_once_per_document(self):
+        import dis
+
+        lookups = []
+        offsets = {
+            instruction.offset
+            for instruction in dis.get_instructions(desktop.unique)
+            if instruction.opname in ("LOAD_ATTR", "LOAD_METHOD")
+            and instruction.argval == "setdefault"
+        }
+
+        def trace(frame, event, arg):
+            if frame.f_code is desktop.unique.__code__:
+                frame.f_trace_opcodes = True
+                if event == "opcode" and frame.f_lasti in offsets:
+                    lookups.append(True)
+                return trace
+            return None
+
+        pairs = [(f"k{i}", i) for i in range(100)]
+        previous = sys.gettrace()
+        try:
+            sys.settrace(trace)
+            result = desktop.unique(iter(pairs))
+        finally:
+            sys.settrace(previous)
+        self.assertEqual(result, dict(pairs))
+        self.assertEqual(len(lookups), 1)
+
     def test_unique_reads_length_once_per_key(self):
         pairs = [(f"k{i}", i) for i in range(100)]
         with patch("desktop.len", wraps=len, create=True) as length:
