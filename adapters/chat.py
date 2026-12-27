@@ -230,6 +230,8 @@ class Telegram:
 
     def confirm(self, cursor):
         try:
+            if isinstance(cursor, bool):
+                return
             cursor = int(cursor)
         except (TypeError, ValueError, OverflowError):
             return

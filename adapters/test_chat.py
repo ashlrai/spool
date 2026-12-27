@@ -174,6 +174,15 @@ class ChatTests(unittest.TestCase):
             bot.confirm(got[0]["cursor"])
             self.assertEqual(bot.after, 1)
 
+    def test_telegram_ignores_boolean_acknowledgments(self):
+        bot = chat.Telegram(TELEGRAM)
+        bot.pending = 1
+        for cursor in (True, False):
+            bot.confirm(cursor)
+            self.assertEqual(bot.after, 0)
+        bot.confirm("1")
+        self.assertEqual(bot.after, 1)
+
     def test_telegram_ignores_an_infinite_acknowledgment(self):
         bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
         bot.pending = 6
