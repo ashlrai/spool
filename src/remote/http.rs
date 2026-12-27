@@ -216,7 +216,15 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
     };
     // The page's own files may stay on the phone. What a factory says never does.
     let cache = match &reply.body {
-        Cow::Borrowed(file) => format!("no-cache\r\netag: {}", tag(file)),
+        Cow::Borrowed(file) => {
+            // A picture does nothing, so an old one does no harm for a day.
+            let keep = if reply.kind.starts_with("image/") {
+                "private, max-age=86400"
+            } else {
+                "no-cache"
+            };
+            format!("{keep}\r\netag: {}", tag(file))
+        }
         Cow::Owned(_) => "no-store".to_owned(),
     };
     let head = format!(

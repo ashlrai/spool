@@ -1055,6 +1055,46 @@ fn a_page_file_that_a_phone_has_already_is_not_sent_again() {
 }
 
 #[test]
+fn a_picture_is_asked_for_once_a_day_however_often_the_page_opens() {
+    let factory = Factory::new(&[]);
+    // For how many seconds a browser uses its copy without asking.
+    let kept = |path: &str| -> u64 {
+        let port = factory.port;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        let reply = String::from_utf8_lossy(&reply);
+        let head = reply.split("\r\n\r\n").next().unwrap();
+        let age = head.split("max-age=").nth(1);
+        age.map_or(0, |age| age.lines().next().unwrap().parse().unwrap())
+    };
+    let pictures = [
+        "/spool.svg",
+        "/icon.png",
+        "/brands/claude.svg",
+        "/brands/codex.svg",
+    ];
+    let mut asked = 0;
+    for path in pictures {
+        let mut until = 0;
+        // The page opens once an hour.
+        for at in (0..20).map(|hour| hour * 3600) {
+            if at >= until {
+                asked += 1;
+                until = at + kept(path);
+            }
+        }
+    }
+    assert_eq!(asked, pictures.len(), "20 opens asked {asked} times");
+    // What the page does and what a factory says is never used unasked.
+    for path in ["/", "/app.js", "/worker.js", "/app.css", "/api/state"] {
+        assert_eq!(kept(path), 0, "{path}");
+    }
+}
+
+#[test]
 fn a_request_that_is_too_long_still_gets_its_refusal() {
     let factory = Factory::new(&[]);
     let body = "a".repeat(1 << 20);
