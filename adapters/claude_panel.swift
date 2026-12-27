@@ -1130,23 +1130,30 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         }
         try check(todo.isEmpty)
         var names = [AXUIElement: [String]]()
-        func nameParts(_ node: AXUIElement) -> [String] {
+        var labelLength = 0
+        func nameParts(_ node: AXUIElement) throws -> [String] {
             if let known = names[node] { return known }
-            let value = [text(node,"AXValue"), text(node,"AXTitle"), text(node,"AXDescription")]
+            var value = [String]()
+            for key in ["AXValue","AXTitle","AXDescription"] {
+                let raw = attr(node,key) as? String ?? ""
+                labelLength += raw.utf8.count
+                try check(labelLength < 1500)
+                value.append(text(raw))
+            }
             names[node] = value
             return value
         }
-        let prose = proseNodes.flatMap { nameParts($0) }
+        let prose = try proseNodes.flatMap { try nameParts($0) }
             .joined(separator:" ").lowercased()
         try check(prose.contains("weekly") && prose.contains("reset") && prose.count < 1500)
         // A charge can be named by the dialog, a picture or a group, not only in prose.
-        let labels=([modal]+items).flatMap{nameParts($0)}
+        let labels=try ([modal]+items).flatMap{try nameParts($0)}
             .joined(separator:" ").lowercased()
         try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","paid","purchase","bill","subscribe","credit","enable","cost","fee","price","dollar","usd","not free"].contains(where:{labels.contains($0)}), .redeemCharge)
         let controls=items.filter{role($0)=="AXButton"}
         var confirmButtons=[AXUIElement]()
         for control in controls {
-            let parts = nameParts(control)
+            let parts = try nameParts(control)
             let buttonNames = [parts[2],parts[1]].filter { !$0.isEmpty }
             try check(Set(buttonNames).count == 1 && ["Reset for free","Cancel","Close"].contains(buttonNames[0]))
             if buttonNames[0] == "Reset for free" { confirmButtons.append(control) }

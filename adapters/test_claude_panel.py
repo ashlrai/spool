@@ -1754,6 +1754,7 @@ slowPolls = 100
 precondition(!confirms([]))
 slowPolls = 0
 precondition(!confirms([node("AXStaticText",["AXValue":"Loading",kAXElementBusyAttribute:true])]))
+precondition(!confirms([node("AXImage",["AXDescription":String(repeating:"x",count:1500)])]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
