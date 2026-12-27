@@ -261,6 +261,27 @@ if sys.stdin.readline():
         self.env["SPOOL_MODELS"] = "1"
         self.check(PRIVATE, *CODEX, "--limit-id", "other", "--fetch", short=4500)
 
+    def test_another_default_bucket_never_carries_the_models(self):
+        report = {"rateLimits": {"limitId": "other", "primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        row = {"model": "gpt-6.3-astra", "isDefault": True, "defaultReasoningEffort": "medium",
+               "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]}
+        home = self.fake_cli(
+            "codex",
+            """
+input()
+print(json.dumps({"id":1, "result":{}}), flush=True)
+input(); input()
+print(json.dumps({"id":2,"result":%r}), flush=True)
+if sys.stdin.readline():
+    (home / "models").touch()
+    print(json.dumps({"id":3,"result":{"data":[%r]}}), flush=True)
+"""
+            % (report, row),
+        )
+        self.env["SPOOL_MODELS"] = "1"
+        self.check(PRIVATE, *CODEX, "--fetch", short=4500)
+        self.assertFalse((home / "models").exists())
+
     def test_what_is_left_of_metas_plan_is_asked_for_without_a_prompt(self):
         # The frames follow the protocol that Meta publishes. Nobody here has an account.
         used = {"observedAtMs": int(time.time()) * 1000 + 900, "tier": PRIVATE,

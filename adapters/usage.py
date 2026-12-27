@@ -498,7 +498,7 @@ def kill_group(child):
             os.killpg(child.pid, signal.SIGKILL)
 
 
-def read_codex(child, *, want_models=True):
+def read_codex(child, *, want_models=True, limit_id=None):
     send, ask = rpc_client(
         child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
     )
@@ -510,6 +510,12 @@ def read_codex(child, *, want_models=True):
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
         with suppress(Exception):
+            selected = limit_id
+            if selected is None:
+                default = limits.get("rateLimits", {})
+                require(isinstance(default, dict))
+                selected = default.get("limitId")
+            require(selected in (None, "codex"))
             found = {}
             names = []
             named, checked = set(), None  # Models share a few effort names.
@@ -696,7 +702,7 @@ def stop(child):
         child.wait(timeout=0.5)
 
 
-def fetch(provider, timeout, *, want_models=True):
+def fetch(provider, timeout, *, want_models=True, limit_id=None):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
     read = {"codex": read_codex, "muse": read_muse}.get(provider)
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH") or ""}
@@ -747,7 +753,7 @@ def fetch(provider, timeout, *, want_models=True):
             signal.alarm(timeout)
         try:
             if read:
-                result = read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
+                result = read_codex(child, want_models=want_models, limit_id=limit_id) if read is read_codex else read(child)
             else:
                 data, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
                 require(child.wait() == 0)
@@ -825,7 +831,7 @@ def main():
         # The model lists go with agy's Gemini group and Codex's codex bucket, not other limits.
         data, models = fetch(args.provider, args.timeout or 30,
                              want_models=not args.inventory and group in (None, "Gemini Models")
-                             and selected in (None, "codex"))
+                             and selected in (None, "codex"), limit_id=selected)
     else:
         try:
             raw = sys.stdin.buffer.read(MAX_BYTES + 1)
