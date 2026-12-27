@@ -242,6 +242,15 @@ class IssueTests(unittest.TestCase):
         for system in newcomer.SYSTEMS:
             self.assertIn(system, visible)
 
+    def test_a_log_shared_by_every_system_is_not_cut_as_if_written_for_each(self):
+        log = "the cause\n" + "x" * 1500
+        issue = newcomer.describe({system: {"demo": log} for system in newcomer.SYSTEMS}, LINK)
+        self.assertIn("    the cause\n    " + "x" * 1500, issue)
+        # Logs that all differ still fit.
+        differ = {s: {step: f"{s} {step}" + "@" * 9999 for step in newcomer.STEPS} for s in newcomer.SYSTEMS}
+        differ = {s: {step: log + f"{s} {step}" for step, log in failed.items()} for s, failed in differ.items()}
+        self.assertLess(len(newcomer.describe(differ, LINK)), 65536)
+
     def test_a_shared_failure_log_is_written_once_when_failure_sets_differ(self):
         failing = {
             system: {"demo": "the same failure log", "install": f"only on {system}"}

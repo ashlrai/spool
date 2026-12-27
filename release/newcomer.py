@@ -381,7 +381,9 @@ def state(failing):
 def describe(failing, link):
     # GitHub takes 65,536 characters. `tail` may come back nearly twice `most`, by
     # indents and by `@`. This leaves room if everything fails everywhere.
-    most = min(MOST, 16000 // sum(map(len, failing.values())))
+    # A log that several failures share is written once, so it counts once.
+    logs = [log for failed in failing.values() for log in failed.values()]
+    most = min(MOST, 16000 // (len(set(logs)) + logs.count(None)))
     parts = [f"<!-- newcomer {state(failing)} -->\nWe did what the README says on {len(SYSTEMS)} systems. "
              f"It fails on {len(failing)}. [The run]({link}) has the whole log of each."]
     grouped = {}
