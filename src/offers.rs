@@ -1206,6 +1206,10 @@ pub(crate) fn text(report: &Value) -> String {
     let more = show::wrap(&more);
     if report["offer"].is_null()
         || matches!(report["state"].as_str(), Some("none" | "expired" | "stale"))
+        || (report["state"] == "unmatched"
+            && ["weekly_expires_at", "boost_until"]
+                .iter()
+                .all(|key| report["offer"][*key].is_null()))
     {
         return more.trim_end().into();
     }

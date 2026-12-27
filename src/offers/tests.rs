@@ -915,6 +915,22 @@ fn the_report_for_a_person_shows_a_reset_only_if_there_is_one() {
 }
 
 #[test]
+fn an_unmatched_reading_without_an_offer_is_not_shown_to_a_person() {
+    let more = text(&json!({"as_of":100,"state":"unknown","offer":null,"more":[]}));
+    for end in [None, Some(1200)] {
+        let (p, mut l, mut view) = fixture();
+        view.remaining_bps = 1000;
+        view.weekly_expires_at = end;
+        view.boost_until = None;
+        view.holiday_weekly = false;
+        let e = decide(&p, &mut l, &view, 100, true).unwrap();
+        assert_eq!(e.state(100), "unmatched");
+        let said = text(&json!({"as_of":100,"state":e.state(100),"offer":e,"more":[]}));
+        assert_eq!(said == more, end.is_none(), "{said}");
+    }
+}
+
+#[test]
 fn a_reading_is_stale_once_its_week_has_reset() {
     let (p, mut l, view) = fixture();
     let mut e = decide(&p, &mut l, &view, 100, false).unwrap();
