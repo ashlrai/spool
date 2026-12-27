@@ -150,6 +150,13 @@ def directory(path, follow=True):
     return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
 
 
+def real_dir(folder):
+    """True for a folder that leads nowhere else. lstat calls a Windows junction a folder."""
+    info = folder.lstat()
+    # IO_REPARSE_TAG_MOUNT_POINT. The stat module only names it on Windows.
+    return stat.S_ISDIR(info.st_mode) and getattr(info, "st_reparse_tag", 0) != 0xA0000003
+
+
 def open_flags():
     return (
         os.O_RDONLY
@@ -380,7 +387,7 @@ class Mission:
             key = ("dir", folder)
             if key not in seen:
                 try:
-                    if not stat.S_ISDIR(folder.lstat().st_mode):
+                    if not real_dir(folder):
                         raise NotADirectoryError()
                 except (OSError, ValueError, RuntimeError) as error:
                     seen[key] = error
@@ -459,7 +466,7 @@ class Mission:
         try:
             if updates:
                 for folder in (self.root, *self.dirs):
-                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                    require(real_dir(folder))
                 self.cache.update(updates)
                 seen.update(updates)
         except (OSError, ValueError, RuntimeError):

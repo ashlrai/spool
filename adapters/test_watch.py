@@ -2516,6 +2516,28 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(mission.previous)
         self.assertNotIn(target, pins.cache)
 
+    def test_source_folder_junction_is_not_followed(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        (pkg / "f").write_text("PRIVATE")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/f"])))
+        real_lstat = Path.lstat
+
+        def junction(path):
+            info = real_lstat(path)
+            if path == pkg:
+                # Windows reports a directory that carries the mount point tag.
+                return SimpleNamespace(st_mode=info.st_mode, st_reparse_tag=0xA0000003)
+            return info
+
+        with patch.object(Path, "lstat", junction), patch.object(
+            watch, "fingerprint", wraps=watch.fingerprint
+        ) as read:
+            mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.assertIsNone(mission.previous)
+        self.assertNotIn(pkg / "f", [call.args[0] for call in read.call_args_list])
+
     def test_source_root_symlink_race_during_sampling_is_rejected(self):
         outside = self.root / "outside"
         outside.mkdir()
