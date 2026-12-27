@@ -1212,6 +1212,28 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_unparseable_stdin_does_not_chain_parser_details(self):
+        import traceback
+
+        printed = []
+
+        def capture(*args, **kwargs):
+            printed.append(args[0])
+
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(PRIVATE.encode() + b"\xff"))),
+            patch("builtins.print", side_effect=capture),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(len(printed), 1)
+        failure = printed[0]
+        self.assertIsInstance(failure, desktop.Failure)
+        details = "".join(
+            traceback.format_exception(type(failure), failure, failure.__traceback__)
+        )
+        self.assertNotIn("UnicodeDecodeError", details)
+        self.assertNotIn("0xff", details)
+
     def test_non_json_constants_in_stdin_are_named(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))

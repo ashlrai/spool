@@ -458,11 +458,11 @@ def main(argv):
                 except RecursionError:
                     raise Failure(
                         "No reading. The input JSON is nested too deeply. Compare it with --demo."
-                    )
+                    ) from None
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     raise Failure(
                         "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
-                    )
+                    ) from None
                 result = normalize(data, plan, time.time())
             else:
                 observed = int(time.time())
@@ -500,12 +500,12 @@ def main(argv):
                 raise Failure(
                     "No display reading. desktop.swift printed JSON nested too deeply. "
                     "Restore the original file or use an offline mode listed in --help."
-                )
+                ) from None
             except (UnicodeDecodeError, json.JSONDecodeError):
                 raise Failure(
                     "No display reading. desktop.swift did not print one UTF-8 JSON document. "
                     "Restore the original file or use an offline mode listed in --help."
-                )
+                ) from None
             result = report(rows, int(time.time()), plan)
         if output is None:
             output = json.dumps(result, separators=(",", ":"))
