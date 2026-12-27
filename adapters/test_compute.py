@@ -359,6 +359,15 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             self.assertEqual(m.model_servers(m.running()), expected)
 
+    def test_a_python_script_only_named_after_a_model_server_is_none(self):
+        for command in ("python3 ollama-client.py", "python3 /src/vllm-bench.py --n 1",
+                        "python3 -u llama-server.py", "python3 mlx_lm.py"):
+            with self.subTest(command=command):
+                self.assertEqual(m.model_servers([(m.GIB, 1, command)]), [])
+                text = f"1048576 0:01.00 {command}\n".encode()
+                with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+                    self.assertEqual(list(m.running()), [])
+
     def test_ollama_runner_processes_count_toward_ollama_memory(self):
         rows = [(2 * m.GIB, 1, "/tmp/ollama/ollama_llama_server --model a.gguf")]
         self.assertEqual(m.model_servers(rows),
