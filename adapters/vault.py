@@ -462,7 +462,11 @@ class Door(BaseHTTPRequestHandler):
             conn.putrequest(self.command, path, skip_host=True)
             conn.putheader("Host", host)
             for name, value in headers:
-                conn.putheader(name, value)
+                try:
+                    conn.putheader(name, value)
+                except ValueError:
+                    why = f"the key for the {name} header holds a line break or a character HTTP cannot send, so nothing was sent"
+                    raise Refused(500, f"{why}; save the key again without it and restart the vault") from None
             if chunked:
                 conn.putheader("Transfer-Encoding", "chunked")
             elif lengths:

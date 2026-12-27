@@ -331,6 +331,19 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
         self.assertEqual(self.service.seen["authorization"], TICKET.replace(TICKET, SECRET))
 
+    def test_a_key_that_cannot_go_in_a_header_is_not_called_a_network_failure(self):
+        for secret in (SECRET + "\n", "sk-\u20ac"):
+            with self.subTest(secret=secret):
+                self.door.RequestHandlerClass.keys[0]["secret"] = secret
+                reply = self.ask(Authorization=TICKET)
+                error = json.loads(reply.read())["error"]
+                self.assertEqual(reply.status, 500)
+                self.assertIn("the key for the Authorization header", error)
+                self.assertIn("nothing was sent", error)
+                self.assertNotIn(secret, error)
+                self.assertFalse(self.mark.exists())
+                self.assertFalse(hasattr(self.service, "seen"))
+
     def test_a_mark_symlink_does_not_touch_another_file(self):
         other = Path(self.folder.name, "other")
         other.write_bytes(b"")
