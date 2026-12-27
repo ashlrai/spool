@@ -873,8 +873,10 @@ private func stableUsage<Element: Equatable>(
         }
         if let usage = next, previous.map({ usage.replaces($0) }) ?? true {
             if let confirmation = try peek() {
-                try check(confirmation == current)
-                if usage == last { return usage.data }
+                try check(sameTab(confirmation))
+                if confirmation != current {
+                    next = nil
+                } else if usage == last { return usage.data }
             } else {
                 next = nil
             }

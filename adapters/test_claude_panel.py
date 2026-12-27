@@ -99,6 +99,7 @@ func simulate(_ timeline: [UsageTab], _ pages: [Screen?] = [], previous: Screen?
 }
 let twice = [tab,tab,tab,tab,tab,tab]
 simulate([tab,tab,busy,tab,tab,tab,tab],[fresh,fresh],expected:fresh)
+simulate([tab,tab,tab,busy,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
 simulate([tab,tab]+twice,[nil,old,fresh,fresh],expected:fresh)
 // A page that is still loading shows other values, or none, for a moment.
 simulate(twice+[tab,tab],[fresh,later,later],expected:later)
