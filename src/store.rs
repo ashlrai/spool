@@ -700,6 +700,15 @@ impl Ledger {
         }
         rows
     }
+
+    /// A best-effort operator-switch snapshot for optional history packing.
+    /// No waiting, pending-call checks, or changes to admission state.
+    pub(crate) fn off_snapshot(state: &Path) -> Option<std::collections::BTreeSet<String>> {
+        read::<Self>(&state.join(LEDGER))
+            .ok()
+            .map(|ledger| ledger.off)
+    }
+
     pub fn load(state: &Path) -> Result<Self> {
         loop {
             match Self::look(state) {
@@ -1488,6 +1497,29 @@ mod tests {
     use super::*;
     use crate::quota::Window;
     use std::cell::Cell;
+
+    #[test]
+    fn operator_off_snapshot_is_optional_and_does_not_change_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LEDGER);
+        assert_eq!(Ledger::off_snapshot(dir.path()), None);
+        for bytes in [b"{".as_slice(), br#"{"off":42}"#.as_slice()] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(Ledger::off_snapshot(dir.path()), None);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        let mut ledger = Ledger::default();
+        for off in [
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::from(["wide".into()]),
+        ] {
+            ledger.off = off.clone();
+            let bytes = serde_json::to_vec(&ledger).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(Ledger::off_snapshot(dir.path()), Some(off));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn a_run_is_found_by_the_name_of_its_job() {
