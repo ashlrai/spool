@@ -576,6 +576,17 @@ class Import(unittest.TestCase):
             self.convert(*self.args("claude-memory", bundle))
         self.assertFalse((self.root / "bad.md").exists())
 
+    def test_unsupported_archive_member_says_which_member_to_select(self):
+        link = zipfile.ZipInfo("link.md")
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([(link, ANS)]))
+        args = self.args("claude-memory", bundle, "--member", "link.md")
+        reason = "unsupported_member_select_regular_unencrypted_stored_or_deflated_file"
+        with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+
     def test_manual_answers_and_selected_project_files(self):
         for source in ("grok-bot", "instinct", "markdown", "claude-memory"):
             result = self.convert(*self.args(source, self.note, "--lines", "2-2"))

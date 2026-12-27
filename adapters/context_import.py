@@ -271,7 +271,7 @@ def archive_member(stream, name, limit):
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)
                 and not item.flag_bits & 1 and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
-                "unsupported_member")
+                "unsupported_member_select_regular_unencrypted_stored_or_deflated_file")
         require(item.file_size > 0, "select_nonempty_note")
         require(item.file_size <= limit, "source_size_select_smaller_file")
         require(0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
