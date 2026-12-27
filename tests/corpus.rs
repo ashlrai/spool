@@ -2258,6 +2258,49 @@ fn example_fingerprint_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn duplicate_example_cleanup_stays_private_after_reading_drops_the_hook() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "duplicate_example_cleanup_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-duplicate-text"));
+    assert!(log.contains("panic while preparing examples, example 2 in the supplied list"));
+}
+
+#[test]
+#[ignore]
+fn duplicate_example_cleanup_in_a_process_of_its_own() {
+    struct Example(&'static str, bool);
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            if self.1 {
+                drop(std::panic::take_hook());
+            }
+            self.0.as_bytes()
+        }
+    }
+    impl Drop for Example {
+        fn drop(&mut self) {
+            if self.1 {
+                panic!("invalid input: {}", self.0);
+            }
+        }
+    }
+    let text = "private-duplicate-text";
+    let failed = std::panic::catch_unwind(|| {
+        odd::each_from(vec![Example(text, false), Example(text, true)], |_| true);
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn example_cleanup_stays_private_after_a_fingerprint_drops_the_hook() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

@@ -555,7 +555,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 key
             };
             let (bytes, unique, runs) =
-                pack_until(valid, example_key, &stopped, &preparing, &reading_example);
+                pack_until(valid, example_key, &stopped, &preparing, &reading_example, hide_reader_panics);
             if stopped.load(Ordering::Acquire) {
                 return Err(0);
             }
@@ -885,7 +885,7 @@ pub(crate) fn pack<S: AsRef<[u8]>>(
     Vec<(Range<usize>, usize, [u64; 2])>,
     Vec<(usize, usize)>,
 ) {
-    pack_until(valid, fingerprint, stopped, prepared, example)
+    pack_until(valid, fingerprint, stopped, prepared, example, || {})
 }
 
 pub(crate) fn pack_with<S: AsRef<[u8]>>(
@@ -895,7 +895,7 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
     // Nobody stops or watches this one.
     let never = AtomicBool::new(false);
     let unread = AtomicUsize::new(0);
-    let (bytes, unique, runs) = pack_until(valid, fingerprint, &never, &unread, &unread);
+    let (bytes, unique, runs) = pack_until(valid, fingerprint, &never, &unread, &unread, || {});
     let total = runs.last().map_or(0, |&(_, end)| end);
     let mut ranges = Vec::with_capacity(total);
     for (id, end) in runs {
@@ -910,6 +910,7 @@ fn pack_until<S: AsRef<[u8]>>(
     stopped: &AtomicBool,
     prepared: &AtomicUsize,
     example: &AtomicUsize,
+    after_read: impl Fn(),
 ) -> (
     Vec<u8>,
     Vec<(Range<usize>, usize, [u64; 2])>,
@@ -928,6 +929,8 @@ fn pack_until<S: AsRef<[u8]>>(
         position += 1;
         example.store(position, Ordering::Release);
         let text = text.as_ref();
+        // Supplying bytes may replace the hook. Duplicates skip fingerprinting.
+        after_read();
         if stopped.load(Ordering::Acquire) {
             break;
         }
