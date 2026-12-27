@@ -445,6 +445,7 @@ def report():
             work[tool] = background(probe, tool, deadline - CLEANUP)
         except Exception:
             work[tool] = None
+    use = computer_use()
     providers = {}
     for tool, task in work.items():
         try:
@@ -452,7 +453,7 @@ def report():
         except Exception:
             providers[tool] = empty("failed")
     return {"version": 1, "observed_at": int(time.time()), "providers": providers,
-            "computer_use": computer_use()}
+            "computer_use": use}
 
 
 def write_report(data):

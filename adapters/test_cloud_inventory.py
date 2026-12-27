@@ -345,6 +345,29 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(report["providers"]["codex"], cloud.empty("failed"))
         self.assertEqual(report["providers"]["claude"], cloud.empty("missing"))
 
+    def test_computer_use_is_checked_while_cli_probes_run(self):
+        events = []
+
+        def backgrounded(function, tool, deadline):
+            task = Mock()
+
+            def result(timeout):
+                events.append(("provider", tool))
+                return cloud.empty("missing")
+
+            task.result.side_effect = result
+            return task
+
+        def computer_use():
+            events.append(("computer_use",))
+            return {"freefall": False, "noca": False, "chatgpt_desktop": False}
+
+        with patch.object(cloud, "background", backgrounded), \
+                patch.object(cloud, "computer_use", computer_use):
+            cloud.report()
+        self.assertLess(events.index(("computer_use",)),
+                        events.index(("provider", "codex")))
+
     def test_repeated_mac_computer_use_checks_each_app_bundle_once(self):
         checked = []
 
