@@ -370,6 +370,7 @@ export async function collect(query, options, config) {
       }
       if (!session) {
         const eventSession = event.session_id;
+        const plugins = event.plugins;
         check(
           typeof eventSession === "string" &&
             eventSession.length &&
@@ -377,9 +378,9 @@ export async function collect(query, options, config) {
             event.subtype === "init" &&
             none(event.tools) &&
             none(event.mcp_servers) &&
-            Array.isArray(event.plugins) &&
-            event.plugins.length <= allowed.size &&
-            Array.from(event.plugins).every((p) => {
+            Array.isArray(plugins) &&
+            plugins.length <= allowed.size &&
+            Array.from(plugins).every((p) => {
               const name = p.name;
               return allowed.delete(name) && p.source === name + "@builtin";
             }),

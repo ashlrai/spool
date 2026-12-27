@@ -956,6 +956,22 @@ test("a late result does not make the usage report look newer", async (t) => {
   assert.equal(sample.observed_at, 1893456000);
 });
 
+test("read the plugin list of an init event only once", async () => {
+  const data = events();
+  let reads = 0;
+  Object.defineProperty(data[0], "plugins", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      reads++;
+      return [];
+    },
+  });
+  const sample = await collect(mock([builtin], data, {}), {}, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(reads, 1);
+});
+
 test("2.1.354 adds two built-ins, both still require an exact builtin source", async () => {
   const data = events();
   for (const name of ["cc-plugin-flag-gate", "cc-plugin-flag"]) {
