@@ -440,6 +440,8 @@ def probe(tool, deadline):
 def report():
     deadline = time.monotonic() + DEADLINE
     work = {}
+    for folder in search_entries(SEARCH):
+        folder_entries(folder, WINDOWS)  # Or probes starting together each list it.
     for tool in IDENTITIES:
         try:
             work[tool] = background(probe, tool, deadline - CLEANUP)

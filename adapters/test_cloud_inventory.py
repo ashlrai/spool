@@ -369,6 +369,30 @@ class InventoryTests(unittest.TestCase):
         self.assertLess(events.index(("computer_use",)),
                         events.index(("provider", "codex")))
 
+    def test_path_folders_are_listed_once_before_probes_start(self):
+        folder = self.root / "bin"
+        folder.mkdir()
+        reads, seen = [], []
+        real_listdir = os.listdir
+
+        def listdir(path):
+            if Path(path) == folder:
+                reads.append(1)
+            return real_listdir(path)
+
+        def backgrounded(function, tool, deadline):
+            seen.append(len(reads))
+            task = Mock()
+            task.result.return_value = cloud.empty("missing")
+            return task
+
+        with patch.object(cloud, "SEARCH", (folder,)), patch.object(cloud, "MAC", False), \
+                patch.object(cloud, "WINDOWS", False), patch.object(os, "listdir", listdir), \
+                patch.object(cloud, "background", backgrounded):
+            cloud.report()
+        self.assertEqual(seen, [1] * len(VERSION))
+        self.assertEqual(len(reads), 1)
+
     def test_repeated_mac_computer_use_checks_each_app_bundle_once(self):
         checked = []
 
