@@ -1015,6 +1015,15 @@ precondition(comparisons.value == 496)
 comparisons.value = 0
 precondition(allDistinct(distinct) && comparisons.value < 49)
 precondition(!allDistinct(distinct + [distinct[0]]))
+var controlCache = [String:Bool](), controlChecks = 0
+for value in Array(repeating:"Active",count:100) + Array(repeating:"Trial\u{200B}",count:100) {
+    let found = hasControls(value,cache:&controlCache) { value, pattern in
+        controlChecks += 1
+        return matches(value,pattern)
+    }
+    precondition(found == (value == "Trial\u{200B}"))
+}
+precondition(controlChecks == 2)
 var paginationCache = [String:Bool](), paginationChecks = 0, normalizations = 0
 for name in Array(repeating:" Export  CSV ",count:100) + Array(repeating:" Next\npage ",count:100) {
     let found = pagination(name,cache:&paginationCache,normalize:{ value in

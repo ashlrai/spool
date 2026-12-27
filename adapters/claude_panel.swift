@@ -447,6 +447,14 @@ func pagination(_ name: String, cache: inout [String:Bool],
     return found
 }
 
+func hasControls(_ value: String, cache: inout [String:Bool],
+                 matching: (String, String) -> Bool = matches) -> Bool {
+    if let known = cache[value] { return known }
+    let found = matching(value,#"\p{C}"#)
+    cache[value] = found
+    return found
+}
+
 // Only the two organization dashboards expose table data. Collect metadata
 // before reading any rows. Never descend into forms, inputs or invoice bodies.
 func grantRows<Element: Equatable>(
@@ -517,10 +525,11 @@ func grantRows<Element: Equatable>(
     try check(accounts == 1, .accountMismatch)
     try check(!partial, .partialGrants)
 
+    var controlCache = [String:Bool]()
     func value(_ node: Element) throws -> String {
         try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
         let raw = try field(node,"AXValue").unwrap()
-        try check(raw.utf8.count <= 1024 && !matches(raw,#"\p{C}"#))
+        try check(raw.utf8.count <= 1024 && !hasControls(raw,cache:&controlCache))
         return text(raw)
     }
     var candidates = [(Element,[Element])]()
