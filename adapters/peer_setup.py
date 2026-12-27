@@ -133,6 +133,8 @@ def read(folder, name):
     except OSError as error:
         if error.errno in (errno.EACCES, errno.EPERM, errno.ENXIO, errno.EOPNOTSUPP):
             check(lookup(folder, name))
+        if error.errno in (errno.EACCES, errno.EPERM):
+            raise Unsafe(f"~/{FOLDER}/{name} cannot be opened for reading; check its permissions and access rules, then retry") from None
         if error.errno != errno.ELOOP:
             raise
         raise Changed() from error

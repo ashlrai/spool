@@ -200,6 +200,30 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(self.backup.read_bytes(), OLD)
 
+    def test_an_unchanged_worker_denied_during_open_says_how_to_recover(self):
+        import errno
+
+        self.prior()
+        original = os.open
+        for code in (errno.EACCES, errno.EPERM):
+            def denied(path, flags, mode=0o777, *, dir_fd=None):
+                if path == peer.WORKER and dir_fd is not None:
+                    raise PermissionError(code, "private diagnostic")
+                return original(path, flags, mode, dir_fd=dir_fd)
+
+            stream = io.StringIO()
+            with redirect_stderr(stream), patch.object(os, "open", denied):
+                self.call("unsafe", BEFORE, PAYLOAD)
+            self.assertEqual(stream.getvalue(),
+                             "~/spool-home/worker.py cannot be opened for reading; check its permissions and "
+                             "access rules, then retry\n")
+            self.assertEqual(self.worker.read_bytes(), OLD)
+            self.assertEqual(list(self.folder.iterdir()), [self.worker])
+            self.at_work.assert_not_called()
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_a_worker_replaced_by_a_socket_during_open_is_changed(self):
         import errno
 
