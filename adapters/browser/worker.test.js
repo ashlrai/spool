@@ -554,6 +554,28 @@ test("no tab opens if storage cannot record a poll in progress", async () => {
     /claude: browser storage unavailable\. It retries automatically\. If it continues, restart Chrome\./);
 });
 
+test("the next click starts the reader after a start that failed halfway", async () => {
+  for (const [pick, method] of [
+    [chrome => chrome.alarms, "create"],
+    [chrome => chrome.storage.session, "remove"],
+  ]) {
+    const w = worker();
+    const api = pick(w.chrome);
+    const original = api[method];
+    api[method] = async () => { throw Error("private"); };
+    await w.click();
+    assert.equal(w.badges.at(-1), "!");
+    assert.match(w.titles.at(-1), /Click again\./);
+    assert.deepEqual(w.opened, []);
+    api[method] = original;
+    await w.click();
+    assert.equal(w.badges.at(-1), "ON");
+    assert.match(w.titles.at(-1), /claude: accepted/);
+    assert.deepEqual(w.local, { enabled: true });
+    assert.equal(w.timer().periodInMinutes, 2);
+  }
+});
+
 test("a click that storage cannot save is shown and the next click works", async () => {
   const w = worker();
   await w.click();

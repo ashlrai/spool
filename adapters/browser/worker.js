@@ -305,12 +305,13 @@ function configure(toggle) {
     const stored = await chrome.storage.local.get("enabled");
     const enabled = toggle ? stored.enabled !== true : stored.enabled === true;
     if (!enabled) await chrome.alarms.clear(alarmName);
+    else await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval });
     if (toggle) {
-      await chrome.storage.local.set({ enabled });
       await chrome.storage.session.remove(
         SPOOL.profiles.flatMap(p => [marker(p.source), incognitoMarker(p.source)]));
+      // Save last. After a failed step, the next click must try the same change again.
+      await chrome.storage.local.set({ enabled });
     }
-    if (enabled) await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval });
     await display(ticket, enabled);
     return enabled;
   }).catch(async () => {
