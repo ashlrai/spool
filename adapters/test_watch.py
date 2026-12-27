@@ -1966,6 +1966,30 @@ class WatchTests(unittest.TestCase):
         self.assertNotIn(outside, reads)
         self.assertFalse(self.calls.exists())
 
+    def test_hardlinked_pool_cannot_reach_another_job(self):
+        linked = self.root / ".spool" / "queue" / "jobs" / "other" / "pool.json"
+        linked.parent.mkdir(parents=True)
+        os.link(self.pool, linked)
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="invalid",
+                component="pool",
+                action="use a pool file with a single link, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+        linked.unlink()
+        pins = watch.Pins()
+        pins.pin(self.pool, "pool")
+        os.link(self.pool, linked)
+        with self.assertRaises(watch.Refused) as raised:
+            pins.check()
+        self.assertEqual(raised.exception.fields["reason"], "trusted_input_changed")
+
     def test_verify_file_hardlink_is_rejected_before_reading(self):
         pins = watch.Pins()
         pins.pin(self.guard, "verify_file")

@@ -202,10 +202,13 @@ def fingerprint(path, collect=None, before=None):
 
 
 def admit(kind, mark):
-    """Refuse a mission too large to load or a verify file that has other links."""
+    """Refuse oversized missions and pools or verify files that have other links."""
     if kind == "mission" and mark[2] > MAX:
         raise Refused("invalid", "mission",
                       action=f"reduce the mission JSON to {MAX} bytes or fewer, then restart watch")
+    if kind == "pool" and mark[5] != 1:
+        raise Refused("invalid", "pool",
+                      action="use a pool file with a single link, then restart watch")
     if kind == "verify_file" and mark[5] != 1:
         raise Refused("invalid", "mission",
                       action="use a verify file with a single link, then restart watch")
@@ -276,7 +279,7 @@ class Pins:
                     require(path.resolve(strict=True) == target)
                     for retries in (2, 1, 0):
                         now = stamp(target)
-                        require(path not in self.verify_files or now[5] == 1)
+                        require(now[5] == 1 or (path not in self.verify_files and kind != "pool"))
                         try:
                             now, current = fingerprint(target, None, now)
                             break
