@@ -193,11 +193,15 @@ def claude_meter(value, *, parse=dollars):
 
 def meter_row(row, check=require_text):
     require(isinstance(row, (list, tuple)) and len(row) == 3)
-    cells = tuple(row)
-    for cell in cells:
+    cells = []
+    for cell in tuple(row):
         require(isinstance(cell, str))
         check(cell)
-    return cells
+        if type(cell) is not str:
+            cell = "".join((cell, ""))
+            check(cell)
+        cells.append(cell)
+    return tuple(cells)
 
 
 def fingerprint(data):

@@ -68,6 +68,16 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
         self.assertEqual(early, [])
 
+    def test_duplicate_meter_errors_use_the_checked_label_text(self):
+        class Secret(str):
+            def __str__(self):
+                return "page secret"
+
+        row = [Secret("This week"), "0% used", "Resets Thursday 6:00 PM"]
+        with self.assertRaises(D["DuplicateMeter"]) as raised:
+            D["normalize"]("claude", [row, row], ZONE, NOW, ["This week=main"])
+        self.assertEqual(str(raised.exception), "This week")
+
     def test_clock_hour_requires_a_12_hour_marker(self):
         for marker, expected in (("AM", 0), ("PM", 12)):
             self.assertEqual(D["clock_hour"]("12", marker), expected)
