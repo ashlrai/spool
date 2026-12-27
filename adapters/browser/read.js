@@ -279,7 +279,7 @@ function readDashboard(source, account, labels, offers) {
     if (!section) return null;
     if (section.closest(barred) || section.querySelector(barred + ',[role="region"]')) return null;
     const bar = singleRendered(section.querySelectorAll('[role="meter"]'));
-    if (!bar || bar.getAttribute("aria-label") !== label ||
+    if (!bar || bar.closest(clickable) || bar.getAttribute("aria-label") !== label ||
         bar.getAttribute("aria-valuemin") !== "0" || bar.getAttribute("aria-valuemax") !== "100") return null;
     const amount = bar.getAttribute("aria-valuenow");
     const value = bar.getAttribute("aria-valuetext");

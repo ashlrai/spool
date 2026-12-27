@@ -773,8 +773,15 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
     change(r);
     assert.equal(run("grok", [button(), r], options), null);
   }
-  for (const tag of ["form", "table"]) {
+  for (const tag of ["form", "table", "button", "a"]) {
     assert.equal(run("grok", [button(), element(tag, {}, [region()])], options), null);
+  }
+  for (const role of ["button", "link"]) {
+    const r = region();
+    const control = element("div", { role }, [r.children[0]]);
+    control.parentElement = r;
+    r.children[0] = control;
+    assert.equal(run("grok", [button(), r], options), null);
   }
 });
 
