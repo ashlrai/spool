@@ -10,6 +10,7 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
+from functools import lru_cache
 import json
 import ntpath
 import os
@@ -413,12 +414,7 @@ def node_sdks(path=None):
                 roots.add(appdata / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
-    scopes = {}
-
-    def scope_directory(path):
-        if path not in scopes:
-            scopes[path] = real_directory(path)
-        return scopes[path]
+    scope_directory = lru_cache(maxsize=None)(real_directory)
 
     return sdks(
         label
