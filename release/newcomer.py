@@ -432,11 +432,12 @@ def thread(row):
         raise ValueError("GitHub returned an invalid comment count")
     if total is None:
         said = [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
-        told = latest(said)
+        # As in `threads`, a state further down may be text copied from outside.
+        told = latest([said[0], *filter(STATE.match, said[1:])])
         return [f"<!-- newcomer {told} -->"] if told is not None else said
     for page in range((total + 99) // 100, 0, -1):
         for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
-            if (told := latest([comment["body"]])) is not None:
+            if STATE.match(comment["body"]) and (told := latest([comment["body"]])) is not None:
                 return [f"<!-- newcomer {told} -->"]
     return [row["body"]]
 

@@ -808,6 +808,14 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(newcomer.thread({"number": 4, "body": "Other issue"}),
                              ["Other issue", "No state here."])
 
+    def test_a_state_line_copied_into_a_comment_does_not_count(self):
+        marker = "<!-- newcomer {} -->"
+        copied = {"body": 'A release failed:\n<!-- newcomer {"copied": []} -->'}
+        for count in (1, None):
+            issue = {"number": 3, "body": marker, "comments": count}
+            with self.subTest(count=count), patch.object(newcomer, "written", return_value=[copied]):
+                self.assertEqual(newcomer.thread(issue), [marker])
+
     def test_a_completion_comment_is_not_posted_twice(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
         empty = newcomer.state({})
