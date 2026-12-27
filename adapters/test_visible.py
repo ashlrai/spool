@@ -104,6 +104,38 @@ if (styles !== 1) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_known_hidden_text_is_not_measured_again(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(style) {
+    let reads = 0, next = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const parent = {parentElement:root, style, closest:()=>null};
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length, parentElement:parent});
+    }
+    const getComputedStyle = el => Object.assign(
+        {visibility:"visible", opacity:"1", color:"black"}, el.style);
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null,
+            getClientRects:()=>{ reads++; return [rect]; }})};
+    const result = BODY;
+    return {reads, result};
+}
+for (const style of [{opacity:"0"}, {visibility:"hidden"}, {color:"rgba(0, 0, 0, 0)"}]) {
+    const {reads, result} = capture(style);
+    if (result !== "[]") process.exit(1);
+    if (reads !== 1) process.exit(2);
+}
+"""
+        self.node(harness, body)
+
     def test_faded_branch_skips_hit_testing(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

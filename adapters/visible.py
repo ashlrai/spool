@@ -95,8 +95,8 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
                              : namePattern.test(label));
         const skip = !usable || isExcluded(el);
-        // With no label waiting, skipped text changes nothing and needs no layout read.
-        if (skip && !previous) continue;
+        // With no label waiting, skipped or known hidden text needs no layout read.
+        if (!previous && (skip || concealed.get(el) || invisible.get(el) || blank.get(el))) continue;
         if (!range) range = document.createRange();
         range.selectNodeContents(node);
         const rects = range.getClientRects();
