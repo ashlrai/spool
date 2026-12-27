@@ -979,7 +979,7 @@ fn prune(dir: &Path, at: u64) {
     }
 }
 
-/// What is at the state path, if anything. A link there is refused.
+/// The state directory, if there is one. A link or anything else there is refused.
 fn state_meta(state: &Path) -> Result<Option<fs::Metadata>> {
     let found = meta(state).with_context(|| {
         format!(
@@ -992,16 +992,16 @@ fn state_meta(state: &Path) -> Result<Option<fs::Metadata>> {
         "state path {} is a symbolic link; remove or replace it and retry",
         state.display()
     );
+    ensure!(
+        found.as_ref().is_none_or(|m| m.is_dir()),
+        "state path {} is not a directory; remove or replace it and retry",
+        state.display()
+    );
     Ok(found)
 }
 
 fn create_state(state: &Path) -> Result<()> {
-    if let Some(m) = state_meta(state)? {
-        ensure!(
-            m.is_dir(),
-            "state path {} is not a directory; remove or replace it and retry",
-            state.display()
-        );
+    if state_meta(state)?.is_some() {
         return Ok(());
     }
     fs::create_dir_all(state).with_context(|| {
@@ -1050,15 +1050,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         !options.redeem_free || (options.refresh && options.all_in),
         "free weekly reset requires a native refresh with --all-in"
     );
-    if !options.refresh
-        && !options.capture
-        && let Some(m) = state_meta(state)?
-    {
-        ensure!(
-            m.is_dir(),
-            "state path {} is not a directory; remove or replace it and retry",
-            state.display()
-        );
+    if !options.refresh && !options.capture {
+        state_meta(state)?;
     }
     let supported = account(pool);
     if options.refresh {
