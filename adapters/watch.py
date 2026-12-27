@@ -378,7 +378,8 @@ class Mission:
             key = ("dir", folder)
             if key not in seen:
                 try:
-                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                    if not stat.S_ISDIR(folder.lstat().st_mode):
+                        raise NotADirectoryError()
                 except (OSError, ValueError, RuntimeError) as error:
                     seen[key] = error
                     raise
@@ -444,8 +445,8 @@ class Mission:
                     raise
         except PermissionError:
             marks, self.unstable_reason = None, "input_unreadable"
-        except FileNotFoundError:
-            # A removed parent folder fails check_dirs before any file is looked at.
+        except (FileNotFoundError, NotADirectoryError):
+            # A missing or non-directory parent fails before any file is looked at.
             marks, self.unstable_reason = None, "input_missing"
         except (OSError, ValueError, RuntimeError):
             marks = None
