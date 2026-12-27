@@ -275,6 +275,15 @@ impl Entry {
         self.plan.is_some() || self.grant_sha256.is_some() || self.identity.team_sha256.is_some()
     }
 
+    fn matches_submission(&self, identity: &Identity, priority: u8) -> bool {
+        let mut known = self.identity.clone();
+        // The name of a find holds the pool it was found with.
+        if !self.pinned() || self.grant_sha256.is_some() {
+            known.pool_sha256.clone_from(&identity.pool_sha256);
+        }
+        &known == identity && self.priority == priority
+    }
+
     /// Whether nobody put it before others. A judge has a priority, as has what a person
     /// puts first.
     fn ordinary(&self) -> bool {
@@ -1001,13 +1010,8 @@ impl Queue<'_> {
     }
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
-        let mut known = existing.identity.clone();
-        // The name of a find holds the pool it was found with.
-        if !existing.pinned() || existing.grant_sha256.is_some() {
-            known.pool_sha256.clone_from(&identity.pool_sha256);
-        }
         ensure!(
-            &known == identity && existing.priority == priority,
+            existing.matches_submission(identity, priority),
             "ID belongs to a different submission, with another mission or priority. \
              Use a new ID"
         );
@@ -1920,8 +1924,45 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Queue, latest, read, save};
+    use super::{Entry, Queue, latest, read, save};
     use serde_json::json;
+
+    #[test]
+    fn submission_equivalence_preserves_pinned_pool_and_immutable_identity() {
+        let mut entry: Entry = serde_json::from_value(json!({
+            "version":1,"input_sha256":"input","pool_sha256":"old","definition_sha256":"mission",
+            "id":"name","run":"q-name","priority":10,"submitted_ns":1,"updated_at":1,
+            "status":"queued","units":0,"handoffs":0
+        }))
+        .unwrap();
+        let mut next = entry.identity.clone();
+        next.pool_sha256 = "new".into();
+        assert!(entry.matches_submission(&next, 10));
+        assert!(!entry.matches_submission(&next, 11));
+        for changed in [
+            ("input_sha256", json!("different input")),
+            ("definition_sha256", json!("different mission")),
+            ("origin", json!(["repo", "dir"])),
+            ("team_sha256", json!("different team")),
+            ("team_revision", json!(1)),
+            ("revision_sha256", json!("different revision")),
+        ] {
+            let mut identity = serde_json::to_value(&next).unwrap();
+            identity[changed.0] = changed.1;
+            assert!(!entry.matches_submission(&serde_json::from_value(identity).unwrap(), 10));
+        }
+        entry.plan = Some("plan".into());
+        assert!(!entry.matches_submission(&next, 10));
+        assert!(entry.matches_submission(&entry.identity, 10));
+        entry.plan = None;
+        entry.identity.team_sha256 = Some("team".into());
+        next.team_sha256.clone_from(&entry.identity.team_sha256);
+        assert!(!entry.matches_submission(&next, 10));
+        entry.identity.team_sha256 = None;
+        next.team_sha256 = None;
+        entry.grant_sha256 = Some("grant".into());
+        assert!(entry.matches_submission(&next, 10));
+    }
 
     #[test]
     fn a_handback_published_after_a_missed_stop_read_is_seen_on_the_next_read() {
