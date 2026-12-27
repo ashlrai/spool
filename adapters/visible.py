@@ -595,7 +595,9 @@ def observe(argv):
     if args.limit_cents is not None and args.limit_cents > 10**14:
         raise _Problem("The grant limit exceeds 100000000000000 cents. Check the original grant "
                        "and enter --limit-cents in cents within that limit, then retry.")
-    require_option(args.limit_cents is None or args.limit_cents >= 1)
+    if args.limit_cents is not None and args.limit_cents < 1:
+        raise _Problem("The grant limit must be at least 1 cent. Check the original grant "
+                       "and enter --limit-cents in cents, then retry.")
     def check_reset(at):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "

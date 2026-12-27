@@ -2143,7 +2143,7 @@ class VisibleTests(unittest.TestCase):
         self.spawn.assert_not_called()
 
     def test_reject_bad_options_before_automation(self):
-        for mode in (AMOUNT + ["--percent-used"], ["--limit-cents", "0"],
+        for mode in (AMOUNT + ["--percent-used"],
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], AMOUNT + ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
@@ -2175,6 +2175,13 @@ class VisibleTests(unittest.TestCase):
             self.observe(error=(
                 "Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
                 "start with a letter or digit and omit surrounding spaces.\n"))
+        self.spawn.assert_not_called()
+
+    def test_nonpositive_grant_limit_says_what_to_correct(self):
+        for limit in ("0", "-1"):
+            self.observe(["--limit-cents", limit], error=(
+                "The grant limit must be at least 1 cent. Check the original grant "
+                "and enter --limit-cents in cents, then retry.\n"))
         self.spawn.assert_not_called()
 
     def test_oversized_grant_limit_says_what_to_correct(self):
