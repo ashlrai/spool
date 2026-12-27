@@ -73,6 +73,11 @@ def digest(data):
 def valid_digest(text): return isinstance(text, str) and DIGEST.fullmatch(text)
 
 
+def writable(folder, shown):
+    if not os.access(".", os.W_OK, dir_fd=folder):
+        raise Unsafe(f"{shown} must be writable by you and not on a read-only disk; fix it, then retry")
+
+
 def unhex(text, sha256):
     require(isinstance(text, str) and 0 < len(text) <= LIMIT * 2)
     require(HEX.fullmatch(text))
@@ -350,12 +355,12 @@ def setup(worker_sha256, expected, payload_hex):
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
-                require(os.access(".", os.W_OK, dir_fd=root))
+                writable(root, "~")
                 return "missing", None, None
             unchanged(expected == "absent")
             if sha256:
                 fence_data = unhex(fence_hex, sha256)
-            require(os.access(".", os.W_OK, dir_fd=root))
+            writable(root, "~")
             if works():
                 return "busy", None, None
             umask = os.umask(0o077)
@@ -413,7 +418,8 @@ def setup(worker_sha256, expected, payload_hex):
         if not install:
             status = "missing" if not old else "different" if old != worker_sha256 else "fence" if stale else "current"
             # Never offer a write that the folder would refuse.
-            require(status == "current" or os.access(".", os.W_OK, dir_fd=folder))
+            if status != "current":
+                writable(folder, f"~/{FOLDER}")
             if status == "different":
                 saved = read(folder, f".worker-{old}.bak")
                 # Never offer a write that would collide with another backup.
@@ -422,7 +428,7 @@ def setup(worker_sha256, expected, payload_hex):
             return status, old, None
 
         unchanged(stale or old != worker_sha256)
-        require(os.access(".", os.W_OK, dir_fd=folder))
+        writable(folder, f"~/{FOLDER}")
         backup_name = f".worker-{old}.bak" if previous and old != worker_sha256 else None
         if backup_name:
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.

@@ -1037,6 +1037,22 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_a_folder_that_refuses_writes_says_which_one_to_fix(self):
+        def check(shown, expected):
+            for request in ((), (expected, PAYLOAD)):
+                stream = io.StringIO()
+                with redirect_stderr(stream), patch.object(os, "access", return_value=False):
+                    self.call("unsafe", *request)
+                self.assertEqual(stream.getvalue(),
+                                 f"{shown} must be writable by you and not on a read-only disk; fix it, then retry\n")
+
+        check("~", "absent")
+        self.assertFalse(self.folder.exists())
+        self.prior()
+        check("~/spool-home", BEFORE)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.call("different", current=BEFORE)
+
     def test_upgrade_checks_write_access_before_scanning_workers(self):
         self.prior()
         self.at_work.return_value = True
