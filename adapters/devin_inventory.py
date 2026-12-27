@@ -192,8 +192,10 @@ def project(raw, plan):
                         match = SWE.fullmatch(uid) if uid.startswith("swe-") else None
                         if match:
                             key = (int(match[1]), int(match[2] or 0))
-                            if match[3] not in latest or key > latest[match[3]][0]:
-                                latest[match[3]] = (key, uid)
+                            suffix = match[3]
+                            best = latest.get(suffix)
+                            if best is None or key > best[0]:
+                                latest[suffix] = (key, uid)
                     continue
             require(hidden < 8192)
             hidden += 1

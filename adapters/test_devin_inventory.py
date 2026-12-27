@@ -621,6 +621,30 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(devin.newest(report, "swe-high"), HIGH)
 
+    def test_project_reads_each_free_swe_suffix_once(self):
+        reads = 0
+        real = devin.SWE
+
+        class Match:
+            def __init__(self, match):
+                self.match = match
+
+            def __getitem__(self, index):
+                nonlocal reads
+                if index == 3:
+                    reads += 1
+                return self.match[index]
+
+        def fullmatch(uid):
+            match = real.fullmatch(uid)
+            return Match(match) if match else None
+
+        models = [model(f"swe-{i}-high") for i in range(1, 101)]
+        with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
+            report = devin.project(payload(family("swe", *models)), "max")
+        self.assertEqual(reads, len(models))
+        self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+
     def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
         data = devin.project(
             payload(
