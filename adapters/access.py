@@ -132,6 +132,17 @@ def posix_user():
         return str(uid)
 
 
+def posix_home():
+    try:
+        import pwd
+    except ImportError:
+        return ""
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_dir
+    except (KeyError, OSError):
+        return ""
+
+
 def cached(fn):
     cache, lock = [], Lock()
 
@@ -235,7 +246,8 @@ def run(exe, tool, args, folder, deadline):
     if MAC:
         rule = ('(version 1) (allow default) (deny file-write*) '
                 '(allow file-write* (subpath (param "SCRATCH"))) '
-                '(deny file-write* (subpath (param "PROFILE")))')
+                '(deny file-write* (subpath (param "PROFILE"))) '
+                '(deny file-write* (subpath (param "OSPROFILE")))')
         # Only the exact, advertised Antigravity status operation verifies
         # its current sign-in with Google. Help probes stay offline.
         if tool == "agy" and status:
@@ -244,8 +256,11 @@ def run(exe, tool, args, folder, deadline):
             rule += " (deny network*)"
         profile = Path(env["HOME"]) if status and "HOME" in env else Path.home()
         require(profile.is_absolute())
+        os_profile = Path(posix_home() or profile)
+        require(os_profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
         argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile),
+                "-D", "OSPROFILE=" + os.path.realpath(os_profile),
                 "-D", "SCRATCH=" + os.path.realpath(folder), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.

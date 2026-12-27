@@ -1141,6 +1141,24 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(real), start.call_args.args[0])
         self.assertEqual(start.call_args.kwargs["env"]["HOME"], str(link))
 
+    @unittest.skipIf(access.WINDOWS, "POSIX home directory")
+    def test_macos_probes_protect_the_os_home_when_home_points_elsewhere(self):
+        import pwd
+        os_home, other = self.root / "os-home", self.root / "other-home"
+        os_home.mkdir()
+        other.mkdir()
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"codex-cli 0.179.0"))
+        fake.wait.return_value = 0
+        with patch.object(access, "MAC", True), \
+                patch.object(pwd, "getpwuid", return_value=Mock(pw_dir=str(os_home))), \
+                patch.dict(os.environ, HOME=str(other)), \
+                patch.object(access.subprocess, "Popen", return_value=fake) as start:
+            access.run(self.root, "codex", ("--version",), self.root, time.monotonic()+2)
+        argv = start.call_args.args[0]
+        rule = argv[argv.index("-p") + 1]
+        self.assertIn("OSPROFILE=" + os.path.realpath(os_home), argv)
+        self.assertIn('(deny file-write* (subpath (param "OSPROFILE")))', rule)
+
     def test_macos_status_reuses_the_environment_home(self):
         def popen(*args, **kwargs):
             return Mock(returncode=1, wait=Mock(return_value=1),
