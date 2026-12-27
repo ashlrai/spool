@@ -380,7 +380,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         if source == "anthropic":
             name, balance, scope, expires, received = row
             left, total = cents(str.__str__(balance))
-            scopes = grant_scopes(scope)
+            scopes = grant_scopes(str.__str__(scope))
             if str.__str__(name) != grant or "API" not in scopes:
                 continue
             matched = True

@@ -981,6 +981,28 @@ class Dashboard(unittest.TestCase):
             D["grants"]("anthropic", [row], ZONE, NOW, "Elsewhere")[0], 4000
         )
 
+    def test_grant_scope_methods_cannot_authorize_unrelated_credit(self):
+        class Disguised(str):
+            def split(self, sep=None, maxsplit=-1):
+                return ["API"]
+
+            def __hash__(self):
+                return 1
+
+            def __eq__(self, other):
+                return isinstance(other, Disguised)
+
+        rows = [
+            ["Promo", "$40 of $100", Disguised("API"), "Jan 5, 2030", "Dec 1, 2029"],
+            ["Promo", "$100 of $100", Disguised("Batch API"), "Jan 4, 2030", "Dec 1, 2029"],
+        ]
+        with self.assertRaises(D["GrantMissing"]):
+            D["grants"]("anthropic", rows[1:], ZONE, NOW, "Promo")
+        self.assertEqual(
+            D["grants"]("anthropic", rows, ZONE, NOW, "Promo"),
+            (4000, int(datetime.datetime(2030, 1, 5, tzinfo=ZONE).timestamp())),
+        )
+
     def test_unselected_anthropic_grants_require_valid_scopes(self):
         active = ["Promo", "$40 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"]
         other = ["Elsewhere", *active[1:]]
@@ -1190,7 +1212,7 @@ class Dashboard(unittest.TestCase):
             result,
             (66, int(datetime.datetime(2030, 1, 3, tzinfo=ZONE).timestamp())),
         )
-        self.assertEqual(splits, 1)
+        self.assertEqual(splits, 0)
 
     def test_shared_grant_cells_are_validated_once_per_table(self):
         calls = []
