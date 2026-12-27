@@ -1600,6 +1600,35 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(list(storage.open_on_linux()), [("42", (1, 2))])
         self.assertEqual(scanned.call_count, 0)
 
+    def test_a_linux_scan_keeps_one_pending_descriptor_name(self):
+        pending, peak, checked = 0, 0, 0
+        info = storage.argparse.Namespace(st_dev=1, st_ino=2)
+
+        def entries(path):
+            def reading():
+                nonlocal pending, peak
+                for n in range(40):
+                    pending += 1
+                    peak = max(peak, pending)
+                    yield storage.argparse.Namespace(path=f"{path}/{n}")
+            return contextlib.closing(reading())
+
+        def reading(path):
+            nonlocal pending, checked
+            if path.startswith("/proc/43/fd/"):
+                pending -= 1
+                checked += 1
+            return info
+
+        with patch.object(storage.os, "getpid", return_value=42), \
+                patch.object(storage.os, "listdir", return_value=["43"]), \
+                patch.object(storage.os, "scandir", entries), \
+                patch.object(storage.os, "stat", side_effect=reading):
+            self.assertEqual(list(storage.open_on_linux()), [("43", (1, 2))] * 42)
+        self.assertEqual(checked, 40)
+        self.assertEqual(pending, 0)
+        self.assertEqual(peak, 1)
+
     def test_a_linux_scan_only_stats_its_own_working_directory(self):
         def entries(path):
             count = 20 if path == "/proc/42/fd" else 1

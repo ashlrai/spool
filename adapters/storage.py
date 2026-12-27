@@ -16,6 +16,7 @@ import glob
 import hashlib
 import http.client
 import io
+from itertools import chain
 import json
 import os
 import re
@@ -217,20 +218,20 @@ def open_on_mac():
 def open_on_linux():
     own = str(os.getpid())
     for pid in filter(str.isdigit, os.listdir("/proc")):
-        names = [f"/proc/{pid}/cwd"]
-        # This program's working directory is enough to check the list.
-        if pid != own:
-            try:
-                with os.scandir(f"/proc/{pid}/fd") as files:
-                    names.append(f"/proc/{pid}/exe")
-                    names.extend(file.path for file in files)
-            except OSError:
-                continue  # Another user's, or it just ended.
-        for name in names:
-            try:
-                yield pid, key(os.stat(name))
-            except OSError:
-                pass
+        with contextlib.ExitStack() as stack:
+            names = [f"/proc/{pid}/cwd"]
+            # This program's working directory is enough to check the list.
+            if pid != own:
+                try:
+                    files = stack.enter_context(os.scandir(f"/proc/{pid}/fd"))
+                    names = chain(names, [f"/proc/{pid}/exe"], (file.path for file in files))
+                except OSError:
+                    continue  # Another user's, or it just ended.
+            for name in names:
+                try:
+                    yield pid, key(os.stat(name))
+                except OSError:
+                    pass
 
 
 def hold(path, base=None):
