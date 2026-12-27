@@ -741,12 +741,13 @@ fn end_far_hold(state: &Path, at: u64) -> Result<()> {
     if !Ledger::load(state)?
         .claude_offer
         .and_then(|e| e.claim)
-        .is_some_and(|c| far(c.requested_at))
+        .is_some_and(|c| c.status != "observed" && far(c.requested_at))
     {
         return Ok(());
     }
     change_ledger(state, |ledger| {
         if let Some(c) = ledger.claude_offer.as_mut().and_then(|e| e.claim.as_mut())
+            && c.status != "observed"
             && far(c.requested_at)
         {
             c.requested_at = at.saturating_sub(90);

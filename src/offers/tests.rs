@@ -2097,6 +2097,28 @@ fn an_ended_far_future_hold_does_not_return_after_a_failed_refresh() {
 }
 
 #[test]
+fn an_observed_reset_keeps_its_request_time_after_a_clock_rollback() {
+    let (_, l) = claimed();
+    let mut offer = l.claude_offer.unwrap();
+    let requested_at = now() + 10_000;
+    let claim = offer.claim.as_mut().unwrap();
+    claim.status = "observed".into();
+    claim.requested_at = requested_at;
+    let dir = tempfile::tempdir().unwrap();
+    store::change(dir.path(), |saved| {
+        saved.claude_offer = Some(offer);
+        Ok(())
+    })
+    .unwrap();
+
+    LEDGER_CHANGES.with(|count| count.set(0));
+    end_far_hold(dir.path(), now()).unwrap();
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 0);
+    let saved = Ledger::load(dir.path()).unwrap().claude_offer.unwrap();
+    assert_eq!(saved.claim.unwrap().requested_at, requested_at);
+}
+
+#[test]
 fn a_reset_requested_on_a_fast_clock_does_not_hold_until_that_time_returns() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();
