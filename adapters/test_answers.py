@@ -107,6 +107,25 @@ class Answers(unittest.TestCase):
         got = [text for _, text in self.texts(("+15550100000", AT))]
         self.assertEqual(got, [str(n) for n in range(30, 130)])
 
+    def test_the_newest_hundred_count_whatever_unit_their_time_is_in(self):
+        self.fill()
+        for n in range(100):
+            self.say(1, f"{n}", at=AT + n)
+        self.say(1, "100", at=AT + 100, nano=False)
+        got = [text for _, text in self.texts(("+15550100000", AT))]
+        self.assertEqual(got, [str(n) for n in range(1, 101)])
+
+    def test_parts_of_a_second_count_and_then_the_order_of_arrival(self):
+        self.fill()
+        self.say(1, "Half a second later")
+        self.db.execute("UPDATE message SET date = date + 500000000 WHERE ROWID = 1")
+        self.db.commit()
+        self.say(1, "In seconds", nano=False)
+        self.say(1, "A second before", at=AT - 1)
+        self.say(1, "In nanoseconds")
+        got = [text for _, text in self.texts(("+15550100000", AT - 1))]
+        self.assertEqual(got, ["A second before", "In seconds", "In nanoseconds", "Half a second later"])
+
     def test_nothing_beside_the_database_changes(self):
         def files():
             return {f.name: f.read_bytes() for f in self.path.parent.iterdir()}

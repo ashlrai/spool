@@ -109,7 +109,8 @@ class Screen:
             self.clear(self.row, 0 if first else self.column, self.column + 1 if first == 1 else COLUMNS)
         elif kind == "J":
             for row in range(0 if first else self.row, self.row + 1 if first == 1 else ROWS):
-                self.clear(row, 0 if first or row > self.row else self.column, COLUMNS)
+                self.clear(row, 0 if first or row > self.row else self.column,
+                           min(COLUMNS, self.column + 1) if first == 1 and row == self.row else COLUMNS)
         elif kind == "X":
             self.clear(self.row, self.column, min(COLUMNS, self.column + step))
         elif kind == "n" and first == 6:
