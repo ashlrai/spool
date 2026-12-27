@@ -250,23 +250,26 @@ def tickets(standins):
 
 
 def prepare(keys):
-    """The stand-ins for these keys, and one search for them all."""
-    standins = {}
+    """The stand-ins for these keys, one search for them all, and the key names for each host."""
+    standins, named = {}, {}
     for key in keys:
         if not key["ticket"]:
             raise ValueError(f"{key['name']} needs a nonempty stand-in; assign one and restart the vault")
         if first := standins.get(key["ticket"]):
             raise ValueError(f"{first['name']} and {key['name']} share a stand-in; assign a different stand-in to each key and restart the vault")
         standins[key["ticket"]] = key
+        # Git asks without a password first. Each such request used to go over every host of every key.
+        for host in key["hosts"]:
+            named.setdefault(host.lower(), set()).add(key["name"])
     letters = {letter for standin in standins for letter in standin}
     boundary = next((chr(n) for n in range(sys.maxunicode + 1) if chr(n) not in letters), None)
-    return standins, tickets(tuple(standins)), boundary
+    return standins, tickets(tuple(standins)), boundary, named
 
 
 def unlock(keys, host, headers, prepared=None, used_keys=None):
     """The headers with every stand-in replaced, and the pairs that hold a key."""
     used, pairs, out = [], [], []
-    standins, scan, boundary = prepare(keys) if prepared is None else prepared
+    standins, scan, boundary, named = prepare(keys) if prepared is None else prepared
 
     units = []
     decoded = {}
@@ -345,7 +348,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
             value = f"{scheme} {value}"
         out.append((name, value))
     if not used:
-        names = ", ".join(sorted({k["name"] for k in keys if host.lower() in (h.lower() for h in k["hosts"])}))
+        names = ", ".join(sorted(named.get(host.lower(), ())))
         why = (
             f"send the stand-in for {names} from the environment where the key belongs"
             if names

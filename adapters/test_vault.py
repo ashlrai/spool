@@ -497,6 +497,34 @@ class VaultTests(unittest.TestCase):
             reply.read()
         self.assertEqual(Hosts.checks, 0)
 
+    def test_allowed_hosts_are_not_read_again_for_a_missing_stand_in(self):
+        class Hosts(list):
+            reads = 0
+
+            def __iter__(self):
+                type(self).reads += 1
+                return super().__iter__()
+
+        keys = [
+            {"name": f"K{i}", "secret": f"secret-{i}", "ticket": f"stand-in-{i}",
+             "hosts": Hosts([self.host if i < 2 else f"api{i}.other.dev"]),
+             "mark": str(self.mark.with_name(f"K{i}-used"))}
+            for i in range(10)
+        ]
+        door = vault.serve(keys)
+        threading.Thread(target=door.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(door.server_close)
+        self.addCleanup(door.shutdown)
+        Hosts.reads = 0
+        for _ in range(5):
+            conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("GET", f"/{self.host}/v1/x?q=1")
+            reply = conn.getresponse()
+            self.assertEqual(reply.status, 401)
+            self.assertIn("send the stand-in for K0, K1 from", json.loads(reply.read())["error"])
+        self.assertEqual(Hosts.reads, 0)
+
     def test_a_key_in_many_headers_is_kept_once_for_noting(self):
         key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
                "hosts": [self.host], "mark": str(self.mark)}
