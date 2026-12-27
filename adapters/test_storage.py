@@ -314,6 +314,20 @@ class StorageTests(unittest.TestCase):
             self.assertFalse(row.dead)
         self.assertTrue((unit / "1/target/debug/spool").exists())
 
+    def test_a_build_taken_by_a_check_during_a_sweep_counts_once(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        unit = self.cache(self.root / "clones/app") / "built/unit"
+        look = storage.Storage.look
+
+        def meanwhile(told, row):
+            if row.path == str(unit / "1") and row.dead:
+                now = storage.time.time()
+                os.utime(unit / "1.json", (now, now))
+            return look(told, row)
+
+        with patch.object(storage.Storage, "look", meanwhile):
+            self.assertEqual(self.sweep(hours=3)["kinds"]["checks"]["items"], 2)
+
     def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"
