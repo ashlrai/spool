@@ -1987,6 +1987,10 @@ class VisibleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^" + READ_FAILED.strip() + "$"):
             visible.read_visible("chrome", URL, LABEL)
 
+    def test_repeated_spaces_in_a_label_match_the_collapsed_page_line(self):
+        visible.read_visible("chrome", URL, "Promotional  credits")
+        self.assertEqual(self.spawn.call_args.args[0][-1], "Promotional credits")
+
     def test_exact_page_only(self):
         for url in (URL.upper(), URL + "/", URL + "?secret=" + PRIVATE, URL + "#billing",
                     URL.replace("https:", "http:"), URL.replace(".com/", ".com.example/"),

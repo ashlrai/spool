@@ -468,7 +468,8 @@ def read_visible(browser, url, label):
     if not _valid_label(label):
         raise ValueError(_INVALID_LABEL)
     try:
-        value = _read(browser, _SCRIPT, url, 64, label)
+        # The page reads runs of spaces as one, so the label must too.
+        value = _read(browser, _SCRIPT, url, 64, " ".join(label.split()))
         require(re.fullmatch(
             r"(?:\$(?:0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.[0-9]{2})?"
             r"|(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,9})?%(?: (?:used|remaining))?)", value))
