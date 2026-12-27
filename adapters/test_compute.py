@@ -2698,7 +2698,7 @@ class ComputeTests(unittest.TestCase):
         for credential in ("api_key", "API Key", "access_token", "Access Token", "client_secret",
                            "refresh_token", "Refresh Token", "private_key", "Private Key",
                            "auth_token", "Auth Token", "session_token", "Session Token",
-                           "id_token", "ID Token"):
+                           "id_token", "ID Token", "login"):
             with self.subTest(credential=credential):
                 secret = credential + "=private-value"
                 self.assertIsNone(m.label(secret))

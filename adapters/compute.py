@@ -188,7 +188,7 @@ PRIVATE = re.compile(
     r"serial|uuid|udid|username|user.?name|host.?name|computer.?name|registered.?owner|"
     r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"(?<![0-9a-f])(?:[0-9a-f]{32}|[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})(?![0-9a-f])|"
-    r"logon|account.?name|password|(?:api|private).?key|token|secret|product_serial|board_serial|chassis_serial|product_uuid",
+    r"logon|login|account.?name|password|(?:api|private).?key|token|secret|product_serial|board_serial|chassis_serial|product_uuid",
     re.I)
 BLANK = re.compile(
     r"^((to be filled by )?o\.?e\.?m\.?|default string|system manufacturer|system product name|not specified|not applicable|not available|"
