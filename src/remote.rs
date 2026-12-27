@@ -612,6 +612,8 @@ struct Question {
     id: String,
     message: String,
     at: u64,
+    /// The turns before it, once they were read.
+    turns: Option<Value>,
 }
 
 struct Server {
@@ -1355,6 +1357,13 @@ impl Server {
     }
 
     fn turns(&self) -> Result<Value> {
+        // Phones look often while the leader answers. One reading serves them all.
+        if let Some(Question {
+            turns: Some(turns), ..
+        }) = &*self.asking.lock().expect("remote leader")
+        {
+            return Ok(turns.clone());
+        }
         let command = self.spool(&["lead", "--history", "--include-text", "--limit", "20"])?;
         let out = transport::run(command, b"", 10_000, 4 << 20)?;
         let report: Value = transport::object(&out.stdout).context("Leader history unavailable")?;
@@ -1384,7 +1393,6 @@ impl Server {
             !message.trim().is_empty() && message.len() <= 8192,
             "Write a message of up to 8,192 bytes"
         );
-        let earlier = self.turns()?;
         let id = format!("lead-{}", &secret()?[..24]);
         {
             let mut asking = self.asking.lock().expect("remote leader");
@@ -1393,10 +1401,17 @@ impl Server {
                 id: id.clone(),
                 message: message.clone(),
                 at: now(),
+                turns: None,
             });
         }
-        self.log(&device.id, "leader", None);
-        let result = self.answer(&id, &message, &earlier);
+        // Read after taking the place, so the answer before this one is in it.
+        let result = self.turns().and_then(|earlier| {
+            if let Some(question) = &mut *self.asking.lock().expect("remote leader") {
+                question.turns = Some(earlier.clone());
+            }
+            self.log(&device.id, "leader", None);
+            self.answer(&id, &message, &earlier)
+        });
         *self.asking.lock().expect("remote leader") = None;
         result?;
         Ok(id)

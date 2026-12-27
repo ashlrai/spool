@@ -1300,6 +1300,48 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
 }
 
 #[test]
+fn looking_at_the_leader_while_it_answers_starts_no_process() {
+    let factory = Factory::new(&["--leader", "solo", "--live"]);
+    let token = factory.join();
+    let ask = |text: &str| factory.post("/api/leader", &token, json!({"message":text}));
+    assert_eq!(ask("What is next?").0, 200);
+    let goals = factory.root().join("goals");
+    fs::remove_file(&goals).unwrap();
+    let think = factory.root().join("think");
+    fs::write(&think, "").unwrap();
+    let path = factory.root().join("pool.json");
+    let reviewed = fs::read_to_string(&path).unwrap();
+    thread::scope(|scope| {
+        let asked = scope.spawn(|| ask("And after that?"));
+        factory.until("question", || goals.exists());
+        // The server starts no process for a changed pool, so each look that
+        // needs one is refused.
+        fs::write(&path, reviewed.replace("\"limit\":30", "\"limit\":31")).unwrap();
+        let looks: Vec<_> = (0..20)
+            .map(|_| factory.get("/api/leader", &token))
+            .collect();
+        let (status, busy) = ask("And now?");
+        fs::write(&path, &reviewed).unwrap();
+        fs::remove_file(&think).unwrap();
+        assert_eq!(asked.join().unwrap().0, 200);
+
+        let starts = looks.iter().filter(|(status, _)| *status != 200).count();
+        assert_eq!(starts, 0, "20 looks needed {starts} processes");
+        for (_, leader) in &looks {
+            assert_eq!(leader["asking"]["message"], "And after that?");
+            assert_eq!(leader["turns"][0]["message"], "What is next?");
+        }
+        assert_eq!(status, 409, "{busy}");
+        assert_eq!(busy["error"], "The leader is still answering");
+    });
+    // Once it has answered, the next look reads the new turn.
+    let (_, leader) = factory.get("/api/leader", &token);
+    assert_eq!(leader["asking"], Value::Null);
+    assert_eq!(leader["turns"][0]["message"], "And after that?");
+    assert_eq!(leader["turns"][1]["message"], "What is next?");
+}
+
+#[test]
 fn a_shift_that_is_too_long_is_refused_with_the_longest_one_allowed() {
     let factory = Factory::new(&["--start", "--max-hours", "2"]);
     let token = factory.join();
