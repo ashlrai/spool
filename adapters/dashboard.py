@@ -221,14 +221,12 @@ def discard_output():
                     stream.flush()
 
     copies = {}
-    inheritable = {}
     reclose = set()
     flush()
     try:
         for fd in (1, 2):
             try:
-                inheritable[fd] = os.get_inheritable(fd)
-                copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+                copies[fd] = os.get_inheritable(fd), fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
             except OSError as error:
                 if error.errno != errno.EBADF:
                     raise
@@ -269,9 +267,9 @@ def discard_output():
         with contextlib.ExitStack() as cleanup:
             for fd in reclose:
                 cleanup.callback(close, fd)
-            for fd, copy in copies.items():
+            for fd, (flag, copy) in copies.items():
                 cleanup.callback(os.close, copy)
-                cleanup.callback(os.dup2, copy, fd, inheritable=inheritable[fd])
+                cleanup.callback(os.dup2, copy, fd, inheritable=flag)
 
 
 class InvalidCommand(ValueError):
