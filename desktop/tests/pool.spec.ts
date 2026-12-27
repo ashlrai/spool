@@ -388,7 +388,7 @@ test('a tooltip beside the sidebar says all there is to know',async({page})=>{
   await page.setViewportSize({width:1280,height:1000})
   const {rail,account,tip}=await open(page,{busy:'claude'})
   await account('Claude subscription').hover()
-  for(const words of ['Subscription from Anthropic, through Claude Code','5 hours82% left','Resets at 10:12 PM, in 3h 12m. At this pace it lasts until then.','Weekly54% left','Resets Friday 6:00 PM, in 2d 23h.',
+  for(const words of ['Subscription from Anthropic, through Claude Code','5 hours82% left','Resets at 10:12 PM, in 3h 12m. At this window’s pace it lasts until then.','Weekly54% left','Resets Friday 6:00 PM, in 2d 23h.',
     'Fable weeklyused up','Only for Fable 5.2 medium.','Read just now.','There is a free reset. It can be used until December 24, 7:00 PM.','Opus 5.6 high works on parser-42','Fable 5.2 medium ready','Claude Duet draws from it too, once its own credit is used up.'])
     await expect(tip).toContainText(words)
   await expect(account('Claude subscription')).toHaveAccessibleDescription(/82% left/)
@@ -397,11 +397,11 @@ test('a tooltip beside the sidebar says all there is to know',async({page})=>{
   expect(it.x).toBeGreaterThanOrEqual(side.x+side.width-12)
   // The next one does not wait.
   await account('Codex subscription').hover()
-  await expect(tip).toContainText('At this pace it runs out Wednesday 11:00 PM, in 1d 4h.')
+  await expect(tip).toContainText('At this window’s pace it runs out Wednesday 11:00 PM, in 1d 4h.')
   await account('Claude Duet').hover()
   await expect(tip).toContainText('Persistent agent from Anthropic')
   // How it is read stands there once, not with each limit.
-  await expect(tip).toContainText('Resets Friday 6:00 PM, in 2d 23h. Read 21h ago. Spool reads it on Claude’s usage page')
+  await expect(tip).toContainText('Resets Friday 6:00 PM, in 2d 23h. Dollar amount unconfirmed. Read 21h ago. Spool reads it on Claude’s usage page')
   await expect(tip).toContainText('The offer ends on January 8, 2027.')
   await shot(page,'tooltip-duet')
   const low=await box(tip)
@@ -1031,4 +1031,28 @@ test('fleet map preserves account cards when route names collide',async({page})=
   snapshot.accounts![1].workers=[];await look()
   await expect(unrouted.locator('[data-map-account="named"]')).toHaveCount(1)
   await expect(unrouted.locator('[data-map-account="collision"]')).toHaveCount(1)
+})
+
+
+test('account tooltip identifies jointly required exhausted limits and preserves independent credit readings',async({page})=>{
+  const glmAccount:Account={...glm,state:'used_up',fix:undefined,workers:['glm'],limits:[
+    limit('glm-short','5 hours',100,2*hour,{lasts_until_reset:true}),limit('glm-week','Weekly',0,3*day,{state:'used_up',tightest:true})]}
+  const fableAccount:Account={...claude,limits:[limit('claude-week','Weekly',95,4*day,{tightest:true}),limit('fable','Fable weekly',100,5*day,{only_for:['claude-fable'],lasts_until_reset:true})]}
+  const duetAccount:Account={...duet,limits:[{...duet.limits[0],state:'current',percent_left:25,dollars_left:20,dollars:80,resets_at:now+hour,read_at:now-40},
+    {...duet.limits[1],dollars_left:74,dollars:100}]}
+  const {account,tip,snapshot,look}=await open(page,{accounts:[glmAccount,fableAccount,duetAccount],workers:{glm:{windows:['glm-short','glm-week']},claude:{windows:['claude-week']},'claude-fable':{windows:['claude-week','fable']}}})
+  const row=(bps:number,hours:number)=>({kind:'observed',limit:10000,remaining:bps,used:10000-bps,observed_at:now-40,observed_remaining_bps:bps,reset_at:now+hours*hour,expires_at:null,valid_until:now+hour,expired:false,error:null}) as Snapshot['windows'][string]
+  snapshot.windows={'glm-short':row(10000,2),'glm-week':row(0,72),'claude-week':row(9500,96),fable:row(10000,120)};await look()
+  await account('GLM Lite').hover()
+  const short=tip.locator('section').filter({hasText:'5 hours'})
+  await expect(short).toContainText('100% left')
+  await expect(short).toContainText('All configured routes also require exhausted GLM weekly.')
+  await expect(short).not.toContainText('lasts until then')
+  await account('Claude subscription').hover()
+  const fable=tip.locator('section').filter({hasText:'Fable weekly'})
+  await expect(fable).toContainText('100% left')
+  await expect(fable).toContainText(/All configured routes also require .*weekly 95% left/)
+  await account('Claude Duet').hover()
+  await expect(tip).toContainText('$20 (25%) left')
+  await expect(tip).toContainText('Last known $74 (74%) left')
 })
