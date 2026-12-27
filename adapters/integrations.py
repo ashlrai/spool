@@ -792,7 +792,7 @@ def main(args):
         return 130
     except Exception as error:
         hint = (
-            "Run python3 -I -S integrations.py to check local SDKs only."
+            "Run the same command without --refresh to check local SDKs only."
             if args
             else "Check directory permissions and PATH, then run integrations.py again."
         )

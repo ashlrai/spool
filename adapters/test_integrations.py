@@ -1782,9 +1782,19 @@ class Integrations(unittest.TestCase):
             "Integration inventory interrupted. Run the same command again to get a report.\n",
         )
 
+    def test_refresh_failure_advice_does_not_assume_python3(self):
+        err = io.StringIO()
+        with (
+            patch("integrations.inventory", side_effect=RuntimeError(PRIVATE)),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(scan.main(["--refresh"]), 1)
+        self.assertNotIn("python3", err.getvalue())
+        self.assertIn("the same command without --refresh", err.getvalue())
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
-            (["--refresh"], "Run python3 -I -S integrations.py to check local SDKs only."),
+            (["--refresh"], "Run the same command without --refresh to check local SDKs only."),
             ([], "Check directory permissions and PATH, then run integrations.py again."),
         ]:
             out, err = io.StringIO(), io.StringIO()
