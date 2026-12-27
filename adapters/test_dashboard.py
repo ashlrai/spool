@@ -1527,6 +1527,24 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["date_time"](value, havana)
 
+    def test_ordinary_grant_dates_do_not_round_trip(self):
+        calls = []
+
+        class CountedDatetime(datetime.datetime):
+            @classmethod
+            def fromtimestamp(cls, *args):
+                calls.append(args)
+                return super().fromtimestamp(*args)
+
+        rows = [
+            ["Dec 1, 2029", "Active", "$40 / $100", f"Jan {day}, 2030"]
+            for day in range(2, 22)
+        ]
+        with mock.patch.dict(D["date_time"].__globals__, {"datetime": CountedDatetime}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(result, (4000, NOW + 43200))
+        self.assertEqual(calls, [])
+
     def test_date_only_grants_reject_a_skipped_calendar_date(self):
         apia = ZoneInfo("Pacific/Apia")
         now = int(datetime.datetime(2011, 12, 1, tzinfo=apia).timestamp())
