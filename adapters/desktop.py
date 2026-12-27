@@ -479,10 +479,10 @@ def main(argv):
                             outcome.append((monotonic(), exc))
 
                     reader = threading.Thread(target=read_stdin, daemon=True)
-                    reader.start()
                     deadline = monotonic() + 15
+                    reader.start()
                     try:
-                        reader.join(15)
+                        reader.join(max(0, deadline - monotonic()))
                     finally:
                         stopped.set()
                     # A stopped reader also exits, so only its own record shows complete input.

@@ -1914,6 +1914,33 @@ class IncludedTests(unittest.TestCase):
                 "Close it after the included balance shown in --demo.\n",
             )
 
+    def test_stdin_startup_counts_toward_deadline(self):
+        elapsed = [0]
+        waits = []
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+
+        def start(reader):
+            elapsed[0] = 16
+            reader.run()
+
+        def join(reader, timeout):
+            waits.append(timeout)
+
+        with (
+            patch("threading.Thread.start", start),
+            patch("threading.Thread.join", join),
+            patch("desktop.time.monotonic", side_effect=lambda: elapsed[0]),
+        ):
+            self.read(
+                obj, "max",
+                error=(
+                    "No reading. Standard input did not finish within 15 seconds. "
+                    "Close it after the included balance shown in --demo."
+                ),
+            )
+        self.assertEqual(waits, [0])
+
     def test_completed_stdin_is_accepted_before_reader_thread_exits(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
