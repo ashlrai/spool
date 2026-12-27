@@ -2489,6 +2489,20 @@ class StorageTests(unittest.TestCase):
         self.assertIn(str(base / "kvcache"), models.found)
         self.assertNotIn("job", models.found)
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_omlx_prompts_in_the_temp_folder_behind_a_link_are_no_leftover(self):
+        prompts = self.file(self.temp / "prompts/1", BLOCK * 6)
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        link = self.root / "linked"
+        link.symlink_to(self.temp, target_is_directory=True)
+        self.file(self.home / ".omlx/settings.json", json.dumps({
+            "cache": {"ssd_cache_dir": str(link / "prompts")}
+        }).encode())
+        self.assertIn("Earlier prompts", self.models())
+        self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
+        self.assertTrue(prompts.exists())
+        self.assertFalse(image.exists())
+
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         self.file(self.home / ".omlx/usage.sqlite3", b"")

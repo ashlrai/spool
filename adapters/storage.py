@@ -484,6 +484,7 @@ class Models:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         cache = settings.get("cache", {})
         kept = absolute(cache.get("ssd_cache_dir") if isinstance(cache, dict) else None) or os.path.join(base, "kvcache")
+        kept = os.path.realpath(kept)  # The sweep knows it only by its real path.
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 
