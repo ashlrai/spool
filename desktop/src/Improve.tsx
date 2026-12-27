@@ -16,11 +16,12 @@ type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string
 type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number}}
 type Issues={why?:string|null;open:Issue[]}
+type ContextBlock={job:string;area:string;why:string;guidance:string;observed_at:number}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;granted_units:number;lines:number
   unread?:{changes:number};faults?:{found:number;repaired:number;open:number}
-  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null
+  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null;blocked_context?:ContextBlock[]|null
 }
 
 /** Each part of the way, and what happens there. */
@@ -93,7 +94,9 @@ function Flow({row,today}:{row:Loop;today:number}){
 /** Why it does not go on by itself, and what to do about that. */
 function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
   const {stage,why}=row.delivery, stuck=stage==='failing'||stage==='closed'||(why&&stage!=='checking')
+  const blocked=row.blocked_context?.[0]
   return <div className="imHolds" role="status">
+    {blocked&&<p className="hint warn"><strong>{blocked.area}</strong> waits. Last queue receipt for <code>{blocked.job}</code>: {blocked.why} {blocked.guidance}{(row.blocked_context?.length??0)>1&&<> {row.blocked_context!.length-1} more oversized requests wait.</>}</p>}
     {row.trouble&&<p className="hint warn">{row.trouble}. Run <code>spool check</code> in the project to see why. Spool tries again every five minutes.</p>}
     {stuck&&<p className="hint warn">Nothing goes out to GitHub for now. {why?why.replace(/^./,c=>c.toUpperCase()).replace(/\.?$/,'. '):''}{stage==='failing'?<>The next request asks for a repair, which goes on top of {link||'the same pull request'}.</>
       :stage==='closed'?'The next change that lands opens a new pull request with all of them.':'Spool tries again every five minutes.'}</p>}

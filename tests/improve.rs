@@ -584,6 +584,9 @@ fn past_failures_do_not_block_the_only_writer_that_can_do_the_job() {
             let status = f.json(&["queue", "status"]);
             assert_eq!(status["counts"]["blocked"], 1);
             assert_eq!(status["units"], 0);
+            // One considered action is excluded by capabilities, not input size.
+            // Mixed exclusions are not a canonical all-route size diagnosis.
+            assert_eq!(f.json(&["improve", "status"])["blocked_context"], json!([]));
             continue;
         }
         assert_eq!(asked.len(), 1, "{}", f.json(&["queue", "status"]));
@@ -599,6 +602,153 @@ fn past_failures_do_not_block_the_only_writer_that_can_do_the_job() {
         assert_eq!(goal.contains("These came to nothing"), expected == "full");
         f.turns(1);
         assert_eq!(f.pass()["landed"], 1);
+    }
+}
+
+#[test]
+fn an_oversized_area_keeps_its_request_while_disjoint_work_can_land() {
+    let f = Factory::new();
+    edit(&f.root().join("pool.json"), |p| {
+        p["resources"]["ann"]["context_bytes"] = json!(190000);
+        p["resources"]["bob"]["context_bytes"] = json!(190000);
+    });
+    fs::write(f.root().join("app/notes.txt"), "🙂".repeat(48750)).unwrap();
+    fs::write(f.root().join("app/low.py"), CODE).unwrap();
+    let low_test = TEST.replace("code_", "low");
+    fs::write(f.root().join("app/low_check.py"), &low_test).unwrap();
+    f.commit("Disjoint source");
+    f.program(json!({"backlog":2, "areas":[
+        {"id":"mean","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"],
+            "read":["notes.txt"]},
+        {"id":"low","files":["low.py"],"tests":["low_check.py"],"test":[PYTHON,"-B","low_check.py"]}
+    ]}));
+    fs::write(
+        f.root().join("change"),
+        json!({"brief":"Return zero for an empty list.",
+        "edits":{"low.py":FIXED,"low_check.py":format!("{low_test}assert mean([]) == 0\n")}})
+        .to_string(),
+    )
+    .unwrap();
+    f.json(&["improve", "idea", "mean", "Return zero for an empty list."]);
+    f.turns(1);
+    let told = f.json(&["improve", "status", "--all"]);
+    let waiting = told["blocked_context"]
+        .as_array()
+        .expect("context observations");
+    assert_eq!(waiting.len(), 1, "{told}");
+    assert_eq!(waiting[0]["area"], "mean");
+    assert!(
+        waiting[0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("minimum request")
+    );
+    assert!(told["open"].as_array().unwrap().iter().any(|row| {
+        row["job"] == waiting[0]["job"]
+            && row["why"]
+                .as_str()
+                .is_some_and(|why| why.contains("frozen"))
+    }));
+    let old = waiting[0]["job"].as_str().unwrap().to_owned();
+    let path = f
+        .root()
+        .join(".spool/queue/jobs")
+        .join(&old)
+        .join("receipt.json");
+    let before = fs::read(&path).unwrap();
+    assert_eq!(f.asked(false).len(), 1);
+    assert!(f.asked(false)[0]["files"]["low.py"].is_string());
+    // A narrower plan still cannot alter the already frozen request.
+    edit(&f.root().join("improve.json"), |p| {
+        p["areas"][0]["read"] = json!([])
+    });
+    assert_eq!(
+        f.json(&["improve", "status"])["blocked_context"],
+        told["blocked_context"]
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    f.turns(1);
+    let landed = f.pass();
+    assert_eq!(landed["landed"], 1, "{landed}");
+    let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(after["status"], "blocked");
+    assert_eq!(after["units"], 0);
+    let before: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(after["input_sha256"], before["input_sha256"]);
+    assert_eq!(
+        f.json(&["improve", "status"])["blocked_context"][0]["job"],
+        old
+    );
+    let original = fs::read(&path).unwrap();
+    // Generic or partially dispatched receipts must not carry this observation.
+    edit(&path, |row| {
+        row["why"] = json!("No eligible route at this time.")
+    });
+    assert_eq!(f.json(&["improve", "status"])["blocked_context"], json!([]));
+    fs::write(&path, &original).unwrap();
+    edit(&path, |row| row["binding"] = json!("0".repeat(64)));
+    assert_eq!(f.json(&["improve", "status"])["blocked_context"], json!([]));
+    fs::write(&path, &original).unwrap();
+    let run = f
+        .root()
+        .join(".spool/runs")
+        .join(after["run"].as_str().unwrap());
+    fs::create_dir_all(&run).unwrap();
+    assert_eq!(f.json(&["improve", "status"])["blocked_context"], json!([]));
+    fs::remove_dir(run).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    // Beyond the diagnostic's read budget, do not inspect a partial inventory.
+    // Compare instrumented reads and hashes against the same progress without
+    // any writing rows; the ordinary status command still reads its report.
+    let progress_path = f.root().join(".spool/improve/main/progress.json");
+    let progress: Value = serde_json::from_slice(&fs::read(&progress_path).unwrap()).unwrap();
+    let waiting = progress["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["job"] == old)
+        .unwrap()
+        .clone();
+    let counts_path = f.root().join("status-counts.json");
+    let status = |state: &str| {
+        let mut progress = progress.clone();
+        progress["log"] = json!(
+            (0..33)
+                .map(|n| {
+                    let mut row = waiting.clone();
+                    if n > 0 {
+                        row["job"] = json!(format!("unread-{n}"));
+                    }
+                    row["state"] = json!(state);
+                    row
+                })
+                .collect::<Vec<_>>()
+        );
+        fs::write(&progress_path, progress.to_string()).unwrap();
+        let out = f
+            .spool(&["improve", "status"])
+            .env("SPOOL_IO_COUNTS_FILE", &counts_path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let counts: Value = serde_json::from_slice(&fs::read(&counts_path).unwrap()).unwrap();
+        (report["blocked_context"].clone(), counts)
+    };
+    let (unseen, writing) = status("writing");
+    let (empty, judging) = status("judging");
+    assert_eq!(unseen, Value::Null);
+    assert_eq!(empty, json!([]));
+    for field in ["files_read", "bytes_hashed"] {
+        assert_eq!(
+            writing[field], judging[field],
+            "{field}: {writing} vs {judging}"
+        );
     }
 }
 

@@ -1764,15 +1764,98 @@ impl Round<'_> {
     }
 
     fn view(&self) -> Result<Value> {
-        view(
+        let mut report = view(
             &self.progress,
             Some(&self.program),
             &self.dir,
             self.pool,
             false,
             false,
-        )
+        )?;
+        tell_blocked_context(&mut report, self.q, &self.progress, self.pool);
+        Ok(report)
     }
+}
+
+// A blocked job is retryable: a larger permitted route might become available.
+// An observation cannot be permission to cancel or replace its frozen request.
+const CONTEXT_WAIT: &str = "The request is frozen and still reserves its area. A running improvement loop reads its program once. A narrower program only affects new requests; review the old job and preserve its checks and intent before replacing it.";
+
+fn blocked_context(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Value>> {
+    let writing = || progress.log.iter().filter(|c| c.state == State::Writing);
+    match writing().take(33).count() {
+        0 => return Some(vec![]),
+        33 => return None, // An oversized inventory is unknown, not a partial answer.
+        _ => (),
+    }
+    // Read only an existing edit lock. A report must neither create authority
+    // nor wait behind the consumer to make a claim about an old observation.
+    let lock = q.dir.join("edit.lock");
+    let _guard = super::finishing::read_guard(&lock)?;
+    let ledger = Ledger::load(q.state).ok()?;
+    let finishing = q.finishing();
+    if !finishing.is_known() {
+        return None;
+    }
+    let pool_sha = hash(pool).ok()?;
+    let mut rows = vec![];
+    for change in writing() {
+        let entry = q.get_at(&change.job, Some(&ledger)).ok()?;
+        if entry.id != change.job
+            || entry.status != Status::Blocked
+            || entry.reason.as_deref() != Some("no_eligible_route")
+            || entry.identity.pool_sha256 != pool_sha
+            || entry.units != 0
+            || entry.binding.is_some()
+            || entry.action.is_some()
+            || entry.writer.is_some()
+            || entry.candidate_sha256.is_some()
+            || entry.handoffs != 0
+            || !entry.spent.is_empty()
+            || ledger.pending.contains_key(&entry.run)
+            || finishing.protects(&entry.id)
+        {
+            continue;
+        }
+        let Some(why) = entry
+            .why
+            .as_deref()
+            .and_then(crate::engine::compact_input_size)
+        else {
+            continue;
+        };
+        // A record, even an unreadable or orphaned one, makes this inconclusive.
+        match fs::symlink_metadata(run_dir(q.state, &entry.run).ok()?) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Ok(_) => continue,
+            Err(_) => return None,
+        }
+        rows.push(json!({"job":entry.id,"area":change.area,"why":why,
+            "observed_at":entry.updated_at,"guidance":CONTEXT_WAIT}));
+        if rows.len() == 32 {
+            break;
+        }
+    }
+    Some(rows)
+}
+
+fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool: &Pool) {
+    let rows = blocked_context(q, progress, pool);
+    // CLI and existing consumers of open.why see the same explicit reason.
+    if let Some(rows) = &rows
+        && let Some(open) = report["open"].as_array_mut()
+    {
+        for row in rows {
+            if let Some(c) = open.iter_mut().find(|c| c["job"] == row["job"]) {
+                c["why"] = json!(format!(
+                    "{} {CONTEXT_WAIT}",
+                    row["why"].as_str().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    // Null means no reliable observation, not an assertion of no blockers.
+    report["blocked_context"] = json!(rows);
 }
 
 /// The runner holds `lock`. Another process sees that and knows the loop is up.
@@ -2142,6 +2225,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         Action::Status { all, .. } => {
             let progress = load(&dir)?;
             let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
+            tell_blocked_context(&mut out, &Queue::new(state), &progress, pool);
             if progress.serial == 0 && out["running"] == false && out["paused"] == false {
                 out["summary"] = json!(FIRST);
             }
@@ -2241,6 +2325,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let generation = opts.stops_before.unwrap_or(stops);
     crate::again::begin(state, &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);
+    let mut context_receipts = BTreeMap::new();
+    let mut context_noted = BTreeSet::new();
     let status = loop {
         crate::again::alive();
         // A shift looks at both.
@@ -2352,6 +2438,20 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         })?;
         let known = p.awaited();
         let mut moved = p.collect()?;
+        if known != context_receipts
+            && let Some(rows) = blocked_context(p.q, &p.progress, p.pool)
+        {
+            context_receipts = known.clone();
+            for row in rows {
+                let job = row["job"].as_str().unwrap_or_default();
+                if context_noted.insert(job.to_owned()) {
+                    eprintln!(
+                        "{job}: {} {CONTEXT_WAIT}",
+                        row["why"].as_str().unwrap_or_default()
+                    );
+                }
+            }
+        }
         moved |= look::hear(&mut p)?;
         moved |= p.repeats()?;
         // A pause finishes what is already out and asks for nothing new.
