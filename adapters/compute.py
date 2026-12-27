@@ -334,10 +334,11 @@ def running():
     # Without -ww, macOS cuts long lines when there is no terminal.
     command = ["ps", "-A", "-ww", "-o", "rss=", "-o", "time=", "-o", "args="]
     # Every command line of the computer can be long. Never hold them all.
+    # A pipe asks for blocks of 4 KiB. Many programs would take a call for each.
     known = {}  # Workers of one server repeat its command.
     timer = None
     try:
-        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        with subprocess.Popen(command, bufsize=64 * 1024, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=PROBE_ENV, start_new_session=True) as ps:
             def kill():
                 # A helper can hold the output open after ps ends.

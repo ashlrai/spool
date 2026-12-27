@@ -653,6 +653,30 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "Popen", side_effect=ps):
             self.assertEqual(m.model_servers(m.running()), [dict(name="MLX LM", memory_bytes=m.GIB, cpu_ms=1000)])
 
+    def test_a_long_list_of_programs_is_read_in_few_calls(self):
+        reads = []
+        rows = [b"1024 0:01.00 worker"] * 4095 + [b"1024 0:01.00 omlx-server"]
+        data = io.BytesIO(b"".join(row.ljust(255) + b"\n" for row in rows))
+
+        class Raw(io.RawIOBase):
+            def readable(self):
+                return True
+
+            def readinto(self, buffer):
+                part = data.read(len(buffer))
+                buffer[:len(part)] = part
+                if part:
+                    reads.append(len(part))
+                return len(part)
+
+        def ps(_command, bufsize=4096, **_kwargs):  # The block size that a pipe reports.
+            return contextlib.nullcontext(Mock(stdout=io.BufferedReader(Raw(), bufsize), returncode=0))
+
+        with patch.object(m.subprocess, "Popen", side_effect=ps):
+            self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
+        self.assertEqual(sum(reads), 1024**2)
+        self.assertEqual(len(reads), 16)
+
     def test_the_list_of_programs_is_never_held_whole(self):
         child = "for _ in range(4000): print('1024 0:01.00 omlx-server ' + 'x' * 1000)"
         real = subprocess.Popen
