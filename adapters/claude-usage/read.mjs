@@ -91,9 +91,10 @@ export function observation(report, options, now) {
   checkSession(session);
   if (rates === null) throw told(NO_PLAN);
   check(rates);
-  const extraEnabled = rates.extra_usage?.is_enabled;
+  const extra = rates.extra_usage;
+  const extraEnabled = extra?.is_enabled;
   refusePaid(extraEnabled);
-  check(extraEnabled === false);
+  check(extraEnabled === false && Object.hasOwn(rates, "extra_usage") && Object.hasOwn(extra, "is_enabled"));
   // Null while Claude Code cannot fetch them, as when it asked too often.
   const limits = rates.limits;
   if (limits === null) {

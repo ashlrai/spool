@@ -2220,6 +2220,14 @@ test("check the result before blaming a missing plan on an answer without a repo
   }
 });
 
+test("an inherited switch is no evidence that paid extra usage is off", () => {
+  const data = report();
+  data.rate_limits.extra_usage = { __proto__: { is_enabled: false } };
+  assert.throws(() => observation(data, {}, 1));
+  data.rate_limits = { __proto__: { extra_usage: { is_enabled: false } }, limits: [week] };
+  assert.throws(() => observation(data, {}, 1));
+});
+
 test("read the extra usage switch once before trusting it", () => {
   let reads = 0;
   const data = report();
