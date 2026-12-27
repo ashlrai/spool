@@ -940,6 +940,9 @@ fn pack_until<S: AsRef<[u8]>>(
             continue;
         }
         let key = fingerprint(text);
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
         if let Some(&id) = packed.get(&key)
             && let Some(id) = std::iter::once(id)
                 .chain(0..unique.len())

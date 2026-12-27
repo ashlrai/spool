@@ -2603,6 +2603,12 @@ fn timed_out_preparation_does_not_copy_the_blocked_example() {
 #[test]
 #[ignore]
 fn timed_out_example_copy_in_a_process_of_its_own() {
+    for fingerprint in [false, true] {
+        check_timed_out_copy(fingerprint);
+    }
+}
+
+fn check_timed_out_copy(fingerprint: bool) {
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
         sync::{Arc, Condvar, Mutex, mpsc},
@@ -2611,6 +2617,7 @@ fn timed_out_example_copy_in_a_process_of_its_own() {
     struct Example {
         bytes: Vec<u8>,
         gate: Arc<(Mutex<bool>, Condvar)>,
+        fingerprint: bool,
         live: Arc<AtomicUsize>,
         done: mpsc::Sender<()>,
     }
@@ -2618,7 +2625,7 @@ fn timed_out_example_copy_in_a_process_of_its_own() {
         fn as_ref(&self) -> &[u8] {
             let (lock, wake) = &*self.gate;
             let mut open = lock.lock().unwrap();
-            while !*open {
+            while !self.fingerprint && !*open {
                 open = wake.wait(open).unwrap();
             }
             &self.bytes
@@ -2637,12 +2644,26 @@ fn timed_out_example_copy_in_a_process_of_its_own() {
     let example = Example {
         bytes: vec![b'x'; 16_000_000],
         gate: gate.clone(),
+        fingerprint,
         live: live.clone(),
         done,
     };
     let before = LIVE.load(Ordering::Relaxed);
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        odd::each_within(vec![example], |_| true, Duration::from_millis(200));
+        let wait = gate.clone();
+        odd::each_with(
+            vec![example],
+            |_| true,
+            Duration::from_millis(200),
+            move |_| {
+                let (lock, wake) = &*wait;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = wake.wait(open).unwrap();
+                }
+                [0, 0]
+            },
+        );
     }));
     assert!(failed.is_err());
     *gate.0.lock().unwrap() = true;
