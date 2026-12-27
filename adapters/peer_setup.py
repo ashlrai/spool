@@ -3,8 +3,10 @@
 import sys
 
 # Read from stdin, Python looks for modules first where it starts: HOME over SSH.
-if __name__ == "__main__" and sys.path[:1] == [""]:
-    del sys.path[0]
+if __name__ == "__main__":
+    # PYTHONSAFEPATH leaves that folder out, but not those that PYTHONPATH names.
+    if sys.path[:1] == [""]:
+        del sys.path[0]
     # PYTHONPATH can name it again, by an empty or relative entry.
     if "posix" in sys.builtin_module_names:
         import posix

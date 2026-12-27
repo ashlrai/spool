@@ -112,6 +112,22 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(json.loads(child.stdout)["status"], "installed")
         self.assertEqual(self.worker.read_bytes(), NEW)
 
+    def test_a_python_path_folder_cannot_supply_modules_without_a_starting_folder(self):
+        library = self.home / "library"
+        library.mkdir()
+        for name in ("json.py", "ctypes.py"):
+            (library / name).write_text("raise SystemExit('planted module ran')\n")
+        source = Path(peer.__file__).read_text(encoding="utf-8")
+        # PYTHONSAFEPATH does this, but only since Python 3.11.
+        safe = "import sys\nsys.path.remove('')\n"
+        line = f"works = lambda: False\nmain({AFTER!r}, 'absent', {PAYLOAD!r})"
+        child = subprocess.run([sys.executable, "-S", "-"], input=safe + source + "\n" + line,
+                               capture_output=True, text=True, timeout=10, cwd=self.home,
+                               env={"HOME": str(self.home), "PYTHONPATH": str(library)})
+        self.assertEqual((child.returncode, child.stderr), (0, ""))
+        self.assertEqual(json.loads(child.stdout)["status"], "installed")
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_read_builds_the_initial_metadata_stamp_once(self):
         self.prior()
         fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
