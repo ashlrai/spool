@@ -526,7 +526,8 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
                 require(row[0] in _LABELS and row[2].startswith("Resets ") and row[2][7:].strip())
-                require(_percentage(row[1]))
+                percent = _percentage(row[1])
+                require(percent and percent[1] != "remaining")
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows

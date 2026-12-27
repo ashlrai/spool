@@ -2474,6 +2474,7 @@ class VisibleTests(unittest.TestCase):
                     PRIVATE.encode() * 500 + b"\n", b'[["PRIVATE_BROWSER_DATA"]]\n',
                     b'[["This week","PRIVATE_BROWSER_DATA","Resets later"]]\n',
                     b'[["This week","101% used","Resets later"]]\n',
+                    b'[["This week","38% remaining","Resets later"]]\n',
                     b'[["This week","100.5%","Resets later"]]\n',
                     b'[["This week","05% used","Resets later"]]\n',
                     b'[["This week","0% used","Resets "]]\n',
