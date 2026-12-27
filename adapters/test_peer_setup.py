@@ -976,6 +976,17 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_a_conflicting_backup_says_which_file_to_move(self):
+        self.prior()
+        self.backup.write_bytes(b"existing")
+        stream = io.StringIO()
+        with redirect_stderr(stream):
+            self.call("unsafe")
+        self.assertEqual(stream.getvalue(),
+                         f"~/spool-home/.worker-{BEFORE}.bak differs from worker.py; move it elsewhere, then retry\n")
+        self.backup.rename(self.home / "kept")
+        self.call("different", current=BEFORE)
+
     def test_conflicting_backup_is_reported_before_scanning_workers(self):
         self.prior()
         self.backup.write_bytes(b"existing")
