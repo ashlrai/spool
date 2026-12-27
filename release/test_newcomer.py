@@ -1006,6 +1006,18 @@ class IssueTests(unittest.TestCase):
                 self.assertIn("Set it to the numeric GitHub Actions run ID", message)
                 self.assertIn("then run report again", message)
 
+    def test_a_missing_report_folder_cannot_control_the_run_log(self):
+        folder = "missing\n::error::bad\nx ##[add-mask]secret\x1b]52;c;c2VjcmV0\x07"
+        with patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(Path, "is_dir", return_value=False), \
+                patch.object(newcomer, "github", side_effect=AssertionError("should not call GitHub")):
+            message = newcomer.main(["report", folder])
+        self.assertIn("is not a directory", message)
+        self.assertIn(":\u200b:error:\u200b:bad", message)
+        self.assertIn("##\u200b[add-mask]secret", message)
+        for control in ("::", "##[", "\x1b", "\x07", "c2VjcmV0"):
+            self.assertNotIn(control, message)
+
     def test_report_explains_when_folder_is_not_a_directory(self):
         with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
                 patch.object(newcomer, "github", side_effect=AssertionError("should not call GitHub")):
