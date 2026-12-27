@@ -60,6 +60,12 @@ def cents_pair(text, separator, *, parse):
     return a, b
 
 
+def grant_scopes(text):
+    parts = [part.strip() for part in text.split(",")]
+    require(all(parts) and len(set(parts)) == len(parts))
+    return tuple(parts)
+
+
 def timestamp(local, zone):
     # Reject missing or doubled wall-clock instants at DST boundaries.
     first = local.replace(tzinfo=zone, fold=0)
@@ -357,12 +363,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     def cents(text):
         return cents_pair(text, " of " if source == "anthropic" else " / ", parse=amount)
 
-    @cache
-    def grant_scopes(text):
-        parts = [part.strip() for part in text.split(",")]
-        require(all(parts) and len(set(parts)) == len(parts))
-        return tuple(parts)
-
+    scope_parts = cache(grant_scopes)
     cell_text = cache(require_text)
 
     for row in rows:
@@ -377,7 +378,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         if source == "anthropic":
             name, balance, scope, expires, received = row
             left, total = cents(str.__str__(balance))
-            scopes = grant_scopes(str.__str__(scope))
+            scopes = scope_parts(str.__str__(scope))
             if str.__str__(name) != grant or "API" not in scopes:
                 continue
             matched = True

@@ -1189,30 +1189,24 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(seen[0], seen[1])
 
     def test_shared_grant_scopes_are_parsed_once_per_table(self):
-        splits = 0
-
-        class Scope(str):
-            def split(self, sep=None, maxsplit=-1):
-                nonlocal splits
-                splits += 1
-                return super().split(sep, maxsplit)
-
+        counted = mock.Mock(wraps=D["grant_scopes"])
         rows = [
             [
                 "Promo",
                 f"${i}.00 of $150.00",
-                Scope("API, Batch API"),
+                "API, Batch API",
                 f"Jan {i + 2}, 2030",
                 "Dec 1, 2029",
             ]
             for i in range(1, 21)
         ]
-        result = D["grants"]("anthropic", rows, ZONE, NOW, "Promo")
+        with mock.patch.dict(D["grants"].__globals__, {"grant_scopes": counted}):
+            result = D["grants"]("anthropic", rows, ZONE, NOW, "Promo")
         self.assertEqual(
             result,
             (66, int(datetime.datetime(2030, 1, 3, tzinfo=ZONE).timestamp())),
         )
-        self.assertEqual(splits, 0)
+        counted.assert_called_once_with("API, Batch API")
 
     def test_shared_grant_cells_are_validated_once_per_table(self):
         calls = []
