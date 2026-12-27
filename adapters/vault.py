@@ -338,6 +338,11 @@ class Door(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def parse_request(self):
+        # Some clients send letters outside ASCII as they are. Read as text, a byte of à or Å is a space.
+        self.raw_requestline = re.sub(rb"[^\x00-\x7f]", lambda c: b"%%%02X" % c[0][0], self.raw_requestline)
+        return super().parse_request()
+
     def take(self, size):
         while size:
             data = self.rfile.read(min(size, CHUNK))
@@ -432,8 +437,7 @@ class Door(BaseHTTPRequestHandler):
         # In a part of an answer, half a key would pass unseen.
         drop = HOP | {"range"} | {n.strip().lower() for v in self.headers.get_all("Connection", ()) for n in v.split(",")}
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
-        # Some clients send letters outside ASCII as they are.
-        path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
+        path = "/" + rest
         if re.search(r"[\x00-\x20\x7f]", path):
             raise Refused(400, "the path must not contain control characters or spaces; percent-encode them")
         transfer_encodings = self.headers.get_all("Transfer-Encoding", ())

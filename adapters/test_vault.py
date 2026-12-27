@@ -1417,6 +1417,15 @@ class VaultTests(unittest.TestCase):
             reply.begin()
             self.assertEqual(json.loads(reply.read())["path"], "/caf%C3%A9")
 
+    def test_letters_whose_bytes_read_as_spaces_stay_in_the_path(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            head = f"GET /{self.host}/\u00e0/\u00c5?q=\u00e0 HTTP/1.1\r\nHost: 127.0.0.1:{self.door.server_address[1]}\r\nX-Key: {TICKET}\r\n\r\n"
+            conn.sendall(head.encode())
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(json.loads(reply.read())["path"], "/%C3%A0/%C3%85?q=%C3%A0")
+
     def test_many_requests_at_once_are_all_answered(self):
         seen = []
 
