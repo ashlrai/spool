@@ -70,7 +70,7 @@ def parse_plan(text):
     plain = text
     if CONTROL.search(text):
         plain = re.sub(
-            r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|((?=\x1b)|$))|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|((?=\x1b)|$))|\x1b[ -/]*[@-~]",
+            r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|((?=\x1b)|$))|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|((?=\x1b)|$))|\x1b[ -/]*[0-~]",
             # An unfinished string may hide sign-out evidence, so it must not just vanish.
             lambda m: "\x00" if m.lastindex else "",
             text,

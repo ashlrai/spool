@@ -272,6 +272,13 @@ class DevinCatalogTests(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertEqual(devin.parse_plan(text), "unknown")
 
+    def test_plan_ignores_two_byte_terminal_codes(self):
+        for code in ("\x1b7", "\x1b8", "\x1b=", "\x1b>", "\x1b(0"):
+            with self.subTest(code=code):
+                text = f"{code}Logged in{code}\nPlan: Max\n"
+                self.assertEqual(devin.parse_plan(text), "max")
+                self.assertEqual(devin.parse_plan(f"{text}{code}Signed out"), "unknown")
+
     def test_plain_plan_skips_terminal_cleanup(self):
         real = devin.re.sub
         with patch.object(devin.re, "sub", wraps=real) as cleanup:
