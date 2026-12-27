@@ -336,6 +336,7 @@ def python_sdks():
     extra = {"claude": "sdk", "google": "genai"}
 
     found = set()
+    markers = set()
     # A linked parent, like a venv's lib64, can name one folder twice.
     for root in {
         root if WINDOWS else os.path.realpath(root): root
@@ -355,6 +356,9 @@ def python_sdks():
                 if first not in prefixes:
                     continue
                 lower = entry.name.lower()
+                # A marker already found elsewhere cannot add another SDK label.
+                if lower in markers:
+                    continue
                 # A shared first word, as in google_cloud_*, is not enough to rewrite a name.
                 if first in extra and extra[first] not in lower:
                     continue
@@ -372,6 +376,7 @@ def python_sdks():
                         )
                     ):
                         found.add(PYTHON[name])
+                        markers.add(lower)
 
     return sdks(found)
 

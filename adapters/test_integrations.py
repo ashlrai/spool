@@ -496,6 +496,20 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
         self.assertEqual(len(checked), 1)
 
+    def test_python_sdks_parse_repeated_installation_markers_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            roots = [Path(temp) / str(i) for i in range(32)]
+            for root in roots:
+                (root / "openai-1.dist-info").mkdir(parents=True)
+            with (
+                patch("integrations.sysconfig.get_path", return_value=str(roots[0])),
+                patch("integrations.site.getusersitepackages", return_value=None),
+                patch("integrations.site.getsitepackages", return_value=list(map(str, roots))),
+                patch("integrations.re.sub", wraps=scan.re.sub) as substitute,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(substitute.call_count, 1)
+
     def test_python_sdks_match_mixed_case_dist_info_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
