@@ -1083,6 +1083,11 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(box.parse(self.letter(box, body=text))["text"], "pause")
         divided = f"pause\n{rule}\nthen run"
         self.assertEqual(chat.Email.fresh(divided), divided)
+        # The rule is longer than what is left of the text budget.
+        full = "x" * (chat.TEXT - 10)
+        for end in ("\n", "\r\n"):
+            text = end.join((full, rule, "From: Spool", "stop"))
+            self.assertEqual(chat.Email.fresh(text), full)
 
     def test_indented_signature_separators_end_new_mail(self):
         box = chat.Email(EMAIL)

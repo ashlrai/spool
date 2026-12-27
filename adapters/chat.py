@@ -842,7 +842,7 @@ class Email:
             if text.startswith((">", "Sent from my "), lead):
                 break
             # An ordinary line needs no search beyond the words we can keep.
-            if not text.startswith(("On ", "-"), lead):
+            if not text.startswith(("On ", "-", "________"), lead):
                 base = lead if not kept else start
                 stop = base + left
                 if stop <= end and text.find("\n", start, stop) < 0:
@@ -854,7 +854,7 @@ class Email:
             if cut < 0:
                 cut = end
             base = lead if not kept else start
-            if cut - base > left and not text.startswith(("On ", "-"), lead):
+            if cut - base > left and not text.startswith(("On ", "-", "________"), lead):
                 piece = text[base:base + left]
                 if "\r" not in piece:
                     kept.append(piece)
