@@ -845,7 +845,7 @@ class Email:
                     intro = text[cut + 1:more].replace("\r", "").rstrip().endswith("wrote:")
             # Outlook and some phones copy the thread unmarked below this line.
             copied = stripped.startswith("--") and bool(
-                re.fullmatch(r"-{2,} ?original message ?-{2,}", stripped.rstrip().lower())
+                re.fullmatch(r"-{2,} ?(?:original|forwarded) message ?-{2,}", stripped.rstrip().lower())
             )
             if stripped.startswith((">", "Sent from my ")) or stripped.rstrip() == "--" or intro or copied:
                 break

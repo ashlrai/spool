@@ -997,7 +997,8 @@ class ChatTests(unittest.TestCase):
 
     def test_only_new_words_count_in_a_reply(self):
         fresh = chat.Email.fresh
-        for mark in ("-----Original Message-----", "-------- Original message --------"):
+        for mark in ("-----Original Message-----", "-------- Original message --------",
+                     "---------- Forwarded message ---------"):
             self.assertEqual(fresh(f"pause\r\n\r\n{mark}\r\nFrom: Other\r\n\r\nstop"), "pause")
             box = chat.Email(EMAIL)
             page = f"<p>pause</p><div>{mark}</div><p>stop</p>"
