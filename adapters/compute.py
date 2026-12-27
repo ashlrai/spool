@@ -128,10 +128,9 @@ def mac_available(path):
     number, value = ref(), c.c_int64()
     try:
         key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
-        converted = False
-        if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
-            converted = lib.CFNumberGetValue(number, 4, c.byref(value))  # kCFNumberSInt64Type
-        return value.value if converted else None
+        if (lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number
+                and lib.CFNumberGetValue(number, 4, c.byref(value))):  # kCFNumberSInt64Type
+            return value.value
     finally:
         if number:
             lib.CFRelease(number)
