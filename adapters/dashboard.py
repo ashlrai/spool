@@ -673,7 +673,9 @@ if __name__ == "__main__":
                 ),
                 ReadingsMalformed: (
                     "The page was read, but its rows do not match the provider's format. "
-                    "Check the focused page, account, grant and displayed time zone."
+                    "Check the focused page and displayed time zone "
+                    "(for API grants, also --account and any --grant). "
+                    "Refresh the page, then run again."
                 ),
                 TimeZoneUnreadable: (
                     "The page was not read because the local time zone database "

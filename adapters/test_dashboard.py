@@ -518,6 +518,8 @@ class Dashboard(unittest.TestCase):
             run(path, run_name="__main__")
         self.assertIn("rows do not match the provider's format", raised.exception.code)
         self.assertIn("Check the focused page", raised.exception.code)
+        self.assertIn("for API grants, also --account", raised.exception.code)
+        self.assertIn("Refresh the page, then run again", raised.exception.code)
 
     def test_page_reader_exit_is_reported_as_a_capture_failure(self):
         def capture(browser, source, account):
