@@ -437,8 +437,14 @@ def main(argv):
             # -OO strips the docstring, and a help request must still never read the panel.
             output = __doc__ or "No help text under -OO. Run again without it."
         elif argv != ["devin"]:
+            modes = ("--demo", "--stdin", "--unavailable")
+            if len(argv) == 2 and argv[0] == "devin" and argv[1] in modes:
+                raise Failure(
+                    "No display reading. The command is not one listed in --help. "
+                    f"Put --plan pro or --plan max before {argv[1]}."
+                )
             require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
-            if len(argv) == 4 and argv[3] not in ("--demo", "--stdin", "--unavailable"):
+            if len(argv) == 4 and argv[3] not in modes:
                 raise Failure("No reading. The mode is not one listed in --help.")
             plan = argv[2]
         if sys.stdout is None or getattr(sys.stdout, "closed", False):

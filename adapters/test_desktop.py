@@ -1422,6 +1422,21 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 1
         self.assertIn("panel", failure(["devin"]))
 
+    def test_mode_without_plan_names_missing_plan(self):
+        for mode in ("--demo", "--stdin", "--unavailable"):
+            with self.subTest(mode=mode):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin", mode]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No display reading. The command is not one listed in --help. "
+                    f"Put --plan pro or --plan max before {mode}.\n",
+                )
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_no_tools_permission_or_stale_child_output(self):
         self.child.wait.return_value = 1
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
