@@ -721,6 +721,33 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
 
+    def test_worker_thread_read_keeps_reader_cleanup(self):
+        import threading
+
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))
+        results = []
+
+        def run():
+            try:
+                results.append(desktop.read_rows())
+            except BaseException as exc:
+                results.append(type(exc))
+
+        def read_in_worker():
+            worker = threading.Thread(target=run)
+            worker.start()
+            worker.join(5)
+
+        self.read.side_effect = [json.dumps([WEEK]).encode(), b""]
+        read_in_worker()
+        self.assertEqual(results, [[WEEK]])
+        self.killpg.assert_not_called()
+        self.select.side_effect = KeyboardInterrupt()
+        read_in_worker()
+        self.assertEqual(results, [[WEEK], KeyboardInterrupt])
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_timed_out_reader_that_already_exited_still_reports_timeout(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.killpg.side_effect = ProcessLookupError()

@@ -153,10 +153,15 @@ def read_rows():
         deadline = monotonic() + 15
         # The reader's new session misses a SIGTERM or SIGHUP sent to this adapter, so unwind and stop it.
         stops = (signal.SIGTERM, signal.SIGHUP)
-        caught = [number for number in stops if signal.getsignal(number) == signal.SIG_DFL]
-        for number in caught:
-            signal.signal(number, exit_on_signal)
+        caught = []
         try:
+            for number in stops:
+                if signal.getsignal(number) == signal.SIG_DFL:
+                    try:
+                        signal.signal(number, exit_on_signal)
+                    except ValueError:
+                        break  # Only the main thread may set handlers.
+                    caught.append(number)
             try:
                 fd = child.stdout.fileno()
                 read = os.read
