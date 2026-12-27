@@ -240,11 +240,12 @@ def codex_start(args, job):
                    or key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY",
                               "LC_NUMERIC", "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION",
                               "LC_MEASUREMENT", "LC_NAME", "LC_PAPER", "LC_TELEPHONE")}
+            errors = tempfile.TemporaryFile()
             with tempfile.TemporaryFile() as given:  # A pipe would wait for Codex to read a long task.
                 given.write(task)
                 given.seek(0)
                 run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True, env=env,
-                                       stdin=given, stdout=log, stderr=log)
+                                       stdin=given, stdout=log, stderr=errors)
         except OSError as failed:
             run = failed
     if isinstance(run, OSError):
@@ -278,6 +279,7 @@ def codex_start(args, job):
                         last = "".join(ch for ch in line.decode("utf-8", "replace").strip() if ch.isprintable())
                         break
                 for event in codex_events(lines, "thread.started"):
+                    errors.close()
                     return started("codex", codex_note_thread(path, event))
                 if not chunk:
                     break
@@ -291,6 +293,14 @@ def codex_start(args, job):
             time.sleep(min(delay, max(0, end - time.monotonic())))
             delay = min(5.0, delay * 2)
     if over:
+        errors.seek(0)
+        error_lines = errors.read().translate(NEWLINES).splitlines()
+        signed_out = signed_out or any(b"Not logged in" in line for line in error_lines)
+        for line in reversed(error_lines):
+            if line.strip():
+                last = "".join(ch for ch in line.decode("utf-8", "replace").strip() if ch.isprintable())
+                break
+        errors.close()
         # The longer first: one key can be the start of the other.
         for key in sorted((env.get("OPENAI_API_KEY", ""), env.get("CODEX_API_KEY", "")), key=len, reverse=True):
             if key:
@@ -301,6 +311,7 @@ def codex_start(args, job):
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
                       f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
                       "published, with this project in it: https://chatgpt.com/codex/settings/environments")
+    errors.close()
     raise CodexStartTimeout
 
 

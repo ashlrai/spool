@@ -562,6 +562,26 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(said["state"], "refused")
         self.assertIn("It said: The model `gpt-99` does not exist.", said["why"])
 
+    def test_codex_start_ignores_session_events_written_to_stderr(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: 1)
+
+        def start(argv, stdout, stderr, **options):
+            stderr.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stderr.write(b"The model does not exist.\n")
+            stderr.flush()
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("It said: The model does not exist.", str(raised.exception))
+        self.assertFalse(hosted.codex_thread(path).exists())
+
     def test_a_refused_codex_start_does_not_repeat_secrets(self):
         self.env.update(OPENAI_API_KEY=KEY, CODEX_API_KEY="other-" + "key-4567")
         how = f"Keys {KEY} {self.env['CODEX_API_KEY']} failed at http://keeper:hunter2@proxy.example:8080"
