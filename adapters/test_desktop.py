@@ -760,6 +760,22 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
         self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
 
+    def test_second_interrupt_does_not_interrupt_reader_cleanup(self):
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        stopped_groups = []
+
+        def stop_group(pid, _number):
+            signal.raise_signal(signal.SIGINT)
+            stopped_groups.append(pid)
+
+        self.select.side_effect = lambda *args: signal.raise_signal(signal.SIGINT)
+        self.killpg.side_effect = stop_group
+        with self.assertRaises(KeyboardInterrupt):
+            desktop.read_rows()
+        self.assertEqual(stopped_groups, [self.child.pid])
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
     def test_first_signal_during_failed_reader_cleanup_still_stops_group(self):
         for number in (signal.SIGTERM, signal.SIGHUP):
             self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))

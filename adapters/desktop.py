@@ -119,9 +119,11 @@ def regular_file(path):
 
 def exit_on_signal(number, _frame):
     # A second signal must not interrupt the cleanup that stops the reader group.
-    for other in (signal.SIGTERM, signal.SIGHUP):
+    for other in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(other) == exit_on_signal:
             signal.signal(other, signal.SIG_IGN)
+    if number == signal.SIGINT:
+        raise KeyboardInterrupt()
     raise SystemExit(128 + number)
 
 
@@ -155,12 +157,17 @@ def read_rows():
         raw = bytearray()
         monotonic = time.monotonic
         deadline = monotonic() + 15
-        # The reader's new session misses a SIGTERM or SIGHUP sent to this adapter, so unwind and stop it.
+        # The reader's new session misses these signals sent to this adapter, so unwind and stop it.
+        defaults = {
+            signal.SIGINT: signal.default_int_handler,
+            signal.SIGTERM: signal.SIG_DFL,
+            signal.SIGHUP: signal.SIG_DFL,
+        }
         caught = []
         code = None
         try:
-            for number in (signal.SIGTERM, signal.SIGHUP):
-                if signal.getsignal(number) == signal.SIG_DFL:
+            for number, default in defaults.items():
+                if signal.getsignal(number) == default:
                     # Record first: the signal can arrive as soon as its handler is installed.
                     caught.append(number)
                     try:
@@ -216,7 +223,7 @@ def read_rows():
                     except (ProcessLookupError, PermissionError):
                         pass
                 for number in caught:
-                    signal.signal(number, signal.SIG_DFL)
+                    signal.signal(number, defaults[number])
         if code != 0 and not TOOLS_READY:
             try:
                 subprocess.run(
