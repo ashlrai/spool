@@ -562,9 +562,11 @@ def ask(argv):
     timer = None
     try:
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=PROBE_ENV) as probe:
+                              stderr=subprocess.DEVNULL, env=PROBE_ENV, start_new_session=True) as probe:
             def kill():
                 expired.append(True)
+                # A helper of the probe can hold its output open. End the whole group (SIGKILL).
+                optional(lambda: os.killpg(probe.pid, 9))
                 probe.kill()
 
             timer = threading.Timer(5, kill)
