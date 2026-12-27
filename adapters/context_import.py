@@ -299,6 +299,8 @@ def archive_member(stream, name, limit):
         require(item.file_size > 0, "select_nonempty_note")
         require(item.file_size <= limit, "source_size_select_smaller_file")
         require(0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
+        # Bytes missing from the archive can place a member before the start of the file.
+        require(item.header_offset >= 0)
         with archive.open(item) as stream:
             data = stream.read(limit + 1)
         require(len(data) == item.file_size, "source_size")
