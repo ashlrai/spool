@@ -399,8 +399,6 @@ def codex_step(job, kept, logs, found):
                 boundary = LINE_ENDS.search(log.read(1))
                 log.seek(seen)
                 fresh = log.read(tail - seen) + sample
-                log.seek(size)
-                fresh += log.read()
             else:
                 log.seek(seen)
                 fresh = log.read(1 << 16)
