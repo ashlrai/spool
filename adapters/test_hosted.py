@@ -408,6 +408,24 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertEqual(sum(call.args[0] == path for call in opened.call_args_list), 1)
 
+    def test_a_look_checks_a_log_that_grew_a_lot_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.started"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write((b"x" * 1022 + b"\n") * 256 + b'{"type":"turn.completed"}\n')
+        checked, real = [], Path.lstat
+
+        def counted(target):
+            if target in (path.parent, path):
+                checked.append(target)
+            return real(target)
+
+        with patch.object(Path, "lstat", counted):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(checked, [path.parent, path])
+
     def test_codex_look_does_not_split_lines_that_cannot_end_a_turn(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

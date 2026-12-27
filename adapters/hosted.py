@@ -307,9 +307,10 @@ def codex_start(args, job):
 def codex_look(args, job):
     kept = {}  # Where the last piece ended, also when the mark cannot be written.
     logs = {}  # Opened once, however many pieces there are.
+    found = []  # Checked once, too. A log that grows meanwhile is for the next look.
     try:
         while True:
-            said = codex_step(job, kept, logs)
+            said = codex_step(job, kept, logs, found)
             if said:
                 return said
     finally:
@@ -317,13 +318,15 @@ def codex_look(args, job):
             log.close()
 
 
-def codex_step(job, kept, logs):
+def codex_step(job, kept, logs, found):
     # The log is only added to. An unfinished line is read again only when
     # its end arrives.
     path = codex_log(job)
     try:
-        codex_check_folder(path.parent)
-        checked = codex_stat(path)
+        if not found:
+            codex_check_folder(path.parent)
+            found.append(codex_stat(path))
+        checked = found[0]
         size = checked.st_size
     except FileNotFoundError:
         raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed. "
