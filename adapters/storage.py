@@ -912,17 +912,14 @@ def main():
         # When all that was not enough, at least tell what else takes the room.
         if want is None or freed < want:
             kinds["leftovers"] = dict(NONE)
+            model_paths = {path for path in models.found if isinstance(path, str)}
             held = set()  # Every model and every folder above one.
-            model_paths = set()
-            for path in models.found:
-                if isinstance(path, str):
-                    model_paths.add(path)
-                while isinstance(path, str) and path not in held:
+            for path in model_paths:
+                while path not in held:
                     held.add(path)
                     path = os.path.dirname(path)
             temp = os.path.realpath(GIVEN["TEMP"] or TEMPS[0])
-            inside_model = within(temp, model_paths)
-            rows = [] if inside_model else storage.leftovers(held)
+            rows = [] if within(temp, model_paths) else storage.leftovers(held)
             sweep(lambda: rows, args.leftovers)
     print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
                           busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
