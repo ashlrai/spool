@@ -146,6 +146,10 @@ def posix_home():
         return ""
 
 
+def real_paths(*paths):
+    return tuple(map(os.path.realpath, paths))
+
+
 def cached(fn):
     cache, lock = [], Lock()
 
@@ -263,9 +267,11 @@ def run(exe, tool, args, folder, deadline):
         os_profile = Path(getattr(PATH_LISTINGS, "home", posix_home)() or profile)
         require(os_profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
-        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile),
-                "-D", "OSPROFILE=" + os.path.realpath(os_profile),
-                "-D", "SCRATCH=" + os.path.realpath(folder), "-p", rule, *argv]
+        # The scratch folder was made inside a resolved one.
+        profile, os_profile = getattr(PATH_LISTINGS, "real_paths", real_paths)(profile, os_profile)
+        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + profile,
+                "-D", "OSPROFILE=" + os_profile,
+                "-D", "SCRATCH=" + str(folder), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     require(until > time.monotonic())
@@ -516,6 +522,7 @@ def observe(names=COMMANDS):
     names = tuple(dict.fromkeys(names))
     entries = path_listings(names)
     user, home = cached(posix_user), cached(posix_home)
+    resolved = cached(real_paths)
     stopped, launches = Event(), set()
 
     def probe(name):
@@ -523,12 +530,14 @@ def observe(names=COMMANDS):
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
         PATH_LISTINGS.home = home
+        PATH_LISTINGS.real_paths = resolved
         try:
             return inspect(name, end)
         finally:
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
             del PATH_LISTINGS.home
+            del PATH_LISTINGS.real_paths
             del PATH_LISTINGS.report
 
     providers = {}

@@ -907,6 +907,28 @@ class Readiness(unittest.TestCase):
         self.assertEqual(start.call_count, 3 * len(access.COMMANDS))
         self.assertEqual(posix_home.call_count, 1)
 
+    @unittest.skipIf(access.WINDOWS, "POSIX home directory")
+    def test_observe_resolves_the_home_folders_once_for_all_launches(self):
+        def popen(*args, **kwargs):
+            return Mock(returncode=0, wait=Mock(return_value=0), stdout=io.BytesIO(b"PRIVATE"))
+
+        def fake_inspect(tool, deadline):
+            for _ in range(3):
+                access.run(self.root, tool, ("--version",), self.root, time.monotonic() + 2)
+            return IN
+
+        with patch.object(access, "MAC", True), \
+                patch.object(access, "posix_home", return_value=str(self.root)), \
+                patch.object(os.path, "realpath", wraps=os.path.realpath) as realpath, \
+                patch.object(access.subprocess, "Popen", side_effect=popen) as start, \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            report = access.observe()
+        self.assertEqual(report["providers"], dict.fromkeys(access.COMMANDS, IN))
+        self.assertEqual(realpath.call_count, 2)
+        for call in start.call_args_list:
+            for name in ("PROFILE=", "OSPROFILE=", "SCRATCH="):
+                self.assertIn(name + str(self.root), call.args[0])
+
     def test_executable_rejects_paths_outside_search_directories(self):
         outside = self.root.parent / "outside-probe"
         with patch.object(os.path, "isfile", return_value=True) as is_file:
