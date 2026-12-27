@@ -1157,14 +1157,6 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     }
     throw PanelError.unavailable
 }
-func parentArea(_ n: AXUIElement) throws -> AXUIElement {
-    var p=n
-    for _ in 0..<40 {
-        p=try parent(p)
-        if role(p)=="AXWebArea" {return p}
-    }
-    throw PanelError.unavailable
-}
 
 enum PanelAction: Equatable {
     case reload, focusAndReload, reloadBehind, grok(open: Bool), grant(UsageSite, open: Bool)
