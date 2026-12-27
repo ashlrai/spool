@@ -1007,6 +1007,8 @@ def main(argv=()):
         if not isinstance(error, ExplainedError):
             if isinstance(error, MemoryError):
                 message = "Compute sampling ran out of memory. Free memory or raise the memory limit and try again."
+            elif isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
+                message = "Compute sampling reached an open-file limit. Close unused programs or raise the open-file limit and try again."
             else:
                 message = "Compute sampling failed. Check that system counters are readable and try again."
             optional(lambda: print(message, file=sys.stderr))

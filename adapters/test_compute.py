@@ -2202,6 +2202,17 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling failed. "
                                          "Check that system counters are readable and try again.\n")
 
+    def test_open_file_exhaustion_explains_how_to_retry(self):
+        for code in (errno.EMFILE, errno.ENFILE):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(code=code), \
+                    patch.object(m, "collect", side_effect=OSError(code, "private machine path")), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(), 1)
+            self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+            self.assertEqual(err.getvalue(), "Compute sampling reached an open-file limit. "
+                                             "Close unused programs or raise the open-file limit and try again.\n")
+
     def test_memory_exhaustion_explains_how_to_retry(self):
         out, err = io.StringIO(), io.StringIO()
         with patch.object(m, "collect", side_effect=MemoryError), \
