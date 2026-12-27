@@ -142,7 +142,8 @@ def safe_text(text):
                 if c not in "\t\n\r" and not " " <= c <= "~":
                     require(unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp"), "control_characters")
     require(text.strip(), "select_nonempty_note")
-    require(ascii_only or len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
+    encoded = None if ascii_only else text.encode()
+    require(ascii_only or len(encoded) <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
     speakers = SPEAKER.finditer(normalized)
@@ -154,6 +155,7 @@ def safe_text(text):
             for c in value:
                 seen.add(c)
                 require(len(seen) < 16, "sensitive_content")
+    return encoded
 
 
 def resolve_exact(path, reason):
@@ -502,8 +504,8 @@ def selected_text(args, raw, bounds=None):
     elif args.heading is not None:
         text = "\n".join(section(text.split("\n"), args.heading))
     note = text.strip(" \t\r\n")
-    safe_text(note)
-    return source, note
+    encoded = safe_text(note)
+    return source, note, encoded
 
 
 def check_output(path):
@@ -571,7 +573,7 @@ def convert(args):
         require(args.expect is None, "expect_requires_out")
     bounds = check_selection(args)
     raw = read_source(args)
-    source, text = selected_text(args, raw, bounds)
+    source, text, encoded = selected_text(args, raw, bounds)
     # The contributor supplies a stable public topic. Re-importing a changed
     # note uses the native team's pool- and revision-bound edit review.
     key = f"ctx-{source}-{args.topic}"
@@ -585,7 +587,8 @@ def convert(args):
     packet_raw = encode(packet)
     checksum = digest(encode(["spool-context-v1", digest(raw), selection, None])[:-5]
                       + packet_raw + b"]")
-    encoded = text.encode()
+    if encoded is None:
+        encoded = text.encode()
     result = dict(version=1, status="preview", preview_sha256=checksum,
                   memories=[dict(id=key, source=source, author=args.author, bytes=len(encoded),
                                  sha256=digest(encoded))])

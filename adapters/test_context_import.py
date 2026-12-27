@@ -1085,7 +1085,7 @@ class Import(unittest.TestCase):
                 Text.encodings = 0
             return result
 
-        with mock.patch.object(converter, "selected_text", return_value=("markdown", text)), \
+        with mock.patch.object(converter, "selected_text", return_value=("markdown", text, None)), \
                 mock.patch.object(converter, "safe_text", side_effect=checked):
             result = self.convert(*self.args("markdown", self.note))
         self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
@@ -1147,6 +1147,28 @@ class Import(unittest.TestCase):
         with mock.patch.object(converter, "read_source", return_value=Raw(ANS.encode())):
             result = converter.convert(args)
         self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
+        self.assertEqual(Text.encodings, 1)
+
+    def test_convert_encodes_a_unicode_note_once(self):
+        class Text(str):
+            encodings = 0
+
+            def encode(self, encoding="utf-8", errors="strict"):
+                Text.encodings += 1
+                return str.encode(self, encoding, errors)
+
+            def strip(self, chars=None):
+                stripped = str.strip(self, chars)
+                return self if stripped == self else Text(stripped)
+
+        class Raw(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                return Text(bytes.decode(self, encoding, errors))
+
+        args = converter.parse(self.args("markdown", self.note))
+        with mock.patch.object(converter, "read_source", return_value=Raw("é".encode())):
+            result = converter.convert(args)
+        self.assertEqual(result["memories"][0]["bytes"], len("é".encode()))
         self.assertEqual(Text.encodings, 1)
 
     def test_whole_note_is_not_split_into_lines(self):
