@@ -1561,7 +1561,10 @@ esac
         assert!(String::from_utf8_lossy(&out.stderr).contains(why));
         assert_eq!(asked(), "");
     };
-    refuse(&web("http://127.0.0.1:3000", false), "something else");
+    refuse(
+        &web("http://127.0.0.1:3000", false),
+        "run tailscale serve --https=443 --set-path=/ off, then connect again",
+    );
     refuse(&web("http://127.0.0.1:8470", true), "Funnel");
     // Turning it off leaves someone else's page alone and reads the status once.
     set(&web("http://127.0.0.1:3000", false));

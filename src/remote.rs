@@ -436,7 +436,8 @@ fn connect(off: bool, port: u16) -> Result<Value> {
         // Serving over it would silently replace whatever the operator put there.
         ensure!(
             mine || before.proxy.is_none(),
-            "Tailscale already serves something else at https://{host}"
+            "Tailscale already serves something else at https://{host}. If nobody needs that, run {} serve --https=443 --set-path=/ off, then connect again",
+            before.program
         );
         if !mine {
             let port = port.to_string();
