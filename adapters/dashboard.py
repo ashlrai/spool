@@ -607,12 +607,10 @@ def main():
     except (IsADirectoryError, NotADirectoryError):
         # A region such as America or a path below a zone, where the tzdata package is installed.
         raise InvalidCommand(invalid)
-    except (OSError, ValueError) as error:
-        if getattr(error, "errno", None) in (errno.EMFILE, errno.ENFILE):
-            raise
-        raise TimeZoneUnreadable()
-    except Exception:
+    except Exception as error:
         with reader_errors(TimeZoneUnreadable):
+            if isinstance(error, (OSError, ValueError)):
+                raise
             # Every database has UTC. Without it, no name could be found.
             ZoneInfo("UTC")
         raise InvalidCommand(invalid)
