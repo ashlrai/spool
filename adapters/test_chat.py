@@ -2310,6 +2310,19 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(list(bot.read()),
                              [dict(event="cursor", cursor=f"{now}.000200")])
 
+    def test_telegram_rejects_a_recipient_that_would_be_changed(self):
+        bot = chat.Telegram(TELEGRAM)
+        with patch.object(bot, "api") as api:
+            for bad in (True, 70.9):
+                with self.assertRaises(ValueError):
+                    bot.send(bad, "hi", "")
+                with self.assertRaises(ValueError):
+                    bot.typing(bad)
+            api.assert_not_called()
+            bot.send(70, "hi", "")
+            bot.typing("70")
+        self.assertEqual(api.call_count, 2)
+
     def test_replies_cannot_be_sent_to_a_group_or_another_room(self):
         wire, on = through((200, dict(ok=True, result={})))
         bot = chat.Telegram(TELEGRAM)
