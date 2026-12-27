@@ -489,12 +489,11 @@ def observe(argv):
         # Never use the ledger's windows field, even when both periods look complete.
         return dict(sample, source="glm-coding-plan", periods=windows)
     if mappings:
-        selected = {target: windows.get(period, {"state": "missing"}) for period, target in mappings.items()}
-        refused = {
-            period: selected[target]["state"]
-            for period, target in mappings.items()
-            if selected[target].get("reset_at") is None
-        }
+        selected, refused = {}, {}
+        for period, target in mappings.items():
+            selected[target] = window = windows.get(period, {"state": "missing"})
+            if window.get("reset_at") is None:
+                refused[period] = window["state"]
         if refused:
             # Say what --summary would, so nobody has to fetch again to learn it.
             found = " This reading: " + ", ".join(period + " " + state for period, state in refused.items()) + "."
