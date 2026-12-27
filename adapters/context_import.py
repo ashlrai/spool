@@ -232,10 +232,13 @@ def archive_entries(stream):
                 if directory >= 4097 * 46:
                     count(offset, directory)
                 return int.from_bytes(tail[10:12], "little")
-    width = min(size, 65535 + 22)
+    width = min(size, 65536 + 22)
     base = size - width
     stream.seek(base)
     tail = stream.read(width)
+    if b"PK\x05\x06" not in tail:
+        # zipfile looks no further for an end record, so it refuses this file.
+        return None
     start, span = 0, size
     entries = None
     end = len(tail)

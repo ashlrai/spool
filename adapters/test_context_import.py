@@ -335,6 +335,22 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "^archive_size$"):
             converter.archive_entries(io.BytesIO(archive([(f"{i}.md", "") for i in range(4097)])))
 
+    def test_cut_off_archive_is_not_scanned_from_the_start(self):
+        class Counted(io.BytesIO):
+            total = 0
+
+            def read(self, size=-1):
+                data = super().read(size)
+                self.total += len(data)
+                return data
+
+        for size in (1, 2):
+            stream = Counted(b"PK\x03\x04" + bytes(size * 1024 * 1024))
+            with self.subTest(size=size):
+                self.assertIsNone(converter.archive_entries(stream))
+                # Only the last record's place and the widest comment before it.
+                self.assertEqual(stream.total, 22 + 65536 + 22)
+
     def test_oversized_claimed_archive_count_is_refused_before_opening(self):
         raw = archive([("summary.md", ANS)])
         end = raw.rfind(b"PK\x05\x06")
