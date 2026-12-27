@@ -991,6 +991,18 @@ class VaultTests(unittest.TestCase):
                 self.assertFalse(self.mark.exists())
                 self.assertFalse(hasattr(self.service, "seen"))
 
+    def test_all_header_values_are_checked_in_one_search_per_side(self):
+        headers = {f"X_Note_{i}": "plain text" for i in range(20)}
+        pattern = r"[\x00-\x08\x0a-\x1f\x7f]"
+        with patch.object(vault.re, "search", wraps=vault.re.search) as search:
+            reply = self.ask(f"/{self.host}/many-headers", "HEAD", Authorization=TICKET, **headers)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        calls = [call for call in search.call_args_list if call.args and call.args[0] == pattern]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(reply.headers["X-Echo-0"], "Bearer [KEY]")
+        self.assertEqual(reply.headers["X-Echo-19"], "Bearer [KEY]")
+
     def test_invalid_request_header_names_go_no_further(self):
         for bad in ("X(Note)", "X/Note", "X=Note", "X Note", "X\tNote"):
             with self.subTest(bad=bad):

@@ -418,7 +418,7 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
         if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in self.headers.defects) or any(not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name) for name in self.headers):
             raise Refused(400, "header names must only contain valid token characters")
-        if any(re.search(r"[\x00-\x08\x0a-\x1f\x7f]", value) for value in self.headers.values()):
+        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", "".join(self.headers.values())):
             raise Refused(400, "header values must not contain control characters or line breaks")
         if any("websocket" in value.lower() for value in self.headers.get_all("Upgrade", ())):
             raise Refused(501, "WebSockets are not supported; configure the client to use HTTP requests instead")
@@ -572,11 +572,12 @@ class Door(BaseHTTPRequestHandler):
         drop = HOP | {"alt-svc", "clear-site-data", "set-cookie"} | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         kept = []
         there = None
-        for name, value in answer.getheaders():
+        given = answer.getheaders()
+        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", "".join(value for _, value in given)):
+            raise Refused(502, "the service sent a header value with control characters or line breaks")
+        for name, value in given:
             if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
                 raise Refused(502, "the service sent an invalid header name")
-            if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", value):
-                raise Refused(502, "the service sent a header value with control characters or line breaks")
             lower = name.lower()
             if lower in drop:
                 continue
