@@ -2470,6 +2470,25 @@ class Dashboard(unittest.TestCase):
                     pass
         self.assertEqual(stream.flush.call_count, 40)
 
+    def test_unencodable_reader_noise_does_not_lose_the_reading(self):
+        def capture(browser, source, account):
+            print("noise \udcff")
+            print("noise \udcff", file=D["sys"].stderr)
+            return [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
     def test_discard_output_does_not_buffer_reader_noise(self):
         buffers = []
         real_string_io = io.StringIO

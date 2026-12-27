@@ -256,7 +256,7 @@ def discard_output():
                         reclose.add(fd)
                 finally:
                     os.close(guard)
-            with open(null, "w", closefd=False) as sink, \
+            with open(null, "w", errors="ignore", closefd=False) as sink, \
                     contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 try:
                     yield
