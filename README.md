@@ -38,7 +38,7 @@ You can [install it](#install), [get the app](https://spoolsf.com/#get),
 ## Install
 
 ```sh
-curl -fsSL https://spool.ashlr.ai/install.sh | sh
+curl -fsSL https://spoolsf.com/install.sh | sh
 spool up spool-demo
 ```
 
@@ -46,7 +46,7 @@ The first line puts [one program](site/install.sh) on your computer, which [keep
 itself up to date](docs/releases.md#keep-spool-up-to-date). It says what to do if
 your shell does not find `spool`. With Homebrew on a Mac or Linux:
 `brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
-On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. On macOS and Linux,
+On Windows, use `irm https://spoolsf.com/install.ps1 | iex`. On macOS and Linux,
 the installer needs curl, trusted CA certificates and a SHA-256 checksum tool.
 Spool also needs Git and Python 3.9 or newer, and GitHub's [`gh`](https://cli.github.com)
 for its updates. End the line with `| sh -s -- --app` to get the

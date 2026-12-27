@@ -156,7 +156,7 @@ jobs:
         with:
           fetch-depth: 0
       - run: |
-          curl -fsSL https://spool.ashlr.ai/install.sh | sh
+          curl -fsSL https://spoolsf.com/install.sh | sh
           ~/.local/bin/spool numbers --publish
         env:
           GH_TOKEN: ${{ github.token }}

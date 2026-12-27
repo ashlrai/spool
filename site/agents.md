@@ -27,11 +27,11 @@ Ask first, because this puts a program on their computer. The second command tak
 seconds, starts no agent, contacts nobody and ends with `"status":"verified"`.
 
 ```sh
-curl -fsSL https://spool.ashlr.ai/install.sh | sh
+curl -fsSL https://spoolsf.com/install.sh | sh
 spool up spool-demo
 ```
 
-On Windows the first line is `irm https://spool.ashlr.ai/install.ps1 | iex`. If the person
+On Windows the first line is `irm https://spoolsf.com/install.ps1 | iex`. If the person
 also wants the app, end the line for macOS and Linux with `| sh -s -- --app`, or put
 `$env:SPOOL_APP = 1;` before the one for Windows. [What it changes on the
 computer](../docs/releases.md) is one page.

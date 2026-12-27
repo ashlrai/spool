@@ -395,6 +395,31 @@ test('a restart waits until nobody uses the app and nothing would be lost',async
   expect(stands.kept).toMatchObject({page:'queue','queue.filter':'Failed','leader.text':'Which jobs failed, and',panel:true})
 })
 
+test('a newer update reading cancels a pending automatic restart retry',async({page,fixture})=>{
+  const restarts=()=>fixture.calls.filter(c=>c.op==='restart').length
+  const ready={...fixture.spool,latest:'0.2.0',ready:'0.2.0'}
+  await page.clock.install()
+  await page.goto('/')
+  await minutes(page,6)
+  // The first idle announcement asks for a restart, but work is half done.
+  // Its retry must use the newest announcement, not the captured idle state.
+  for(const next of [{...ready,works:true},{...ready,ready:null,on:false},{...ready,ready:'0.3.0',latest:'0.3.0'}]){
+    const before=restarts()
+    fixture.halfDone=true
+    await tell(page,ready)
+    await expect.poll(restarts).toBe(before+1)
+    await tell(page,next)
+    fixture.halfDone=false
+    await page.clock.runFor(1500)
+    await page.waitForTimeout(100)
+    expect(restarts()).toBe(before+1)
+  }
+  // A fresh idle announcement may start the same way once more.
+  const before=restarts()
+  await tell(page,ready)
+  await expect.poll(restarts).toBe(before+1)
+})
+
 test('Restart now does not wait for rest, only for what is half done',async({page,fixture})=>{
   const restarts=()=>fixture.calls.filter(c=>c.op==='restart').length
   fixture.halfDone=true
