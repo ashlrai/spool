@@ -944,7 +944,7 @@ class IssueTests(unittest.TestCase):
         self.assertIn("gh: HTTP 403: rate limit exceeded", message)
 
     def test_github_errors_cannot_issue_workflow_commands(self):
-        text = "\n::error::bad\nx ##[add-mask]secret"
+        text = "\x1b]52;c;c2VjcmV0\x07\n:\x1b[0m:error::bad\nx ##[add-mask]secret\x08\r"
         errors = (RuntimeError(text),
                   newcomer.subprocess.CalledProcessError(1, ["gh"], stderr=text))
         for error in errors:
@@ -957,6 +957,9 @@ class IssueTests(unittest.TestCase):
             self.assertIn("##\u200b[add-mask]secret", message)
             self.assertNotIn("::", message)
             self.assertNotIn("##[", message)
+            for control in ("\x1b", "\x07", "\x08", "\r"):
+                self.assertNotIn(control, message)
+            self.assertNotIn("c2VjcmV0", message)
 
     def test_report_includes_gh_stderr_when_github_call_times_out(self):
         error = newcomer.subprocess.TimeoutExpired(["gh", "api"], 60, stderr=b"gh: waiting on rate limit\n")

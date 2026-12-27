@@ -468,6 +468,7 @@ def report(folder):
         detail = detail.strip() if isinstance(detail, str) else ""
         message = f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
         message += "\nFix the GitHub error above, then run report again with the same result directory."
+        message = visible(ESCAPES.sub("", message).replace("\r\n", "\n").replace("\r", "\n"))
         return message.replace("::", ":\u200b:").replace("##[", "##\u200b[")
 
 
