@@ -1160,6 +1160,21 @@ class DesktopTests(unittest.TestCase):
             ),
         )
 
+    def test_closed_stdout_launches_no_reader(self):
+        out, err = io.StringIO(), io.StringIO()
+        out.close()
+        with patch("desktop.sys.stdout", out), redirect_stderr(err):
+            for _ in range(10):
+                self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(self.launch.call_count, 0)
+        self.assertEqual(
+            err.getvalue(),
+            10 * (
+                "No output. The report could not be written to standard output. "
+                "Run again with it open and writable.\n"
+            ),
+        )
+
     def test_unlisted_mode_is_named_when_stdout_is_missing(self):
         err = io.StringIO()
         with patch("desktop.sys.stdout", None), redirect_stderr(err):

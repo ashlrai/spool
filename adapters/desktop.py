@@ -395,7 +395,7 @@ def main(argv):
             if len(argv) == 4 and argv[3] not in ("--demo", "--stdin", "--unavailable"):
                 raise Failure("No reading. The mode is not one listed in --help.")
             plan = argv[2]
-        if sys.stdout is None:
+        if sys.stdout is None or getattr(sys.stdout, "closed", False):
             # No report can be delivered, so launch no reader and consume no input.
             output = ""
         elif len(argv) == 4:
