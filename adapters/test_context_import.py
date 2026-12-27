@@ -142,6 +142,32 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
         self.assertEqual(kept, [len(conversation()["mapping"])])
 
+    def test_chatgpt_keeps_only_the_chosen_message(self):
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        real = converter.decode
+        kept = []
+
+        def counted(*args):
+            rows = real(*args)
+            kept.append(sum("message" in entry for row in rows for entry in row["mapping"].values()))
+            return rows
+
+        for size in (20, 200):
+            keys = [*(f"ancestor-{i}" for i in range(size - 1)), MESSAGE]
+            nodes = {key: node(key, keys[i - 1] if i else None, "assistant", ANS)
+                     for i, key in enumerate(keys)}
+            self.chat.write_bytes(converter.encode([dict(conversation(), mapping=nodes)]))
+            kept.clear()
+            with self.subTest(size=size), mock.patch.object(converter, "decode", side_effect=counted):
+                result = self.convert(*args)
+                self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
+                self.assertEqual(kept, [1])
+        # A message that is not kept is still checked.
+        raw = self.chat.read_bytes()
+        self.chat.write_bytes(raw.replace(b'"id":"ancestor-0"', b'"id":"ancestor-0","id":"ancestor-0"', 1))
+        with self.assertRaisesRegex(converter.Refused, "^duplicate_fields$"):
+            self.convert(*args)
+
     def test_chatgpt_reads_each_active_node_once(self):
         class Nodes(dict):
             reads = 0

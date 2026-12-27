@@ -84,7 +84,7 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def decode(raw, keep=None):
+def decode(raw, keep=None, message=None):
     depth = 0
     for match in JSON_TOKEN.finditer(raw):
         if match.lastindex == 1:
@@ -100,6 +100,9 @@ def decode(raw, keep=None):
         if (keep is not None and isinstance(result.get("current_node"), str)
                 and keep not in (result.get("id"), result.get("conversation_id"))):
             result.pop("mapping", None)
+        # The branch check needs only the id and parent of a node that was not chosen.
+        if message is not None and "parent" in result and result.get("id") != message:
+            result.pop("message", None)
         return result
 
     def finite(value):
@@ -339,7 +342,7 @@ def read_source(args):
 def chatgpt(raw, args):
     # Support the exported conversation mapping, never HTML, archived
     # assistant state, tool payloads, hidden branches or session stores.
-    rows = decode(raw, args.conversation)
+    rows = decode(raw, args.conversation, args.message)
     require(isinstance(rows, list) and 0 < len(rows) <= 8192)
     matches = []
     for row in rows:
