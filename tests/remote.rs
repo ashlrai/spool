@@ -662,6 +662,29 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
 }
 
 #[test]
+fn a_phone_address_with_an_invalid_hostname_is_refused() {
+    let factory = Factory::new(&[]);
+    for host in [
+        ".ts.net".to_owned(),
+        "mac..ts.net".to_owned(),
+        "-mac.ts.net".to_owned(),
+        "mac-.ts.net".to_owned(),
+        format!("{}.ts.net", "a".repeat(64)),
+    ] {
+        let url = format!("https://{host}");
+        let out = factory
+            .command(&["remote", "pair", "--url", &url])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{url}");
+    }
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
+}
+
+#[test]
 fn a_phone_address_with_an_invalid_port_is_refused() {
     let factory = Factory::new(&[]);
     for url in [

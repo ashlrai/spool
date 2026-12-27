@@ -244,6 +244,14 @@ fn outside(url: &str) -> Result<String> {
         }) && !host.is_empty()
             && host.len() <= 253
             && host.contains('.')
+            && host.split(':').next().is_some_and(|name| {
+                name.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                })
+            })
             && host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':')),
