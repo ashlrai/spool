@@ -2319,6 +2319,19 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual({row["name"] for row in report["models"]}, {"own", "Earlier prompts"})
                 self.assertEqual(report["refused"], {})
 
+    def test_a_relative_omlx_prompt_cache_does_not_reach_the_working_directory(self):
+        base = self.home / ".omlx"
+        self.file(self.root / "job/earlier-prompts", BLOCK)
+        self.file(base / "kvcache/1", BLOCK * 2)
+        self.file(base / "settings.json", json.dumps({
+            "cache": {"ssd_cache_dir": "job"}
+        }).encode())
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        models = storage.Models(str(self.home))
+        self.assertIn(str(base / "kvcache"), models.found)
+        self.assertNotIn("job", models.found)
+
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         self.file(self.home / ".omlx/usage.sqlite3", b"")
