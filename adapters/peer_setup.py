@@ -478,7 +478,8 @@ def main(worker_sha256, expected, payload_hex):
     except Unsafe as error:
         status, installed, backup = "unsafe", None, None
         with suppress(OSError, ValueError):
-            print(str(error), file=sys.stderr)
+            # A folder name can hold a newline or a terminal escape. Neither may reach a log.
+            print("".join(char if char.isprintable() else ascii(char)[1:-1] for char in str(error)), file=sys.stderr)
     except (OSError, ValueError, ImportError, AttributeError, NotImplementedError, subprocess.SubprocessError) as error:
         status, installed, backup = "unsafe", None, None
         if getattr(error, "errno", None) in (errno.ENOSPC, errno.EDQUOT):

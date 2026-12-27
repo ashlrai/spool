@@ -781,6 +781,19 @@ class PeerSetupTests(unittest.TestCase):
             shared.chmod(0o700)
             self.call("missing")
 
+    def test_a_folder_name_cannot_forge_a_line_or_control_a_terminal(self):
+        shared = self.home / "shared\nforged\x1b[2J"
+        place = shared / "place"
+        place.mkdir(parents=True)
+        place.chmod(0o700)
+        shared.chmod(0o777)
+        stream = io.StringIO()
+        with patch.dict(os.environ, {"HOME": str(place)}), redirect_stderr(stream):
+            self.call("unsafe")
+        self.assertEqual(stream.getvalue(),
+                         f"{self.home}/shared\\nforged\\x1b[2J is above HOME and must be owned by you or root, "
+                         "and not writable by group or others unless sticky; fix it, then retry\n")
+
     def test_home_under_a_traverse_only_ancestor_can_be_used(self):
         if os.geteuid() == 0:
             self.skipTest("root bypasses folder permissions")
