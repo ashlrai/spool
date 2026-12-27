@@ -1769,6 +1769,8 @@ precondition(!confirms([privateForm]))
 precondition(valueReads[privateText] == nil)
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
+precondition(!confirms([node("AXStaticText",["AXValue":"This weekly reset is not","AXDescription":"free"])]))
+precondition(lastRedeemError == .redeemCharge)
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
 precondition(lastRedeemError != nil && String(describing:lastRedeemError!) == "redeemCharge")
 precondition(panelFailure(["--redeem-free","15","5"], lastRedeemError!).contains("No confirmation was pressed"))
