@@ -1833,7 +1833,22 @@ class DevinCommandTests(unittest.TestCase):
         with patch.object(devin.tempfile, "TemporaryFile", side_effect=lambda **_: Output()):
             report, _ = devin.inventory()
         self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
-        self.assertLessEqual(max(asked), devin.LIMIT // 100)
+        self.assertLessEqual(max(asked), len(self.catalog))
+
+    def test_each_command_output_is_read_in_one_step(self):
+        read = []
+
+        class Output(BytesIO):
+            def read(self, size=-1):
+                chunk = super().read(size)
+                read.append(len(chunk))
+                return chunk
+
+        self.catalog = CATALOG + " " * 4_000_000
+        with patch.object(devin.tempfile, "TemporaryFile", side_effect=lambda **_: Output()):
+            report, _ = devin.inventory()
+        self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
+        self.assertEqual(len(read), 3)
 
     def test_catalog_output_that_grows_while_reading_is_rejected(self):
         class GrowingOutput(BytesIO):
