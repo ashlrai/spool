@@ -1079,8 +1079,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         state_meta(state)?;
     }
     let supported = account(pool);
-    if options.refresh {
-        ensure!(supported, "Track the Claude weekly subscription first");
+    if options.refresh || options.capture {
+        ensure!(
+            supported,
+            "Track the Claude weekly subscription first: the pool has no subscription group claude with the window claude-week; add it and retry"
+        );
         ensure!(
             !options.redeem_free || meter::collected_by(pool, "claude", WEEK),
             "free weekly reset requires a collector for claude-week; configure one in the pool and retry"
@@ -1116,7 +1119,6 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         None
     };
     let key = if let Some(pin) = options.pool_sha256.as_deref() {
-        ensure!(supported, "Track the Claude weekly subscription first");
         ensure!(
             pin.len() == 64
                 && pin.bytes().all(|b| b.is_ascii_hexdigit())

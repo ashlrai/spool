@@ -1580,11 +1580,40 @@ fn captures_without_a_claude_subscription_do_not_hash_the_pool() {
         let error = run_with(&p, dir.path(), options, &b""[..]).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "Track the Claude weekly subscription first"
+            "Track the Claude weekly subscription first: the pool has no subscription group claude with the window claude-week; add it and retry"
         );
     }
     assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
     assert!(!dir.path().join("offers.lock").exists());
+}
+
+#[test]
+fn a_refresh_without_a_claude_subscription_says_what_to_add_to_the_pool() {
+    let (mut p, _, _) = fixture();
+    p.groups
+        .get_mut("claude")
+        .unwrap()
+        .windows
+        .retain(|id| id != WEEK);
+    p.validate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let options = Options {
+        refresh: true,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: false,
+        pool_sha256: None,
+        all_in: false,
+    };
+    let error = run_with(&p, dir.path(), options, &b""[..])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("no subscription group claude with the window claude-week; add it and retry"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
