@@ -218,7 +218,11 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
         reply.kind,
         reply.body.len()
     );
-    let body: &[u8] = if reply.status == 304 { b"" } else { &reply.body };
+    let body: &[u8] = if reply.status == 304 {
+        b""
+    } else {
+        &reply.body
+    };
     let _ = stream.set_write_timeout(Some(PATIENCE));
     // The phone may have gone away. There is nobody to tell.
     let _ = stream
