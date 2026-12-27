@@ -181,6 +181,13 @@ class DesktopTests(unittest.TestCase):
             desktop.read_rows()
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
+    def test_failed_reader_stops_swift_child_too(self):
+        self.child.wait.return_value = 1
+        self.read.side_effect = [b""]
+        with self.assertRaises(ValueError):
+            desktop.read_rows()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_panel_row_order_does_not_reach_report_bytes(self):
         outputs = []
         for rows in ([DAY, WEEK], [WEEK, DAY]):
@@ -615,7 +622,7 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("timed out", err.getvalue())
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.assertEqual(self.killpg.call_count, 2)
         self.assertTrue(self.read.called)
 
     def test_reader_timeout_names_offline_modes(self):
@@ -649,7 +656,7 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(out.getvalue(), "")
                 self.assertEqual(err.getvalue(), expected + "\n")
                 self.assertFalse(desktop.TOOLS_READY)
-        self.killpg.assert_not_called()
+        self.assertEqual(self.killpg.call_count, 3)
 
     def test_timed_out_developer_tools_check_is_named(self):
         self.child.wait.return_value = 1
@@ -663,7 +670,7 @@ class DesktopTests(unittest.TestCase):
             "No display reading. The Apple developer tools check timed out. Try again.\n",
         )
         self.assertNotIn(PRIVATE, err.getvalue())
-        self.killpg.assert_not_called()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
     def test_open_helper_pipe_times_out(self):
         self.select.return_value = ([], [], [])
@@ -1262,7 +1269,7 @@ class DesktopTests(unittest.TestCase):
         self.display([WEEK])
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.display([WEEK])
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.assertEqual(self.killpg.call_count, 3)
         self.assertTrue(self.read.called)
 
 

@@ -198,6 +198,11 @@ def read_rows():
                     "No display reading. The macOS reader was terminated by a signal. "
                     "Try again or use an offline mode listed in --help."
                 )
+            if code > 0:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
         except BaseException:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
