@@ -410,21 +410,26 @@ def node_sdks(path=None):
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
-    roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
+    # Ordered, so the spelling of the binary as found wins over its resolved one.
+    roots = dict.fromkeys(Path(path).parent for path in (os.path.realpath(binary), binary))
     if WINDOWS:
         appdata = os.environ.get("APPDATA")
         if appdata and absolute_entry(appdata):
             appdata = Path(appdata)
             if real_directory(appdata):
-                roots.add(appdata / "npm")
+                roots[appdata / "npm"] = None
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
-    dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
+    dirs = dict.fromkeys((root if WINDOWS else root.parent) / prefix for root in roots)
     scope_directory = lru_cache(maxsize=None)(real_directory)
 
     return sdks(
         label
-        for directory in dirs
-        if real_directory(directory.parent) and real_directory(directory)
+        # A linked parent can name one folder twice.
+        for directory in {
+            directory if WINDOWS else os.path.realpath(directory): directory
+            for directory in dirs
+            if real_directory(directory.parent) and real_directory(directory)
+        }.values()
         for package, label in NODE.items()
         if ("/" not in package or scope_directory((directory / package).parent))
         and real_directory(directory / package)

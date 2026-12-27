@@ -2541,6 +2541,25 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.real_file("package.json"), expected)
             check.assert_called_once_with("package.json", follow_symlinks=False)
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_node_sdks_check_a_folder_behind_a_linked_parent_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            version = root / "version"
+            (version / "bin").mkdir(parents=True)
+            package = version / "lib" / "node_modules" / "openai"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text(PRIVATE)
+            (root / "current").symlink_to(version, target_is_directory=True)
+            binary = root / "current" / "bin" / "node"
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.real_file", wraps=scan.real_file) as check,
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(check.call_count, 1)
+
     def test_node_sdks_check_shared_scope_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
