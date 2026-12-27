@@ -755,7 +755,7 @@ class SlackTests(unittest.TestCase):
             with patch.object(bus, "api", return_value={"messages": rows}):
                 result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual(result["imported"], 15)
-        self.assertEqual(len(reads), 30)
+        self.assertEqual(len(reads), 15)
 
     def test_repeated_reply_senders_are_keyed_once_per_page(self):
         root = "1700000000.000001"

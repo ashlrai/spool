@@ -317,7 +317,7 @@ def _scoped_row(packet, row):
             and row.get("channel", packet["target"]) == packet["target"])
 
 
-def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, current=None):
+def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, current=None, ts=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or row.get("edited") is None)
           and (row.get("hidden") is None or row.get("hidden") is False)
@@ -335,7 +335,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
     if not reply and message != packet["text"] and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
     check(_valid_text(message))
-    stamp = row.get("ts")
+    stamp = row.get("ts") if ts is None else ts
     check(current or _matches(STAMP, stamp))  # `current` was parsed by stamp(), which checks it.
     thread = packet.get("thread")
     if reply:
@@ -429,7 +429,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(len(rows) == 1 and rows[0].get("ts") == stamp and rows[0].get("user") == user)
     return local.call("deliver", msg, digest,
                       proof(packet, rows[0], senders={user: packet.get("sender_sha256")},
-                            parent=parent, current=current))
+                            parent=parent, current=current, ts=stamp))
 
 
 def stamp(value):
@@ -523,7 +523,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None)
         if row.get("subtype") == "tombstone":
             check(row.get("thread_ts") == thread and _scoped_row(packet, row))
             continue
-        item = proof(packet, row, True, senders, parent=parent, current=current)
+        item = proof(packet, row, True, senders, parent=parent, current=current, ts=ts)
         # Anyone can paste our token into the thread. Other jobs read local mail.
         item["text"] = item["text"].replace(escaped_token, "[redacted]")
         if escaped_token != token:
