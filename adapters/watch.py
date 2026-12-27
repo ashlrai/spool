@@ -407,12 +407,13 @@ class Mission:
                     if entry is None:
                         if ("missing", path) in seen:
                             raise FileNotFoundError()
-                        mark = seen["linked", path] if ("linked", path) in seen else stamp(path)
+                        mark = seen["rejected", path] if ("rejected", path) in seen else stamp(path)
                         if mark[2] > remaining:
+                            seen["rejected", path] = mark
                             self.unstable_reason = "input_too_large"
                             raise ValueError()
                         if mark[5] != 1:
-                            seen["linked", path] = mark
+                            seen["rejected", path] = mark
                             self.unstable_reason = "input_hardlinked"
                             raise ValueError()
                         if (entry := self.cache.get(path)) is None or entry[0] != mark:

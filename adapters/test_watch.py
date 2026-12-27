@@ -1501,6 +1501,17 @@ class WatchTests(unittest.TestCase):
             [c.args[0] for c in stat.call_args_list].count(self.source), 1
         )
 
+    def test_missions_sharing_an_oversized_source_stat_it_once_per_tick(self):
+        self.source.write_bytes(b"x" * (watch.MAX + 1))
+        pins = watch.Pins()
+        missions = [watch.Mission(self.mission, pins, {}) for _ in range(15)]
+        with patch.object(watch, "stamp", wraps=watch.stamp) as stat:
+            seen = {}
+            for mission in missions:
+                self.assertIsNone(mission.sample(seen))
+                self.assertEqual(mission.unstable_reason, "input_too_large")
+        self.assertEqual(stat.call_count, 1)
+
     def test_missions_sharing_a_hardlinked_source_stat_it_once_per_tick(self):
         os.link(self.source, self.root / "linked_source")
         pins = watch.Pins()
