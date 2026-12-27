@@ -174,6 +174,24 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), *MAPS, reason="This reading: weekly missing.")
         self.assertEqual(scan.call_count, 1)
 
+    def test_mapped_observations_diagnose_only_a_missing_reset(self):
+        expected = {
+            "short": {"remaining_bps": 8765, "reset_at": NOW + 600},
+            "week": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+        }
+        with patch.object(
+            glm_usage, "summary_state", wraps=glm_usage.summary_state
+        ) as diagnose:
+            for _ in range(10):
+                self.invoke(envelope(SHORT, WEEK), *MAPS, expected=expected)
+            self.assertEqual(diagnose.call_count, 0)
+            self.invoke(
+                envelope(SHORT, dict(WEEK, nextResetTime=None)),
+                *MAPS,
+                reason="This reading: weekly reset_missing.",
+            )
+        self.assertEqual(diagnose.call_count, 1)
+
     def test_refused_map_offers_first_use_only_for_an_unused_period(self):
         for rows in ((dict(SHORT, nextResetTime=NOW), WEEK), (WEEK,)):
             self.stdin.buffer.read.return_value = json.dumps(envelope(*rows)).encode()

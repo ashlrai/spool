@@ -357,7 +357,7 @@ def readings(rows, now, *, summary=False, states=None):
         milliseconds = row.get("nextResetTime")
         reset = reset_time(milliseconds, now, period)
         windows[period] = {"remaining_bps": remaining_bps(used), "reset_at": reset}
-        if summary or states is not None:
+        if summary or (states is not None and reset is None):  # Only a refusal reads states.
             state = summary_state(milliseconds, used, reset, now, period)
             if states is not None:
                 states[period] = {"state": state}
