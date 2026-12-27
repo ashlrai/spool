@@ -858,7 +858,9 @@ impl Server {
         } else if book.host.as_ref() == Some(&request.host) {
             // Tailscale names the caller inside the network, and never does
             // for its public Funnel. No name means the internet.
-            if on_tailnet(&request.host) && request.login.is_none() {
+            if on_tailnet(&request.host)
+                && request.login.as_deref().is_none_or(|login| login.is_empty())
+            {
                 return Err(fail(403, "Open Spool from your private network"));
             }
             "https"

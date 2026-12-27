@@ -638,6 +638,7 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
     let host = "Host: mac.tail1.ts.net\r\nOrigin: https://mac.tail1.ts.net\r\n";
     let named = |who: &str| format!("{host}Tailscale-User-Login: {who}\r\n");
     assert_eq!(state(host), 403);
+    assert_eq!(state(&named("")), 403);
     let code =
         factory.json(&["remote", "pair", "--url", "https://mac.tail1.ts.net"])["code"].clone();
     let body = Some(json!({"code":code,"name":"Phone"}));
