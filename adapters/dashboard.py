@@ -455,13 +455,13 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         checked_rows = {}
         check = lru_cache(maxsize=32)(require_text)
         for row in rows:
-            checked = row
-            if id(row) not in checked_rows:
+            checked = checked_rows.get(id(row))
+            if checked is None:
                 checked = meter_row(row, check)
                 if isinstance(row, tuple):
                     if len(checked_rows) == 32:
                         del checked_rows[next(iter(checked_rows))]
-                    checked_rows[id(row)] = row
+                    checked_rows[id(row)] = checked
             label = checked[0]
             if label in mapped:
                 if label in by_label:

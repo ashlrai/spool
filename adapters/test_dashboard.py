@@ -30,6 +30,26 @@ class Dashboard(unittest.TestCase):
         result = D["normalize"]("claude", [row], ZONE, NOW, ["This week=main"])
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
 
+    def test_repeated_tuple_rows_keep_the_checked_label(self):
+        disguised = [False]
+
+        class Disguised(tuple):
+            def __getitem__(self, index):
+                if index == 0 and disguised[0]:
+                    return "This week"
+                return super().__getitem__(index)
+
+        row = Disguised(["Unused", "0% used", "Resets Thursday 6:00 PM"])
+
+        class Rows(list):
+            def __iter__(self):
+                yield row
+                disguised[0] = True
+                yield row
+
+        with self.assertRaises(D["MeterMissing"]):
+            D["normalize"]("claude", Rows(), ZONE, NOW, ["This week=main"])
+
     def test_clock_hour_requires_a_12_hour_marker(self):
         for marker, expected in (("AM", 0), ("PM", 12)):
             self.assertEqual(D["clock_hour"]("12", marker), expected)
