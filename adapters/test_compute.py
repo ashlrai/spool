@@ -458,6 +458,22 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
         self.assertEqual(checks.match.call_count, 1)
 
+    def test_running_trims_only_rows_that_contain_a_model_server_name(self):
+        trimmed = []
+
+        class Line(bytes):
+            def rstrip(self, *args):
+                trimmed.append(bytes(self))
+                return super().rstrip(*args)
+
+        lines = [Line(f"1024 0:01.00 worker{number}\n".encode()) for number in range(12)]
+        lines.append(Line(b"1024 0:01.00 omlx-server\r\n"))
+        output = contextlib.nullcontext(Mock(stdout=Mock(readline=Mock(side_effect=lines + [b""])), returncode=0))
+        with patch.object(m.subprocess, "Popen", return_value=output):
+            rows = list(m.running())
+        self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
+        self.assertEqual(trimmed, [b"1024 0:01.00 omlx-server\r\n"])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"
