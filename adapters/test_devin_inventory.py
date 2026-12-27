@@ -1,5 +1,6 @@
 """Devin CLI capability fixtures. No sign-ins, model calls or persistent changes."""
 
+import errno
 from io import BytesIO
 import json
 import os
@@ -2767,6 +2768,29 @@ class DevinCommandTests(unittest.TestCase):
             "check the output destination and try again",
         )
         self.assertNotIn(PRIVATE, str(stopped.exception.code))
+
+    def test_full_disk_or_device_error_during_report_write_names_the_output(self):
+        for code in (errno.ENOSPC, errno.EIO):
+
+            class Output:
+                def write(self, data):
+                    return len(data)
+
+                def flush(self):
+                    raise OSError(code, PRIVATE)
+
+            with (
+                self.subTest(code=code),
+                patch.object(sys, "argv", [devin.__file__]),
+                patch.object(sys, "stdout", Output()),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(
+                stopped.exception.code,
+                "Devin inventory could not write its report; "
+                "check the output destination and try again",
+            )
 
     def test_unexpected_inventory_failure_says_how_to_retry(self):
         with (
