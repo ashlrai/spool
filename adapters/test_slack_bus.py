@@ -688,6 +688,10 @@ class SlackTests(unittest.TestCase):
                 receipt = bus.proof(packet, dict(base, **extra), True)
                 self.assertEqual(receipt["text"], text)
                 self.assertNotIn("PRIVATE_FILE", json.dumps(receipt))
+        row = dict(base, subtype="file_share")
+        del row["files"]
+        receipt = bus.proof(packet, row, True)
+        self.assertEqual(receipt["text"], "[file not imported]")
 
     def test_a_file_reply_with_only_whitespace_does_not_block_later_replies(self):
         root, shared, answer = (f"1700000000.00000{n}" for n in "123")
