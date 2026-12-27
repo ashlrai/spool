@@ -332,6 +332,29 @@ fn quotes_left_are_not_counted_again_for_every_field() {
 }
 
 #[test]
+fn escaped_quotes_are_not_rescanned_for_every_unfinished_line() {
+    let text = "\\\"\n".repeat(1_000);
+    let len = text.len();
+    let mut inspected = 0;
+    let found = odd::word_with(text.as_bytes(), len, || inspected += 1);
+    assert_eq!(found, len..len);
+    assert!(
+        inspected <= 3 * len,
+        "inspected {inspected} bytes of a text of {len}"
+    );
+
+    let text = format!("{text}\"next\"");
+    let total = text.len();
+    let mut inspected = 0;
+    let found = odd::word_with(text.as_bytes(), len + 1, || inspected += 1);
+    assert_eq!(found, len..total);
+    assert!(
+        inspected <= 3 * total,
+        "inspected {inspected} bytes of a text of {total}"
+    );
+}
+
+#[test]
 fn repeating_an_empty_segment_does_not_copy() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;

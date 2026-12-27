@@ -214,46 +214,60 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
     };
     // Where the quotes left were last counted, and whether their number was odd.
     let mut left = [None; 2];
+    // Before the next quote of the same kind, closes gives the same answer.
+    let mut cached = [None; 2];
     let mut closes = |rest: &[u8], quote: u8| {
+        let pos = text.len() - rest.len();
+        let slot = usize::from(quote == b'"');
+        if let Some((until, answer)) = cached[slot]
+            && pos < until
+        {
+            return answer;
+        }
         let Some(i) = next_quote(rest, quote) else {
+            cached[slot] = Some((text.len() + 1, false));
             return false;
         };
-        if i > 0 && !apart(&rest[i - 1]) {
+        let next_at = pos + i;
+        let answer = if i > 0 && !apart(&rest[i - 1]) {
             // Inside a word it is an apostrophe.
-            return quote == b'"'
+            quote == b'"'
                 || rest
                     .get(i + 1)
-                    .is_none_or(|b| b.is_ascii() && !b.is_ascii_alphanumeric());
-        }
-        // This quote may open the next field instead. See where that would end.
-        let next = &rest[i + 1..];
-        let Some(end) = next_quote(next, quote) else {
-            return true;
+                    .is_none_or(|b| b.is_ascii() && !b.is_ascii_alphanumeric())
+        } else {
+            // This quote may open the next field instead. See where that would end.
+            let next = &rest[i + 1..];
+            if let Some(end) = next_quote(next, quote) {
+                let after = &next[end + 1..];
+                if !apart(&next[0]) {
+                    false
+                } else if after.first().is_some_and(|b| !apart(b)) {
+                    true
+                } else if !apart(&next[end - 1]) || after.first().is_none_or(u8::is_ascii_control) {
+                    false
+                } else {
+                    // Separators on both sides: an odd number of quotes left means this one closes.
+                    // Count them all once. Later only take off those passed since.
+                    let start = text.len() - after.len();
+                    let counted = &mut left[slot];
+                    let (mut passed, mut odd) = match *counted {
+                        Some((from, odd)) => (&text[from..start], odd),
+                        None => (after, false),
+                    };
+                    while let Some(i) = next_quote(passed, quote) {
+                        odd = !odd;
+                        passed = &passed[i + 1..];
+                    }
+                    *counted = Some((start, odd));
+                    odd
+                }
+            } else {
+                true
+            }
         };
-        if !apart(&next[0]) {
-            return false;
-        }
-        let after = &next[end + 1..];
-        if after.first().is_some_and(|b| !apart(b)) {
-            return true;
-        }
-        if !apart(&next[end - 1]) || after.first().is_none_or(u8::is_ascii_control) {
-            return false;
-        }
-        // Separators on both sides: an odd number of quotes left means this one closes.
-        // Count them all once. Later only take off those passed since.
-        let start = text.len() - after.len();
-        let counted = &mut left[usize::from(quote == b'"')];
-        let (mut passed, mut odd) = match *counted {
-            Some((from, odd)) => (&text[from..start], odd),
-            None => (after, false),
-        };
-        while let Some(i) = next_quote(passed, quote) {
-            odd = !odd;
-            passed = &passed[i + 1..];
-        }
-        *counted = Some((start, odd));
-        odd
+        cached[slot] = Some((next_at, answer));
+        answer
     };
     let mut open = None;
     let mut escaped = false;
