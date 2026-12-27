@@ -496,7 +496,7 @@ def write_report(data):
         # Windows can report a closed pipe as an invalid argument on flush.
         timed_out = isinstance(error, TimeoutError)
         unreachable = getattr(error, "errno", -1) in [
-            getattr(errno, name, 0) for name in ("ENETDOWN", "ENETUNREACH", "EHOSTUNREACH")]
+            getattr(errno, name, 0) for name in ("ENETDOWN", "ENETUNREACH", "EHOSTUNREACH", "EHOSTDOWN", "ENOTCONN")]
         if isinstance(error, ValueError):
             if not sys.stdout.closed:
                 raise

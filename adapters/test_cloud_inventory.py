@@ -971,7 +971,7 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", str(error.exception))
 
     def test_unreachable_output_network_says_how_to_retry(self):
-        for code in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH):
+        for code in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EHOSTDOWN, errno.ENOTCONN):
             with self.subTest(code=code):
                 stdout = Mock()
                 stdout.flush.side_effect = OSError(code, "PRIVATE_peer")
