@@ -626,6 +626,34 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(glm_usage.os.environ["SSL_CERT_FILE"], PRIVATE)
         self.assertEqual(glm_usage.os.environ["SSL_CERT_DIR"], PRIVATE)
 
+    def test_concurrent_tls_setup_ignores_certificate_locations(self):
+        names = ("SSL_CERT_FILE", "SSL_CERT_DIR")
+        calls, seen = [], []
+        first, second, restored = threading.Event(), threading.Event(), threading.Event()
+
+        def certs():
+            calls.append(None)
+            if len(calls) == 1:
+                first.set()
+                second.wait(0.5)  # Times out when the second setup has to wait its turn.
+            else:
+                second.set()
+                restored.wait(5)
+            seen.append([name for name in names if name in glm_usage.os.environ])
+
+        glm_usage.os.environ.update(dict.fromkeys(names, PRIVATE))
+        self.tls.return_value.load_default_certs.side_effect = certs
+        with ThreadPoolExecutor(2) as pool:
+            one = pool.submit(glm_usage.trust)
+            self.assertTrue(first.wait(5))
+            two = pool.submit(glm_usage.trust)
+            one.result(5)
+            restored.set()
+            two.result(5)
+        self.assertEqual(seen, [[], []])
+        for name in names:
+            self.assertEqual(glm_usage.os.environ[name], PRIVATE)
+
     def test_fetch_reuses_the_tls_context_across_calls(self):
         expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
         for _ in range(2):

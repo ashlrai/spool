@@ -27,6 +27,7 @@ import signal
 import socket
 import stat
 import sys
+import threading
 import time
 from types import MappingProxyType
 
@@ -51,16 +52,21 @@ TOO_LARGE = "The quota response is too large. " + RETRY_FETCH
 PLAN_KEY_GUIDANCE = "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
+# The environment belongs to the process: one thread must not restore it while another loads.
+TRUST_LOCK = threading.Lock()
+
+
 def isolated_trust(load=trust):
-    saved = {
-        name: os.environ.pop(name)
-        for name in ("SSL_CERT_FILE", "SSL_CERT_DIR")
-        if name in os.environ
-    }
-    try:
-        return load()
-    finally:
-        os.environ.update(saved)
+    with TRUST_LOCK:
+        saved = {
+            name: os.environ.pop(name)
+            for name in ("SSL_CERT_FILE", "SSL_CERT_DIR")
+            if name in os.environ
+        }
+        try:
+            return load()
+        finally:
+            os.environ.update(saved)
 
 
 # Every fetch of this process shares one context.
