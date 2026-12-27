@@ -222,15 +222,8 @@ def named(model, chip):
 
 
 def read_label(path):
-    def read():
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(open_unfollowed(path, flags), "rb") as file:
-            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                return None
-            raw = file.read(4097)
-        return raw.decode("utf-8", "replace") if len(raw) <= 4096 else None
-
-    return label(optional(read))
+    raw = optional(read_unfollowed, path, 4096)
+    return label(raw.decode("utf-8", "replace")) if raw else None
 
 
 def text_lines(raw, **kwargs):
@@ -909,7 +902,8 @@ def collect(disk_only=False):
             optional(machine.close)
 
 
-def open_unfollowed(path, flags):
+def open_unfollowed(path):
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     if nofollow:
         return os.open(path, flags | nofollow)
@@ -925,6 +919,18 @@ def open_unfollowed(path, flags):
     return msvcrt.open_osfhandle(handle, flags)
 
 
+def read_unfollowed(path, limit, seen=None):
+    # All bytes of a small regular file. With seen, it has to be that same file.
+    with os.fdopen(open_unfollowed(path), "rb") as file:
+        found = os.fstat(file.fileno())
+        if not stat.S_ISREG(found.st_mode) or (seen and not os.path.samestat(seen, found)):
+            raise ValueError
+        raw = file.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError
+    return raw
+
+
 def spool():
     # What Spool's own updater wrote down about the command line here.
     # Open the regular file that was seen, never a symlink put in its place.
@@ -932,15 +938,7 @@ def spool():
     before = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(before.st_mode):
         raise ValueError
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(open_unfollowed(path, flags), "rb") as file:
-        after = os.fstat(file.fileno())
-        if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after):
-            raise ValueError
-        raw = file.read(64 * 1024 + 1)
-    if len(raw) > 64 * 1024:
-        raise ValueError
-    record = json.loads(raw)
+    record = json.loads(read_unfollowed(path, 64 * 1024, before))
     for place in record["places"].values():
         if not isinstance(place, dict) or place.get("kind") != "cli":
             continue
