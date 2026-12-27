@@ -967,6 +967,7 @@ private func accountReading(_ site: UsageSite, _ account: String, replacing prio
         view = try grokRows(area,account:account,field:field,descend:children)
     }
     try check(try only(areas(site)) == area)
+    try check(permitted(area,site:site))
     return Render(area:area,panel:view.panel,data:try panelData(view.rows))
 }
 

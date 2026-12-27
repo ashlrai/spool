@@ -1296,6 +1296,7 @@ var renameConfirm = false
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0, urlReads = 0
+var navigateOnAreaCall = 0
 var busyReads = [AXUIElement:Int](), slowPolls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
@@ -1331,6 +1332,7 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
 var windowRoot: AXUIElement? = nil
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     areaCalls += 1
+    if areaCalls == navigateOnAreaCall { fields[page]!["AXURL"] = URL(string:"https://example.com")! }
     if let windowRoot = windowRoot {
         guard role(windowRoot) == "AXWindow" else { return [] }
         return try children(windowRoot).filter { role($0) == "AXWebArea" && permitted($0,site:site) }
@@ -1881,7 +1883,12 @@ let refreshedGrok = try refreshed(selected:{ grokTab }, prior:{ _ in
 precondition(poll == 12 && staleGrokReads == 0 && staleGrokAreas == 10)
 urlReads = 0
 precondition((try? accountReading(.grok,"Example Plan")) != nil)
-precondition(urlReads == 1)
+precondition(urlReads == 2)
+areaCalls = 0
+navigateOnAreaCall = 2
+precondition((try? accountReading(.grok,"Example Plan")) == nil)
+navigateOnAreaCall = 0
+fields[page]!["AXURL"] = URL(string:UsageSite.grok.urls[0])!
 precondition(String(data:refreshedGrok,encoding:.utf8) == #"[["weekly","2% used","Resets Dec 28, 2026 (UTC)"]]"#)
 do {
     _ = try opened(target:grokTab, lookup:{ grokTab }, read:{ _ in
