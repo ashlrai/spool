@@ -2050,6 +2050,15 @@ SHELL = """Use the "run" tool for what your own shell cannot do, such as tests i
 ASK = """Ask only for what you truly cannot decide or do yourself: end with a line that starts with "Ask the operator:", say what you need and what you would do, and list up to four choices below it, each in a line that starts with "- ". Do all that needs no answer first."""
 
 
+def line_diff(name, old, new):
+    """What a rejected attempt changed. The agent's copy has the old text."""
+    import difflib
+
+    old, new = (re.findall(r"[^\n]*\n|[^\n]+", text) for text in (old, new))
+    return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                   for line in difflib.unified_diff(old, new, name, name))
+
+
 def hands_prompt(request, args, apps):
     parts = [request["goal"].strip(), HANDS, *([apps] if apps else []), *([SHELL] if args.shell else [])]
     if request["role"] == "writer":
@@ -2061,7 +2070,12 @@ def hands_prompt(request, args, apps):
     if request["briefs"]:
         parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
     if request["feedback"]:
-        parts.append(f"The last attempt was not accepted. What the checks said:\n{model_feedback(request)}")
+        said = model_feedback(request)
+        rejected = said.pop("rejected_edits", {}) if isinstance(said, dict) else {}
+        parts.append(f"The last attempt was not accepted. What the checks said:\n{said}")
+        if rejected:
+            diffs = "".join(line_diff(name, request["files"][name], text) for name, text in rejected.items())
+            parts.append(f"What that attempt changed:\n{diffs}")
     return "\n\n".join([*parts, end, ASK]).encode()
 
 

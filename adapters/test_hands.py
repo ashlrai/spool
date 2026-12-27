@@ -66,7 +66,8 @@ class HandsTests(unittest.TestCase):
 
     def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, worker=WORKER, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
-                       briefs=[], writable=["sum.py", "new.py"], feedback="", **more)
+                       briefs=[], writable=["sum.py", "new.py"], feedback="")
+        request.update(more)
         env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
         if apps:
             env["SPOOL_APPS"] = json.dumps(apps)
@@ -257,6 +258,16 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         done = subprocess.run([sys.executable, "-I", WORKER, "claude", "--allow-remote"], input="{}", capture_output=True, text=True,
                               env=dict(HOME=str(self.home), PATH=str(self.bin), SPOOL_APPS='["spool"]'))
         self.assertEqual((done.returncode, done.stderr), (1, "using apps needs --project\n"))
+
+    def test_a_retry_shows_only_what_the_rejected_attempt_changed(self):
+        old = "".join(f"line {n}\n" for n in range(3000))
+        new = old.replace("line 500\n", "other\n")
+        feedback = json.dumps(dict(version=1, stage="retry", hints=["the sum is wrong"], previous_edits={"sum.py": new}))
+        code, _ = self.work("pathlib.Path('new.py').write_text('x')", files={"sum.py": old, "new.py": ""}, feedback=feedback)
+        self.assertEqual(code, 0)
+        self.assertIn("the sum is wrong", self.seen["said"])
+        self.assertIn("-line 500\n+other\n", self.seen["said"])
+        self.assertLess(len(self.seen["said"]), len(new) // 10)
 
     def test_a_reader_reports_and_changes_nothing(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
