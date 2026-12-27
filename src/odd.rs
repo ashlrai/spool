@@ -539,9 +539,10 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             hide_reader_panics();
-            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || drop(read),
-            )));
+            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
+            // Cleanup may have replaced it too, and what is dropped next may hold input.
+            hide_reader_panics();
+            drop(dropped);
         }));
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok()))
             .ok()

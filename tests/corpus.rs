@@ -1550,6 +1550,51 @@ fn reader_panic_payload_drop_in_a_process_of_its_own() {
 }
 
 #[test]
+fn reader_cleanup_that_drops_the_panic_hook_does_not_print_the_input() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "reader_cleanup_drops_the_panic_hook_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-cleanup-text"), "{log}");
+    assert!(
+        log.contains("the reader panicked before answering input 1"),
+        "{log}"
+    );
+}
+
+#[test]
+#[ignore]
+fn reader_cleanup_drops_the_panic_hook_in_a_process_of_its_own() {
+    struct Payload(Vec<u8>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            panic!("invalid input: {}", String::from_utf8_lossy(&self.0));
+        }
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            drop(std::panic::take_hook());
+        }
+    }
+    let failed = std::panic::catch_unwind(|| {
+        let guard = Guard;
+        odd::each(vec!["private-cleanup-text".to_string()], move |text| {
+            let _ = &guard;
+            std::panic::panic_any(Payload(text.to_vec()));
+        });
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn dropping_a_readers_thread_local_does_not_print_the_input() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
