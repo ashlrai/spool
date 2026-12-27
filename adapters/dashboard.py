@@ -458,19 +458,28 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         require(isinstance(rows, (list, tuple)))
         checked_rows = {}
         check = lru_cache(maxsize=32)(require_text)
-        for row in rows:
-            _, checked = checked_rows.get(id(row), (None, None))
-            if checked is None:
-                checked = meter_row(row, check)
-                if isinstance(row, tuple):
-                    if len(checked_rows) == 32:
-                        del checked_rows[next(iter(checked_rows))]
-                    checked_rows[id(row)] = row, checked
-            label = checked[0]
-            if label in mapped:
-                if label in by_label:
-                    raise DuplicateMeter(label)
-                by_label[label] = checked
+        duplicated = {}
+        try:
+            for row in rows:
+                _, checked = checked_rows.get(id(row), (None, None))
+                if checked is None:
+                    checked = meter_row(row, check)
+                    if isinstance(row, tuple):
+                        if len(checked_rows) == 32:
+                            del checked_rows[next(iter(checked_rows))]
+                        checked_rows[id(row)] = row, checked
+                label = checked[0]
+                if label in mapped:
+                    if label in by_label:
+                        duplicated[label] = None
+                        if len(duplicated) == len(mapped):
+                            break
+                    by_label[label] = checked
+        except ValueError:
+            if not duplicated:
+                raise
+        if duplicated:
+            raise DuplicateMeter(*duplicated)
         missing = [key for key in mapped if key not in by_label]
         if missing:
             raise MeterMissing(", ".join(map(repr, missing)))
@@ -667,7 +676,7 @@ if __name__ == "__main__":
                     "Focus the provider's usage page or correct the LABEL in --map."
                 ),
                 DuplicateMeter: (
-                    "The page was read, but more than one meter labeled {0!r} is visible. "
+                    "The page was read, but more than one meter labeled {0} is visible. "
                     "Narrow the focused page or choose a unique LABEL in --map."
                 ),
                 UnclearDeadline: (
@@ -713,5 +722,7 @@ if __name__ == "__main__":
                 "Check the focused page, account, grant and displayed time zone.",
             )
             if "{0" in message:
-                message = message.format(str(error))
+                message = message.format(
+                    ", ".join(map(repr, error.args)) if isinstance(error, DuplicateMeter) else str(error)
+                )
         sys.exit(f"No observation. {message}")
