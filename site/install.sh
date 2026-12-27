@@ -1,11 +1,11 @@
 #!/bin/sh
 # Install the newest Spool command line, or update it:
 #
-#   curl -fsSL https://spool.ashlr.ai/install.sh | sh
+#   curl -fsSL https://spoolsf.com/install.sh | sh
 #
 # The same with the app:
 #
-#   curl -fsSL https://spool.ashlr.ai/install.sh | sh -s -- --app
+#   curl -fsSL https://spoolsf.com/install.sh | sh -s -- --app
 #
 # It compares each file with the checksum of its release. The command line goes to
 # ~/.local/bin, or to SPOOL_INSTALL_DIR, and the Mac app to ~/Applications. On Debian

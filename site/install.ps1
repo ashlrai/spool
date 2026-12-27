@@ -1,10 +1,10 @@
 # Install the newest Spool command line, or update it:
 #
-#   irm https://spool.ashlr.ai/install.ps1 | iex
+#   irm https://spoolsf.com/install.ps1 | iex
 #
 # The same with the app:
 #
-#   $env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex
+#   $env:SPOOL_APP = 1; irm https://spoolsf.com/install.ps1 | iex
 #
 # It compares each file with the checksum of its release. The command line goes to
 # %LOCALAPPDATA%\Programs\Spool, or to SPOOL_INSTALL_DIR. The app has a setup program,

@@ -532,10 +532,10 @@ def notes(tag, before, release, sent=()):
 For the command line alone, one line is enough, also to update:
 
 ```sh
-curl -fsSL https://spool.ashlr.ai/install.sh | sh
+curl -fsSL https://spoolsf.com/install.sh | sh
 ```
 
-On Windows it is `irm https://spool.ashlr.ai/install.ps1 | iex`.
+On Windows it is `irm https://spoolsf.com/install.ps1 | iex`.
 
 To update the app, put the new one in the place of the old one, or [let Spool do it]({docs}/releases.md#keep-spool-up-to-date). Your pool, limits and jobs stay. Your system may ask before it opens the app: [what to do then]({docs}/releases.md#open-the-app-for-the-first-time).
 

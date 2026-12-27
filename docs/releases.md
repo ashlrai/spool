@@ -4,15 +4,15 @@ One line puts the newest command line on your computer, and the app too if you a
 Run it again to update.
 
 ```sh
-curl -fsSL https://spool.ashlr.ai/install.sh | sh
+curl -fsSL https://spoolsf.com/install.sh | sh
 ```
 
 With Homebrew on a Mac or Linux:
 `brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
 
 For the app, end the line with `| sh -s -- --app`. On Windows the line is
-`irm https://spool.ashlr.ai/install.ps1 | iex`, and with the app
-`$env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex`.
+`irm https://spoolsf.com/install.ps1 | iex`, and with the app
+`$env:SPOOL_APP = 1; irm https://spoolsf.com/install.ps1 | iex`.
 
 The script for [macOS and Linux](../site/install.sh) or for [Windows](../site/install.ps1)
 takes the files for your system, compares each with the checksum of its release and sees
@@ -217,7 +217,7 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 Some agents have a computer of their own at their maker, and you cannot reach it. Such an
 agent can install Spool itself. Send it this:
 
-> Install Spool on your computer with `curl -fsSL https://spool.ashlr.ai/install.sh | sh`.
+> Install Spool on your computer with `curl -fsSL https://spoolsf.com/install.sh | sh`.
 > It also needs Python 3.9 and GitHub's command line, 2.88.1 or newer. Then run
 > `~/.local/bin/spool upkeep self update` once a day and tell me what it says.
 
