@@ -105,10 +105,8 @@ def stamp(info):
 
 
 def lookup(folder, name):
-    try:
+    with suppress(FileNotFoundError):
         return os.stat(name, dir_fd=folder, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
 
 
 def read(folder, name):
