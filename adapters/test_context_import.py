@@ -1866,6 +1866,15 @@ class Import(unittest.TestCase):
         converter.write_packet(self.output, converter.encode({"version": 1}))
         self.assertEqual(self.output.read_bytes(), converter.encode({"version": 1}) + b"\n")
 
+    def test_read_only_disk_says_to_choose_a_writable_folder(self):
+        packet = converter.encode({"version": 1})
+        with mock.patch.object(converter.os, "open", side_effect=OSError(errno.EROFS, "read-only")):
+            with self.assertRaisesRegex(converter.Refused, "^output_read_only_choose_writable_folder$"):
+                converter.write_packet(self.output, packet)
+        self.assertFalse(self.output.exists())
+        converter.write_packet(self.output, packet)
+        self.assertEqual(self.output.read_bytes(), packet + b"\n")
+
     def test_exceeded_disk_quota_says_to_free_space_and_retry(self):
         packet = converter.encode({"version": 1})
         for call in ("open", "fsync"):
