@@ -2007,6 +2007,20 @@ class Integrations(unittest.TestCase):
                 os.chdir(old_cwd)
         self.assertEqual(Path(cli.call_args[0][1]).parent, home)
 
+    def test_unwritable_home_does_not_stop_a_scan_with_a_relative_temp_setting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            spare = root / "spare"
+            spare.mkdir()
+            settings = {"HOME": str(root / "missing"), "TMPDIR": ".", "TEMP": str(spare)}
+            with (
+                patch.dict(os.environ, settings),
+                patch("integrations.run_cli", return_value=b"unsupported") as cli,
+            ):
+                scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(cli.call_count, 1)
+        self.assertEqual(Path(cli.call_args[0][1]).parent, spare)
+
     @unittest.skipIf(os.name == "nt", "test executables use Unix shebangs")
     def test_isolated_stdin_invocation_with_fake_clis(self):
         with tempfile.TemporaryDirectory() as directory:

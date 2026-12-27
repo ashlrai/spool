@@ -576,11 +576,17 @@ def scan(cli, binary, keys, deadline, path=None):
                 profile = home
             env.update(USERPROFILE=profile, SYSTEMROOT=systemroot)
         # A relative temp setting would put scratch, and so the CLI, inside the current project.
-        temps = filter(None, map(os.environ.get, ("TMPDIR", "TEMP", "TMP")))
-        local = any(not absolute_entry(temp) and os.path.isdir(temp) for temp in temps)
-        scratch = tempfile.TemporaryDirectory(
-            prefix="spool-integrations-", dir=home if local else None
-        )
+        temps = list(filter(None, map(os.environ.get, ("TMPDIR", "TEMP", "TMP"))))
+        places = [None]
+        if any(not absolute_entry(temp) and os.path.isdir(temp) for temp in temps):
+            shared = os.path.join(env["SYSTEMROOT"], "Temp") if WINDOWS else "/tmp"
+            places = [home, *filter(absolute_entry, temps), shared]
+        for place in places:
+            with suppress(OSError):
+                scratch = tempfile.TemporaryDirectory(prefix="spool-integrations-", dir=place)
+                break
+        else:
+            raise OSError()
         try:
             cwd = scratch.name
             # Scratch files must not land in the shared system temp directory.
