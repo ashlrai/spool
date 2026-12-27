@@ -2416,6 +2416,29 @@ test("reject non-string resolved models before they reach the model list", async
   assert.equal(called, false);
 });
 
+test("match an invalid model target once when it is also a picker name", async () => {
+  const targets = Array.from({ length: 100 }, (_, i) => `claude-sonnet-latest-${i}`);
+  const rows = [
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    ...targets.map((target) => ({ value: "sonnet", resolvedModel: target })),
+    ...targets.map((value) => ({ value })),
+  ];
+  const original = RegExp.prototype.exec;
+  let matches = 0;
+  RegExp.prototype.exec = function (text) {
+    if (this.source.includes("claude-") && text.startsWith("claude-sonnet-latest-")) matches++;
+    return original.call(this, text);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    RegExp.prototype.exec = original;
+  }
+  assert.deepEqual(Object.keys(sample.models.claude), ["opus"]);
+  assert.equal(matches, targets.length);
+});
+
 test("match a repeated rejected model target only once", async () => {
   const rows = Array.from({ length: 256 }, () => ({
     value: "claude-opus-5-6",

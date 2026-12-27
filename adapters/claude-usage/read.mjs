@@ -171,7 +171,7 @@ function inventory(rows) {
     const key = stripContext(value);
     const alias = MODEL_ALIASES.has(key);
     if (invalid.has(key)) continue;
-    const keyMatch = alias ? null : (matches[key] ??= EXACT_MODEL.exec(key));
+    const keyMatch = alias ? null : (matches[key] ??= (EXACT_MODEL.exec(key) || false));
     if (!alias && !keyMatch) {
       invalid.add(key);
       continue;
@@ -182,7 +182,7 @@ function inventory(rows) {
     if (id !== key && unmatched.has(id)) continue;
     const prev = seen.get(key);
     if (prev === id) continue;
-    const match = id.length <= 128 && (id === key ? keyMatch : (matches[id] ??= EXACT_MODEL.exec(id)));
+    const match = id.length <= 128 && (id === key ? keyMatch : (matches[id] ??= (EXACT_MODEL.exec(id) || false)));
     if (!match) {
       if (id !== key) unmatched.add(id);
       continue;
