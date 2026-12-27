@@ -31,18 +31,15 @@ func clearSnapshot() {
     knownSubroles.removeAll()
     knownParents.removeAll()
 }
-func role(_ node: AXUIElement) -> String {
-    if let known = knownRoles[node] { return known }
-    let value = text(node, "AXRole")
-    knownRoles[node] = value
+func cached<Key: Hashable, Value>(_ key: Key, cache: inout [Key: Value],
+                                  _ body: (Key) throws -> Value) rethrows -> Value {
+    if let known = cache[key] { return known }
+    let value = try body(key)
+    cache[key] = value
     return value
 }
-func subrole(_ node: AXUIElement) -> String {
-    if let known = knownSubroles[node] { return known }
-    let value = text(node, "AXSubrole")
-    knownSubroles[node] = value
-    return value
-}
+func role(_ node: AXUIElement) -> String { cached(node, cache: &knownRoles) { text($0, "AXRole") } }
+func subrole(_ node: AXUIElement) -> String { cached(node, cache: &knownSubroles) { text($0, "AXSubrole") } }
 func address(_ node: AXUIElement) -> String? { (attr(node, "AXURL") as? URL)?.absoluteString }
 func named(_ node: AXUIElement, _ label: String) -> Bool {
     text(node,"AXDescription") == label || text(node,"AXTitle") == label
@@ -60,10 +57,7 @@ func oneChrome<T>(_ apps: [T]) throws -> T {
 var knownPatterns = [String:NSRegularExpression]()
 func cachedRegex(_ pattern: String, cache: inout [String:NSRegularExpression],
                  compile: (String) throws -> NSRegularExpression = { try NSRegularExpression(pattern:$0) }) throws -> NSRegularExpression {
-    if let cached = cache[pattern] { return cached }
-    let expression = try compile(pattern)
-    cache[pattern] = expression
-    return expression
+    try cached(pattern, cache: &cache) { try compile($0) }
 }
 func regexMatches(_ value: String, _ pattern: String, cache: inout [String:NSRegularExpression],
                   compile: (String) throws -> NSRegularExpression = { try NSRegularExpression(pattern:$0) }) -> Bool {
@@ -226,10 +220,9 @@ func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skippin
 func resetLabels(_ labels: [String], matching: (String, String) -> Bool = matches) -> [String] {
     var cache = [String:Bool]()
     return labels.filter {
-        if let known = cache[$0] { return known }
-        let found = $0.hasPrefix("Resets ") && matching($0,#"^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M$"#)
-        cache[$0] = found
-        return found
+        cached($0, cache: &cache) { value in
+            value.hasPrefix("Resets ") && matching(value,#"^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M$"#)
+        }
     }
 }
 
@@ -447,18 +440,12 @@ func allDistinct<Row: Hashable>(_ rows: [Row]) -> Bool { Set(rows).count == rows
 func pagination(_ name: String, cache: inout [String:Bool],
                 normalize: (String) -> String = { text($0).lowercased() },
                 matching: (String, String) -> Bool = matches) -> Bool {
-    if let known = cache[name] { return known }
-    let found = matching(normalize(name),#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|(?:next|previous|prev) [0-9]+ rows?|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev|first|last)$"#)
-    cache[name] = found
-    return found
+    cached(name, cache: &cache) { matching(normalize($0),#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|(?:next|previous|prev) [0-9]+ rows?|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev|first|last)$"#) }
 }
 
 func hasControls(_ value: String, cache: inout [String:Bool],
                  matching: (String, String) -> Bool = matches) -> Bool {
-    if let known = cache[value] { return known }
-    let found = matching(value,#"\p{C}"#)
-    cache[value] = found
-    return found
+    cached(value, cache: &cache) { matching($0,#"\p{C}"#) }
 }
 
 // Only the two organization dashboards expose table data. Collect metadata
@@ -540,10 +527,7 @@ func grantRows<Element: Equatable>(
         try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
         let raw = try field(node,"AXValue").unwrap()
         try check(raw.utf8.count <= 1024 && !hasControls(raw,cache:&controlCache))
-        if let known = textCache[raw] { return known }
-        let normalized = normalize(raw)
-        textCache[raw] = normalized
-        return normalized
+        return cached(raw, cache: &textCache) { normalize($0) }
     }
     var candidates = [(Element,[Element])]()
     for table in tables {
