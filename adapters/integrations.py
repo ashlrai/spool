@@ -162,6 +162,16 @@ class Conflict(dict):
     """A record whose rows disagreed. Later rows must not restore what was cleared."""
 
 
+def has_evidence(record):
+    return (
+        record["enabled"] is not None
+        or record["reachable"] is not None
+        or record["callable"] is not None
+        or record["auth"] != "unknown"
+        or record["tools"] is not None
+    )
+
+
 def merge(known, record):
     if not record or not record["id"]:
         return 1
@@ -169,20 +179,8 @@ def merge(known, record):
     if key not in known:
         known[key] = record
     # A row without evidence has nothing to add or clear.
-    elif known[key] != record and (
-        record["enabled"] is not None
-        or record["reachable"] is not None
-        or record["callable"] is not None
-        or record["auth"] != "unknown"
-        or record["tools"] is not None
-    ):
-        if (
-            known[key]["enabled"] is not None
-            or known[key]["reachable"] is not None
-            or known[key]["callable"] is not None
-            or known[key]["auth"] != "unknown"
-            or known[key]["tools"] is not None
-        ):
+    elif known[key] != record and has_evidence(record):
+        if has_evidence(known[key]):
             # Multiple scopes may disagree. Never mix positive evidence from
             # distinct installations to invent a single working connection.
             if not isinstance(known[key], Conflict):
