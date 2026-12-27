@@ -300,6 +300,8 @@ def on_linux(folders, program, local=False, bwrap=None):
     for folder, held in folders.items():
         os.set_inheritable(held, True)
         binds += ("--bind-fd", str(held), folder)
+        if any(place != folder and Path(place).is_relative_to(folder) for place in places):
+            binds += hidden  # It would show them again. A folder inside them comes later.
     for path in BLOCKED_SOCKETS:
         # A folder to write in that holds it would show it again, so then it is covered later.
         shown = any(Path(path).is_relative_to(folder) for folder in folders)
