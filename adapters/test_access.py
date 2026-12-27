@@ -1526,6 +1526,15 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
                              (1, "Not logged in"))
 
+    def test_a_failed_launch_leaves_no_active_probe(self):
+        launches = set()
+        with patch.object(access, "MAC", False), \
+                patch.object(access.PATH_LISTINGS, "report", (threading.Event(), launches), create=True), \
+                patch.object(access.subprocess, "Popen", side_effect=OSError("cannot launch")):
+            with self.assertRaises(OSError):
+                access.run(self.root, "codex", ("--version",), self.root, time.monotonic()+2)
+        self.assertEqual(launches, set())
+
     def test_deadline_expiring_during_environment_setup_prevents_launch(self):
         now = [0.0]
 

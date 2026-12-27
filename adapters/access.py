@@ -288,6 +288,8 @@ def run(exe, tool, args, folder, deadline):
                                  creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
     finally:
         launch.set_result(child)
+        if child is None:
+            launches.discard(launch)
     limit = 96 * 1024 if not status or tool == "grok" else 16 * 1024
 
     def read(pieces, lock):
