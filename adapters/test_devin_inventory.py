@@ -2684,6 +2684,27 @@ class DevinCommandTests(unittest.TestCase):
         ):
             devin.inventory()
 
+    def test_interrupted_report_write_is_reported_apart_from_other_failures(self):
+        class Output:
+            def write(self, data):
+                return len(data)
+
+            def flush(self):
+                raise BrokenPipeError(PRIVATE)
+
+        with (
+            patch.object(sys, "argv", [devin.__file__]),
+            patch.object(sys, "stdout", Output()),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(devin.__file__, run_name="__main__")
+        self.assertEqual(
+            stopped.exception.code,
+            "Devin inventory could not write its report; "
+            "check the output destination and try again",
+        )
+        self.assertNotIn(PRIVATE, str(stopped.exception.code))
+
     def test_unexpected_inventory_failure_says_how_to_retry(self):
         with (
             patch.object(sys, "argv", [devin.__file__]),

@@ -453,12 +453,18 @@ if __name__ == "__main__":
         sys.exit("Devin inventory takes no arguments; run python3 -I -S devin_inventory.py")
     try:
         print(json.dumps(inventory()[0], separators=(",", ":")))
+        sys.stdout.flush()
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit(TIMEOUT_MESSAGE)
     except KeyboardInterrupt:
         sys.exit("Devin inventory was interrupted; run python3 -I -S devin_inventory.py again")
     except (MissingCLI, MissingEnvironment, UnusableCatalog, FailedCommand) as err:
         sys.exit(str(err))
+    except BrokenPipeError:
+        sys.exit(
+            "Devin inventory could not write its report; "
+            "check the output destination and try again"
+        )
     except Exception:
         sys.exit(
             "Devin inventory failed unexpectedly; "
