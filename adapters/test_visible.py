@@ -1469,7 +1469,7 @@ if (reads !== 20) process.exit(2);
         harness = r"""
 function project(tagName) {
     let checks = 0;
-    const controls = Array.from({length:20}, (_, i) => ({value:"Org " + i, tagName,
+    const controls = Array.from({length:20}, (_, i) => ({value:"Org " + i, tagName, type:"button",
         getAttribute:()=>null, querySelector:()=>null, closest:()=>null}));
     const visible = () => true, text = b => b.value, accounts = [];
     const document = {querySelectorAll:()=>controls};
@@ -1563,7 +1563,7 @@ if (project(link, control('Next page', 'A', 'button')) !== '') process.exit(3);
     def test_input_button_value_names_the_selected_account(self):
         harness = r"""
 function project(value) {
-    const button = {tagName:'INPUT', value, getAttribute:()=>null,
+    const button = {tagName:'INPUT', type:'button', value, getAttribute:()=>null,
         querySelector:()=>null, closest:()=>null};
     const visible = () => true, text = () => undefined, accounts = [];
     const document = {querySelectorAll:()=>[button]};
@@ -1575,6 +1575,23 @@ if (project('Another Org') !== '') process.exit(2);
 if (project('Next page') !== '') process.exit(3);
 """
         self.node(harness, visible._BUTTONS + '\nconst data = {rows:[["ok"]], accounts};\n' + visible._ROWS)
+
+    def test_typed_input_values_never_become_account_names(self):
+        harness = r"""
+function project(type) {
+    const input = {tagName:'INPUT', type, value:'Selected Org',
+        getAttribute:name => name === 'role' ? 'button' : null,
+        querySelector:()=>null, closest:()=>null};
+    const visible = () => true, text = () => '', accounts = [];
+    const document = {querySelectorAll:()=>[input]};
+    BODY
+    return JSON.stringify(accounts);
+}
+if (project('submit') !== '["Selected Org"]') process.exit(1);
+for (const type of ['password', 'text', 'email'])
+    if (project(type) !== '[]') process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
 
     def test_pagination_link_without_rel_is_not_missed(self):
         harness = r"""

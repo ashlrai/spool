@@ -230,7 +230,8 @@ _BUTTONS = r"""
         const tag = (b.tagName || '').toUpperCase();
         if (/pagination/i.test(aria) ||
             (tag === 'A' && /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
-        const name = tag === 'INPUT' ? (b.value || '').trim().replace(/\s+/g, ' ') : text(b);
+        // Only a button input shows its value; any other input holds what was typed.
+        const name = tag === 'INPUT' ? (/^(?:button|submit|reset)$/i.test(b.type) && b.value || '').trim().replace(/\s+/g, ' ') : text(b);
         if ([name, aria && aria.trim().replace(/\s+/g, ' ')].some(v => PAGING.test(v))) return '';
         if (tag === 'A' && b.getAttribute('role') !== 'button') continue;
         // An open menu offers other accounts. Only a button outside it can name this one.
