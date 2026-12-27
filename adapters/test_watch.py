@@ -203,6 +203,22 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_oversized_sources_explain_the_limit(self):
+        self.source.write_bytes(b"x" * (watch.MAX + 1))
+        (unstable,) = self.once(code=1)
+        self.assertEqual(
+            unstable,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_too_large",
+                action="reduce source files to 2097152 bytes or fewer, then run watch again",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_unstable_source_explains_automatic_retry(self):
         self.source.unlink()
         ticks = iter(range(1))

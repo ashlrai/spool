@@ -364,7 +364,9 @@ class Mission:
                     entry = entry if path == last_path else seen.get(path) or updates.get(path)
                     if entry is None:
                         mark = stamp(path)
-                        require(mark[2] <= remaining)
+                        if mark[2] > remaining:
+                            self.unstable_reason = "input_too_large"
+                            raise ValueError()
                         if mark[5] != 1:
                             self.unstable_reason = "input_hardlinked"
                             raise ValueError()
@@ -374,7 +376,9 @@ class Mission:
                         else:
                             seen[path] = entry
                     remaining -= entry[0][2]
-                    require(remaining >= 0)
+                    if remaining < 0:
+                        self.unstable_reason = "input_too_large"
+                        raise ValueError()
                     if entry[0][5] != 1:
                         self.unstable_reason = "input_hardlinked"
                         raise ValueError()
@@ -561,6 +565,8 @@ def main():
                     action = "free process, memory or file descriptor capacity, then run watch again"
                 if reason == "input_hardlinked":
                     action = "remove extra hard links to source files" + (", then " if app.once else "; ") + action
+                if reason == "input_too_large":
+                    action = f"reduce source files to {MAX} bytes or fewer" + (", then " if app.once else "; ") + action
                 if reason in ("input_unstable", "spool_timeout"):
                     check = "check source files" if reason == "input_unstable" else "check that spool responds"
                     action = check + (", then " if app.once else "; ") + action
