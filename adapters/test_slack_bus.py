@@ -446,6 +446,28 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(api.call_args.args[2]["oldest"], deleted[-1]["ts"])
         self.assertEqual([(page["after"], page["replay"]) for page in pages], [(None, False)])
 
+    def test_a_rate_limit_after_a_deleted_page_is_waited_out(self):
+        root, deleted, answer = (f"1700000000.00000{n}" for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        parent = dict(ts=root, text=BODY)
+        responses = [{"messages": [parent, dict(ts=deleted, thread_ts=root, subtype="tombstone")],
+                      "has_more": True},
+                     bus.Hold("rate_limited", retry_after_seconds=60),
+                     {"messages": [parent, dict(ts=answer, thread_ts=root, text="answer")]}]
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", side_effect=responses), \
+                patch.object(bus.time, "sleep") as sleep:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (1, answer))
+        sleep.assert_called_once_with(60)
+
     def test_an_edited_reply_is_received_while_an_edited_post_still_holds_the_page(self):
         root, answer, later = (f"1700000000.00000{n}" for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

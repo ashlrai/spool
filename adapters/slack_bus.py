@@ -454,7 +454,15 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
         boundary = stamp(skip)
         args.update(oldest=skip, inclusive="false")
     connected(token, packet["workspace"], packet["target"])
-    data = api(token, "conversations.replies", args)
+    try:
+        data = api(token, "conversations.replies", args)
+    except Hold as err:
+        wait = err.details.get("retry_after_seconds")
+        # The position past deleted replies lives only in this run, so wait here to keep it.
+        if skip is None or wait is None or wait > 60:
+            raise
+        time.sleep(wait)
+        data = api(token, "conversations.replies", args)
     rows = data.get("messages")
     # Slack leaves out what is not after `oldest`, and that can be the parent too.
     check(isinstance(rows, list) and len(rows) <= 16
