@@ -534,28 +534,17 @@ def inspect(tool, deadline):
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    entries = path_listings(names)
-    user, home = cached(posix_user), cached(posix_home)
-    env_home = cached(Path.home)
-    resolved = cached(real_paths)
     stopped, launches = Event(), set()
+    # Every probe of this report shares these, so each is looked up once.
+    shared = dict(report=(stopped, launches), current=path_listings(names), user=cached(posix_user),
+                  home=cached(posix_home), env_home=cached(Path.home), real_paths=cached(real_paths))
 
     def probe(name):
-        PATH_LISTINGS.report = stopped, launches
-        PATH_LISTINGS.current = entries
-        PATH_LISTINGS.user = user
-        PATH_LISTINGS.home = home
-        PATH_LISTINGS.env_home = env_home
-        PATH_LISTINGS.real_paths = resolved
+        vars(PATH_LISTINGS).update(shared)
         try:
             return inspect(name, end)
         finally:
-            del PATH_LISTINGS.current
-            del PATH_LISTINGS.user
-            del PATH_LISTINGS.home
-            del PATH_LISTINGS.env_home
-            del PATH_LISTINGS.real_paths
-            del PATH_LISTINGS.report
+            vars(PATH_LISTINGS).clear()
 
     providers = {}
     try:
