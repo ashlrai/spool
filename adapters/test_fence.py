@@ -539,6 +539,24 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(which.call_count, 100)
         self.assertEqual(constructions, 200)
 
+    def test_bubblewrap_search_does_not_compare_every_path_with_every_folder(self):
+        comparisons = 0
+        relative = Path.is_relative_to
+
+        def is_relative_to(path, other):
+            nonlocal comparisons
+            comparisons += 1
+            return relative(path, other)
+
+        folders = {f"/writable/{number}": number for number in range(100)}
+        places = [f"/tools/{number}" for number in range(100)]
+        with patch.dict(os.environ, PATH=os.pathsep.join(places)), \
+                patch("os.path.realpath", side_effect=lambda value: value), \
+                patch.object(Path, "is_relative_to", is_relative_to), \
+                patch("shutil.which", return_value=None), self.assertRaises(OSError):
+            fence.on_linux(folders, ["true"])
+        self.assertLess(comparisons, 1000)
+
     def test_bubblewrap_search_stops_after_finding_it(self):
         places = [f"/tools/{number}" for number in range(100)]
         realpath = os.path.realpath
