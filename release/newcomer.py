@@ -60,7 +60,7 @@ WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
 # The packages of Debian 11 have moved to Debian's archive.
 PREPARE = ("if grep -q bullseye /etc/os-release; then "
            "sed -i -e s/deb.debian.org/archive.debian.org/ "
-           "-e s/security.debian.org/archive.debian.org/ /etc/apt/sources.list; fi; "
+           "-e s/security.debian.org/archive.debian.org/ /etc/apt/sources.list || exit; fi; "
            "if command -v apk; then apk add --no-cache ca-certificates curl git python3; "
            "elif command -v dnf; then dnf -y install git python3; else apt-get update && "
            "apt-get install -y --no-install-recommends ca-certificates curl git python3; fi")

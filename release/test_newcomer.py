@@ -1225,6 +1225,18 @@ class PersonTests(unittest.TestCase):
         self.assertIn("s/security.debian.org/archive.debian.org/",
                       (self.root / "sed-calls").read_text())
 
+    def test_a_failed_archive_rewrite_stops_preparation(self):
+        grep = self.tools / "grep"
+        grep.write_text('#!/bin/sh\n[ "$2" = bullseye ]\n')
+        grep.chmod(0o755)
+        sed = self.tools / "sed"
+        sed.write_text('#!/bin/sh\necho "archive rewrite failed" >&2\nexit 1\n')
+        sed.chmod(0o755)
+        failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("archive rewrite failed", failed["result"])
+        self.assertFalse((self.root / "packages").exists())
+
     def test_a_container_left_running_does_not_block_the_next_try(self):
         containers = set()
 
