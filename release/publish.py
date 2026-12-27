@@ -762,7 +762,7 @@ def publish(given, every=0, at_once=False):
         if not release:
             for left in range(23, -1, -1):
                 try:
-                    row = look()
+                    row = begun if last is None else look()  # A running build is known already.
                 except (OSError, ValueError, ReleaseError, subprocess.SubprocessError):
                     if not left:
                         raise

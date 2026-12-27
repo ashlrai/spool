@@ -360,6 +360,22 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(waits, 30)
         self.assertLess(self.run_reads, 350)
 
+    def test_a_running_build_is_not_looked_up_again_before_it_is_watched(self):
+        tag = f"v{self.now}"
+        build = dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
+                     status="in_progress", conclusion=None)
+        self.runs = [build]
+
+        def finish(_):
+            build.update(status="completed", conclusion="success")
+            self.rows.insert(0, dict(self.draft(tag), target_commitish=NEW))
+
+        with patch.object(publish, "newest_build", wraps=publish.newest_build) as look, \
+                patch.object(publish.time, "sleep", side_effect=finish):
+            self.assertEqual(self.run_all()[3], tag)
+        # Once to see what was begun, and once for the commit that is released.
+        self.assertEqual(look.call_count, 2)
+
     def test_one_lost_answer_after_a_build_starts_does_not_stop_the_release(self):
         look, lost = publish.newest_build, []
 
