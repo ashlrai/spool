@@ -200,6 +200,7 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
     assert.equal(run("openai", [button(), t]), null);
   }
   for (const extra of [table(), button("Next page"), button("Prev"), button("Prev page"),
+    button("Show more rows"), button("Load more rows"),
     element("nav", { "aria-label": "Pagination" })]) {
     assert.equal(run("openai", [button(), table(), extra]), null);
   }
