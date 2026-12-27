@@ -1419,7 +1419,7 @@ impl Server {
     fn leader(&self) -> Result<Value> {
         ensure!(
             !self.options.leader.is_empty(),
-            "Messaging the leader from away is turned off on your computer"
+            "Messaging the leader from away is turned off on your computer. Restart spool remote serve with --leader WORKER there"
         );
         let asking = self
             .asking
@@ -1433,7 +1433,7 @@ impl Server {
     fn ask(&self, message: String, device: &Device) -> Result<String> {
         ensure!(
             !self.options.leader.is_empty(),
-            "Messaging the leader from away is turned off on your computer"
+            "Messaging the leader from away is turned off on your computer. Restart spool remote serve with --leader WORKER there"
         );
         ensure!(
             !message.trim().is_empty() && message.len() <= 8192,
