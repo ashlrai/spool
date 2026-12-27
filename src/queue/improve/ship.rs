@@ -486,6 +486,17 @@ impl Watch {
             && self.all.is_none()
             && !self.mend.as_ref().is_some_and(|(_, run)| run.is_some())
     }
+
+    /// Whether a background step has finished and is ready to be joined.
+    pub fn finished(&self) -> bool {
+        self.then.as_ref().is_some_and(|(_, run)| run.is_finished())
+            || self.here.as_ref().is_some_and(|(_, run)| run.is_finished())
+            || self.all.as_ref().is_some_and(|(_, run)| run.is_finished())
+            || self
+                .mend
+                .as_ref()
+                .is_some_and(|(_, run)| run.as_ref().is_some_and(JoinHandle::is_finished))
+    }
 }
 
 impl<'a> Seen<'a> {
@@ -1839,6 +1850,46 @@ pub fn checked(program: &Program, progress: &super::Progress) -> bool {
     program.ship.is_some() && !progress.delivery.unchecked
 }
 
+/// Take in background delivery work that has already finished, without starting more.
+fn take_finished(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
+    if watch
+        .then
+        .as_ref()
+        .is_some_and(|(_, run)| run.is_finished())
+    {
+        ended(d, dir, watch);
+    }
+    if watch
+        .here
+        .as_ref()
+        .is_some_and(|(_, run)| run.is_finished())
+    {
+        found(d, watch);
+    }
+    if watch.all.as_ref().is_some_and(|(_, run)| run.is_finished()) {
+        tried(d, watch);
+    }
+}
+
+/// Take in finished background delivery work while stopping further launches.
+/// Returns true when the delivery record changed.
+pub fn drain(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) -> bool {
+    let mut d = progress.delivery.clone();
+    let before = json!(d);
+    take_finished(&mut d, dir, watch);
+    if watch
+        .mend
+        .as_ref()
+        .is_some_and(|(_, run)| run.as_ref().is_some_and(JoinHandle::is_finished))
+        && let Some((_, Some(run))) = watch.mend.take()
+    {
+        let _ = run.join();
+    }
+    let changed = json!(d) != before;
+    progress.delivery = d;
+    changed
+}
+
 /// A release or a search that has begun is finished before the loop goes home.
 pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     ended(&mut progress.delivery, dir, watch);
@@ -1872,23 +1923,7 @@ pub fn step(
     let mut d = progress.delivery.clone();
     let before = json!(d);
     d.there = hub.there();
-    if watch
-        .then
-        .as_ref()
-        .is_some_and(|(_, run)| run.is_finished())
-    {
-        ended(&mut d, dir, watch);
-    }
-    if watch
-        .here
-        .as_ref()
-        .is_some_and(|(_, run)| run.is_finished())
-    {
-        found(&mut d, watch);
-    }
-    if watch.all.as_ref().is_some_and(|(_, run)| run.is_finished()) {
-        tried(&mut d, watch);
-    }
+    take_finished(&mut d, dir, watch);
     let mended = |(_, run): &(String, Option<Mending>)| {
         let run = run.as_ref();
         run.is_some_and(|run| run.is_finished())
@@ -2051,5 +2086,40 @@ mod tests {
         ended(&mut d, Path::new("."), &mut watch);
         assert_eq!(d.released.as_deref(), Some("first"));
         assert_eq!(d.then.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn drain_joins_finished_work_without_launching_more() {
+        let mut progress = super::super::Progress {
+            delivery: Delivery {
+                then: Some("second".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut watch = Watch {
+            then: Some(("first".into(), std::thread::spawn(|| Ok(true)))),
+            mend: Some(("bad".into(), Some(std::thread::spawn(|| Ok(vec![]))))),
+            ..Default::default()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !(watch.then.as_ref().unwrap().1.is_finished()
+            && watch
+                .mend
+                .as_ref()
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap()
+                .is_finished())
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(watch.finished());
+        assert!(drain(Path::new("."), &mut progress, &mut watch));
+        assert!(watch.quiet());
+        assert_eq!(progress.delivery.released.as_deref(), Some("first"));
+        assert_eq!(progress.delivery.then.as_deref(), Some("second"));
     }
 }

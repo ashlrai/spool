@@ -1626,9 +1626,10 @@ impl Round<'_> {
     }
 
     /// Start checking what waits to land, or take in how that went. With
-    /// `wait` it stays until it knows.
-    fn land(&mut self, wait: bool) -> Result<bool> {
-        if self.flight.is_none() {
+    /// `wait` it stays until it knows. With `launch` false, only an already
+    /// started flight is joined.
+    fn land(&mut self, wait: bool, launch: bool) -> Result<bool> {
+        if launch && self.flight.is_none() {
             self.depart()?;
         }
         let over = |flight: &mut Flight| wait || flight.trial.is_finished();
@@ -2247,9 +2248,56 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             looker.look(pool, state, |_| 0);
         }
         let stopped = queue.stop_generation()? != generation;
-        if crate::crashes::closed() && !stopped && Instant::now() < end {
+        if stopped {
+            break "stopped";
+        }
+        if crate::crashes::closed() && Instant::now() < end {
             // Each round starts programs, and all of them would hang now.
             p.rest(Duration::from_secs(1));
+            continue;
+        }
+        if p.program.newest.is_none() || p.program.ship.is_none() {
+            newest::step(&p, &mut build).unwrap_or_else(|error| eprintln!("{error:#}"));
+        } else {
+            newest::look(p.pool, state).unwrap_or_else(|error| eprintln!("{error:#}"));
+        }
+        if Instant::now() < end && newest::aim(state, false).is_some() {
+            if p.flight.is_some() {
+                p.land(Instant::now() >= end, false)?;
+            }
+            if !watch.quiet() && ship::drain(&p.dir, &mut p.progress, &mut watch) {
+                p.save()?;
+            }
+            if build.busy() {
+                newest::step(&p, &mut build).unwrap_or_else(|error| eprintln!("{error:#}"));
+            }
+            if queue.stop_generation()? != generation {
+                break "stopped";
+            }
+            if p.flight.is_none()
+                && watch.quiet()
+                && !build.busy()
+                && Instant::now() < end
+                && newest::aim(state, false).is_some()
+            {
+                break "changes";
+            }
+            if Instant::now() >= end {
+                let busy = build.busy()
+                    || p.progress.delivery.open()
+                    || p.progress.tracker.sorting()
+                    || p.progress.log.iter().any(|c| c.state.open())
+                    || look::waits(&p);
+                break if p.paused()? && !busy {
+                    "paused"
+                } else {
+                    "working"
+                };
+            }
+            let time = interval.min(end.saturating_duration_since(Instant::now()));
+            p.wait(time, p.awaited(), || {
+                queue.stop_generation().is_ok_and(|now| now != generation) || watch.finished()
+            });
             continue;
         }
         for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
@@ -2355,13 +2403,20 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             moved = true;
         }
         let time_is_up = Instant::now() >= end;
-        moved |= p.land(time_is_up)?;
+        let switching = !time_is_up && newest::aim(state, false).is_some();
+        moved |= p.land(time_is_up, !switching)?;
         moved |= look::ask(&mut p)?;
         // It can move the branch. Where GitHub does not check what comes of
         // that, it goes between two landings.
         if p.flight.is_none() || p.tree.elsewhere {
-            moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
-            p.tree.elsewhere = ship::checked(&p.program, &p.progress);
+            if Instant::now() < end && newest::aim(state, false).is_some() {
+                if !watch.quiet() {
+                    moved |= ship::drain(&p.dir, &mut p.progress, &mut watch);
+                }
+            } else {
+                moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
+                p.tree.elsewhere = ship::checked(&p.program, &p.progress);
+            }
         }
         // What the latest merges left out has not landed after all.
         let left = p.tree.left_out("-9")?;
@@ -2401,7 +2456,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         // The work here matters more than the next version of it.
         newest::step(&p, &mut build).unwrap_or_else(|error| eprintln!("{error:#}"));
-        let rests = p.flight.is_none() && watch.quiet();
+        let rests = p.flight.is_none() && watch.quiet() && !build.busy();
         if rests && Instant::now() < end && newest::aim(state, false).is_some() {
             break "changes";
         }
@@ -2427,30 +2482,56 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 .filter(|_| repair_active)
                 .map_or(end, |due| end.min(due));
             let time = interval.min(wake.saturating_duration_since(now));
+            let flight_active = p.flight.is_some();
+            let elsewhere = p.tree.elsewhere;
+            let watch_newest = p.program.newest.is_some() && p.program.ship.is_some();
             p.wait(time, known, || {
-                queue.stop_generation().is_ok_and(|now| now != generation)
+                wake_ordinary(
+                    queue.stop_generation().is_ok_and(|now| now != generation),
+                    flight_active,
+                    elsewhere,
+                    watch.finished(),
+                    watch_newest,
+                    || Instant::now() < end && newest::aim(state, false).is_some(),
+                )
             });
         }
     };
     if p.flight.is_some() {
-        p.land(true)?;
+        p.land(true, false)?;
     }
     if status != "stopped" {
         ship::finish(&p.dir, &mut p.progress, &mut watch);
         offer::finish(&mut p, &mut found.offers);
-        // What landed last is not still being worked on.
-        issues::line_up(&mut p, &mut found)?;
+        if found.at > 0 {
+            // What landed last is not still being worked on.
+            issues::line_up(&mut p, &mut found)?;
+        }
+        p.save()?;
+    } else if !watch.quiet() && ship::drain(&p.dir, &mut p.progress, &mut watch) {
         p.save()?;
     }
     let mut out = p.view()?;
     if let Some(report) = repair_report {
         out["repairs"] = report;
     }
+    let busy = build.busy()
+        || p.progress.delivery.open()
+        || p.progress.tracker.sorting()
+        || p.progress.log.iter().any(|c| c.state.open())
+        || look::waits(&p);
+    let (status, goes_on) = continuation(
+        status,
+        queue.stop_generation()? != generation,
+        end.saturating_duration_since(Instant::now()),
+        p.paused()?,
+        busy,
+        newest::aim(state, false).is_some(),
+        generation,
+    );
     out["status"] = json!(status);
-    if status == "changes" {
-        let left = end.saturating_duration_since(Instant::now()).as_secs();
-        let (left, stops) = (left.max(1).to_string(), generation.to_string());
-        out["goes_on"] = json!(["--for-seconds", left, "--stops-before", stops]);
+    if let Some(goes_on) = goes_on {
+        out["goes_on"] = goes_on;
     }
     let need = u64::from(p.program.attempts) + 2;
     if status == "resting" && !p.affords(need) {
@@ -2462,6 +2543,46 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     // Jobs wait in the queue until a consumer runs them.
     out["workers_running"] = json!(queue.consumer_active()?);
     Ok(out)
+}
+
+/// Wake ordinary `p.wait` only on conditions the next iteration can act on.
+fn wake_ordinary(
+    stopped: bool,
+    flight_active: bool,
+    elsewhere: bool,
+    watch_finished: bool,
+    watch_newest: bool,
+    aims: impl FnOnce() -> bool,
+) -> bool {
+    stopped || ((!flight_active || elsewhere) && watch_finished) || (watch_newest && aims())
+}
+
+/// Recheck stop generation, deadline and target right before emitting `goes_on`.
+fn continuation(
+    status: &'static str,
+    stopped: bool,
+    left: Duration,
+    paused: bool,
+    busy: bool,
+    still_aims: bool,
+    generation: u64,
+) -> (&'static str, Option<Value>) {
+    if status != "changes" {
+        return (status, None);
+    }
+    if stopped {
+        return ("stopped", None);
+    }
+    let secs = left.as_secs();
+    if secs == 0 || !still_aims {
+        let next = if paused && !busy { "paused" } else { "working" };
+        return (next, None);
+    }
+    let (left, stops) = (secs.to_string(), generation.to_string());
+    (
+        "changes",
+        Some(json!(["--for-seconds", left, "--stops-before", stops])),
+    )
 }
 
 #[cfg(test)]
@@ -2503,5 +2624,105 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn continuation_rechecks_stop_deadline_and_aim_before_emitting_goes_on() {
+        assert_eq!(
+            continuation(
+                "changes",
+                true,
+                Duration::from_secs(5),
+                false,
+                false,
+                true,
+                2
+            ),
+            ("stopped", None)
+        );
+        assert_eq!(
+            continuation("changes", false, Duration::ZERO, false, true, true, 2),
+            ("working", None)
+        );
+        assert_eq!(
+            continuation("changes", false, Duration::ZERO, true, false, true, 2),
+            ("paused", None)
+        );
+        assert_eq!(
+            continuation(
+                "changes",
+                false,
+                Duration::from_secs(5),
+                false,
+                false,
+                false,
+                2
+            ),
+            ("working", None)
+        );
+        assert_eq!(
+            continuation(
+                "changes",
+                false,
+                Duration::from_millis(250),
+                false,
+                false,
+                true,
+                2
+            ),
+            ("working", None)
+        );
+        assert_eq!(
+            continuation(
+                "changes",
+                false,
+                Duration::from_millis(999),
+                true,
+                false,
+                true,
+                2
+            ),
+            ("paused", None)
+        );
+        assert_eq!(
+            continuation(
+                "changes",
+                false,
+                Duration::from_secs(4),
+                false,
+                false,
+                true,
+                2
+            ),
+            (
+                "changes",
+                Some(json!(["--for-seconds", "4", "--stops-before", "2"]))
+            )
+        );
+    }
+
+    #[test]
+    fn ordinary_wait_avoids_ship_spin_and_newest_polling_when_ineligible() {
+        let mut polled = 0;
+        assert!(!wake_ordinary(false, true, false, true, false, || {
+            polled += 1;
+            true
+        }));
+        assert_eq!(polled, 0);
+        assert!(wake_ordinary(false, false, false, true, false, || {
+            polled += 1;
+            false
+        }));
+        assert_eq!(polled, 0);
+        assert!(wake_ordinary(false, true, true, true, false, || {
+            polled += 1;
+            false
+        }));
+        assert_eq!(polled, 0);
+        assert!(wake_ordinary(false, true, false, true, true, || {
+            polled += 1;
+            true
+        }));
+        assert_eq!(polled, 1);
     }
 }
