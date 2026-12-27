@@ -907,7 +907,7 @@ def main():
                 enough = ahead >= want or want < float("inf") and row.key[0] != disk
                 if row.dead or not enough:
                     if time.monotonic() >= storage.end:
-                        storage.complete = False
+                        storage.refuse(row.path, "was not removed before time ran out, clean again with more seconds")
                         idle.clear()
                         break
                     batch.append(row)

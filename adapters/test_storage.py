@@ -2598,6 +2598,9 @@ class StorageTests(unittest.TestCase):
             report = self.sweep("--free", "all")
         self.assertFalse(report["complete"])
         self.assertEqual(first.exists() + second.exists(), 1)
+        left = first if first.exists() else second
+        self.assertEqual(report["refused"], {
+            str(left): "was not removed before time ran out, clean again with more seconds"})
 
     def test_a_sweep_that_runs_out_of_time_while_rechecking_a_removal_says_so(self):
         folder = self.target()
