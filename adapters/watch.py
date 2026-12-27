@@ -350,7 +350,7 @@ class Mission:
                 chain.append(parent)
                 seen_dirs.add(parent)
             self.dirs.extend(reversed(chain))
-        self.definition = self.last_error = self.settled = self.pending = None
+        self.definition = self.last_error = self.settled = self.pending = self.hold = None
         self.missing = None
         self.unstable_reason = "input_unstable"
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
@@ -456,6 +456,18 @@ class Mission:
                 return None, 0, None
             cached = bool(self.pending and self.pending[0] == contents)
 
+        # A call Spool keeps failing for the same content waits 1, 2, 4 ... 64 ticks.
+        if self.hold and self.hold[0] == contents and self.hold[1]:
+            self.hold[1] -= 1
+            return self.hold[3]
+
+        def fail(*failure):
+            if failure[2] in ("spool_exit", "spool_timeout"):
+                again = self.hold and self.hold[0] == contents
+                delay = min(2 * self.hold[2], 64) if again else 1
+                self.hold = [contents, delay - 1, delay, failure]
+            return failure
+
         def queue(action, *args):
             try:
                 result = subprocess.run(
@@ -498,7 +510,7 @@ class Mission:
 
         data, code, reason = (self.pending[1], 0, None) if cached else queue("inspect")
         if code:
-            return "inspect_failed", code, reason
+            return fail("inspect_failed", code, reason)
         source, pool, definition = [data[k] for k in FIELDS]
         if pins.pool_hash not in (None, pool):
             raise Refused("trusted_input_changed", "pool")
@@ -535,7 +547,7 @@ class Mission:
             if reason == "spool_exit":
                 # Spool refused the reply it gave. Hash again instead of resending it.
                 self.pending = None
-            return "add_failed", code, reason
+            return fail("add_failed", code, reason)
         try:
             require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
             require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)

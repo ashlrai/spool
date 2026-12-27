@@ -971,6 +971,23 @@ class WatchTests(unittest.TestCase):
             ["add_failed", "queued"],
         )
 
+    def test_repeated_spool_failures_back_off(self):
+        ticks = iter(range(100))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        failed = subprocess.CompletedProcess([], 1, stdout=b"")
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(
+                subprocess, "run", return_value=failed
+            ) as run:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # Ticks 1, 2, 4, 8, 16, 32 and 64.
+        self.assertEqual(run.call_count, 7)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["inspect_failed"]
+        )
+
     def test_process_limit_failure_is_explained(self):
         real = subprocess.run
         blocked = iter([True, False, False])
