@@ -309,6 +309,19 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(sent["text"], "&lt;!channel&gt; &amp; &lt;b&gt;")
         self.assertIs(sent["mrkdwn"], False)
 
+    def test_a_slack_reply_refused_as_rate_limited_is_sent_again(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        wire, on = through((200, dict(ok=False, error="rate_limited")), (200, dict(ok=True)))
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on, patch.object(chat, "say") as said:
+            chat.deliver(bot, dict(chat="D1", text="hi"), Never())
+        self.assertEqual([row[3]["text"] for row in wire.sent], ["hi", "hi"])
+        said.assert_not_called()
+
     def test_slack_reports_http_401_as_a_bad_secret(self):
         bot = chat.Slack(SLACK)
         _, on = through((401, {}))

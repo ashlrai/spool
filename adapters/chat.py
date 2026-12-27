@@ -419,7 +419,8 @@ class Slack:
     states = {"invalid_auth": "bad_secret", "token_revoked": "bad_secret",
               "account_inactive": "bad_secret", "not_authed": "bad_secret",
               "missing_scope": "missing_scope", "user_not_found": "bad_person",
-              "channel_not_found": "cannot_reach_you", "ratelimited": "slow_down"}
+              "channel_not_found": "cannot_reach_you", "ratelimited": "slow_down",
+              "rate_limited": "slow_down"}
 
     def __init__(self, setup):
         token = field(setup, "secret", r"xoxb-[A-Za-z0-9-]{20,200}", "bad_secret")
