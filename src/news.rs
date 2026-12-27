@@ -374,7 +374,7 @@ impl News {
                     self.entries.contains_key(&row.id) || feed.undated.contains(&row.id)
                 })
                 .unwrap_or(2);
-            feed.undated = page
+            let undated = page
                 .entries
                 .iter()
                 .filter(|row| row.at.is_none())
@@ -398,7 +398,10 @@ impl News {
                 // of history. Later, an entry from before the last reading only
                 // means a page was edited.
                 let row_at = row.at.map(|t| t.min(at));
-                let wanted = row_at.map_or(n < fresh, |t| t >= since);
+                // Adding a date to an entry kept only by id does not make it new.
+                let wanted = row_at.map_or(n < fresh, |t| {
+                    t >= since && !feed.undated.contains(&row.id)
+                });
                 if row_at.is_none() && !wanted && n >= 64 {
                     continue;
                 }
@@ -467,6 +470,7 @@ impl News {
                 self.entries.get_mut(&key).unwrap().text = None;
             }
             prune(&mut self.entries, &id, since, Some(&standing));
+            feed.undated = undated;
             feed.undated.retain(|key| !self.entries.contains_key(key));
         }
         self.checked_at = fetched.observed_at.min(at);

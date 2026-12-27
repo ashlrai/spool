@@ -2730,6 +2730,15 @@ fn undated_entries_do_not_accumulate_on_their_page() {
     serve_changelog(f.root(), &undated(&next));
     assert_eq!(check_news(&f)["unread"], 3);
     assert!(saved_news(&f)["entries"]["v699"].get("text").is_none());
+
+    // The page adds dates to every entry and publishes one new entry.
+    next.insert(0, ("newer", "v701"));
+    serve_changelog(f.root(), &changelog(&next));
+    assert_eq!(check_news(&f)["unread"], 4);
+    let news = saved_news(&f);
+    assert!(news["entries"]["newer"]["text"].is_string());
+    assert!(news["entries"]["v698"]["at"].is_number());
+    assert!(news["entries"]["v698"].get("text").is_none());
 }
 
 #[test]
