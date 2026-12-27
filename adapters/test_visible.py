@@ -1444,7 +1444,9 @@ const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
 if (project(week(), card("Extra usage", "")) !== read) process.exit(1);
 if (project(card("Extra usage", ""), week()) !== read) process.exit(2);
 // A reset beside another meter says nothing about a card that is still loading.
-if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "[]") process.exit(3);
+if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "") process.exit(3);
+// A known meter still loading must not leave another meter as a partial reading.
+if (project(week(), card("24-hour limit", "")) !== "") process.exit(7);
 // A page that says it is loading can show 0% before the real number.
 if (project(week(), Object.assign(card("Extra usage", ""), {busy:true})) !== "") process.exit(4);
 loading = true;

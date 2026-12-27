@@ -234,7 +234,7 @@ _METERS = r"""
         if (meter.closest('[role="dialog"]') !== dialog) continue;
         if (!visible(meter)) return '';
         const percent = clean(meter.getAttribute('aria-valuetext') || '');
-        let p = meter;
+        let p = meter, known = false, found = false;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
@@ -244,13 +244,16 @@ _METERS = r"""
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
+            if (names.length) known = true;
             if (names.length === 1 && resets.length === 1) {
+                found = true;
                 if (!percent) return '';
                 rows.push([names[0], percent, resets[0]]);
                 if (rows.length > 32) return '';
                 break;
             }
         }
+        if (known && !found) return '';
     }
 """.replace("ALLOWED_LABELS", json.dumps(_LABELS))
 
