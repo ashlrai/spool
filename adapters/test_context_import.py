@@ -1554,6 +1554,19 @@ class Import(unittest.TestCase):
         self.note.write_text("Read AccountKey from the keychain.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_signed_url_signature_is_refused(self):
+        args = self.args("markdown", self.note)
+        for separator in ("?", "?sv=2023-01-01&"):
+            self.note.write_text("Download: https://example.invalid/note" + separator
+                                 + "sig=" + "g" * 43 + "%3D", encoding="utf-8")
+            with self.subTest(separator=separator):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("Download: https://example.invalid/note?version=1", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_connection_string_password_is_refused(self):
         args = self.args("markdown", self.note)
         for field in (";Pwd=PRIVATE;", "; PWD = {PRIVATE}"):
