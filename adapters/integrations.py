@@ -661,8 +661,8 @@ def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
     try:
         return gather(refresh, deadline)
-    except KeyboardInterrupt:
-        # A CLI has its own session, so Ctrl-C never reaches it.
+    except BaseException:
+        # A CLI has its own session, so neither Ctrl-C nor our own exit stops it.
         # The lock waits for a launch under way.
         with launching:
             stopped.add(deadline)

@@ -2340,6 +2340,47 @@ class Integrations(unittest.TestCase):
                     child.kill()
                     child.wait()
 
+    def test_failed_inventory_stops_its_running_clis(self):
+        import threading
+
+        command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
+        real_popen, real_background = subprocess.Popen, scan.background
+        started, children = threading.Event(), []
+
+        def spawn(*args, **kwargs):
+            children.append(real_popen(*args, **kwargs))
+            started.set()
+            return children[-1]
+
+        def linger(cli, binary, keys, deadline, path=None):
+            scan.run_cli(command, str(ROOT), {}, deadline)
+
+        def start(function, *args):
+            if "claude" in args:
+                self.assertTrue(started.wait(5))
+                raise RuntimeError(PRIVATE)
+            return real_background(function, *args)
+
+        with (
+            patch("integrations.executable", return_value=sys.executable),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.node_sdks", return_value=scan.sdks(())),
+            patch("integrations.scan", side_effect=linger),
+            patch("integrations.background", side_effect=start),
+            patch("integrations.subprocess.Popen", side_effect=spawn),
+        ):
+            try:
+                with self.assertRaises(RuntimeError):
+                    scan.inventory(True)
+                try:
+                    children[0].wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.fail("the CLI kept running after the failure")
+            finally:
+                for child in children:
+                    child.kill()
+                    child.wait()
+
     def test_provider_wait_and_output_size_are_bounded(self):
         import time
 
