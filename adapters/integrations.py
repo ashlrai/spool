@@ -42,7 +42,7 @@ LIVE_TIMEOUT = 72
 LOCAL_TIMEOUT = 18
 running = {}  # Each CLI's kill function maps to its inventory deadline.
 launching = threading.Lock()  # Held until a new CLI is in running.
-stopped = set()  # The deadline of each interrupted inventory.
+stopped = []  # The deadline of each interrupted inventory.
 
 # Only these literal labels may cross the boundary. Match complete public
 # names (including common runtime spellings), never substrings or free text.
@@ -540,7 +540,8 @@ def run_cli(command, cwd, env, deadline, found=None):
         raise FutureTimeout()
     with launching:
         # An interrupted inventory's threads go on, but must start nothing more.
-        if deadline in stopped or time.monotonic() >= deadline:
+        interrupted = any(deadline is entry for entry in stopped)
+        if interrupted or time.monotonic() >= deadline:
             raise FutureTimeout()
         child = subprocess.Popen(
             command,
@@ -705,9 +706,9 @@ def inventory(refresh):
         # A CLI has its own session, so neither Ctrl-C nor our own exit stops it.
         # The lock waits for a launch under way.
         with launching:
-            stopped.add(deadline)
+            stopped.append(deadline)
             for kill, owner in list(running.items()):
-                if owner == deadline:
+                if owner is deadline:
                     kill()
         raise
 

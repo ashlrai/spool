@@ -2563,12 +2563,45 @@ class Integrations(unittest.TestCase):
 
         with (
             patch("integrations.running", {}),
-            patch("integrations.stopped", set()),
+            patch("integrations.stopped", []),
             patch("integrations.gather", side_effect=fail),
         ):
             with self.assertRaises(RuntimeError):
                 scan.inventory(True)
         self.assertEqual(killed, ["own"])
+
+    def test_failed_inventory_ignores_a_simultaneous_inventory(self):
+        killed = []
+        deadlines = []
+
+        def own():
+            killed.append("own")
+
+        def other():
+            killed.append("other")
+
+        def fail(refresh, deadline):
+            simultaneous = float(repr(deadline))
+            deadlines.append(simultaneous)
+            scan.running[own] = deadline
+            scan.running[other] = simultaneous
+            raise RuntimeError(PRIVATE)
+
+        with (
+            patch("integrations.running", {}),
+            patch("integrations.stopped", []),
+            patch("integrations.gather", side_effect=fail),
+        ):
+            with self.assertRaises(RuntimeError):
+                scan.inventory(True)
+            self.assertEqual(killed, ["own"])
+            with (
+                patch(
+                    "integrations.subprocess.Popen", side_effect=FileNotFoundError(PRIVATE)
+                ),
+                self.assertRaises(FileNotFoundError),
+            ):
+                scan.run_cli([sys.executable], str(ROOT), {}, deadlines[0])
 
     def test_cli_is_stopped_when_a_thread_cannot_start(self):
         command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
