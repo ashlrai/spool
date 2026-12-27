@@ -173,8 +173,11 @@ class Part:
 
     def __init__(self, found):
         self.forms = sorted(found)
-        firsts = b"".join(re.escape(bytes((n,))) for n in {form[0] for form in self.forms})
-        self.starts = re.compile(b"[" + firsts + b"]" if firsts else b"(?!)").finditer
+        # Ordinary text is full of first letters. Look closer only where four bytes agree, or all that are left.
+        heads = {form[:4] for form in self.forms}
+        starts = {re.escape(head) for head in heads}
+        starts.update(re.escape(head[:n]) + rb"\Z" for head in heads for n in range(1, len(head)))
+        self.starts = re.compile(b"(?=" + (b"|".join(starts) or b"(?!)") + b")").finditer
 
     def search(self, data, at=0):
         for hit in self.starts(data, at):

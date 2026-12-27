@@ -727,6 +727,16 @@ class VaultTests(unittest.TestCase):
         for at in range(1, len(data)):
             self.assertEqual(scrub.feed(data[:at]) + scrub.feed(data[at:], True), b"[KEY]")
 
+    def test_first_letters_in_ordinary_text_are_not_looked_up(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": SECRET}])
+        text = b"sass costs 7 cents " * 20
+        with patch.object(vault.bisect, "bisect_right", wraps=vault.bisect.bisect_right) as look:
+            self.assertEqual(scrub.feed(text), text)
+        self.assertEqual(look.call_count, 0)
+        for form in vault.forms(SECRET.encode()):
+            for at in range(1, len(form)):
+                self.assertEqual(scrub.feed(b"s " + form[:at]) + scrub.feed(form[at:], True), b"s [KEY]")
+
     def test_duplicate_forms_are_kept_once(self):
         entries = tuple((b"ab", f"[K{i}]".encode()) for i in range(20))
         vault.passes.cache_clear()
