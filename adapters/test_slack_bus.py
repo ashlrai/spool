@@ -439,10 +439,11 @@ class SlackTests(unittest.TestCase):
             pages.append(data)
             return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
 
-        with patch.object(bus, "connected", return_value=USER), \
+        with patch.object(bus, "connected", return_value=USER) as connect, \
                 patch.object(bus, "api", side_effect=responses) as api:
             result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual((result["imported"], result["after"], result["replay"]), (1, answer, False))
+        self.assertEqual(connect.call_count, 1)
         self.assertEqual(api.call_args.args[2]["oldest"], deleted[-1]["ts"])
         self.assertEqual([(page["after"], page["replay"]) for page in pages], [(None, False)])
 

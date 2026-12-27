@@ -453,7 +453,8 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
     if skip is not None:
         boundary = stamp(skip)
         args.update(oldest=skip, inclusive="false")
-    connected(token, packet["workspace"], packet["target"])
+    if skip is None:
+        connected(token, packet["workspace"], packet["target"])
     try:
         data = api(token, "conversations.replies", args)
     except Hold as err:
