@@ -628,6 +628,24 @@ for fatal in [PanelError.chromeCopies, .accessibility, .automation] {
         preconditionFailure("Unexpected error")
     }
 }
+let crowdedChrome = ChromeUsage(site: .claude, allowOpen: false, alive: { true }) { _ in
+    { descriptor([NSAppleEventDescriptor(string: "crowded")]) }
+}
+let crowdedSteps: [() throws -> Void] = [
+    { _ = try crowdedChrome.lookup() },
+    { _ = try windowList(Array(repeating: 1, count: 33)) }
+]
+for step in crowdedSteps {
+    do {
+        try step()
+        preconditionFailure("Expected too many windows")
+    } catch let error as PanelError {
+        precondition(error == .tooManyWindows && claudeReadExitCode(["--reload"], error) == 46)
+        precondition(panelFailure(["--reload"], error).contains("at most 31 remain"))
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+}
 print("ok")
 """
 
