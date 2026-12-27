@@ -379,7 +379,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             name, balance, scope, expires, received = row
             left, total = cents(str.__str__(balance))
             scopes = grant_scopes(scope)
-            if name != grant or "API" not in scopes:
+            if str.__str__(name) != grant or "API" not in scopes:
                 continue
             matched = True
         else:

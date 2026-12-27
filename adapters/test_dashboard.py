@@ -952,6 +952,18 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observe(bad)
 
+    def test_grant_name_comparison_cannot_select_another_grant(self):
+        class Disguised(str):
+            def __ne__(self, other):
+                return False
+
+        row = [Disguised("Elsewhere"), "$40 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"]
+        with self.assertRaises(D["GrantMissing"]):
+            D["grants"]("anthropic", [row], ZONE, NOW, "Promo")
+        self.assertEqual(
+            D["grants"]("anthropic", [row], ZONE, NOW, "Elsewhere")[0], 4000
+        )
+
     def test_unselected_anthropic_grants_require_valid_scopes(self):
         active = ["Promo", "$40 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"]
         other = ["Elsewhere", *active[1:]]
