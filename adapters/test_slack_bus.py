@@ -1168,6 +1168,22 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(receipt["text"], text)
         self.assertEqual(escape.call_count, 1)
 
+    def test_job_text_holding_the_slack_token_is_never_claimed_or_posted(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text="key: " + TOKEN, expect="2" * 64)
+        calls = []
+
+        def call(action, msg, digest=None, data=None, **kw):
+            calls.append(action)
+            return packet
+
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)) as connected, \
+                patch.object(bus, "api") as api:
+            with self.assertRaisesRegex(bus.Hold, "token_in_message"):
+                bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
+        self.assertEqual(calls, ["preview"])
+        connected.assert_not_called()
+        api.assert_not_called()
+
     def test_publish_keys_the_sender_only_once(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
         local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:

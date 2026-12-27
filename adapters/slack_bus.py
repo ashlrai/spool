@@ -364,6 +364,7 @@ def publish(local, token, msg, digest, sender):
     check(preview["expect"] == digest, "preview_changed")
     text = preview.get("text")
     check(_valid_text(text))
+    check(not token or token not in text, "token_in_message")
     text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
     thread = preview.get("thread")
