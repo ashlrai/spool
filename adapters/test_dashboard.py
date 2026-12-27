@@ -123,6 +123,35 @@ class Dashboard(unittest.TestCase):
             self.assertIn("a clock change makes a displayed deadline ambiguous", raised.exception.code)
             self.assertIn("Refresh the page after the clock change and run again", raised.exception.code)
 
+    def test_command_gets_past_a_deadline_that_stays_ambiguous(self):
+        def argv(zone):
+            return [
+                "dashboard.py", "openai", "--browser", "safari", "--account", "Example",
+                "--timezone", zone, "--map", "credit=grant",
+            ]
+
+        def visible(received):
+            row = [received, "Active", "$40 / $40", "Jan 5, 2030"]
+            return {"capture_dashboard": lambda *args: [row]}
+
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible("Nov 4, 2029, 1:15 AM EDT")), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv("America/New_York")), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("set the computer's time zone to UTC", raised.exception.code)
+        self.assertIn("run with --timezone UTC", raised.exception.code)
+        output = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible("Nov 4, 2029, 5:15 AM UTC")), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv("UTC")), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["windows"]["grant"]["remaining_bps"], 10000)
+
     def test_finished_dst_transition_does_not_block_next_valid_reset(self):
         for month, day, hour, minute, clock in (
             (3, 10, 2, 30, "2:30 AM"), (11, 3, 1, 15, "1:15 AM")

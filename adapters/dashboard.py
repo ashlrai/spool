@@ -670,7 +670,9 @@ if __name__ == "__main__":
                 ),
                 UnclearDeadline: (
                     "The page was read, but a clock change makes a displayed deadline ambiguous. "
-                    "Refresh the page after the clock change and run again."
+                    "Refresh the page after the clock change and run again. "
+                    "If the same time is still shown, set the computer's time zone to UTC, "
+                    "refresh the page and run with --timezone UTC."
                 ),
                 ResetDue: (
                     "The page was read, but a meter resets this minute or its shown reset has passed. "
