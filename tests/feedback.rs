@@ -719,6 +719,29 @@ fn a_saved_writer_reply_without_edits_stops_the_resume() {
 }
 
 #[test]
+fn repeated_writable_paths_take_room_only_once() {
+    let mut p = Project::new();
+    p.write("z", "original");
+    p.write("notes", "λ\n\"read only\"");
+    p.mission["files"] = json!(["code", "z", "notes"]);
+    p.mission["writable"] = json!(["z", "code"].repeat(32));
+    p.write("baseline", r#"{"version":1,"failed":["empty-range"]}"#);
+    let feedback = json!({"version":1,"stage":"baseline","hints":["Guard empty ranges."]});
+    let writer = json!({
+        "version":1,"role":"writer","goal":"Repair","timeout_ms":5000,
+        "files":{"code":"original","z":"original","notes":"λ\n\"read only\""},
+        "writable":["z","code"],"briefs":["reviewed"],"feedback":feedback.to_string()
+    });
+    p.pool["resources"]["writer"]["context_bytes"] = json!(writer.to_string().len());
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(2);
+    let requests = p.requests();
+    assert_eq!(requests[0]["writable"], json!([]));
+    assert_eq!(requests[0]["files"], writer["files"]);
+    assert_eq!(requests[1], writer);
+}
+
+#[test]
 fn actual_hint_envelope_must_fit_before_dispatch() {
     for resource in ["reader", "writer"] {
         let mut p = Project::new();
