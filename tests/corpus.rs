@@ -131,6 +131,20 @@ fn one_example_run_needs_no_search() {
 }
 
 #[test]
+fn equally_long_example_runs_need_no_search() {
+    let distinct = 1_024;
+    let width = 1_024;
+    let total = distinct * width;
+    let runs = (0..distinct).map(|i| (i, (i + 1) * width)).collect();
+    let positions = odd::Positions::from_runs(runs, distinct, total);
+    let mut searched = 0usize;
+    for i in 0..total {
+        assert_eq!(positions.get_with(i, || searched += 1), i / width);
+    }
+    assert_eq!(searched, 0);
+}
+
+#[test]
 fn unique_example_positions_need_no_search() {
     let examples = 40_000;
     let positions = odd::Positions::from_runs(
