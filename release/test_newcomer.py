@@ -1355,6 +1355,21 @@ class MainTests(unittest.TestCase):
         self.assertIn("No space left on device", printed.getvalue())
         self.assertNotIn("::", printed.getvalue())
 
+    def test_a_result_keeps_only_what_the_issue_shows_of_a_long_log(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(room.name)
+        log = "".join(f"line {i}\n" for i in range(10000))
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person"), patch.object(newcomer, "attempt", return_value={"demo": log}):
+            self.assertEqual(newcomer.main(["try", FEDORA]), "It fails: demo")
+        kept = Path("result.json").read_bytes()
+        self.assertLessEqual(10 * len(kept), len(log))
+        self.assertEqual(newcomer.describe({FEDORA: json.loads(kept)["failed"]}, LINK),
+                         newcomer.describe({FEDORA: {"demo": log}}, LINK))
+
     def test_an_interrupted_result_write_keeps_the_file_unchanged(self):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)

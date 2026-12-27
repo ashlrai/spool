@@ -95,6 +95,8 @@ STEPS = {
                "Fix the cause, then run the workflow again."),
 }
 TITLE = "What people install does not work on every system"
+# The issue shows no more characters of one log, so result.json keeps no more.
+MOST = 2000
 # What an issue or a comment said last, for the next run to compare with. Nothing
 # in a log can look like it, because every line of a log is indented.
 STATE = re.compile(r"^<!-- newcomer (.*) -->\r?$", re.M)
@@ -321,8 +323,8 @@ def trouble(results):
     return {system: failed for system in SYSTEMS if (failed := told.get(system, {"result": ""}))}
 
 
-def tail(log, most):
-    """The end of a log as text that GitHub shows and does not act on."""
+def ending(log, most):
+    """The last lines of a log that an issue has room for, as plain text."""
     log = log.rstrip()
     end = len(log)
     start = max(0, end - most)
@@ -348,9 +350,14 @@ def tail(log, most):
         if len(part) >= most or not start or part.count("\n") >= 20:
             break
         start = max(0, end - 2 * (end - start))
+    return "\n".join(part[-most:].splitlines()[-20:])
+
+
+def tail(log, most):
+    """The end of a log as text that GitHub shows and does not act on."""
     # Indented, a line stays code whatever it holds. A fence could be closed.
     # Code notifies nobody, and the invisible space makes sure of it.
-    return "\n".join("    " + line.replace("@", "@\u200b") for line in part[-most:].splitlines()[-20:])
+    return "\n".join("    " + line.replace("@", "@\u200b") for line in ending(log, most).splitlines())
 
 
 def state(failing):
@@ -360,7 +367,7 @@ def state(failing):
 def describe(failing, link):
     # GitHub takes 65,536 characters. `tail` may come back nearly twice `most`, by
     # indents and by `@`. This leaves room if everything fails everywhere.
-    most = min(2000, 16000 // sum(map(len, failing.values())))
+    most = min(MOST, 16000 // sum(map(len, failing.values())))
     parts = [f"<!-- newcomer {state(failing)} -->\nWe did what the README says on {len(SYSTEMS)} systems. "
              f"It fails on {len(failing)}. [The run]({link}) has the whole log of each."]
     grouped = {}
@@ -551,7 +558,9 @@ def main(argv):
         fd, temp = tempfile.mkstemp(dir=".", prefix="result.json.")
         os.close(fd)
         try:
-            Path(temp).write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+            # The run log has the whole of each log.
+            kept = {step: ending(log, MOST) for step, log in failed.items()}
+            Path(temp).write_text(json.dumps({"system": options.system, "failed": kept}), encoding="utf-8")
             os.replace(temp, "result.json")
         except OSError:
             try:
