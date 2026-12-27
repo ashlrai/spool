@@ -437,7 +437,11 @@ fn connect(off: bool, port: u16) -> Result<Value> {
             approve = change(before.program, &["serve", "--bg", &port])?;
         }
     }
-    let connected = front(&host).is_some_and(|f| f.leads_to(port));
+    let connected = if (off && !mine) || (!off && mine) {
+        mine
+    } else {
+        front(&host).is_some_and(|f| f.leads_to(port))
+    };
     ensure!(
         connected != off || approve.is_some(),
         "Tailscale did not keep the change"

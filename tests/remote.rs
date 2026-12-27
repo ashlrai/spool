@@ -1240,7 +1240,7 @@ fn connecting_uses_the_private_network_and_never_replaces_anything() {
 cd "$(dirname "$0")"
 case "$*" in
   "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"Studio.tail1.ts.net."}}';;
-  "serve status --json") cat serve.json;;
+  "serve status --json") echo status >> statuses; cat serve.json;;
   *) echo "$*" >> asked
      if [ -e unapproved ]; then
        printf '\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=n1\n\n'
@@ -1283,10 +1283,12 @@ esac
     };
     refuse(&web("http://127.0.0.1:3000", false), "something else");
     refuse(&web("http://127.0.0.1:8470", true), "Funnel");
-    // Turning it off leaves someone else's page alone.
+    // Turning it off leaves someone else's page alone and reads the status once.
     set(&web("http://127.0.0.1:3000", false));
+    fs::write(root.join("statuses"), "").unwrap();
     let off = factory.json(&["remote", "connect", "--off"]);
     assert_eq!((&off["connected"], asked().as_str()), (&json!(false), ""));
+    assert_eq!(fs::read_to_string(root.join("statuses")).unwrap().lines().count(), 1);
 
     set("{}");
     fs::write(root.join("unapproved"), "").unwrap();
