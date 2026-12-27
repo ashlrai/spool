@@ -123,7 +123,7 @@ def parse_plan(text):
     if re.search(
         r"\b(?:(?:not|(?:is|are)n['’]t|no[ \t\r\n]+longer)[ \t\r\n]+(?:currently[ \t\r\n]+)?(?:authenticated|(?:signed|logged)[- \t\r\n]+in)|unauthenticated|unauthorized|"
         r"(?:authenticated|(?:signed|logged)[- \t\r\n]+in)[ \t\r\n]*:[ \t\r\n]*(?:no|false|0)|"
-        r"(?:signed|logged)[- \t\r\n]+out|(?:(?:failed|unable)[ \t\r\n]+to|could(?:[ \t\r\n]+not|n['’]t)|can(?:not|['’]t))[ \t\r\n]+(?:authenticate|(?:sign|log)[- \t\r\n]+in|login)|please[ \t\r\n]+(?:(?:sign|log)[- \t\r\n]+in|login)|(?:(?:sign|log)[- \t\r\n]+in|login|authentication)[ \t\r\n]+(?:is[ \t\r\n]+)?required|(?:authentication|login|(?:sign|log)[- \t\r\n]+in|(?:signed|logged)[- \t\r\n]+in)(?:[ \t\r\n]*:[ \t\r\n]*|[ \t\r\n]+)(?:(?:has|was)[ \t\r\n]+)?(?:fail(?:ed|ure)|unsuccessful|denied|error)|expired)\b|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]",
+        r"(?:signed|logged)[- \t\r\n]+out|(?:(?:failed|unable)[ \t\r\n]+to|could(?:[ \t\r\n]+not|n['’]t)|can(?:not|['’]t))[ \t\r\n]+(?:authenticate|(?:sign|log)[- \t\r\n]+in|login)|please[ \t\r\n]+(?:(?:sign|log)[- \t\r\n]+in|login)|(?:(?:sign|log)[- \t\r\n]+in|login|authentication)(?:[ \t\r\n]*:[ \t\r\n]*|[ \t\r\n]+)(?:is[ \t\r\n]+)?required|(?:authentication|login|(?:sign|log)[- \t\r\n]+in|(?:signed|logged)[- \t\r\n]+in)(?:[ \t\r\n]*:[ \t\r\n]*|[ \t\r\n]+)(?:(?:has|was)[ \t\r\n]+)?(?:fail(?:ed|ure)|unsuccessful|denied|error)|expired)\b|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]",
         plain,
         re.I,
     ):

@@ -1837,7 +1837,8 @@ class DevinCommandTests(unittest.TestCase):
 
     def test_sign_in_request_never_fetches_the_model_catalog(self):
         for status in ("Please sign in", "Please log in", "Sign-in required", "Login required",
-                       "Authentication required", "Authentication is required", "Login is required"):
+                       "Authentication required", "Authentication is required", "Login is required",
+                       "Authentication: required", "Login: required", "Sign-in: required"):
             self.account = f"Signed in\nPlan: Max\n{status}\n"
             self.args.clear()
             with self.subTest(status=status), self.assertRaises(ValueError):
