@@ -1208,6 +1208,30 @@ class PeerSetupTests(unittest.TestCase):
                 path.chmod(0o700)
         self.call("missing")
 
+    def test_a_folder_open_refused_with_eperm_says_which_one_to_fix(self):
+        import errno
+
+        self.prior()
+        original = os.open
+
+        def denied(path, flags, mode=0o777, *, dir_fd=None):
+            if path == peer.FOLDER and dir_fd is not None:
+                raise PermissionError(errno.EPERM, "private diagnostic")
+            return original(path, flags, mode, dir_fd=dir_fd)
+
+        stream = io.StringIO()
+        with redirect_stderr(stream), patch.object(os, "open", denied):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(stream.getvalue(),
+                         "~/spool-home must be a folder with no setuid bit, that you own and can read and enter "
+                         "and only you can write; fix it, then retry\n")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.at_work.assert_not_called()
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_conflicting_backup_is_reported_before_scanning_workers(self):
         self.prior()
         self.backup.write_bytes(b"existing")

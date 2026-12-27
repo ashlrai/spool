@@ -328,7 +328,7 @@ def setup(worker_sha256, expected, payload_hex):
                 require(info.st_mode & 0o500 == 0o500)
             except (OSError, ValueError) as error:
                 # A symlink, a file or an unreadable folder already fails to open.
-                if isinstance(error, OSError) and error.errno not in (errno.EACCES, errno.ELOOP, errno.ENOTDIR):
+                if isinstance(error, OSError) and error.errno not in (errno.EACCES, errno.EPERM, errno.ELOOP, errno.ENOTDIR):
                     raise
                 raise Unsafe(f"{shown} must be a folder with no setuid bit, that you own and can read and enter "
                              "and only you can write; fix it, then retry") from None
