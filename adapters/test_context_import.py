@@ -418,6 +418,19 @@ class Import(unittest.TestCase):
                 converter.archive_member(io.BytesIO(raw), "summary.md", converter.TEXT_LIMIT)
         opened.assert_not_called()
 
+    def test_earlier_end_record_cannot_hide_entries_from_the_directory_cap(self):
+        raw = archive([(f"{i}.md", "") for i in range(4097)])
+        end = raw.rfind(b"PK\x05\x06")
+        size, offset = struct.unpack("<2L", raw[end + 12:end + 20])
+        # The first record claims an empty directory. Its comment holds the record zipfile uses.
+        first = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 0, 0, 0, end, 23)
+        last = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 4097, 4097, size + 22, offset, 0)
+        stream = io.BytesIO(raw[:end] + first + last + b"x")
+        with mock.patch.object(converter.zipfile, "ZipFile") as opened:
+            with self.assertRaisesRegex(converter.Refused, "^archive_size$"):
+                converter.archive_member(stream, "0.md", converter.TEXT_LIMIT)
+        opened.assert_not_called()
+
     def test_ambiguous_archive_member_stops_after_two_filename_reads(self):
         class Entry:
             reads = 0

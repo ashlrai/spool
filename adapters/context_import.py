@@ -248,34 +248,25 @@ def archive_entries(stream):
         return None
     start, span = 0, size
     entries = None
-    end = len(tail)
-    while end:
-        pos = tail.rfind(b"PK\x05\x06", 0, end)
-        if pos < 0:
-            break
-        if pos + 22 <= len(tail):
-            directory = int.from_bytes(tail[pos + 12:pos + 16], "little")
-            offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
-            comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
-            if pos + 22 + comment == len(tail):
-                finish = base + pos
-                zip64 = pos < 20 or tail.startswith(b"PK\x06\x07", pos - 20)
-                if offset + directory == finish and not zip64:
-                    entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
-                    start = offset
-                else:
-                    entries = None
-                    if zip64:
-                        break
-                    start = max(0, finish - directory)
-                span = finish - start
-                if span < 4097 * 46:
-                    return entries
-                if start >= base:
-                    require(tail.count(b"PK\x01\x02", start - base, pos) <= 4096, "archive_size")
-                    return entries
-                break
-        end = pos
+    # zipfile uses the last end record even if its comment does not fit, so trust no earlier one.
+    pos = tail.rfind(b"PK\x05\x06")
+    directory = int.from_bytes(tail[pos + 12:pos + 16], "little")
+    offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
+    comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
+    zip64 = pos < 20 or tail.startswith(b"PK\x06\x07", pos - 20)
+    if pos + 22 + comment == len(tail) and not zip64:
+        finish = base + pos
+        if offset + directory == finish:
+            entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
+            start = offset
+        else:
+            start = max(0, finish - directory)
+        span = finish - start
+        if span < 4097 * 46:
+            return entries
+        if start >= base:
+            require(tail.count(b"PK\x01\x02", start - base, pos) <= 4096, "archive_size")
+            return entries
     count(start, span)
     return entries
 
