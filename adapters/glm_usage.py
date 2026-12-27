@@ -66,7 +66,8 @@ def isolated_trust(load=trust):
         try:
             return load()
         finally:
-            os.environ.update(saved)
+            for name, value in saved.items():
+                os.environ.setdefault(name, value)
 
 
 # Every fetch of this process shares one context.

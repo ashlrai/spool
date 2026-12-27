@@ -761,6 +761,15 @@ class GlmTests(unittest.TestCase):
         for name in names:
             self.assertEqual(glm_usage.os.environ[name], PRIVATE)
 
+    def test_tls_setup_does_not_replace_a_newer_certificate_location(self):
+        glm_usage.os.environ["SSL_CERT_FILE"] = PRIVATE
+
+        def certs():
+            glm_usage.os.environ["SSL_CERT_FILE"] = "another-job"
+
+        glm_usage.isolated_trust(certs)
+        self.assertEqual(glm_usage.os.environ["SSL_CERT_FILE"], "another-job")
+
     def test_fetch_reuses_the_tls_context_across_calls(self):
         expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
         for _ in range(2):
