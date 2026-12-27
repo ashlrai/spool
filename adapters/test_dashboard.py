@@ -2271,7 +2271,7 @@ class Dashboard(unittest.TestCase):
                 contextlib.redirect_stdout(output), \
                 self.assertRaises(SystemExit):
             D["main"]()
-        self.assertIn("1-96letters,digits,'_'or'-'", "".join(output.getvalue().split()))
+        self.assertTrue("".join(output.getvalue().split()).endswith("1-96letters,digits,'_'or'-'"))
 
     def test_claude_normalize_only_indexes_mapped_meters(self):
         rows = [["This week", "0% used", "Resets Thursday 6:00 PM"]] + [

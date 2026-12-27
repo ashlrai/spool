@@ -567,7 +567,7 @@ def main():
         required=True,
         metavar="LABEL=WINDOW",
         help="meter label=window (use weekly=WINDOW for grok, credit=WINDOW for anthropic and openai); "
-        "WINDOW is 1-96 letters, digits, '_' or '-',"
+        "WINDOW is 1-96 letters, digits, '_' or '-'",
     )
     args = cli.parse_args()
     if (args.account is not None) != (args.source in ("anthropic", "openai")):
