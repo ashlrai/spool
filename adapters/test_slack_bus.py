@@ -1159,6 +1159,15 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 self.assertEqual(str(held.exception), state)
 
+    def test_non_string_service_error_codes_hold_as_invalid_receipt(self):
+        for code in (None, 123, [], {}):
+            with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({"ok": False, "error": code}).encode("utf8")
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.api(TOKEN, "auth.test", {})
+
     def test_missing_channel_membership_names_the_next_step(self):
         with patch.object(bus.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
