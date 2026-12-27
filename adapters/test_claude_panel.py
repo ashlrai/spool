@@ -1239,6 +1239,11 @@ precondition(grantError() == .unavailable)
 table.items = complete
 precondition(capture() == expected)
 // Busy controls are still loading, not an account mismatch or a complete page.
+let busyProgress = Node("AXProgressIndicator")
+busyProgress.fields[kAXElementBusyAttribute] = "busy"
+main.items.append(busyProgress)
+precondition(grantError() == .unavailable)
+main.items.removeLast()
 let busyControl = Node("AXButton")
 busyControl.fields[kAXElementBusyAttribute] = "busy"
 main.items.append(busyControl)

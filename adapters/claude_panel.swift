@@ -502,6 +502,7 @@ func grantRows<Element: Equatable>(
         default: break
         }
         let control = ["AXButton","AXPopUpButton","AXLink","AXComboBox"].contains(role)
+        if role == "AXProgressIndicator" { try check(field(node,kAXElementBusyAttribute) == nil) }
         if control || ["AXLandmarkNavigation","AXLandmarkRegion","AXToolbar"].contains(kind) {
             try check(field(node,kAXElementBusyAttribute) == nil)
             let title = field(node,"AXTitle") ?? "", description = field(node,"AXDescription") ?? ""
