@@ -70,9 +70,12 @@ def repository(remote):
 
 
 def codex_log(job):
-    name = identity(job["job"])
-    if name != name.lower():
-        raise ValueError("odd identity")
+    try:
+        name = identity(job["job"])
+        if name != name.lower():
+            raise ValueError
+    except ValueError:
+        raise Refused("The job identity is not a safe file name.") from None
     return Path(job["folder"], name + ".jsonl")
 
 
@@ -205,10 +208,7 @@ def codex_heard(lines, signed_out, last):
 def codex_start(args, job):
     """Codex stays connected until the session has answered. So it goes on by
     itself, and what it says is read from a file."""
-    try:
-        path = codex_log(job)
-    except ValueError:
-        raise Refused("The job identity is not a safe file name.") from None
+    path = codex_log(job)
     try:
         task = job["task"].encode()
     except UnicodeEncodeError:
@@ -674,25 +674,6 @@ def answer(args):
         return dict(state=fallback,
                     why=f"Spool cannot {args.action} a {args.maker} session. "
                         f"Open {PAGES[args.maker]} to {'check' if args.action == 'look' else 'stop'} it.")
-    if args.action in ("look", "stop") and args.maker in ("devin", "grok"):
-        try:
-            identity(job.get("id", ""))
-        except (TypeError, ValueError):
-            return dict(state=fallback,
-                        why="The job has no usable session id. Use the id that start returned.")
-        if args.action == "look" and not isinstance(job.get("remote"), str):
-            return dict(state=fallback,
-                        why="The job needs a text field remote.")
-    if args.action == "look" and args.maker == "codex":
-        for key in ("folder", "job"):
-            if not isinstance(job.get(key), str):
-                return dict(state=fallback,
-                            why=f"The job needs a text field {key}.")
-        try:
-            codex_log(job)
-        except ValueError:
-            return dict(state=fallback,
-                        why="The job identity is not a safe file name.")
     if args.action == "start":
         try:
             settings = []
@@ -729,6 +710,15 @@ def answer(args):
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
+        if args.maker != "codex":  # Its session is found by the job's log.
+            try:
+                identity(job.get("id", ""))
+            except (TypeError, ValueError):
+                raise Refused("The job has no usable session id. Use the id that start returned.") from None
+        if args.action == "look":
+            for key in ("folder", "job") if args.maker == "codex" else ("remote",):
+                if not isinstance(job.get(key), str):
+                    raise Refused(f"The job needs a text field {key}.")
         said = act(args, job)
         return said if args.action == "look" else dict(state="stopped")
     except (Refused, InvalidReply) as no:
