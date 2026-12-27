@@ -128,8 +128,8 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
     }
   `);
   const foreign = run("--fable");
-  assert.equal(foreign.status, 1, foreign.stderr);
-  assert.match(JSON.parse(foreign.stdout).reason, /^Claude Code did not answer as/);
+  assert.equal(foreign.status, 75, foreign.stderr);
+  assert.match(JSON.parse(foreign.stdout).reason, /^Claude Code could not list its commands, so Spool never sent \/usage\. Run spool usage --refresh/);
   assert.ok(!(foreign.stdout + foreign.stderr).includes("PRIVATE"));
 });
 

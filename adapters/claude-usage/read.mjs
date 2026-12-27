@@ -300,7 +300,12 @@ export async function collect(query, options, config) {
   let listed;
   let closed = false;
   const run = async () => {
-    const commands = await stream.supportedCommands();
+    let commands;
+    try {
+      commands = await stream.supportedCommands();
+    } catch {
+      throw late("Claude Code could not list its commands, so Spool never sent /usage. " + RETRY);
+    }
     if (closed) return;
     listed = true;
     check(Array.isArray(commands));
