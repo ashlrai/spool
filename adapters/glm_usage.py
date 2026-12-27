@@ -458,14 +458,18 @@ def observe(argv):
                 blocking = WINDOWS or os.get_blocking(descriptor)
                 if not blocking:
                     os.set_blocking(descriptor, True)  # Or a slow writer reads as none.
+                abandoned = threading.Event()
                 try:
-                    raw = background(lambda stream=stream.buffer: stream.read(MAX_BYTES + 1)).result(timeout=10)
+                    raw = background(lambda stream=stream.buffer: (
+                        b"" if abandoned.is_set() else stream.read(MAX_BYTES + 1)
+                    )).result(timeout=10)
                 except FutureTimeout:
                     # An idle pipe must not hold the one-shot process open, as with --fetch.
                     problem = "No quota response arrived on stdin. The read timed out."
                 else:
                     problem = None if raw else "No quota response arrived on stdin."
                 finally:
+                    abandoned.set()  # A queued reader must not consume a later job's input.
                     if not blocking:
                         os.set_blocking(descriptor, blocking)
         except InterruptedError:

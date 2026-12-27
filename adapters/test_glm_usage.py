@@ -1787,24 +1787,26 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(other.tell(), 0)
         self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
 
-    def test_delayed_stdin_read_keeps_the_original_stream(self):
-        work = []
+    def test_abandoned_stdin_read_does_not_consume_later_input(self):
+        for ending in (glm_usage.FutureTimeout, InterruptedError, KeyboardInterrupt):
+            work = []
 
-        class Pending:
-            def result(self, timeout):
-                raise glm_usage.FutureTimeout(PRIVATE)
+            class Pending:
+                def result(self, timeout):
+                    raise ending(PRIVATE)
 
-        def start(read):
-            work.append(read)
-            return Pending()
+            def start(read):
+                work.append(read)
+                return Pending()
 
-        with patch.object(glm_usage, "background", start):
-            self.invoke(envelope(SHORT), reason="timed out")
-        self.stdin.buffer.read.assert_not_called()
-        with patch.object(glm_usage.sys, "stdin") as other:
-            self.assertEqual(work[0](), json.dumps(envelope(SHORT)).encode())
-            other.buffer.read.assert_not_called()
-        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
+            reason = "timed out" if ending is glm_usage.FutureTimeout else "interrupted"
+            with self.subTest(ending=ending), patch.object(glm_usage, "background", start):
+                self.invoke(envelope(SHORT), reason=reason)
+            self.stdin.buffer.read.return_value = json.dumps(envelope(WEEK)).encode()
+            with patch.object(glm_usage.sys, "stdin") as other:
+                self.assertEqual(work[0](), b"")
+                other.buffer.read.assert_not_called()
+            self.stdin.buffer.read.assert_not_called()
 
     @unittest.skipIf(glm_usage.WINDOWS, "Windows already reads the descriptor once.")
     def test_stdin_descriptor_is_read_once_per_check(self):
