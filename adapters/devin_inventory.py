@@ -365,19 +365,16 @@ def inventory(included_only=False):
                     raw = bytearray()
                     while len(raw) < size <= LIMIT and (chunk := f.read(size - len(raw))):
                         raw += chunk
-                    stable = f.seek(0, 2) == size
+                    # Output that is short or still growing is as unusable as a failed read.
+                    if len(raw) < size <= LIMIT or f.seek(0, 2) != size:
+                        raise OSError
                 except (OSError, ValueError):
                     raise FailedCommand(
                         "Could not read temporary storage for Devin output; "
                         "check the temporary directory and free disk space and try again"
                     ) from None
-                if len(raw) < size <= LIMIT or not stable:
-                    raise FailedCommand(
-                        "Could not read temporary storage for Devin output; "
-                        "check the temporary directory and free disk space and try again"
-                    )
-                if size > LIMIT or not (0 < len(raw) <= LIMIT):
-                    reason = "produced too much output" if size > LIMIT or raw else "produced no output"
+                if not 0 < size <= LIMIT:
+                    reason = "produced too much output" if size else "produced no output"
                     raise failed(f"{reason}; check the Devin CLI installation and try again")
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 
