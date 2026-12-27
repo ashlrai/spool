@@ -186,6 +186,14 @@ def bridge(args):
                       "the reviewed text sent after the claim was written; queue it as a new message only if no such copy is present."))
 
 
+def close(stream):
+    # Closing keeps exit from flushing a broken pipe again; a missing stream has no close.
+    try:
+        stream.close()
+    except (OSError, AttributeError):
+        pass
+
+
 def main(argv=None):
     parser = Parser(prog="messages_bus.py", description=__doc__, allow_abbrev=False)
     parser.add_argument("--spool", type=Path, required=True, help="absolute path to trusted spool")
@@ -255,19 +263,13 @@ def main(argv=None):
         print(json.dumps(result), flush=True)
     except (OSError, KeyboardInterrupt):
         code = 2
-        try:
-            sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
-        except (OSError, AttributeError):
-            pass
+        close(sys.stdout)
         try:
             print("The result could not be written (state: %s). "
                   "Check the local receipt with SPOOL --pool POOL bus status before retrying."
                   % result["state"], file=sys.stderr, flush=True)
         except (OSError, ValueError, KeyboardInterrupt):
-            try:
-                sys.stderr.close()
-            except (OSError, AttributeError):  # None if started without stderr.
-                pass
+            close(sys.stderr)
     return code
 
 
