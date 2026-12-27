@@ -238,7 +238,7 @@ function readDashboard(source, account, labels, offers) {
       /^(?:(?:go to )?(?:next|prev(?:ious)?|first|last)(?: page)?|(?:show|load) more(?: rows)?)$/i.test(v));
   }
 
-  const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
+  const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev(?:ious)?)$/i.test(token));
 
   function scanAccountControls(table) {
     const wanted = typeof account === "string" ? clean(account) : "";
