@@ -626,6 +626,8 @@ def main(argv):
             print(result, flush=True)
             return 0
         except (OSError, ValueError):
+            # Unwritten bytes stay buffered; flushing them again at exit would exit 120.
+            sys.stdout = None
             problem = ("The observation could not be written to standard output. "
                        "Check the output stream and retry.")
     try:

@@ -3,8 +3,10 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 import shutil
 import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -2567,6 +2569,22 @@ class VisibleTests(unittest.TestCase):
                 ValueError, "^Reading the browser directly is only supported on macOS\\. "
                             "Run this on a Mac and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
+
+
+class ProcessExit(unittest.TestCase):
+    def test_broken_output_pipe_keeps_the_exit_status(self):
+        script = ("import sys, visible\n"
+                  "visible.observe = lambda argv: {}\n"
+                  "sys.exit(visible.main([]))\n")
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            run = subprocess.run([sys.executable, "-c", script], stdout=writer, stderr=subprocess.PIPE,
+                                 cwd=os.path.dirname(os.path.abspath(visible.__file__)), timeout=5)
+        finally:
+            os.close(writer)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertTrue(run.stderr.startswith(b"The observation could not be written"), run.stderr)
 
 
 if __name__ == "__main__":
