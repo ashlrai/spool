@@ -203,7 +203,7 @@ _TABLE = r"""
     ACCOUNT_CHECK
     if (accountControls === undefined && (
         document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length ||
-        Array.from(document.querySelectorAll('[role="button"],button')).some(b =>
+        Array.from(document.querySelectorAll('[role="button"],button,a[href]')).some(b =>
             [text(b), clean(b.getAttribute('aria-label'))].some(v => PAGING.test(v))))) return '';
     for (const body of bodies) {
         for (const tr of Array.from(body.rows)) {
@@ -219,7 +219,7 @@ _TABLE = r"""
 """.replace("PAGING", _PAGING)
 
 _BUTTONS = r"""
-    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]'));
+    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[href]'));
     for (const b of accountControls) {
         const aria = b.getAttribute('aria-label') || '';
         if (/pagination/i.test(aria) ||

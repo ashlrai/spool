@@ -1446,6 +1446,20 @@ if (reads !== 20 || scans !== 0) process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_pagination_link_without_rel_is_not_missed(self):
+        harness = r"""
+function project() {
+    const link = {value:"Next page", tagName:"A", getAttribute:()=>null,
+        querySelector:()=>null, closest:()=>null};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:s => s.includes('a[href]') ? [link] : []};
+    BODY
+    return "accepted";
+}
+if (project() !== "") process.exit(1);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_rel_token_pagination_control_is_not_missed(self):
         harness = r"""
 function project() {
