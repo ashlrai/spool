@@ -1003,10 +1003,8 @@ def deliver(link, row, ended):
             state = str(e)
             if row.get("typing"):
                 return None
-            if not (state == "slow_down" or e.unsent) or attempt == 2:
+            if not (state == "slow_down" or e.unsent) or attempt == 2 or ended.wait(e.wait):
                 say(event="trouble", state=state)
-                return None
-            if ended.wait(e.wait):
                 return None
             # Parts that already arrived are not sent again.
             text = e.rest or text

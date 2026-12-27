@@ -1615,8 +1615,10 @@ class ChatTests(unittest.TestCase):
         ended = chat.threading.Event()
         ended.set()
         fake = Fake()
-        chat.deliver(fake, dict(chat="1", text="hi"), ended)
+        with patch.object(chat, "say") as said:
+            chat.deliver(fake, dict(chat="1", text="hi"), ended)
         self.assertEqual(fake.tries, 1)
+        said.assert_called_once_with(event="trouble", state="slow_down")
 
     def test_a_rate_limit_waits_as_long_as_the_body_says(self):
         _, on = through((429, dict(ok=False, parameters=dict(retry_after=45))))
