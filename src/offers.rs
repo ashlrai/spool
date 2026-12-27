@@ -920,7 +920,7 @@ fn prune(dir: &Path, at: u64) {
                     && (digits.len() == 1 || !digits.starts_with('0'))
                     && (digits.len() < cutoff.len()
                         || (digits.len() == cutoff.len() && digits <= cutoff.as_str()))
-                    && digits.bytes().all(|b| {
+                    && digits.bytes().rev().all(|b| {
                         #[cfg(test)]
                         RECEIPT_DIGIT_CHECKS.with(|count| count.set(count.get() + 1));
                         b.is_ascii_digit()

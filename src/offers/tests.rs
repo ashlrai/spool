@@ -2577,6 +2577,25 @@ fn long_receipt_names_skip_digit_scans() {
 }
 
 #[test]
+fn receipt_names_with_a_bad_last_digit_stop_scanning_early() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        fs::write(
+            d.path().join(format!("claude-week-1{i:017}x.json")),
+            "{}",
+        )
+        .unwrap();
+    }
+    let expired = d.path().join("claude-week-100.json");
+    fs::write(&expired, "{}").unwrap();
+    RECEIPT_DIGIT_CHECKS.with(|count| count.set(0));
+    prune(d.path(), u64::MAX);
+    assert_eq!(RECEIPT_DIGIT_CHECKS.with(|count| count.get()), 23);
+    assert!(!expired.exists());
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 20);
+}
+
+#[test]
 fn oversized_receipt_numbers_skip_parsing() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..20 {
