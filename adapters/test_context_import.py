@@ -2274,16 +2274,61 @@ class Import(unittest.TestCase):
                 self.pattern = pattern
                 self.matches = 0
 
-            def finditer(self, raw):
-                for match in self.pattern.finditer(raw):
-                    self.matches += 1
-                    yield match
+            def sub(self, new, raw):
+                result, count = self.pattern.subn(new, raw)
+                self.matches += count
+                return result
 
         rows = [{f"key-{i}": "[" for i in range(200)}]
         counted = Counted(converter.JSON_TOKEN)
         with mock.patch.object(converter, "JSON_TOKEN", counted):
             self.assertEqual(converter.decode(converter.encode(rows)), rows)
         self.assertLess(counted.matches, 20)
+
+    def test_json_depth_check_steps_follow_depth_not_size(self):
+        steps = 0
+
+        class Brackets(bytes):
+            def translate(self, table, delete=b""):
+                return Brackets(bytes.translate(self, table, delete))
+
+            def replace(self, old, new, count=-1):
+                nonlocal steps
+                steps += 1
+                return Brackets(bytes.replace(self, old, new, count))
+
+        class Counted:
+            def __init__(self, pattern):
+                self.pattern = pattern
+
+            def finditer(self, raw):
+                nonlocal steps
+                for match in self.pattern.finditer(raw):
+                    steps += 1
+                    yield match
+
+            def sub(self, new, raw):
+                return Brackets(self.pattern.sub(new, raw))
+
+        for size in (20, 200):
+            nodes = {f"node-{i}": node(f"node-{i}", None, "user", "]}[{") for i in range(size)}
+            rows = [dict(conversation(), mapping=nodes)]
+            raw = converter.encode(rows)
+            steps = 0
+            with self.subTest(size=size), \
+                    mock.patch.object(converter, "JSON_TOKEN", Counted(converter.JSON_TOKEN)):
+                self.assertEqual(converter.decode(raw), rows)
+                # One for each level: rows, row, mapping, node, message, content and parts.
+                self.assertEqual(steps, 7)
+        limit = converter.JSON_DEPTH
+        for start, end in ((b"[", b"]"), (b'{"a":', b"}")):
+            with self.subTest(start=start):
+                converter.decode(start * (limit - 1) + b"[]" + end * (limit - 1))
+                for raw in (start * limit + b"[]" + end * limit, start * (limit + 1)):
+                    with mock.patch.object(converter.json, "loads") as loads:
+                        with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+                            converter.decode(raw)
+                    loads.assert_not_called()
 
     def test_invalid_utf8_and_json_report_unsupported_format(self):
         chat_args = self.args("chatgpt", self.chat, *SCOPE)

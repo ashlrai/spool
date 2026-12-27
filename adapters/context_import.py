@@ -31,7 +31,9 @@ NOTE_LIMIT = 4096
 TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"(?:[^"\[\]{}]*"[^"\\]*(?:\\.[^"\\]*)*"){0,64}|([\[{])|([\]}])', re.DOTALL)
+JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"(?:[^"\[\]{}]*"[^"\\]*(?:\\.[^"\\]*)*"){0,64}', re.DOTALL)
+JSON_BRACKETS = bytes.maketrans(b"{}", b"[]")
+JSON_OTHER = bytes(set(range(256)).difference(b"[]{}"))
 ASCII_CONTROL = re.compile(r"[^\t\n\r -~]")
 # Conservative guard for common accidentally pasted secrets. Never print
 # a match or offer to bypass the guard. A human must still inspect the note.
@@ -87,13 +89,14 @@ def digest(raw):
 
 
 def decode(raw, keep=None, message=None):
-    depth = 0
-    for match in JSON_TOKEN.finditer(raw):
-        if match.lastindex == 1:
-            depth += 1
-            require(depth <= JSON_DEPTH, "unsupported_format")
-        elif match.lastindex == 2 and depth:
-            depth -= 1
+    brackets = JSON_TOKEN.sub(b"", raw).translate(JSON_BRACKETS, JSON_OTHER)
+    # Each pass removes the innermost level everywhere, so passes grow with depth, not size.
+    for _ in range(JSON_DEPTH):
+        if b"[]" not in brackets:
+            break
+        brackets = brackets.replace(b"[]", b"")
+    # What is left is nested too deeply or never closed.
+    require(b"[" not in brackets)
 
     # Marked hidden, so message metadata of this shape can never pass as visible.
     other = {"is_hidden": True}
