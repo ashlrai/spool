@@ -1943,6 +1943,25 @@ class PeerSetupTests(unittest.TestCase):
         self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_repeatedly_killed_installs_keep_only_one_stage_file(self):
+        import signal
+
+        source = Path(peer.__file__).read_text(encoding="utf-8")
+        line = ("works = lambda: False\n"
+                "move = lambda *args: os.kill(os.getpid(), signal.SIGKILL)\n"
+                f"main({AFTER!r}, 'absent', {PAYLOAD!r})")
+        kills = 10
+        for _ in range(kills):
+            child = subprocess.run([sys.executable, "-I", "-S", "-"], input=source + "\n" + line,
+                                   capture_output=True, text=True, timeout=10, cwd=self.home)
+            self.assertEqual((child.returncode, child.stderr), (-signal.SIGKILL, ""))
+        left = list(self.folder.iterdir())
+        self.assertEqual([path.read_bytes() for path in left], [NEW])
+        self.assertGreaterEqual(kills, 10 * len(left))
+        self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_installing_without_a_worker_keeps_an_orphaned_backup(self):
         self.folder.mkdir(mode=0o700)
         self.backup.write_bytes(OLD)

@@ -475,18 +475,29 @@ def setup(worker_sha256, expected, payload_hex):
             fence_data = unhex(fence_hex, sha256)
         if works():
             return "busy", None, None
-        # A killed install leaves its stage file, and earlier upgrades leave old backups.
+        # Earlier upgrades leave old backups. Keep them until this one is complete.
+        outdated = []
+
         def prune():
-            with suppress(OSError), os.scandir(folder) as entries:
-                for entry in entries:
-                    name = entry.name
-                    if (name.startswith(".worker-stage-") and TOKEN.fullmatch(name[14:])
-                            or previous is not None and name != backup_name
-                            and name.startswith(".worker-") and name.endswith(".bak")
-                            and DIGEST.fullmatch(name[8:-4])):
-                        with suppress(OSError):
-                            if entry.is_file(follow_symlinks=False):
+            for name in outdated:
+                with suppress(OSError):
+                    os.unlink(name, dir_fd=folder)
+
+        # A killed install leaves its stage file. Remove it before writing another,
+        # or every killed retry keeps one more until the disk is full.
+        with suppress(OSError), os.scandir(folder) as entries:
+            for entry in entries:
+                name = entry.name
+                stage = name.startswith(".worker-stage-") and TOKEN.fullmatch(name[14:])
+                if (stage or previous is not None and name != backup_name
+                        and name.startswith(".worker-") and name.endswith(".bak")
+                        and DIGEST.fullmatch(name[8:-4])):
+                    with suppress(OSError):
+                        if entry.is_file(follow_symlinks=False):
+                            if stage:
                                 os.unlink(name, dir_fd=folder)
+                            else:
+                                outdated.append(name)
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
