@@ -534,8 +534,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
     let preparing = prepared.clone();
     let generating = Arc::new(AtomicBool::new(false));
     let making_text = generating.clone();
-    let cleaning = Arc::new(AtomicBool::new(false));
-    let cleaning_fingerprint = cleaning.clone();
+    let cleaning = Arc::new(Mutex::new("reader"));
+    let cleaning_up = cleaning.clone();
     std::thread::spawn(move || {
         hide_reader_panics();
         FINISH.with(|finish| {
@@ -648,6 +648,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         // Dropping the cleanup panic payload may have replaced the hook too.
         hide_reader_panics();
         // What the reader panicked with gets the whole time limit to clean up too.
+        *cleaning_up.lock().unwrap() = "panic value";
         preparing.fetch_add(1, Ordering::Release);
         let outcome = caught(|| result.ok()).unwrap_or_else(|error| {
             // Dropping what that panicked with may panic again or leak input.
@@ -656,11 +657,11 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         });
         // Both the panic payload and fingerprint cleanup may replace the hook.
         hide_reader_panics();
-        cleaning_fingerprint.store(true, Ordering::Release);
+        *cleaning_up.lock().unwrap() = "fingerprint";
         // The reader is gone. What is cleaned up next gets the whole time limit too.
         preparing.fetch_add(1, Ordering::Release);
         let cleaned = caught(|| drop(fingerprint));
-        cleaning_fingerprint.store(false, Ordering::Release);
+        *cleaning_up.lock().unwrap() = "reader";
         std::mem::forget(cleaned);
         hide_reader_panics();
         FINISH.with(|finish| {
@@ -719,11 +720,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                         format!("{patience:?}")
                     };
                     if let Some(reason) = now.2 {
-                        let who = if cleaning.load(Ordering::Acquire) {
-                            "fingerprint"
-                        } else {
-                            "reader"
-                        };
+                        let who = *cleaning.lock().unwrap();
                         panic!(
                             "{who} did not finish cleaning up within {limit} after {}; make {who} cleanup return{reason}",
                             if reason.is_empty() {

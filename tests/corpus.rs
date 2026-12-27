@@ -1745,6 +1745,40 @@ fn reader_and_panic_payload_cleanup_each_get_the_whole_time_limit() {
 }
 
 #[test]
+fn a_panic_value_that_hangs_cleaning_up_does_not_blame_the_reader() {
+    use std::{cell::Cell, sync::mpsc, time::Duration};
+    struct Guard(mpsc::Receiver<()>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.recv();
+        }
+    }
+    let (go, wait) = mpsc::channel();
+    let wait = Cell::new(Some(wait));
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_with(
+            vec!["[1]"],
+            |_| true,
+            Duration::from_millis(200),
+            move |_| std::panic::panic_any(Guard(wait.take().unwrap())),
+        );
+    }))
+    .expect_err("a panic value that hung during cleanup was accepted");
+    let _ = go.send(());
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("panic value did not finish cleaning up within 200ms"),
+        "{message}"
+    );
+    assert!(
+        message.contains("make panic value cleanup return"),
+        "{message}"
+    );
+    assert!(message.contains("check fingerprinting"), "{message}");
+    assert!(!message.contains("reader cleanup"), "{message}");
+}
+
+#[test]
 fn idle_reader_checks_ten_times_per_second() {
     let checks = std::time::Duration::from_secs(1).as_millis() / odd::POLL.as_millis();
     assert_eq!(checks, 10);
