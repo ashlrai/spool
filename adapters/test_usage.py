@@ -773,6 +773,17 @@ print(json.dumps(%r))
                          "Could not read the snapshot from standard input. Pipe a fresh provider "
                          "snapshot into this command again.")
 
+    def test_standard_input_closed_at_startup_says_what_happened_and_what_to_do(self):
+        # Python sets sys.stdin to None when the descriptor is closed at startup.
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), *CLAUDE]), patch.object(
+            sys, "stdin", None
+        ):
+            with self.assertRaises(usage.Reason) as stopped:
+                usage.main()
+        self.assertEqual(str(stopped.exception),
+                         "Could not read the snapshot from standard input. Pipe a fresh provider "
+                         "snapshot into this command again.")
+
     def test_empty_standard_input_says_what_happened_and_what_to_do(self):
         why = ("No snapshot arrived on standard input. Pipe a fresh provider snapshot into "
                "this command.")
