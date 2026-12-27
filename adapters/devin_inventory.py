@@ -224,16 +224,18 @@ def preview_uid(uid):
 
 
 def eligible(report, uid, preview):
+    free = getattr(report, "_free", None)
+    family = free.get(uid) if free is not None else None
+    if free is not None and family is None:
+        return False
     if preview is None:
         if not included(report["plan"], uid, "free"):
             return False
     elif uid != preview or report["plan"] not in INCLUDED_PLANS or not preview_uid(uid):
         return False
-    free = getattr(report, "_free", None)
     if free is not None:
-        family = free.get(uid)
-        if family is None or preview is None:
-            return family is not None
+        if preview is None:
+            return True
         cached = getattr(report, "_swe_families", None)
         if cached is None:
             cached = report._swe_families = {}

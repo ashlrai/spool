@@ -1058,6 +1058,18 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertTrue(devin.eligible(report, uid, uid))
             validate.assert_called_once_with(uid)
 
+    def test_eligible_skips_validation_for_models_absent_from_the_free_index(self):
+        report = devin.project(
+            payload(family("swe", model(HIGH), model(MAX, "Low cost"))), "max"
+        )
+        with patch.object(devin, "included", wraps=devin.included) as validate:
+            for i in range(100):
+                self.assertFalse(devin.eligible(report, f"swe-{i + 10}-high", None))
+                self.assertFalse(devin.eligible(report, MAX, None))
+            validate.assert_not_called()
+            self.assertTrue(devin.eligible(report, HIGH, None))
+            validate.assert_called_once_with("max", HIGH, "free")
+
     def test_eligible_reads_one_index_entry_instead_of_scanning_the_catalog(self):
         class CountingList(list):
             def __init__(self, items):
