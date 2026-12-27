@@ -1210,6 +1210,41 @@ class SlackTests(unittest.TestCase):
             self.assertEqual(bus.drain(local, TOKEN, "issue")["imported"], 0)
         self.assertEqual(methods[-3:], ["auth.test", "conversations.info", "conversations.replies"])
 
+    def test_ten_replayed_pages_read_the_saved_thread_once(self):
+        root = "1700000000.000001"
+        thread = [dict(ts=f"1700000000.{n:06d}", thread_ts=root, text=f"row-{n}")
+                  for n in range(2, 152)]
+
+        def service(token, method, args):
+            rows = [row for row in thread if row["ts"] > args.get("oldest", root)]
+            return {"messages": [dict(ts=root, text=BODY), *rows[:args["limit"]]],
+                    "has_more": len(rows) > args["limit"]}
+
+        for after, replay, matched, reads in ((None, True, 150, 1),
+                                              (thread[0]["ts"], False, 149, 1),
+                                              (None, False, 150, 10)):
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                          text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+            actions = []
+
+            def call(action, msg, digest=None, data=None, packet=packet, actions=actions):
+                actions.append(action)
+                if action == "thread":
+                    return dict(packet)
+                if not data["replay"]:
+                    packet["after"] = data["rows"][-1]["external_id"]
+                return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+            with self.subTest(after=after, replay=replay), \
+                    patch.object(bus, "connected", return_value=USER) as connected, \
+                    patch.object(bus, "api", side_effect=service):
+                result = bus.drain(SimpleNamespace(call=call), TOKEN, "issue", after, replay)
+                self.assertEqual((result["matched"], result["more"]), (matched, False))
+                self.assertEqual(result["after"], thread[-1]["ts"])
+                self.assertEqual(connected.call_count, 10)
+                self.assertEqual(actions.count("receive-page"), 10)
+                self.assertEqual(actions.count("thread"), reads)
+
     def test_a_hold_on_a_later_page_still_reports_the_saved_pages(self):
         page = dict(state="checked", matched=15, more=True, imported=15, replay=False,
                     after="1700000000.000016")

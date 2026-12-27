@@ -440,9 +440,9 @@ def stamp(value):
     return tuple(map(int, value.split(".")))
 
 
-def receive(local, token, msg, after=None, replay=False, skip=None, packet=None, who=None):
+def receive(local, token, msg, after=None, replay=False, skip=None, packet=None, who=None, read=None):
     requested = stamp(after) if after is not None else None
-    packet = packet or local.call("thread", msg)
+    packet = packet or (read or local.call)("thread", msg)
     root = packet.get("external_id")
     thread = packet.get("thread")
     if thread is None:
@@ -559,13 +559,16 @@ def drain(local, token, msg, after=None, replay=False):
     """Read up to ten pages in one run. Each page keeps its own checks and commit."""
     # One token has one identity, so ask once in this run. Each page still checks its channel.
     who = functools.lru_cache(maxsize=1)(identity)
-    total = receive(local, token, msg, after, replay, who=who)
+    # A replay never moves the saved cursor, so its thread is read once too.
+    read = (functools.lru_cache(maxsize=1)(lambda action, msg: local.call(action, msg))
+            if replay or after is not None else None)
+    total = receive(local, token, msg, after, replay, who=who, read=read)
     for _ in range(9):
         if not total["more"]:
             break
         try:
             page = receive(local, token, msg, total["after"] if total["replay"] else None,
-                           total["replay"], who=who)
+                           total["replay"], who=who, read=read)
         except Hold:
             # Earlier pages are saved, so report them. The next run names a hold that lasts.
             break
