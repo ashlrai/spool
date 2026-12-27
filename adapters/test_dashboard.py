@@ -239,6 +239,24 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(len(calls), 2)
 
+    def test_daily_resets_do_not_read_weekday_names(self):
+        reads = []
+
+        class CountedWeekdays(tuple):
+            def __getitem__(self, index):
+                reads.append(index)
+                return super().__getitem__(index)
+
+        weekdays = CountedWeekdays(D["WEEKDAYS"])
+        today = datetime.datetime.fromtimestamp(NOW, ZONE).date()
+        with mock.patch.dict(D["next_reset"].__globals__, {"WEEKDAYS": weekdays}):
+            for minute in range(20):
+                result = D["next_reset"](
+                    f"Resets at 1:{minute:02d} PM", ZONE, NOW, today=today
+                )
+                self.assertEqual(result, NOW + 3600 + minute * 60)
+        self.assertEqual(reads, [])
+
     def test_ordinary_same_day_resets_convert_each_instant_once(self):
         calls = []
 

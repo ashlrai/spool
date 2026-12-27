@@ -131,9 +131,10 @@ def next_reset(line, zone, now, *, today=None):
         today = datetime.fromtimestamp(now, zone).date()
     for offset in range(8):
         date = today + timedelta(days=offset)
-        name = WEEKDAYS[date.weekday()]
-        if day and day not in (name, name[:3]):
-            continue
+        if day:
+            name = WEEKDAYS[date.weekday()]
+            if day not in (name, name[:3]):
+                continue
         local = datetime.combine(date, clock)
         real = []
         if offset == 0:
