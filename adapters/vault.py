@@ -121,6 +121,8 @@ class Whole:
 
     def __init__(self, entries):
         self.rank = {form: n for n, form in enumerate(dict.fromkeys(form for form, _ in entries))}
+        # Only these lengths can be a shorter form. An overlap used to try every byte of a long key.
+        self.lengths = sorted({len(form) for form in self.rank}, reverse=True)
         # A separator of answer headers must avoid these. Each answer used to search every form.
         self.taken = frozenset(b"".join(form + label for form, label in entries))
         self.search = re.compile(
@@ -155,10 +157,9 @@ class Whole:
                     used[start:end] = b"\x01" * (end - start)
                     chosen.append((start, end, form))
                     continue
-                for stop in range(free, start, -1):
-                    piece = form[:stop - start]
-                    if piece in self.rank:
-                        heapq.heappush(pending, (self.rank[piece], start, stop, piece))
+                for size in self.lengths:
+                    if size <= free - start and (piece := form[:size]) in self.rank:
+                        heapq.heappush(pending, (self.rank[piece], start, start + size, piece))
                         break
             chosen.sort()
         out, at = [], 0

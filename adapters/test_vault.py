@@ -660,6 +660,21 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(scrub.feed(b"secret " * 20, True), b"[KEY] " * 20)
         self.assertEqual(pop.call_count, 0)
 
+    def test_an_overlap_does_not_try_every_length_of_a_long_key(self):
+        class Rank(dict):
+            checks = 0
+
+            def __contains__(self, form):
+                type(self).checks += 1
+                return super().__contains__(form)
+
+        first, second = "x" * 1000 + "END-OF-FIRST", "END-OF-FIRST" + "y" * 1100
+        scrub = vault.Scrub([{"name": "FIRST", "secret": first}, {"name": "SECOND", "secret": second}])
+        with patch.object(scrub.whole, "rank", Rank(scrub.whole.rank)):
+            out = scrub.feed(("x" * 1000 + second).encode(), True)
+        self.assertEqual(out, b"x" * 1000 + b"[SECOND]")
+        self.assertLess(Rank.checks, len(scrub.keys))
+
     def test_a_shorter_key_before_an_overlapping_longer_one_is_scrubbed(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "sk-1"},
