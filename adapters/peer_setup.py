@@ -336,7 +336,9 @@ def setup(worker_sha256, expected, payload_hex):
                 unchanged(current is not None and identity(current) == seen)
                 owned(current)
             if published_fence is not None:
-                unchanged(read(folder, BESIDE) == published_fence)
+                current = lookup(folder, BESIDE)
+                unchanged(current is not None and stamp(current) == published_fence[0]
+                          and current.st_ctime_ns == kept_fence.st_ctime_ns)
             if backup is not None:
                 # Any write or change of mode moves ctime, so the bytes need no second read.
                 current = lookup(folder, backup_name)
@@ -396,6 +398,8 @@ def setup(worker_sha256, expected, payload_hex):
         if stale:
             # First, so that a new worker never meets an old one.
             published_fence = publish(folder, BESIDE, fence_data, fence, guard)
+            kept_fence = lookup(folder, BESIDE)
+            unchanged(kept_fence is not None and read(folder, BESIDE) == published_fence)
         if old == worker_sha256:
             prune()
             return "upgraded", old, old

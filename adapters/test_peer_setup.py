@@ -1664,6 +1664,21 @@ class PeerSetupTests(unittest.TestCase):
         # Look for an earlier one, verify publication, then verify after syncing.
         self.assertEqual(reads.count(self.backup.name), 3)
 
+    def test_the_fence_is_not_reread_while_the_backup_and_worker_are_published(self):
+        self.prior()
+        self.fence(b"old fence", b"old fence")
+        original = peer.read
+        reads = []
+
+        def count(fd, name):
+            reads.append(name)
+            return original(fd, name)
+
+        with patch.object(peer, "read", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        # Look for an old one, verify publication, then check what the guards will compare.
+        self.assertEqual(reads.count("fence.py"), 3)
+
     def test_the_worker_is_not_reread_before_it_is_swapped(self):
         self.prior()
         original = peer.read
