@@ -1057,6 +1057,35 @@ fn a_future_reading_says_how_far_ahead_it_is_and_how_to_recover() {
 
 #[cfg(unix)]
 #[test]
+fn a_marker_swapped_for_a_link_does_not_date_its_target() {
+    let d = tempfile::tempdir().unwrap();
+    touch(d.path()).unwrap();
+    let victim = d.path().join("victim");
+    fs::write(&victim, "").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    fs::File::options()
+        .write(true)
+        .open(&victim)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let before = fs::metadata(&victim).unwrap().modified().unwrap();
+
+    touch_with(d.path(), |path| {
+        let found = meta(path)?;
+        fs::remove_file(path)?;
+        std::os::unix::fs::symlink(&victim, path)?;
+        Ok(found)
+    })
+    .unwrap();
+
+    assert_eq!(fs::metadata(&victim).unwrap().modified().unwrap(), before);
+    assert!(by_itself(d.path()));
+    assert!(d.path().join(OWN).symlink_metadata().unwrap().is_file());
+}
+
+#[cfg(unix)]
+#[test]
 fn the_reset_marker_does_not_write_through_a_symlink() {
     let d = tempfile::tempdir().unwrap();
     let victim = d.path().join("victim");

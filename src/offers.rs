@@ -130,6 +130,17 @@ fn single_link(_: &fs::Metadata) -> bool {
     true
 }
 
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    true
+}
+
 fn check_file(path: &Path, m: &fs::Metadata, label: &str) -> Result<()> {
     ensure!(
         m.file_type().is_file(),
@@ -167,8 +178,15 @@ fn meta(path: &Path) -> Result<Option<fs::Metadata>> {
 }
 
 fn touch(state: &Path) -> Result<()> {
+    touch_with(state, meta)
+}
+
+fn touch_with(
+    state: &Path,
+    stat: impl FnOnce(&Path) -> Result<Option<fs::Metadata>>,
+) -> Result<()> {
     let path = state.join(OWN);
-    if let Some(m) = meta(&path).with_context(|| {
+    if let Some(m) = stat(&path).with_context(|| {
         format!(
             "could not check reset marker path {}; check the state directory and retry",
             path.display()
@@ -179,7 +197,18 @@ fn touch(state: &Path) -> Result<()> {
             && fs::File::options()
                 .write(true)
                 .open(&path)
-                .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+                .and_then(|f| {
+                    let opened = f.metadata()?;
+                    let current = path.symlink_metadata()?;
+                    if current.file_type().is_file()
+                        && same_file(&m, &current)
+                        && same_file(&opened, &current)
+                    {
+                        f.set_modified(std::time::SystemTime::now())
+                    } else {
+                        Err(std::io::ErrorKind::InvalidData.into())
+                    }
+                })
                 .is_ok()
         {
             return Ok(());
