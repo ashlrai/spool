@@ -1087,20 +1087,15 @@ def serve(setup):
                     say(**row)
                 told = None
                 ended.wait(link.pause)
-            except Trouble as e:
-                if told != str(e):
-                    told = str(e)
+            except STRANGE + (Trouble,) as e:
+                state, wait = ((str(e), e.wait) if isinstance(e, Trouble)
+                               else ("unexpected_reply", 30))
+                if told != state:
+                    told = state
                     say(event="trouble", state=told)
-                if setup.get("check") or str(e) in ("bad_secret", "bad_person"):
+                if setup.get("check") or state in ("bad_secret", "bad_person"):
                     return
-                ended.wait(e.wait)
-            except STRANGE:
-                if told != "unexpected_reply":
-                    told = "unexpected_reply"
-                    say(event="trouble", state=told)
-                if setup.get("check"):
-                    return
-                ended.wait(30)
+                ended.wait(wait)
     finally:
         if not opened.is_set():
             failed = True
