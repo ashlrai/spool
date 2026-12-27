@@ -166,6 +166,12 @@ def merge(known, record):
         known[key] = record
     # A record with only neutral values left has nothing more to clear.
     elif known[key] != record and (
+        record["enabled"] is not None
+        or record["reachable"] is not None
+        or record["callable"] is not None
+        or record["auth"] != "unknown"
+        or record["tools"] is not None
+    ) and (
         known[key]["enabled"] is not None
         or known[key]["reachable"] is not None
         or known[key]["callable"] is not None

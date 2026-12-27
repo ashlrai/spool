@@ -837,6 +837,11 @@ class Integrations(unittest.TestCase):
         self.assertEqual(passes, [1])
         self.assertEqual(known, {"github": scan.item("github", callable=False)})
 
+    def test_rows_without_evidence_do_not_erase_confirmed_fields(self):
+        known = {"slack": scan.item("slack", tools=1)}
+        self.assertEqual(scan.merge(known, scan.item("slack")), 0)
+        self.assertEqual(known, {"slack": scan.item("slack", tools=1)})
+
     def test_neutral_records_skip_field_merge_passes(self):
         passes = []
 
