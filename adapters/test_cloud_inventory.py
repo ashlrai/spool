@@ -879,6 +879,18 @@ class InventoryTests(unittest.TestCase):
                 redirect.assert_called_once_with(3, 1)
                 self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_timed_out_stdout_connection_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.flush.side_effect = TimeoutError("PRIVATE_peer")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "output connection timed out") as error:
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+        self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_output_permission_denied_says_how_to_retry(self):
         for code in (errno.EACCES, errno.EPERM):
             with self.subTest(code=code):

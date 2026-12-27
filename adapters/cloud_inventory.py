@@ -470,10 +470,12 @@ def write_report(data):
         if isinstance(error, OSError) and error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
             sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
         # Windows can report a closed pipe as an invalid argument on flush.
+        timed_out = isinstance(error, TimeoutError)
         if isinstance(error, ValueError):
             if not sys.stdout.closed:
                 raise
-        elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
+        elif (not timed_out and not isinstance(error, ConnectionError)
+                and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         try:
@@ -486,6 +488,8 @@ def write_report(data):
                     os.close(devnull)
         except (OSError, ValueError):
             pass
+        if timed_out:
+            sys.exit("cloud inventory could not write its report because the output connection timed out; run it again when the connection is responsive")
         sys.exit("cloud inventory could not write its report; run it again with an open stdout")
 
 
