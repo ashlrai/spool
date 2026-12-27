@@ -1278,6 +1278,7 @@ var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(9
 var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 var onPress: (() -> Void)? = nil
 var moveConfirm = false
+var renameConfirm = false
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0, urlReads = 0
@@ -1308,6 +1309,9 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     }
     if key == "AXDescription" || key == "AXTitle" { nameReads += 1 }
     if key == "AXParent" { parentReads[node,default:0] += 1 }
+    if renameConfirm && key == "AXParent" && fields[node]?["AXTitle"] as? String == "Reset for free" {
+        fields[node]!["AXTitle"] = "Buy credits"
+    }
     return fields[node]?[key] as CFTypeRef?
 }
 var windowRoot: AXUIElement? = nil
@@ -1620,13 +1624,16 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+renameConfirm = true
+precondition(!confirms([]))
+renameConfirm = false
 moveConfirm = true
 precondition(!confirms([]))
 moveConfirm = false
 precondition(!confirms([node("AXButton",["AXTitle":"Cancel","AXDescription":"Close"])]))
 // Confirmation button checks reuse cached names from the modal scan.
 let extraCancels = (0..<9).map { _ in node("AXButton",["AXTitle":"Cancel"]) } + [node("AXButton",["AXDescription":"Close"])]
-precondition(confirms(extraCancels) && nameReads == 54)
+precondition(confirms(extraCancels) && nameReads == 56)
 // The dialog search reads a group's children once, and the check of the confirmation once.
 let counted = node("AXGroup",[:],[node("AXStaticText",["AXValue":"Once"])])
 childReads = [:]

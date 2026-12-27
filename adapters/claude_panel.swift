@@ -1128,6 +1128,9 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         clearSnapshot()
         let path = try ancestors(of:confirm,in:view.area)
         try check(Int(Date().timeIntervalSince1970)<deadline && path.contains(where: { CFEqual($0,modal) }))
+        // The page can rename the button after the scan. Read its name again.
+        let confirmNames = [text(confirm,"AXDescription"), text(confirm,"AXTitle")].filter { !$0.isEmpty }
+        try check(!confirmNames.isEmpty && confirmNames.allSatisfy { $0 == "Reset for free" })
         try press(confirm,view.area)
         return
     }
