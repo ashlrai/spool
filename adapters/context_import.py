@@ -223,7 +223,9 @@ def archive_entries(stream):
             # zipfile follows a ZIP64 record instead of these fields.
             stream.seek(max(0, size - 42))
             if offset + directory == size - 22 and stream.read(4) != b"PK\x06\x07":
-                count(offset, directory)
+                # An entry takes at least 46 bytes, so a shorter directory cannot exceed the cap.
+                if directory >= 4097 * 46:
+                    count(offset, directory)
                 return int.from_bytes(tail[10:12], "little")
     width = min(size, 65535 + 22)
     base = size - width

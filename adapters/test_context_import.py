@@ -317,6 +317,24 @@ class Import(unittest.TestCase):
         self.assertTrue(opened)
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
 
+    def test_small_archive_directory_is_left_for_zipfile_to_read(self):
+        class Counted(io.BytesIO):
+            total = 0
+
+            def read(self, size=-1):
+                data = super().read(size)
+                self.total += len(data)
+                return data
+
+        for size in (20, 200):
+            stream = Counted(archive([(f"{i}.md", "") for i in range(size)]))
+            with self.subTest(size=size):
+                self.assertEqual(converter.archive_entries(stream), size)
+                # Only the end record and the place of a ZIP64 locator.
+                self.assertEqual(stream.total, 22 + 4)
+        with self.assertRaisesRegex(converter.Refused, "^archive_size$"):
+            converter.archive_entries(io.BytesIO(archive([(f"{i}.md", "") for i in range(4097)])))
+
     def test_ambiguous_archive_member_stops_after_two_filename_reads(self):
         class Entry:
             reads = 0
