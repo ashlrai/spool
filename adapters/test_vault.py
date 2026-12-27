@@ -838,6 +838,21 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(out, [("Authorization", f"Basic {secret}")] * 20)
         self.assertEqual(pairs, [{**key, "secret": secret}] * 20)
 
+    def test_repeated_basic_credentials_are_checked_once(self):
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
+               "hosts": [self.host], "mark": str(self.mark)}
+        credentials = f"git:{TICKET}"
+        pair = base64.b64encode(credentials.encode()).decode()
+        secret = base64.b64encode(f"git:{SECRET}".encode()).decode()
+        headers = [("Authorization", f"Basic {pair}")] * 20
+        with patch.object(vault.re, "search", wraps=vault.re.search) as search:
+            out, pairs = vault.unlock([key], self.host, headers)
+        checks = [call for call in search.call_args_list
+                  if len(call.args) > 1 and call.args[1] == credentials]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(out, [("Authorization", f"Basic {secret}")] * 20)
+        self.assertEqual(pairs, [{**key, "secret": secret}] * 20)
+
     def test_non_ascii_basic_credentials_are_refused(self):
         reply = self.ask(x_api_key=TICKET, Authorization="Basic é")
         error = reply.read()
