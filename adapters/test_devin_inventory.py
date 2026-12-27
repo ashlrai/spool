@@ -279,6 +279,9 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(devin.parse_plan("Logged\x1b[1Cin\nPlan:\x1b[9GMax"), "max")
 
     def test_plan_ignores_two_byte_terminal_codes(self):
+        for code in ("\x1bC", "\x1bG"):
+            with self.subTest(code=code):
+                self.assertEqual(devin.parse_plan(f"Logged{code} in\nPlan: M{code}ax"), "max")
         for code in ("\x1b7", "\x1b8", "\x1b=", "\x1b>", "\x1b(0"):
             with self.subTest(code=code):
                 text = f"{code}Logged in{code}\nPlan: Max\n"
