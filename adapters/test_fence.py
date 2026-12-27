@@ -934,6 +934,27 @@ class CommandTests(unittest.TestCase):
             "code": -32601,
             "message": "Method not found: 'resources/list'. Use initialize, ping, tools/list, or tools/call."}})
 
+    def test_a_long_unknown_name_is_not_repeated_in_full(self):
+        long = "x" * 100000
+        frames = (dict(id=1, method="tools/call", params=dict(name=long, arguments=dict(command="true"))),
+                  dict(id=2, method=long), dict(id=3, method=[long]))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[lines, b""]), \
+                redirect_stdout(said):
+            fence.serve({}, 0)
+        answers = said.getvalue().splitlines()
+        self.assertEqual([json.loads(answer)["id"] for answer in answers], [1, 2, 3])
+        for answer in answers:
+            self.assertLess(len(answer), 400)
+        tool, *methods = map(json.loads, answers)
+        self.assertTrue(tool["result"]["isError"])
+        self.assertIn("Unknown tool 'xxx", tool["result"]["content"][0]["text"])
+        self.assertIn('Call "run" instead.', tool["result"]["content"][0]["text"])
+        for method in methods:
+            self.assertEqual(method["error"]["code"], -32601)
+            self.assertIn("Use initialize, ping, tools/list, or tools/call.", method["error"]["message"])
+
     def test_a_call_with_a_non_string_tool_name_follows_the_schema(self):
         for name in None, 7, ["run"]:
             call = dict(id=1, method="tools/call", params=dict(name=name, arguments=dict(command="true")))

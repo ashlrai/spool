@@ -441,6 +441,10 @@ def serve(folders, room, bwrap=None):
             print("".join(written), end="", flush=True)
             written.clear()
 
+    def shortened(value):  # The agent knows what it sent. To read all of it again only costs it room.
+        shown = repr(value)
+        return shown if len(shown) <= 100 else shown[:100] + "..."
+
     def frozen(value):
         if isinstance(value, list):
             return list, tuple(map(frozen, value))
@@ -473,7 +477,7 @@ def serve(folders, room, bwrap=None):
             name = given.get("name")
             text = "Follow the schema of the tool."
             if isinstance(name, str) and name != "run":
-                text = f'Unknown tool {name!r}. Call "run" instead.'
+                text = f'Unknown tool {shortened(name)}. Call "run" instead.'
             elif name == "run" and isinstance(command, str) and "\0" not in command and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
                     key = frozen(frame["id"])
@@ -495,7 +499,7 @@ def serve(folders, room, bwrap=None):
                 text = f"Seconds must be at most {LONGEST}. Split commands that need longer."
             result = {"content": [{"type": "text", "text": text}], "isError": True}
         else:
-            say(frame["id"], error={"code": -32601, "message": f"Method not found: {method!r}. Use initialize, ping, tools/list, or tools/call."})
+            say(frame["id"], error={"code": -32601, "message": f"Method not found: {shortened(method)}. Use initialize, ping, tools/list, or tools/call."})
             return
         say(frame["id"], result=result)
 
