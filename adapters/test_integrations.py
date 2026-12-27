@@ -1085,6 +1085,26 @@ class Integrations(unittest.TestCase):
         self.assertEqual(found["codex_apps"], scan.source("unsupported"))
         self.assertEqual(found["codex_mcp"]["state"], "ok")
 
+    def test_malformed_method_result_preserves_independent_codex_probes(self):
+        child = wire(
+            dict(id=2, result=[]),
+            response(3, marketplaces=[]),
+            page(4, SERVER),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        self.assertEqual(found["codex_apps"], scan.source("failed"))
+        self.assertEqual(found["codex_plugins"]["state"], "ok")
+        self.assertEqual(
+            found["codex_mcp"],
+            {
+                "state": "ok",
+                "items": [scan.item("slack", reachable=True, tools=1)],
+                "other": 0,
+            },
+        )
+
     def test_plugin_json_drops_unknown_labels_available_entries_versions_and_paths(self):
         codex = dict(
             marketplaces=[
