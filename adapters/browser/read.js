@@ -316,14 +316,11 @@ function readDashboard(source, account, labels, offers) {
     if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
     const tableControls = scanAccountControls(table);
     if (!tableControls || table.closest(busy + "," + clickable) || table.querySelector(barred)) return null;
-    const bodies = new Set([...table.tBodies]);
-    const controlsByBody = new Map();
+    const controls = new Map();
     for (const control of tableControls) {
-      for (let p = control.parentElement; p && p !== table; p = p.parentElement) {
-        if (!bodies.has(p)) continue;
-        if (!controlsByBody.has(p)) controlsByBody.set(p, []);
-        controlsByBody.get(p).push(control);
-      }
+      const cell = control.closest("td,th");
+      if (!controls.has(cell)) controls.set(cell, []);
+      controls.get(cell).push(control);
     }
     const rows = [];
     const seen = new Set();
@@ -331,12 +328,6 @@ function readDashboard(source, account, labels, offers) {
     let positive = false;
     const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
     for (const body of table.tBodies) {
-      const controls = new Map();
-      for (const control of controlsByBody.get(body) || []) {
-        const cell = control.closest("td,th");
-        if (!controls.has(cell)) controls.set(cell, []);
-        controls.get(cell).push(control);
-      }
       for (const tr of body.rows) {
         const cells = [...tr.cells];
         const index = tr.getAttribute("aria-rowindex");
