@@ -385,11 +385,12 @@ class Mission:
                 try:
                     entry = entries.get(path) or seen.get(path) or updates.get(path)
                     if entry is None:
-                        mark = stamp(path)
+                        mark = seen["linked", path] if ("linked", path) in seen else stamp(path)
                         if mark[2] > remaining:
                             self.unstable_reason = "input_too_large"
                             raise ValueError()
                         if mark[5] != 1:
+                            seen["linked", path] = mark
                             self.unstable_reason = "input_hardlinked"
                             raise ValueError()
                         if (entry := self.cache.get(path)) is None or entry[0] != mark:

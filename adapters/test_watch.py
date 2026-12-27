@@ -1369,6 +1369,17 @@ class WatchTests(unittest.TestCase):
                 self.assertIsNone(mission.sample(seen))
         self.assertEqual(stat.call_count, 1)
 
+    def test_missions_sharing_a_hardlinked_source_stat_it_once_per_tick(self):
+        os.link(self.source, self.root / "linked_source")
+        pins = watch.Pins()
+        missions = [watch.Mission(self.mission, pins, {}) for _ in range(15)]
+        with patch.object(watch, "stamp", wraps=watch.stamp) as stat:
+            seen = {}
+            for mission in missions:
+                self.assertIsNone(mission.sample(seen))
+                self.assertEqual(mission.unstable_reason, "input_hardlinked")
+        self.assertEqual(stat.call_count, 1)
+
     @unittest.skipUnless(os.name == "posix", "POSIX search permission")
     def test_missing_source_that_turns_unreadable_is_named(self):
         self.source.unlink()
