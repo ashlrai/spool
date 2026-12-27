@@ -393,7 +393,7 @@ def inventory(included_only=False):
                 if not 0 < size <= LIMIT:
                     reason = "produced too much output" if size else "produced no output"
                     raise failed(f"{reason}; check the Devin CLI installation and try again")
-                return raw.decode("utf-8", "replace" if stderr else "strict")
+                return raw.decode("utf-8-sig", "replace" if stderr else "strict")
 
         modern = re.search(
             r"(?<![\w-])--process-model(?![\w-])", call("--help", stderr=True)

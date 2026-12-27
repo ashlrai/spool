@@ -2938,6 +2938,19 @@ class DevinCommandTests(unittest.TestCase):
                 devin.inventory()
         self.assertEqual(self.args, [])
 
+    def test_inventory_accepts_utf8_byte_order_mark(self):
+        real = self.command
+
+        def cli(argv, **options):
+            options["stdout"].write(b"\xef\xbb\xbf")
+            return real(argv, **options)
+
+        with patch("subprocess.run", side_effect=cli):
+            report, modern = devin.inventory()
+        self.assertTrue(modern)
+        self.assertEqual(report["plan"], "max")
+        self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
+
     def test_inventory_tolerates_non_utf8_in_status_but_not_catalog(self):
         real = self.command
 
