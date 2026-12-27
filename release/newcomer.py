@@ -429,9 +429,10 @@ def github(route, *options, **more):
                 raise
 
 
-def written(route, paginate=True):
+def written(route):
     """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
-    options = ("--paginate",) if paginate else ()
+    # A route that names its page is read alone.
+    options = () if "?page=" in route else ("--paginate",)
     text = github(f"{route}per_page=100", *options, "--jq", AUTHORED)
     # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
     rows = [json.loads(row) for row in text.split("\n") if row]
@@ -445,16 +446,11 @@ def thread(row):
     number, total = row["number"], row.get("comments")
     if total is not None and (type(total) is not int or total < 0):
         raise ValueError("GitHub returned an invalid comment count")
-    if total is None:
-        said = [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
+    # Without a count, all pages are read at once.
+    pages = [""] if total is None else [f"page={page}&" for page in range((total + 99) // 100, 0, -1)]
+    for page in pages:
         # As in `threads`, a state further down may be text copied from outside.
-        for text in reversed(said[1:]):
-            if match := STATE.match(text):
-                return [match.group(0)]
-        match = STATE.match(said[0])
-        return [match.group(0)] if match else []
-    for page in range((total + 99) // 100, 0, -1):
-        for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
+        for comment in reversed(written(f"issues/{number}/comments?{page}")): 
             if match := STATE.match(comment["body"]):
                 return [match.group(0)]
     match = STATE.match(row["body"])
