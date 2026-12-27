@@ -31,9 +31,6 @@ function check(value) {
 
 const empty = (v) => v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length;
 const none = (v) => Array.isArray(v) && !v.length;
-// Unlike an assignment, this never runs an inherited setter.
-const put = (object, key, value) =>
-  Object.defineProperty(object, key, { value, enumerable: true, configurable: true, writable: true });
 
 function remainingBps(percent) {
   check(Number.isFinite(percent) && percent >= 0 && percent <= 100);
@@ -95,7 +92,7 @@ export function observation(report, options, now) {
     throw late("Claude Code could not fetch your limits just now. " + RETRY);
   }
   check(Array.isArray(limits) && limits.length <= 32);
-  const windows = {};
+  const windows = new Map();
   for (const row of limits) {
     const scope = row.scope;
     let id;
@@ -115,28 +112,28 @@ export function observation(report, options, now) {
       // Refuse unknown limits.
       throw new Error("Unmapped usage window");
     }
-    check(!Object.hasOwn(windows, id));
-    put(windows, id, reading(row, now));
+    check(!windows.has(id));
+    windows.set(id, reading(row, now));
   }
-  check(Object.hasOwn(windows, "claude-week"));
+  check(windows.has("claude-week"));
   const why = [];
   const change = [];
-  if (!options.dual && Object.hasOwn(windows, "claude-short")) {
+  if (!options.dual && windows.has("claude-short")) {
     why.push("also has a limit for a few hours");
     change.push("with claude-cli-dual in place of claude-cli");
-  } else if (options.dual && !Object.hasOwn(windows, "claude-short")) {
+  } else if (options.dual && !windows.has("claude-short")) {
     why.push("has no limit for a few hours");
     change.push("with claude-cli in place of claude-cli-dual");
   }
-  if (options.fable && !Object.hasOwn(windows, "fable")) {
+  if (options.fable && !windows.has("fable")) {
     why.push("has no limit of its own for Fable");
     change.push("without fable");
   }
   if (why.length) {
     throw told(`Your plan ${why.join(" and ")}. Start over in a new folder ${change.join(" and ")}.`);
   }
-  if (!options.fable) delete windows.fable;
-  return { version: 1, observed_at: now, windows };
+  if (!options.fable) windows.delete("fable");
+  return { version: 1, observed_at: now, windows: Object.fromEntries(windows) };
 }
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
@@ -199,7 +196,7 @@ function inventory(rows) {
     group.entries[slot] = [key, { model: id, place: group.place, efforts: efforts(row) }];
   }
   check(groups.size > 0);
-  // Like put, this never runs an inherited setter.
+  // Object.fromEntries never runs an inherited setter.
   return Object.fromEntries([...groups.values()].flatMap(({ entries }) => entries.filter(Boolean)));
 }
 
