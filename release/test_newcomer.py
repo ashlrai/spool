@@ -808,6 +808,24 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(newcomer.thread({"number": 4, "body": "Other issue"}),
                              ["Other issue", "No state here."])
 
+    def test_a_thread_without_a_count_stops_checking_at_the_newest_state(self):
+        marker = "<!-- newcomer {} -->"
+        issue = {"number": 3, "body": "<!-- newcomer old -->"}
+        comments = [{"body": "Someone looks into it."} for _ in range(1000)]
+        comments.append({"body": marker})
+        checked = []
+        real_state = newcomer.STATE
+
+        class Counted:
+            def match(self, text):
+                checked.append(text)
+                return real_state.match(text)
+
+        with patch.object(newcomer, "written", return_value=comments), \
+                patch.object(newcomer, "STATE", Counted()):
+            self.assertEqual(newcomer.thread(issue), [marker])
+        self.assertEqual(checked, [marker])
+
     def test_a_state_line_copied_into_a_comment_does_not_count(self):
         marker = "<!-- newcomer {} -->"
         copied = {"body": 'A release failed:\n<!-- newcomer {"copied": []} -->'}
