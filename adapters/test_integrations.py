@@ -1540,6 +1540,25 @@ class Integrations(unittest.TestCase):
             self.assertTrue(err.closed)
             self.assertEqual(out.getvalue(), "")
 
+    def test_interrupted_inventory_says_to_run_again_without_a_traceback(self):
+        for args in ([], ["--refresh"]):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("integrations.inventory", side_effect=KeyboardInterrupt),
+                redirect_stderr(err),
+                redirect_stdout(out),
+            ):
+                try:
+                    status = scan.main(args)
+                except KeyboardInterrupt:
+                    self.fail("the interrupt escaped as a traceback")
+            self.assertEqual(status, 130)
+            self.assertEqual(
+                err.getvalue(),
+                "Integration inventory interrupted. Run the same command again to get a report.\n",
+            )
+            self.assertEqual(out.getvalue(), "")
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Run python3 -I -S integrations.py to check local SDKs only."),

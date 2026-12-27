@@ -702,6 +702,9 @@ def main(args):
         return 2
     try:
         report = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
+    except KeyboardInterrupt:
+        complain("Integration inventory interrupted. Run the same command again to get a report.")
+        return 130
     except Exception as error:
         hint = (
             "Run python3 -I -S integrations.py to check local SDKs only."
