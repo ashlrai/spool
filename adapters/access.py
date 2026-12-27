@@ -132,11 +132,11 @@ def path_listings(names=None):
 def posix_user():
     # An env-cleared Claude process can report a false sign-out when
     # USER is missing. Recover the OS identity, never a provider account.
-    import pwd
     uid = os.geteuid()
     try:
+        import pwd
         return pwd.getpwuid(uid).pw_name
-    except (KeyError, OSError):
+    except (ImportError, KeyError, OSError):
         # A missing or unreadable passwd entry keeps the UID's number.
         return str(uid)
 

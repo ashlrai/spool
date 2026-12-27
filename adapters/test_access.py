@@ -919,6 +919,15 @@ class Readiness(unittest.TestCase):
         self.assertEqual(env["LOGNAME"], "123")
 
     @unittest.skipIf(access.WINDOWS, "POSIX identity")
+    def test_a_missing_passwd_module_keeps_the_numeric_uid(self):
+        with patch.object(access.os, "geteuid", return_value=123, create=True), \
+                patch.dict(sys.modules, {"pwd": None}):
+            self.assertEqual(access.posix_user(), "123")
+            env = access.environment(self.root, True)
+        self.assertEqual(env["USER"], "123")
+        self.assertEqual(env["LOGNAME"], "123")
+
+    @unittest.skipIf(access.WINDOWS, "POSIX identity")
     def test_missing_passwd_entries_read_the_uid_once_per_lookup(self):
         import pwd
         with patch.object(access.os, "geteuid", return_value=123, create=True) as geteuid, \
