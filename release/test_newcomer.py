@@ -1067,6 +1067,16 @@ class MainTests(unittest.TestCase):
         self.assertIn("No such file or directory: gh", message)
         self.assertIn("Fix the command error above, then run try again.", message)
 
+    def test_a_silent_command_failure_says_what_happened_and_how_to_retry(self):
+        def run(argv, **options):
+            return newcomer.subprocess.CompletedProcess(argv, 7)
+
+        with patch.object(newcomer.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
+            code, out, log = newcomer.start("installer")
+        self.assertEqual((code, out), (7, ""))
+        self.assertIn("$ installer\nIt exited 7 without output. "
+                      "Fix what made it fail, then run try again.\n", log)
+
     def test_a_timed_out_command_keeps_output_and_says_how_to_retry(self):
         def run(argv, **options):
             options["stdout"].write(b"download stalled\n")

@@ -140,6 +140,9 @@ def start(*argv, **options):
         complained.seek(0)
         out, err = said.read(), complained.read() + note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
+    if code and not (out or err):
+        err = (f"It exited {code} without output. "
+               "Fix what made it fail, then run try again.\n")
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
     print(inert(log), flush=True)
     return code, out, log
