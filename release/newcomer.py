@@ -282,12 +282,16 @@ def tail(log, most):
     log = log.rstrip()
     end = len(log)
     start = max(0, end - most)
+    line = end + 1
     while True:
         # No escape sequence crosses a line, so only this line can hold the start of one.
-        line = log.rfind("\n", 0, start) + 1
-        while start:
+        if start < line:
+            # `bare` is how far this line is known to hold no escape.
+            line, bare = log.rfind("\n", 0, start) + 1, 0
+        while start > bare:
             esc = max(log.rfind("\x1b", line, start), log.rfind("\x9b", line, start))
             if esc == -1:
+                bare = start
                 break
             match = ESCAPES.match(log, esc)
             if not match or match.end() <= start:
