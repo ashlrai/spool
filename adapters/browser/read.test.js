@@ -1389,6 +1389,24 @@ test("a complete Claude card cannot mask a wrapped partial card with the same la
   }
 });
 
+test("a complete Claude card cannot mask a clickable partial card or meter", () => {
+  for (const [tag, attrs] of [["button", {}], ["a", {}],
+    ["div", { role: "button" }], ["div", { role: "link" }]]) {
+    for (const [partial, expected] of [[week, null], [daily, [week]]]) {
+      const p = panel([partial.slice(0, 2), week]);
+      const card = p.children[1];
+      const control = element(tag, attrs, [card.children[0]]);
+      control.parentElement = card;
+      card.children[0] = control;
+      assert.deepEqual(run("claude", [p]), expected);
+      control.innerText = card.innerText;
+      control.parentElement = p;
+      p.children[1] = control;
+      assert.deepEqual(run("claude", [p]), expected);
+    }
+  }
+});
+
 test("Claude usage rejects a reset supplied by a nested dialog", () => {
   const p = panel();
   const card = p.children[1];

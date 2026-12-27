@@ -201,7 +201,7 @@ function readDashboard(source, account, labels, offers) {
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || counts.get(p) !== bar || p.matches(clickable)) break;
+        if (!p || p === panel || counts.get(p) !== bar) break;
         if (!rendered(p)) continue;
         const lines = (p.innerText ?? "").split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
@@ -210,7 +210,7 @@ function readDashboard(source, account, labels, offers) {
         // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
         if (deep.some(m => m !== bar && p.contains(m))) break;
         // A requested card that holds an unsafe or loading part is partial too.
-        if (under.has(p) || controlled.has(p)) return null;
+        if (under.has(p) || controlled.has(bar)) return null;
         if (keys.length !== 1 || resets.length > 1 || found.has(keys[0])) return null;
         pending = !resets.length;
         if (pending) continue;
