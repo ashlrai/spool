@@ -657,6 +657,13 @@ fn query_separators_separate_words_in_odd_text() {
 }
 
 #[test]
+fn exclamation_marks_separate_words_in_odd_text() {
+    assert_eq!(odd::word(b"status!123", 2), 0..6);
+    assert_eq!(odd::word(b"status!123", 8), 7..10);
+    assert_eq!(odd::word(b"\"a!b\"", 3), 0..5);
+}
+
+#[test]
 fn url_fragments_are_separate_words_in_odd_text() {
     let text = b"page?id=123#top";
     assert_eq!(odd::word(text, 9), 8..11);
