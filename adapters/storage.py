@@ -706,7 +706,7 @@ class Storage:
                         stack.append((item.path, inside))
         return found.values()
 
-    def leftovers(self):
+    def leftovers(self, held=()):
         """What lies in the temp folder. Only what is large and was left alone
         for half a day can go."""
         base = os.path.realpath(GIVEN["TEMP"] or TEMPS[0])
@@ -731,7 +731,7 @@ class Storage:
                             "check that it is yours and can be read")
                         continue
                     aside = ASIDE.fullmatch(item.name)
-                    if (not item.is_symlink()
+                    if (item.path not in held and not item.is_symlink()
                             and not ((item.name.startswith("spool-") or aside) and noted(item.path))
                             and not (aside and item.is_dir(follow_symlinks=False) and empty(item.path))):
                         rows.append(Row("leftovers", item.path, quiet=12 * HOUR))
@@ -922,9 +922,8 @@ def main():
                     path = os.path.dirname(path)
             temp = os.path.realpath(GIVEN["TEMP"] or TEMPS[0])
             inside_model = within(temp, model_paths)
-            rows = [] if inside_model else storage.leftovers()
-            sweep(lambda: [row for row in rows if row.path not in held],
-                  args.leftovers)
+            rows = [] if inside_model else storage.leftovers(held)
+            sweep(lambda: rows, args.leftovers)
     print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
                           busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
                           models=[*models.found.values()])))

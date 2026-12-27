@@ -1034,6 +1034,23 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(model.exists())
         self.assertFalse(image.exists())
 
+    def test_a_leftover_that_holds_a_model_is_not_measured(self):
+        hub = self.temp / "hub"
+        self.file(hub / "models--org--name/snapshots/1/model.safetensors", BLOCK * 6)
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        measure = storage.Storage.measure
+        measured = []
+
+        def counting(told, row, path, busy, **more):
+            if row.kind == "leftovers":
+                measured.append(row.path)
+            return measure(told, row, path, busy, **more)
+
+        with patch.dict(os.environ, {"HF_HUB_CACHE": str(hub)}), \
+                patch.object(storage.Storage, "measure", counting):
+            self.sweep()
+        self.assertEqual(measured, [str(image)])
+
     def test_a_temp_folder_inside_a_model_has_no_leftovers(self):
         model = self.root / "hub/models--org--name"
         weights = self.file(model / "blobs/weights", BLOCK * 6)
