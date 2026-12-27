@@ -384,6 +384,24 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_a_deleted_thread_starter_from_another_author_still_delivers_replies(self):
+        parent, posted, answer = ("1700000000.00000" + n for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted, thread=parent,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        rows = [dict(ts=parent, thread_ts=parent, text="This message was deleted.",
+                     subtype="tombstone", hidden=True, user="USLACKBOT"),
+                dict(ts=answer, thread_ts=parent, text="answer")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (1, answer))
+
     def test_an_edited_reply_is_received_while_an_edited_post_still_holds_the_page(self):
         root, answer, later = (f"1700000000.00000{n}" for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

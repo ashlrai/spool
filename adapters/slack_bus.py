@@ -461,6 +461,9 @@ def receive(local, token, msg, after=None, replay=False):
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
         if row.get("ts") == thread:
+            # Another author may delete the message that started the thread. It is never imported.
+            if index == 0 and thread != root and row.get("subtype") == "tombstone" and _scoped_row(packet, row):
+                continue
             # Only our own post must stay unedited. Another author may edit theirs.
             check(index == 0 and (thread != root or (row.get("edited") is None
                   and not row.get("files") and not row.get("attachments")))
