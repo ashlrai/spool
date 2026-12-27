@@ -386,7 +386,7 @@ mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
 mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
 
 
-Arguments = namedtuple("Arguments", "fetch map summary")
+Arguments = namedtuple("Arguments", "fetch summary")
 
 
 @lru_cache(maxsize=8)
@@ -409,7 +409,7 @@ def parse_arguments(argv):
                 "underscores or hyphens, not starting with a hyphen or naming a Windows device."
             )
         mappings[period] = target
-    return Arguments(args.fetch, tuple(args.map), args.summary), MappingProxyType(mappings)
+    return Arguments(args.fetch, args.summary), MappingProxyType(mappings)
 
 
 def observe(argv):
@@ -442,10 +442,9 @@ def observe(argv):
             elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
                 raise ValueError()
             else:
-                if not WINDOWS:
-                    blocking = os.get_blocking(descriptor)
-                    if not blocking:
-                        os.set_blocking(descriptor, True)  # Or a slow writer reads as none.
+                blocking = WINDOWS or os.get_blocking(descriptor)
+                if not blocking:
+                    os.set_blocking(descriptor, True)  # Or a slow writer reads as none.
                 try:
                     raw = background(lambda stream=stream.buffer: stream.read(MAX_BYTES + 1)).result(timeout=10)
                 except FutureTimeout:
@@ -454,7 +453,7 @@ def observe(argv):
                 else:
                     problem = None if raw else "No quota response arrived on stdin."
                 finally:
-                    if not WINDOWS and not blocking:
+                    if not blocking:
                         os.set_blocking(descriptor, blocking)
         except InterruptedError:
             raise
@@ -484,14 +483,11 @@ def observe(argv):
             found = " This reading: " + ", ".join(period + " " + state for period, state in refused.items()) + "."
             if "disabled" in refused.values():
                 raise QuotaError("A quota period is disabled. " + LOOK + found)
-            unused = "unused" in refused.values()
-            elapsed = "reset_elapsed" in refused.values()
-            invalid = "reset_invalid" in refused.values()
             raise QuotaError(
                 "A selected period or future reset is missing. " + LOOK
-                + (" An unused period has no reset yet: use the plan once, then try again." if unused else "")
-                + (" A reset time has already passed: pipe in a fresh quota response or try again with --fetch." if elapsed else "")
-                + (" A reset time is invalid for its quota period: pipe in a fresh quota response or try again with --fetch." if invalid else "")
+                + (" An unused period has no reset yet: use the plan once, then try again." if "unused" in refused.values() else "")
+                + (" A reset time has already passed: pipe in a fresh quota response or try again with --fetch." if "reset_elapsed" in refused.values() else "")
+                + (" A reset time is invalid for its quota period: pipe in a fresh quota response or try again with --fetch." if "reset_invalid" in refused.values() else "")
                 + found
             )
         return dict(sample, windows=selected)
