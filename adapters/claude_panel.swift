@@ -262,6 +262,7 @@ struct View {
     let panel: AXUIElement
     let rows: [[String]]
     var buttons = [AXUIElement]()
+    var offer: AXUIElement?
     var expiration = ""
     var boost = ""
     var deadline = ""
@@ -293,7 +294,9 @@ struct View {
             }
         }
         if !groups.isEmpty {
-            let items=try inside(try only(groups),grouped)
+            let weeklyReset=try only(groups)
+            offer=weeklyReset
+            let items=try inside(weeklyReset,grouped)
             let labels=items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
             let expires=labels.filter{
                 matches($0,#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#)
@@ -1092,7 +1095,9 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     try check(dialogs.count==1 && CFEqual(dialogs[0],view.panel))
     let button=try only(view.buttons)
     clearSnapshot()
-    try check(try ancestors(of:button,in:view.area).contains(where: { CFEqual($0,view.panel) }))
+    let path=try ancestors(of:button,in:view.area)
+    try check(path.contains(where: { CFEqual($0,view.panel) }))
+    try check(view.offer.map { offer in path.contains(where: { CFEqual($0,offer) }) } == true)
     let buttonNames = [text(button,"AXDescription"), text(button,"AXTitle")].filter { !$0.isEmpty }
     try check(!buttonNames.isEmpty && buttonNames.allSatisfy { $0 == "Reset for free Weekly reset" })
     try press(button,view.area)

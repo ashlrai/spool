@@ -1780,6 +1780,11 @@ let (movedView, movedReset) = try redeemSetup([])
 fields[movedReset]!["AXParent"] = page
 pressed = []
 precondition((try? redeem(movedView,deadline:deadline,remaining:0)) == nil && pressed.isEmpty)
+let straySlot = node("AXGroup")
+let (strayView, strayReset) = try redeemSetup([straySlot])
+fields[strayReset]!["AXParent"] = straySlot
+pressed = []
+precondition((try? redeem(strayView,deadline:deadline,remaining:0)) == nil && pressed.isEmpty)
 let (conflictingView, conflictingReset) = try redeemSetup([])
 fields[conflictingReset]!["AXTitle"] = "Buy credits"
 pressed = []
