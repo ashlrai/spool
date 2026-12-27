@@ -1801,6 +1801,7 @@ class CommandTests(unittest.TestCase):
                 self.assertRaises(OSError) as error:
             fence.aside(lambda: None)
         self.assertIn("watcher did not start", str(error.exception))
+        self.assertIn("wait for other programs to finish or end some to free a process, then retry", str(error.exception))
 
     def test_aside_exits_the_watcher_even_when_watch_fails(self):
         with patch("os.fork", side_effect=[0, 0]), patch("os.setsid"), \

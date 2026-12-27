@@ -126,7 +126,7 @@ def aside(watch, *what):
                 os._exit(0)
         os._exit(0)
     if os.waitpid(pid, 0)[1]:
-        raise OSError("the watcher did not start")
+        raise OSError("the watcher did not start; wait for other programs to finish or end some to free a process, then retry")
 
 
 def end_the_rest(name, *starters):
