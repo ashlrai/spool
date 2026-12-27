@@ -503,7 +503,7 @@ export function executable(directories, windows, found = {}) {
       if (statSync(path).isFile()) return path;
     } catch (error) {
       // Only a candidate that exists can later explain why it did not run.
-      if (error.code !== "ENOENT") (found.refused ??= []).push(candidate);
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") (found.refused ??= []).push(candidate);
       // Continue to the next directory.
     }
   }

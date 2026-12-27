@@ -236,6 +236,37 @@ test("look again only at a claude file that was refused, not at every PATH folde
   assert.equal(end.stderr, "1");
 });
 
+test("never look again below a PATH entry that is not a folder", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-no-folder-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(root, "file"), "");
+  const preload = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const original = fs.statSync;
+    let calls = 0;
+    fs.statSync = (...args) => {
+      if (String(args[0]).endsWith('/claude')) calls++;
+      return original(...args);
+    };
+    syncBuiltinESMExports();
+    process.on('exit', () => process.stderr.write(String(calls)));
+  `;
+  const entries = Array.from({ length: 100 }, (_, i) => join(root, "file", String(i)));
+  const end = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, join(root, "read.mjs")], {
+    cwd: root,
+    env: { PATH: entries.join(delimiter), HOME: root, TMPDIR: root },
+    timeout: 5000,
+    encoding: "utf8",
+  });
+  assert.equal(end.status, 1, end.stderr);
+  assert.match(JSON.parse(end.stdout).reason, /Check that it is installed/);
+  assert.equal(end.stderr, "0");
+});
+
 test("a computer that cannot name its user says so instead of blaming Claude Code", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-user-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
