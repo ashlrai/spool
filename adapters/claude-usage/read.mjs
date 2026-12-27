@@ -179,16 +179,18 @@ function inventory(rows) {
   const groups = new Map();
   const seen = new Map();
   const matches = Object.create(null);
+  const stripped = Object.create(null);
+  const strip = (name) => (stripped[name] ??= stripContext(name));
   for (const row of rows) {
     const { value } = row;
     check(typeof value === "string");
-    const key = stripContext(value);
+    const key = strip(value);
     const alias = MODEL_ALIASES.has(key);
     const keyMatch = alias ? null : (matches[key] ??= (EXACT_MODEL.exec(key) || false));
     if (!alias && !keyMatch) continue;
     const resolved = row.resolvedModel;
     check(resolved == null || typeof resolved === "string");
-    const id = resolved == null ? key : stripContext(resolved);
+    const id = resolved == null ? key : strip(resolved);
     const prev = seen.get(key);
     if (prev === id) continue;
     const match = id.length <= 128 && (id === key ? keyMatch : (matches[id] ??= (EXACT_MODEL.exec(id) || false)));

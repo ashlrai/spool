@@ -2726,6 +2726,28 @@ test("match a shared model target once across picker names", async () => {
   assert.deepEqual(Object.keys(sample.models.claude), ["opus", "default", "claude-opus-5-6"]);
 });
 
+test("strip a repeated model target only once", async () => {
+  const target = "claude-opus-5-6[1m]";
+  const rows = Array.from({ length: 100 }, () => ({
+    value: "opus[1m]",
+    resolvedModel: target,
+  }));
+  const original = String.prototype.endsWith;
+  let strips = 0;
+  String.prototype.endsWith = function (...args) {
+    if (this.valueOf() === target) strips++;
+    return original.apply(this, args);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    String.prototype.endsWith = original;
+  }
+  assert.deepEqual(Object.keys(sample.models.claude), ["opus"]);
+  assert.equal(strips, 1);
+});
+
 test("match a repeated model target once when its picker name repeats", async () => {
   const rows = Array.from({ length: 256 }, () => ({
     value: "opus",
