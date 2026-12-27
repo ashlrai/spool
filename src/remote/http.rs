@@ -161,10 +161,10 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
             }
             "content-type" => once(&mut content_type)?,
             "transfer-encoding" | "upgrade" | "expect" => return Err(400),
-            "forwarded" | "via" | "x-forwarded-for" | "x-forwarded-host" | "x-forwarded-proto"
-            | "x-real-ip" => {
+            "forwarded" | "via" | "x-real-ip" | "true-client-ip" | "cf-connecting-ip" => {
                 request.forwarded = true;
             }
+            name if name.starts_with("x-forwarded-") => request.forwarded = true,
             _ => {}
         }
     }

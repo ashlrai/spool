@@ -729,7 +729,14 @@ fn a_proxy_that_rewrites_the_host_reaches_nothing_and_uses_up_no_code() {
     let token = factory.join();
     let code = factory.pair_code();
     let host = format!("127.0.0.1:{}", factory.port);
-    for proxy in ["Via: 1.1 proxy.example", "X-Real-IP: 203.0.113.9"] {
+    for proxy in [
+        "Via: 1.1 proxy.example",
+        "X-Real-IP: 203.0.113.9",
+        "X-Forwarded-Port: 443",
+        "X-Forwarded-Server: proxy.example",
+        "CF-Connecting-IP: 203.0.113.9",
+        "True-Client-IP: 203.0.113.9",
+    ] {
         let headers = format!("Host: {host}\r\nOrigin: http://{host}\r\n{proxy}\r\n");
         let (status, said) = factory.send("/api/state", &token, None, &headers);
         assert_eq!(status, 403, "{proxy}: {said}");
