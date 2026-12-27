@@ -328,12 +328,13 @@ def setup(worker_sha256, expected, payload_hex):
         parts = home.split("/")
         parent = None
         unsafe = []
+        uid = os.geteuid()
         try:
             for depth, part in enumerate(("/", *parts[1:-1])):
                 parent = os.open(part, flags, dir_fd=parent)
                 handles.callback(os.close, parent)
                 info = os.fstat(parent)
-                if info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022 and not info.st_mode & 0o1000:
+                if info.st_uid not in (0, uid) or info.st_mode & 0o022 and not info.st_mode & 0o1000:
                     unsafe.append(f"{'/'.join(parts[:depth + 1]) or '/'} is above HOME and must be owned by you or root, "
                                   "and not writable by group or others unless sticky; fix it, then retry")
             root, root_id = directory("~", parts[-1], parent)

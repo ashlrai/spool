@@ -822,6 +822,17 @@ class PeerSetupTests(unittest.TestCase):
         with patch.dict(os.environ, {"HOME": str(place)}):
             self.call("missing")
 
+    def test_a_deep_home_checks_effective_uid_once_for_all_folders_above_it(self):
+        place = self.home
+        for step in range(20):
+            place = place / f"step{step}"
+            place.mkdir(mode=0o700)
+        with patch.dict(os.environ, {"HOME": str(place)}), \
+                patch.object(peer.os, "geteuid", wraps=os.geteuid) as geteuid:
+            self.call("missing")
+        # Once for every folder above HOME together, and once for HOME itself.
+        self.assertEqual(geteuid.call_count, 2)
+
     def test_a_folder_name_cannot_forge_a_line_or_control_a_terminal(self):
         shared = self.home / "shared\nforged\x1b[2J"
         place = shared / "place"
