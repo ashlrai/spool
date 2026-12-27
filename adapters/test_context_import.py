@@ -1176,10 +1176,24 @@ class Import(unittest.TestCase):
         for spec in ("2-3", "3-3"):
             args = self.args("markdown", self.note, "--lines", spec)
             with self.subTest(spec=spec):
-                with self.assertRaisesRegex(converter.Refused, "invalid_lines"):
+                reason = "invalid_lines_end_beyond_file_end_select_existing_lines"
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
                     self.convert(*args)
-                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "invalid_lines")
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
         self.assertEqual(self.write(self.args("markdown", self.note, "--lines", "2-2"))["text"], "two")
+
+    def test_invalid_line_range_reason_says_how_to_select_lines(self):
+        cases = (
+            ("0-2", "invalid_lines_use_start_hyphen_end_with_line_numbers_from_1"),
+            ("4-1", "invalid_lines_start_after_end_choose_start_before_end"),
+            ("5-5", "invalid_lines_end_beyond_file_end_select_existing_lines"),
+        )
+        for spec, reason in cases:
+            args = self.args("markdown", self.note, "--lines", spec)
+            with self.subTest(spec=spec):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
 
     def test_surrogate_in_message_is_control_characters(self):
         self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))

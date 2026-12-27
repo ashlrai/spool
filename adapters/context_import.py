@@ -454,9 +454,9 @@ def section(lines, title):
 
 def line_bounds(spec):
     bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", spec)
-    require(bounds, "invalid_lines")
+    require(bounds, "invalid_lines_use_start_hyphen_end_with_line_numbers_from_1")
     start, end = int(bounds[1]), int(bounds[2])
-    require(start <= end, "invalid_lines")
+    require(start <= end, "invalid_lines_start_after_end_choose_start_before_end")
     return start, end
 
 
@@ -493,7 +493,7 @@ def selected_text(args, raw, bounds=None):
         # Stop splitting once the selected range ends.
         lines = text.split("\n", end)
         # A final newline ends the last line; it does not start another one.
-        require(end <= len(lines) - (not lines[-1]), "invalid_lines")
+        require(end <= len(lines) - (not lines[-1]), "invalid_lines_end_beyond_file_end_select_existing_lines")
         text = "\n".join(lines[start - 1:end])
     elif args.heading is not None:
         text = "\n".join(section(text.split("\n"), args.heading))
