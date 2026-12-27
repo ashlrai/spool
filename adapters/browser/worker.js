@@ -238,6 +238,7 @@ async function sample(profile, ticket) {
   };
   if (reading?.offer) payload.offer = reading.offer;
   const note = lease.incognito ? pausedIncognito : paused;
+  const next = " Run spool browser status or spool browser register reader --extension-id ID. Use your reader folder and the Spool Usage ID from chrome://extensions.";
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
     if (open) return note;
@@ -251,9 +252,11 @@ async function sample(profile, ticket) {
         (profile.source === "grok" ? "." : " with US dollars.") +
         " After editing browser.json, unregister the reader and prepare a new one in a new folder.";
     }
-    return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json. After editing it, unregister the reader and prepare a new one in a new folder.";
+    if (!reply || typeof reply !== "object" || typeof reply.ok !== "boolean") {
+      return "native host unavailable." + next;
+    }
+    return reply.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json. After editing it, unregister the reader and prepare a new one in a new folder.";
   } catch {
-    const next = " Run spool browser status or spool browser register reader --extension-id ID. Use your reader folder and the Spool Usage ID from chrome://extensions.";
     return (open ? note + " Native host unavailable." : "native host unavailable.") + next;
   }
 }

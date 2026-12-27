@@ -620,6 +620,10 @@ test("host rejection and native messaging failure are distinct and private", asy
   await broken.click();
   assert.match(broken.titles.at(-1), /native host unavailable/);
   assert.doesNotMatch(broken.titles.at(-1), /sensitive/);
+  const malformed = worker({ send: () => ({}) });
+  await malformed.click();
+  assert.match(malformed.titles.at(-1), /native host unavailable/);
+  assert.doesNotMatch(malformed.titles.at(-1), /reading rejected/);
 });
 
 test("missing site access explains how to re-enable it and recovers on the next poll", async () => {
