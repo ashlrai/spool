@@ -1273,6 +1273,14 @@ class MainTests(unittest.TestCase):
                 self.assertIn("installed\nBefore: ", log)
                 self.assertIn(f"It exited 0, and {did}. The line has to leave an installed file as it is.", log)
 
+    def test_a_failed_repeat_install_adds_only_what_was_there_before_and_after(self):
+        first = ["/spool", 1, "digest", 493, 2]
+        person = unittest.mock.Mock()
+        person.install.return_value = (1, None, "disk full\n")
+        person.look.return_value = first
+        self.assertEqual(newcomer.repeat(person, "line", "/spool", first),
+                         f"disk full\nBefore: {first}\nAfter:  {first}")
+
     def test_plain_output_needs_no_unicode_category_lookups(self):
         plain = "plain output " * 1000
         with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:

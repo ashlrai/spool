@@ -267,13 +267,13 @@ def repeat(person, line, program, first):
         except (OSError, RuntimeError) as error:
             second = f"Unknown: {error}"
     if code or second != first:
-        log += f"Before: {first}\nAfter:  {second}\n"
+        log += f"Before: {first}\nAfter:  {second}"
         if not code:
             did = "removed the file"
             if second:
                 changed = [name for name, old, new in zip(LOOKED, first, second) if old != new]
                 did = "changed the file's " + ", ".join(changed)
-            log += f"It exited 0, and {did}. The line has to leave an installed file as it is.\n"
+            log += f"\nIt exited 0, and {did}. The line has to leave an installed file as it is.\n"
         return log
 
 
