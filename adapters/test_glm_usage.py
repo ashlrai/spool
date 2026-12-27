@@ -1696,6 +1696,25 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), *MAPS, reason="timed out")
         self.stdin.buffer.read.assert_not_called()
 
+    def test_stdin_replacement_cannot_bypass_stream_validation(self):
+        descriptor = self.stdin.fileno.return_value
+        with tempfile.TemporaryFile(mode="w+") as other:
+            json.dump(envelope(WEEK), other)
+            other.seek(0)
+
+            def fileno():
+                glm_usage.sys.stdin = other
+                return descriptor
+
+            self.stdin.fileno.side_effect = fileno
+            with patch.object(glm_usage.sys, "stdin", self.stdin):
+                self.invoke(
+                    envelope(SHORT),
+                    expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+                )
+            self.assertEqual(other.tell(), 0)
+        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
+
     def test_delayed_stdin_read_keeps_the_original_stream(self):
         work = []
 

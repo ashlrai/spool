@@ -432,9 +432,10 @@ def observe(argv):
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:
-            descriptor = sys.stdin.fileno()
+            stream = sys.stdin
+            descriptor = stream.fileno()
             mode = os.fstat(descriptor).st_mode
-            if stat.S_ISCHR(mode) and sys.stdin.isatty():  # A pipe is never a terminal.
+            if stat.S_ISCHR(mode) and stream.isatty():  # A pipe is never a terminal.
                 problem = "Standard input is a terminal, not a quota response."
             elif stat.S_ISREG(mode):
                 problem = "Standard input is a saved file, not a fresh quota response."
@@ -446,7 +447,7 @@ def observe(argv):
                     if not blocking:
                         os.set_blocking(descriptor, True)  # Or a slow writer reads as none.
                 try:
-                    raw = background(lambda stream=sys.stdin.buffer: stream.read(MAX_BYTES + 1)).result(timeout=10)
+                    raw = background(lambda stream=stream.buffer: stream.read(MAX_BYTES + 1)).result(timeout=10)
                 except FutureTimeout:
                     # An idle pipe must not hold the one-shot process open, as with --fetch.
                     problem = "No quota response arrived on stdin. The read timed out."
