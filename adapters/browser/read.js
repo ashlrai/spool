@@ -233,6 +233,7 @@ function readDashboard(source, account, labels, offers) {
       if (isPaging && (b.matches('[aria-label*="pagination" i]') || pageLink(b)) &&
           rendered(b)) return null;
       if (!isControl) continue;
+      if (!table && text(b) !== wanted) continue;
       const container = b.closest("form,table");
       if (table && container) {
         if (!containers.has(container)) containers.set(container, table.contains(container));

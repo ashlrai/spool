@@ -803,6 +803,29 @@ test("Grok rejects reset dates supplied by embedded controls", () => {
   }
 });
 
+test("Grok searches ancestors only for buttons with the account label", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const region = element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+  ], "Weekly\n" + reset);
+  let searches = 0;
+  const nav = Array.from({ length: 20 }, (_, i) => {
+    const b = button("Nav " + i);
+    const closest = b.closest;
+    b.closest = function (selector) {
+      searches++;
+      return closest.call(this, selector);
+    };
+    return b;
+  });
+  const options = { labels: ["weekly"] };
+  assert.deepEqual(run("grok", [button(), ...nav, region], options), [["weekly", "24% used", reset]]);
+  assert.equal(searches, 0);
+  assert.equal(run("grok", [element("form", {}, [button()]), ...nav, region], options), null);
+});
+
 test("Grok rejects weekly usage inside a progress bar", () => {
   const label = "Weekly included usage";
   const bar = element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
