@@ -1201,10 +1201,9 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .chromeActive:
         return "Skipped background refresh because Google Chrome is active. Switch away from Chrome or run without `--behind`.\n"
     case .pageMissing:
-        if arguments == ["--behind","--reload"] {
-            return "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized, then try again; or use `--open --reload` instead of `--behind --reload`.\n"
-        }
-        return "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized, or insert `--open` immediately before `--reload` (for `spool browser`, add `--open-usage` to the same `--refresh` command).\n"
+        let missing = "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized"
+        if arguments == ["--behind","--reload"] { return missing + ", then try again; or use `--open --reload` instead of `--behind --reload`.\n" }
+        return missing + ", or insert `--open` immediately before `--reload` (for `spool browser`, add `--open-usage` to the same `--refresh` command).\n"
     case .accountInput:
         return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`. Keep the whole JSON object within 2048 bytes, including whitespace. Remove extra whitespace outside the account name if needed. Use 1 to 128 UTF-8 bytes for the account name with no control characters or leading, trailing or repeated spaces.\n"
     case .accountMismatch:
@@ -1220,10 +1219,9 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
             return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
         }
         let hidden = arguments.contains("--open") ? "" : " If it still fails, the window may be on another desktop, where Spool cannot see it. Move it to this one, or " + (arguments.first == "--behind" ? "replace `--behind` with `--open`" : "insert `--open` immediately before `--reload`") + " (for `spool browser`, add `--open-usage` to the same `--refresh` command)."
-        if target.grants {
-            return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again. Two credits that end at the same time cannot be read by this reader. You can read the page once with dashboard.py in Safari and pass its output to `spool observe`; run `python3 -I dashboard.py --help` in the pool's folder for instructions.\(hidden)\n"
-        }
-        return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again.\(hidden)\n"
+        let unverified = "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again."
+        if target.grants { return unverified + " Two credits that end at the same time cannot be read by this reader. You can read the page once with dashboard.py in Safari and pass its output to `spool observe`; run `python3 -I dashboard.py --help` in the pool's folder for instructions.\(hidden)\n" }
+        return unverified + "\(hidden)\n"
     }
 }
 
