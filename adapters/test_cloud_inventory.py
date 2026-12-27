@@ -990,6 +990,14 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_stale_output_handle_says_how_to_retry(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.ESTALE, "PRIVATE_destination")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "reopen the output destination and run it again") as error:
+                cloud.write_report({})
+        self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_refused_report_is_not_written_again_at_exit(self):
         class Full(io.RawIOBase):
             def writable(self):

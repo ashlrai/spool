@@ -470,12 +470,14 @@ def write_report(data):
     except (OSError, ValueError) as error:
         if isinstance(error, OSError) and error.errno in (
                 errno.EACCES, errno.EPERM, errno.EROFS, errno.EFBIG,
-                errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+                errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC), getattr(errno, "ESTALE", errno.ENOSPC)):
             try:
                 sys.stdout.close()  # Or shutdown retries the write and exits with 120.
             except OSError: pass
             if error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
                 sys.exit("cloud inventory could not write its report; choose an output destination you can write to and run it again")
+            elif error.errno == getattr(errno, "ESTALE", None):
+                sys.exit("cloud inventory could not write its report because the output file handle is stale; reopen the output destination and run it again")
             elif error.errno == errno.EFBIG:
                 sys.exit("cloud inventory could not write its report; choose an output destination with a higher file size limit and run it again")
             else:
