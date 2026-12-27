@@ -472,6 +472,8 @@ def serve(folders, room, bwrap=None):
             elif name == "run" and isinstance(command, str) and "\0" not in command and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
                     key = frozen(frame["id"])
+                    if key in by_id:
+                        raise OSError("a command with this request ID is still running")
                     call = Call(frame["id"], folders, room, command, seconds, calls, bwrap)
                     calls.add(call)
                     watching = None

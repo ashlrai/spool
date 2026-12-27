@@ -1066,6 +1066,21 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": request, "result": {}})
         self.assertLess(most, 80)
 
+    def test_a_repeated_running_request_starts_only_one_command(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        lines = (json.dumps(call).encode() + b"\n") * 2
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running) as start, \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        start.assert_called_once()
+        refused, finished = map(json.loads, said.getvalue().splitlines())
+        self.assertTrue(refused["result"]["isError"])
+        self.assertIn("this request ID is still running", refused["result"]["content"][0]["text"])
+        self.assertEqual(finished, {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
     def test_cancelling_with_true_does_not_stop_call_one(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         cancel = dict(method="notifications/cancelled", params=dict(requestId=True))
