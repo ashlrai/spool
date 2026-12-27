@@ -143,7 +143,7 @@ def api(token, method, params):
             code = data.get("error")
             check(isinstance(code, str))
             # Each of these needs a new token, so name the credential as the cause.
-            if code in ("token_expired", "account_inactive", "not_authed"):
+            if code in ("token_expired", "account_inactive", "not_authed", "not_allowed_token_type"):
                 code = "invalid_auth"
             elif code in ("ratelimited", "rate_limited"):
                 # The same state as an HTTP 429.

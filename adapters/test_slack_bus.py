@@ -1349,7 +1349,8 @@ class SlackTests(unittest.TestCase):
                           "needed_scope": needed})
 
     def test_rejected_tokens_name_the_credential_and_next_step(self):
-        for code in ("invalid_auth", "token_revoked", "token_expired", "account_inactive", "not_authed"):
+        for code in ("invalid_auth", "token_revoked", "token_expired", "account_inactive", "not_authed",
+                     "not_allowed_token_type"):
             with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
                 response = http.return_value.getresponse.return_value
                 response.status = 200
