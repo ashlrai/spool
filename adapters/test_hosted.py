@@ -432,6 +432,26 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
         self.assertLessEqual(sum(read), 1 << 16)
 
+    def test_a_later_look_leaves_new_output_for_the_next_check(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.started"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write(b"still working\n")
+        real = hosted.codex_read
+
+        def grown(target, checked=None):
+            file = real(target, checked)
+            if target == path:
+                with path.open("ab") as log:
+                    log.write(b'{"type":"turn.completed"}\n')
+            return file
+
+        with patch.object(hosted, "codex_read", grown):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_a_look_opens_a_log_that_grew_a_lot_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

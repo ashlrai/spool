@@ -404,7 +404,7 @@ def codex_step(job, kept, logs, found):
                 fresh = log.read(tail - seen) + sample
             else:
                 log.seek(seen)
-                fresh = log.read(1 << 16)
+                fresh = log.read(min(1 << 16, size - seen))
             if b"\n" in fresh or b"\r" in fresh or RARE_ENDS.search(fresh):
                 data = fresh
                 if first and seen and not boundary:
