@@ -562,6 +562,48 @@ fn removing_an_unknown_phone_names_the_command_that_lists_them() {
 }
 
 #[test]
+fn one_command_removes_every_phone_it_names_and_no_other() {
+    let factory = Factory::new(&[]);
+    factory.join();
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let device = book["devices"][0].clone();
+    let devices = (0..11).map(|n| {
+        let mut device = device.clone();
+        device["id"] = json!(format!("phone-{n}"));
+        device
+    });
+    book["devices"] = devices.collect();
+    fs::write(&path, book.to_string()).unwrap();
+    let left = || {
+        let devices = factory.json(&["remote", "devices"])["devices"].clone();
+        devices.as_array().unwrap().clone()
+    };
+
+    // One wrong ID removes nobody, and the reply names it.
+    let out = factory
+        .command(&["remote", "revoke", "phone-0", "phone-99"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("no phone has that ID") && said.contains("phone-99"),
+        "{said}"
+    );
+    assert_eq!(left().len(), 11);
+
+    let ids: Vec<_> = (0..10).map(|n| format!("phone-{n}")).collect();
+    let mut args = vec!["remote", "revoke"];
+    args.extend(ids.iter().map(String::as_str));
+    factory.json(&args);
+    let left = left();
+    let removed = 11 - left.len();
+    assert_eq!(removed, 10, "one command removed {removed} phones");
+    assert_eq!(left[0]["id"], "phone-10");
+}
+
+#[test]
 fn pairing_with_every_place_taken_names_the_commands_that_make_room() {
     let factory = Factory::new(&[]);
     factory.join();

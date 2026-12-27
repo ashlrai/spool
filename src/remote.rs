@@ -80,10 +80,10 @@ pub enum Action {
     },
     /// List paired phones and linked chats.
     Devices,
-    /// Remove a phone. It loses access at once.
+    /// Remove one phone or more. They lose access at once.
     Revoke {
         #[arg(required_unless_present = "all")]
-        id: Option<String>,
+        id: Vec<String>,
         #[arg(long, conflicts_with = "id")]
         all: bool,
     },
@@ -609,12 +609,14 @@ pub fn run(action: Action, state: &Path, pool: &Path) -> Result<Value> {
         Action::Devices => devices(state),
         Action::Revoke { id, all } => {
             edit(state, |book| {
-                let before = book.devices.len();
-                book.devices.retain(|d| !all && id.as_ref() != Some(&d.id));
-                ensure!(
-                    all || book.devices.len() < before,
-                    "no phone has that ID. spool remote devices lists every phone and chat"
-                );
+                // All or none, so a wrong ID never leaves half of them behind unnoticed.
+                for id in &id {
+                    ensure!(
+                        book.devices.iter().any(|d| d.id == *id),
+                        "no phone has that ID. spool remote devices lists every phone and chat. Because of {id} nothing was removed"
+                    );
+                }
+                book.devices.retain(|d| !all && !id.contains(&d.id));
                 if all {
                     // An unused code would let the next phone in.
                     book.pairing = None;
