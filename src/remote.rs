@@ -351,7 +351,8 @@ impl Front {
 
 fn front(host: &str) -> Option<Front> {
     let (program, config) = tailscale(&["serve", "status", "--json"])?;
-    let key = format!("{host}:443");
+    let (name, port) = host.split_once(':').unwrap_or((host, "443"));
+    let key = format!("{}:{port}", name.trim_end_matches('.'));
     let named = |map: &Value| {
         let map = map.as_object()?;
         map.iter()

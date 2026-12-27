@@ -785,6 +785,28 @@ fn a_phone_address_with_an_invalid_port_is_refused() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_private_address_on_another_port_is_found_where_tailscale_serves_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let script = r#"#!/bin/sh
+echo '{"Web":{"studio.tail1.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8470"}}}}}'
+"#;
+    let tool = factory.root().join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    for (url, reachable) in [
+        ("https://studio.tail1.ts.net:8443", true),
+        ("https://studio.tail1.ts.net.:8443", true),
+        ("https://studio.tail1.ts.net", false),
+    ] {
+        let pair = factory.json(&["remote", "pair", "--url", url]);
+        assert_eq!(pair["reachable"], reachable, "{url}");
+        assert_eq!(pair["connect"].is_null(), reachable, "{url}");
+    }
+}
+
+#[test]
 fn the_usual_https_port_is_the_same_as_no_port() {
     let factory = Factory::new(&[]);
     let token = factory.join();
