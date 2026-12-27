@@ -304,7 +304,11 @@ export async function collect(query, options, config) {
     try {
       commands = await stream.supportedCommands();
     } catch {
-      throw late("Claude Code could not list its commands, so Spool never sent /usage. " + RETRY);
+      // A version too old for the flags above ends here every time.
+      throw late(
+        "Claude Code could not list its commands, so Spool never sent /usage. " + RETRY +
+          " If this repeats, run claude update.",
+      );
     }
     if (closed) return;
     listed = true;

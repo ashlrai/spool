@@ -864,6 +864,23 @@ test("a claude that cannot start says to install it again", async () => {
   );
 });
 
+test("a claude that keeps failing to list its commands says to update it", async () => {
+  const state = {};
+  const query = () => ({
+    async supportedCommands() { throw new Error("PRIVATE unknown option"); },
+    close() { state.closed = true; },
+  });
+  const end = await collect(query, {}, {}).catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.equal(
+    end.message,
+    "Claude Code could not list its commands, so Spool never sent /usage. Run " +
+      "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh. " +
+      "If this repeats, run claude update.",
+  );
+  assert.deepEqual(state, { closed: true });
+});
+
 test("reject a usage report if the command was never sent", async () => {
   const state = {};
   const query = () => ({
