@@ -562,6 +562,19 @@ async function main() {
           "and include PATH in env for this collector in pool.json.",
       );
     }
+    const denied = !windows && directories.some((dir) => {
+      try {
+        return statSync(join(dir, "claude")).isFile();
+      } catch {
+        return false;
+      }
+    });
+    if (denied) {
+      throw told(
+        "Could not start claude because your user may not run its file on PATH. Run chmod +x on that " +
+          "file or install Claude Code again, then run spool usage --refresh.",
+      );
+    }
     throw told(
       "Could not start claude. Check that it is installed and that a full path to its folder is in " +
         "PATH. If it is on PATH in your terminal, include PATH in env for this collector in " +

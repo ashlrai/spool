@@ -178,6 +178,28 @@ test("a PATH without full folders says how to repair the collector", (t) => {
   });
 });
 
+test("a claude file that may not be run says how to repair it", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-denied-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(root, "claude"), "", { mode: 0o600 });
+  const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+    cwd: root,
+    env: { PATH: root, HOME: root, TMPDIR: root },
+    timeout: 5000,
+    encoding: "utf8",
+  });
+  assert.equal(end.status, 1, end.stderr);
+  assert.deepEqual(JSON.parse(end.stdout), {
+    version: 1,
+    reason:
+      "Could not start claude because your user may not run its file on PATH. Run chmod +x on that " +
+      "file or install Claude Code again, then run spool usage --refresh.",
+  });
+});
+
 test("a computer that cannot name its user says so instead of blaming Claude Code", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-user-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
