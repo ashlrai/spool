@@ -2066,58 +2066,58 @@ impl Engine<'_> {
         };
         let mut first_crash = None;
         loop {
-        let (dir, out) = once()?;
-        let crash = out.crash();
-        ensure!(
-            matches!(out.code, Some(0 | 1)) || out.crash().is_some(),
-            "verifier infrastructure failure: {:?}",
-            out.code
-        );
-        self.verify_inputs()?;
-        for (name, body) in files {
-            let rel = Path::new(name);
+            let (dir, out) = once()?;
+            let crash = out.crash();
             ensure!(
-                rel.is_relative()
-                    && !rel.components().any(|part| {
-                        matches!(
-                            part,
-                            std::path::Component::ParentDir
-                                | std::path::Component::RootDir
-                                | std::path::Component::Prefix(_)
-                        )
-                    }),
-                "verifier replaced its input with a link: {name}"
+                matches!(out.code, Some(0 | 1)) || out.crash().is_some(),
+                "verifier infrastructure failure: {:?}",
+                out.code
             );
-            let mut path = dir.path().to_path_buf();
-            let parts: Vec<_> = rel.iter().collect();
-            for (index, part) in parts.iter().enumerate() {
-                path.push(part);
-                let meta = fs::symlink_metadata(&path)
+            self.verify_inputs()?;
+            for (name, body) in files {
+                let rel = Path::new(name);
+                ensure!(
+                    rel.is_relative()
+                        && !rel.components().any(|part| {
+                            matches!(
+                                part,
+                                std::path::Component::ParentDir
+                                    | std::path::Component::RootDir
+                                    | std::path::Component::Prefix(_)
+                            )
+                        }),
+                    "verifier replaced its input with a link: {name}"
+                );
+                let mut path = dir.path().to_path_buf();
+                let parts: Vec<_> = rel.iter().collect();
+                for (index, part) in parts.iter().enumerate() {
+                    path.push(part);
+                    let meta = fs::symlink_metadata(&path)
+                        .with_context(|| format!("cannot read {name} after the check"))?;
+                    let intact = if index + 1 == parts.len() {
+                        meta.is_file()
+                    } else {
+                        meta.is_dir()
+                    };
+                    ensure!(intact, "verifier replaced its input with a link: {name}");
+                }
+                let after = fs::read(&path)
                     .with_context(|| format!("cannot read {name} after the check"))?;
-                let intact = if index + 1 == parts.len() {
-                    meta.is_file()
-                } else {
-                    meta.is_dir()
-                };
-                ensure!(intact, "verifier replaced its input with a link: {name}");
+                ensure!(
+                    after == body.as_bytes(),
+                    "verifier modified its inputs: {name}"
+                );
             }
-            let after =
-                fs::read(&path).with_context(|| format!("cannot read {name} after the check"))?;
-            ensure!(
-                after == body.as_bytes(),
-                "verifier modified its inputs: {name}"
-            );
-        }
-        // Check each copy before retrying, including the one that crashed.
-        if first_crash.is_none() && crash.is_some() {
-            first_crash = crash;
-            continue;
-        }
-        return Ok(Tested {
-            out,
-            crash: first_crash,
-            computer: None,
-        });
+            // Check each copy before retrying, including the one that crashed.
+            if first_crash.is_none() && crash.is_some() {
+                first_crash = crash;
+                continue;
+            }
+            return Ok(Tested {
+                out,
+                crash: first_crash,
+                computer: None,
+            });
         }
     }
 

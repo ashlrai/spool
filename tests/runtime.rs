@@ -262,12 +262,18 @@ fn a_crashing_check_cannot_hide_a_changed_input_on_retry() {
         p.root().join("check"),
         format!(
             "if [ ! -f '{}' ]; then touch '{}'; echo changed > code; exit 139; fi\nexit 1",
-            marker.display(), marker.display()
+            marker.display(),
+            marker.display()
         ),
     )
     .unwrap();
     let error = p.run(2);
-    assert!(error["error"].as_str().unwrap().contains("verifier modified its inputs: code"));
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("verifier modified its inputs: code")
+    );
     assert!(!p.root().join(".spool/capacity.json").exists());
 }
 
