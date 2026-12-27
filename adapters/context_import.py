@@ -476,6 +476,10 @@ def write_packet(path, packet):
         raise Refused("output_exists_choose_new_path")
     except PermissionError:
         raise Refused("output_not_writable_check_permissions")
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise Refused("output_full_free_space_and_retry")
+        raise
     try:
         with os.fdopen(fd, "wb") as target:
             view = memoryview(packet + b"\n")

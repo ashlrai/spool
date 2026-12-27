@@ -1471,6 +1471,14 @@ class Import(unittest.TestCase):
         self.assertEqual(self.convert(*save)["status"], "written")
         self.assertEqual(json.loads(self.output.read_bytes())["memories"][0]["text"], ANS)
 
+    def test_full_disk_during_create_says_to_free_space_and_retry(self):
+        with mock.patch.object(converter.os, "open", side_effect=OSError(errno.ENOSPC, "disk full")):
+            with self.assertRaisesRegex(converter.Refused, "^output_full_free_space_and_retry$"):
+                converter.write_packet(self.output, converter.encode({"version": 1}))
+        self.assertFalse(self.output.exists())
+        converter.write_packet(self.output, converter.encode({"version": 1}))
+        self.assertEqual(self.output.read_bytes(), converter.encode({"version": 1}) + b"\n")
+
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
