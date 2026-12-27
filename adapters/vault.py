@@ -777,6 +777,11 @@ def serve(keys):
     return Server(("127.0.0.1", 0), door)
 
 
+def fail(why):
+    print(f"Spool vault: {why}", file=sys.stderr)
+    raise SystemExit(1) from None
+
+
 def main():
     try:
         keys = json.loads(sys.stdin.readline())["keys"]
@@ -792,39 +797,25 @@ def main():
             key["name"].encode()
             key["secret"].encode()
     except OSError:
-        print("Spool vault: could not read startup input; check the input pipe and try again", file=sys.stderr)
-        raise SystemExit(1) from None
+        fail("could not read startup input; check the input pipe and try again")
     except (ValueError, KeyError, TypeError):
-        print(
-            "Spool vault: expected one line of JSON with a keys list; "
-            "each key needs name, secret, ticket, hosts and mark",
-            file=sys.stderr,
-        )
-        raise SystemExit(1) from None
+        fail("expected one line of JSON with a keys list; each key needs name, secret, ticket, hosts and mark")
     try:
         server = serve(keys)
     except ValueError as error:
-        print(f"Spool vault: {error}", file=sys.stderr)
-        raise SystemExit(1) from None
+        fail(error)
     except OSError as error:
-        print(
-            f"Spool vault: could not open a local port ({error}); "
-            "check that 127.0.0.1 is available and try again",
-            file=sys.stderr,
-        )
-        raise SystemExit(1) from None
+        fail(f"could not open a local port ({error}); check that 127.0.0.1 is available and try again")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         print(server.server_address[1], flush=True)
     except (OSError, ValueError):
-        print("Spool vault: could not report its port; the vault stopped; check the output pipe and restart it", file=sys.stderr)
-        raise SystemExit(1) from None
+        fail("could not report its port; the vault stopped; check the output pipe and restart it")
     try:
         while sys.stdin.read(CHUNK):
             pass
     except (OSError, UnicodeError):
-        print("Spool vault: input pipe failed; the vault stopped; check the pipe and restart it", file=sys.stderr)
-        raise SystemExit(1) from None
+        fail("input pipe failed; the vault stopped; check the pipe and restart it")
 
 
 if __name__ == "__main__":
