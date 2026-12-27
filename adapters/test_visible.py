@@ -1465,6 +1465,35 @@ if (reads !== 20) process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_account_control_names_are_checked_for_paging_once(self):
+        harness = r"""
+function project(tagName) {
+    let checks = 0;
+    const controls = Array.from({length:20}, (_, i) => ({value:"Org " + i, tagName,
+        getAttribute:()=>null, querySelector:()=>null, closest:()=>null}));
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:()=>controls};
+    const original = RegExp.prototype.test;
+    RegExp.prototype.test = function(value) {
+        if (this.source.startsWith('^(?:(?:go to )?')) checks++;
+        return original.call(this, value);
+    };
+    try {
+        BODY
+        return {checks, accounts};
+    } finally {
+        RegExp.prototype.test = original;
+    }
+}
+for (const tag of ["INPUT", "BUTTON"]) {
+    const {checks, accounts} = project(tag);
+    if (accounts.length !== 20 || accounts[19] !== "Org 19") process.exit(1);
+    // One check of the name and one of the aria-label for each control.
+    if (checks !== 40) process.exit(2);
+}
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_account_controls_do_not_need_a_separate_pagination_pass(self):
         harness = r"""
 function project() {
