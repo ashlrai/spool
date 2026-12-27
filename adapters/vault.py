@@ -434,6 +434,8 @@ class Door(BaseHTTPRequestHandler):
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
+        if re.search(r"[\x00-\x20\x7f]", path):
+            raise Refused(400, "the path must not contain control characters or spaces; percent-encode them")
         transfer_encodings = self.headers.get_all("Transfer-Encoding", ())
         codings = [
             n.strip().lower()
