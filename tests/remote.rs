@@ -699,7 +699,10 @@ fn a_query_cannot_hide_a_forwarded_header() {
     let pause = json!({"action":"pause","id":null});
     let path = "/api/queue?x=1\nX-Forwarded-For:203.0.113.9";
     assert_eq!(factory.post(path, &token, pause).0, 400);
-    assert_eq!(factory.get("/api/state", &token).1["queue"]["paused"], false);
+    assert_eq!(
+        factory.get("/api/state", &token).1["queue"]["paused"],
+        false
+    );
 }
 
 #[test]
