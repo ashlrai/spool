@@ -481,7 +481,7 @@ class Slack:
             if (cursor and cursor in seen) or (not cursor and data.get("has_more") is True):
                 raise Trouble("offline")
         start, found = self.after, []
-        after = float(self.after)
+        after = Decimal(self.after)
         latest = self.after
 
         def stamp(m):
@@ -489,7 +489,7 @@ class Slack:
             if (not isinstance(ts, str)
                     or not re.fullmatch(r"[0-9]{1,20}\.[0-9]{1,6}", ts)):
                 raise TypeError("bad timestamp")
-            return float(ts), m
+            return Decimal(ts), m
 
         for ts, m in sorted(map(stamp, rows), key=lambda pair: pair[0]):
             if ts <= after:

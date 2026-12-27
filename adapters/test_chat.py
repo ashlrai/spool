@@ -432,7 +432,7 @@ class ChatTests(unittest.TestCase):
         now = int(time.time())
         rows = [dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=f"m{i}")
                 for i in range(3, 0, -1)]
-        calls, real = 0, float
+        calls, real = 0, chat.Decimal
 
         def counting(value):
             nonlocal calls
@@ -442,9 +442,19 @@ class ChatTests(unittest.TestCase):
         wire, on = through((200, dict(ok=True, messages=rows)))
         bot = chat.Slack(SLACK)
         bot.room = "D1"
-        with on, patch.dict(chat.__dict__, float=counting):
+        with on, patch.dict(chat.__dict__, Decimal=counting):
             self.assertEqual([m["text"] for m in bot.read()], ["m1", "m2", "m3"])
         self.assertEqual(calls, len(rows) + 1)
+
+    def test_slack_keeps_distinct_microseconds_at_large_timestamps(self):
+        bot = chat.Slack(dict(SLACK, cursor="9999999999.000000"))
+        bot.room = "D1"
+        rows = [dict(ts="9999999999.000001", user=SLACK["person"], text="first"),
+                dict(ts="9999999999.000002", user=SLACK["person"], text="second")]
+        with patch.object(bot, "api", return_value=dict(messages=rows)):
+            got = list(bot.read())
+        self.assertEqual([m["text"] for m in got], ["first", "second"])
+        self.assertEqual(bot.after, "9999999999.000002")
 
     def test_discord_keeps_its_cursor_when_a_page_is_malformed(self):
         bot = chat.Discord(dict(DISCORD, cursor="1"))
