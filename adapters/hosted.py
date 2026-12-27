@@ -301,7 +301,20 @@ def codex_start(args, job):
             delay = min(5.0, delay * 2)
     if over:
         errors.seek(0)
-        signed_out, last = codex_heard(errors.read().translate(NEWLINES).splitlines(), signed_out, last)
+        pending = bytearray()
+        while True:
+            chunk = errors.read(1 << 16)
+            if RARE_ENDS.search(chunk):
+                chunk = chunk.translate(NEWLINES)
+            if not chunk and not pending:
+                break
+            pending += chunk
+            lines = pending.splitlines(True) if not chunk or LINE_ENDS.search(chunk) else []
+            if lines:
+                pending = bytearray() if not chunk or LINE_ENDS.search(lines[-1][-1:]) else lines.pop()
+            signed_out, last = codex_heard(lines, signed_out, last)
+            if not chunk:
+                break
         errors.close()
         # The longer first: one key can be the start of the other.
         for key in sorted((env.get("OPENAI_API_KEY", ""), env.get("CODEX_API_KEY", "")), key=len, reverse=True):

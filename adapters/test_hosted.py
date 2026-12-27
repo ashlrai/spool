@@ -582,6 +582,35 @@ class CodexTests(unittest.TestCase):
         self.assertIn("It said: The model does not exist.", str(raised.exception))
         self.assertFalse(hosted.codex_thread(path).exists())
 
+    def test_a_refused_codex_start_reads_long_stderr_in_chunks(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        read = []
+        body = (b"x" * 1000 + b"\n") * 1000 + b"The model does not exist.\n"
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: 1)
+
+        def start(argv, stdout, stderr, **options):
+            stderr.write(body)
+            stderr.flush()
+            inner = stderr.read
+
+            def counted(*most):
+                data = inner(*most)
+                read.append(len(data))
+                return data
+
+            stderr.read = counted
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("It said: The model does not exist.", str(raised.exception))
+        self.assertEqual(sum(read), len(body))
+        self.assertLessEqual(max(read), 1 << 16)
+
     def test_a_refused_codex_start_does_not_repeat_secrets(self):
         self.env.update(OPENAI_API_KEY=KEY, CODEX_API_KEY="other-" + "key-4567")
         how = f"Keys {KEY} {self.env['CODEX_API_KEY']} failed at http://keeper:hunter2@proxy.example:8080"
