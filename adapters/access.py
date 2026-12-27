@@ -402,7 +402,7 @@ def classify(tool, code, text):
         require(not signed_in or data.get("authMethod") != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
-        warnings = rf"(?:WARNING: (?![^\r\n]*\b(?i:{ERRORS}|could not (?!create PATH))\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
+        warnings = rf"(?:WARNING: (?![^\r\n]*\b(?i:{ERRORS}|could not (?!create PATH\b))\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (r"Logged in using (?=[^\r\n]*\S)[^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
         require(code == 0)
