@@ -131,6 +131,21 @@ fn one_example_run_needs_no_search() {
 }
 
 #[test]
+fn unique_example_positions_need_no_search() {
+    let examples = 40_000;
+    let positions = odd::Positions::from_runs(
+        (0..examples).map(|i| (i, i + 1)).collect(),
+        examples,
+        examples,
+    );
+    let mut searched = 0;
+    for i in [0, examples / 2, examples - 1] {
+        assert_eq!(positions.get_with(i, || searched += 1), i);
+    }
+    assert_eq!(searched, 0);
+}
+
+#[test]
 fn packed_examples_are_counted_when_fingerprints_collide() {
     let (bytes, ranges, runs) = odd::pack_with(vec![b"a", b"b", b"b"], |_| [0, 0]);
     assert_eq!(runs, 2);
