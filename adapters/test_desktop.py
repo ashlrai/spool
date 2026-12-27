@@ -1015,6 +1015,19 @@ class DesktopTests(unittest.TestCase):
             desktop.report([DAY, WEEK], NOW)
         self.assertEqual(calls, [])
 
+    def test_report_never_sorts_fixed_window_keys(self):
+        calls = []
+        real_sorted = sorted
+
+        def note(values):
+            calls.append(list(values))
+            return real_sorted(values)
+
+        with patch("desktop.sorted", side_effect=note, create=True):
+            for _ in range(10):
+                desktop.report([DAY, WEEK], NOW)
+        self.assertEqual(calls, [])
+
     def test_error_map_reuses_cached_mapping(self):
         with patch.dict(desktop.ERROR_MAPS, {}, clear=True):
             maps = [desktop.error_map() for _ in range(10)]
