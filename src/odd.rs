@@ -678,12 +678,8 @@ impl Positions {
                             let bit = i * bits;
                             let byte = bit / 8;
                             let value = (id as u32) << (bit % 8);
-                            table[byte] |= value as u8;
-                            if let Some(next) = table.get_mut(byte + 1) {
-                                *next |= (value >> 8) as u8;
-                            }
-                            if let Some(next) = table.get_mut(byte + 2) {
-                                *next |= (value >> 16) as u8;
+                            for (to, from) in table[byte..].iter_mut().zip(value.to_le_bytes()) {
+                                *to |= from;
                             }
                         }
                         start = end;
@@ -717,9 +713,11 @@ impl Positions {
             Self::Packed { table, bits, mask } => {
                 let bit = i * bits;
                 let byte = bit / 8;
-                let value = u32::from(table[byte])
-                    | (u32::from(table.get(byte + 1).copied().unwrap_or(0)) << 8)
-                    | (u32::from(table.get(byte + 2).copied().unwrap_or(0)) << 16);
+                let value = table[byte..]
+                    .iter()
+                    .take(3)
+                    .rev()
+                    .fold(0u32, |value, &next| (value << 8) | u32::from(next));
                 ((value >> (bit % 8)) & u32::from(*mask)) as usize
             }
         }
