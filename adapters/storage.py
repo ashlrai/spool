@@ -155,8 +155,7 @@ def gone(path, name):
     its place may be where a disk belongs that is not connected."""
     try:
         repository = start(os.path.join(path, "repository"), 4096).decode()
-        text = json.dumps(repository, ensure_ascii=False).encode()
-        if not os.path.isabs(repository) or hashlib.sha256(text).hexdigest()[:16] != name:
+        if not os.path.isabs(repository) or hashlib.sha256(json.dumps(repository, ensure_ascii=False).encode()).hexdigest()[:16] != name:
             return False
         try:
             os.lstat(repository)
