@@ -821,6 +821,17 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
+    def test_a_call_with_zero_seconds_is_told_the_valid_range(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=0)))
+        line = json.dumps(call).encode() + b"\n"
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])):
+            with patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+        result = json.loads(said.getvalue())["result"]
+        self.assertEqual((result["content"][0]["text"], result["isError"]), (
+            f"Seconds must be at least 1. Retry with a value from 1 to {fence.LONGEST}.", True))
+
     def test_a_call_above_the_seconds_limit_is_told_to_split(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=fence.LONGEST + 1)))
         line = json.dumps(call).encode() + b"\n"
@@ -2009,9 +2020,12 @@ class ServerTests(unittest.TestCase):
             self.assertEqual((said["id"], said["error"]["code"]), (None, -32700))
         self.tell(id=1, method="server/discover")
         self.assertEqual(self.hear()["error"]["code"], -32601)
-        for given in {}, dict(command=1), dict(command="true", seconds=0), dict(command="true", seconds="1"):
+        for given in {}, dict(command=1), dict(command="true", seconds="1"):
             self.call(**given)
             self.assertEqual(self.answer(), ("Follow the schema of the tool.", True))
+        self.call(command="true", seconds=0)
+        self.assertEqual(self.answer(), (
+            f"Seconds must be at least 1. Retry with a value from 1 to {fence.LONGEST}.", True))
         self.call(command="true", seconds=fence.LONGEST + 1)
         self.assertEqual(self.answer(), (f"Seconds must be at most {fence.LONGEST}. Split commands that need longer.", True))
         self.tell(id=2, method="ping")

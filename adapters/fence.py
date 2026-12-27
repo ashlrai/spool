@@ -481,6 +481,8 @@ def serve(folders, room, bwrap=None):
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
                     text = f"The command did not start: {error}. Wait for running commands to finish or cancel them, then retry."
+            elif name == "run" and type(seconds) in (int, float) and seconds < 1:
+                text = f"Seconds must be at least 1. Retry with a value from 1 to {LONGEST}."
             elif name == "run" and type(seconds) in (int, float) and LONGEST < seconds:
                 text = f"Seconds must be at most {LONGEST}. Split commands that need longer."
             result = {"content": [{"type": "text", "text": text}], "isError": True}
