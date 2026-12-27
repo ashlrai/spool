@@ -344,6 +344,22 @@ test("oversized grant tables are rejected before measuring rows", () => {
   assert.equal(checks, 0);
 });
 
+test("busy grant tables are rejected before reading page controls", () => {
+  const t = table();
+  let reads = 0;
+  const nav = Array.from({ length: 20 }, () => {
+    const b = button("Details");
+    Object.defineProperty(b, "innerText", { get() { reads++; return "Details"; } });
+    return b;
+  });
+  t.attrs["aria-busy"] = "true";
+  assert.equal(run("openai", [button(), ...nav, t]), null);
+  assert.equal(reads, 0);
+  t.attrs["aria-busy"] = "false";
+  assert.deepEqual(run("openai", [button(), ...nav, t]), [credit]);
+  assert.equal(reads, nav.length);
+});
+
 test("oversized grant tables are rejected before checking their controls", () => {
   const rows = Array.from({ length: 33 }, (_, i) => [String(i), ...promo.slice(1)]);
   const t = table(rows, true);

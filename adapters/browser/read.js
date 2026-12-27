@@ -372,8 +372,9 @@ function readDashboard(source, account, labels, offers) {
     const total = table.getAttribute("aria-rowcount");
     if (count > 32 || table.rows.length !== count + 1 ||
         (total !== null && total !== String(count + 1))) return null;
+    if (table.closest(busy + "," + clickable) || table.querySelector(barred)) return null;
     const tableControls = scanAccountControls(table);
-    if (!tableControls || table.closest(busy + "," + clickable) || table.querySelector(barred)) return null;
+    if (!tableControls) return null;
     const controls = new Map();
     for (const control of tableControls) {
       const cell = control.closest("td,th");
