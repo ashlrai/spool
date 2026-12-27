@@ -1146,31 +1146,27 @@ impl Server {
 
     fn control(&self, action: &str, id: Option<String>, device: &Device) -> Result<Value> {
         let job = || -> Result<String> {
-            let id = id.clone().context("Choose a job")?;
+            let id = id.context("Choose a job")?;
             identifier(&id)?;
             Ok(id)
         };
-        let (command, target) = match action {
-            "pause" => (queue::Command::Pause, None),
-            "resume" => (queue::Command::Resume, None),
-            "checkpoint" => (
-                queue::Command::Stop {
-                    checkpoint: true,
-                    hand_over: false,
-                },
-                None,
-            ),
-            "cancel" => {
-                let id = job()?;
-                (queue::Command::Cancel { id: id.clone() }, Some(id))
-            }
-            "retry" => {
-                let id = job()?;
-                (queue::Command::Retry { id: id.clone() }, Some(id))
-            }
+        let command = match action {
+            "pause" => queue::Command::Pause,
+            "resume" => queue::Command::Resume,
+            "checkpoint" => queue::Command::Stop {
+                checkpoint: true,
+                hand_over: false,
+            },
+            "cancel" => queue::Command::Cancel { id: job()? },
+            "retry" => queue::Command::Retry { id: job()? },
             _ => bail!("Unknown action"),
         };
-        self.log(&device.id, action, target.as_deref());
+        // Only an ID that was checked goes into the record.
+        let target = match &command {
+            queue::Command::Cancel { id } | queue::Command::Retry { id } => Some(id.as_str()),
+            _ => None,
+        };
+        self.log(&device.id, action, target);
         let told = self.queue(command)?;
         // An agent at work has to end first.
         Ok(json!({"done":action, "soon":told["cancels"].is_string()}))
