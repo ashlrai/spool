@@ -37,6 +37,7 @@ RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e]")
 NEWLINES = bytes.maketrans(b"\v\f\x1c\x1d\x1e", b"\n" * 5)
 TURN_ENDS = re.compile(rb'"type"\s*:\s*"(?:turn\.completed|turn\.failed)"')
 THREAD_STARTS = re.compile(rb'"type"\s*:\s*"(?:thread\.started)"')
+TERMINAL_CODES = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 UNICODE_ENDS = re.compile("[\x85\u2028\u2029]")
 
 
@@ -199,8 +200,10 @@ def codex_heard(lines, signed_out, last):
     # Whether Codex is signed out, and the last thing it said.
     signed_out = signed_out or any(b"Not logged in" in line for line in lines)
     for line in reversed(lines):
-        if line.strip():
-            return signed_out, "".join(ch for ch in line.decode("utf-8", "replace").strip() if ch.isprintable())
+        text = TERMINAL_CODES.sub(b"", line).decode("utf-8", "replace")
+        text = "".join(ch for ch in text if ch.isprintable()).strip()
+        if text:
+            return signed_out, text
     return signed_out, last
 
 
