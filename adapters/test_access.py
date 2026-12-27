@@ -1087,6 +1087,22 @@ class Readiness(unittest.TestCase):
         with patch.object(access, "SEARCH", (first, self.root)):
             self.assertEqual(access.executable("codex"), exe)
 
+    def test_a_listed_program_in_a_folder_without_search_permission_is_unknown(self):
+        exe = self.stub("codex")
+        blocked = self.root / "blocked"
+        blocked.mkdir()
+        (blocked / exe.name).touch()
+        is_file, can_access = os.path.isfile, os.access
+        # Mocked, because root can search every folder.
+        with patch.object(os.path, "isfile", side_effect=lambda path: Path(path).parent != blocked and is_file(path)), \
+                patch.object(os, "access", side_effect=lambda path, mode: path != blocked and can_access(path, mode)):
+            with patch.object(access, "SEARCH", (blocked,)), patch.object(access, "run") as run:
+                self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
+                run.assert_not_called()
+            with patch.object(access, "SEARCH", (blocked, self.root)), \
+                    patch.object(access.PATH_LISTINGS, "current", access.path_listings(), create=True):
+                self.assertEqual(access.executable("codex"), exe)
+
     def test_unreadable_path_listing_is_attempted_once(self):
         entries = access.path_listings()
         with patch.object(access.os, "listdir", side_effect=PermissionError) as listdir:
