@@ -172,8 +172,7 @@ def project(raw, plan):
                 require(uid not in ids and len(ids) < 8192)
                 ids.add(uid)
                 if visible:
-                    cost = item.get("cost_tier")
-                    price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
+                    price = PRICE.get(item.get("cost_tier"), "unknown")
                     tiers.setdefault(price, []).append(uid)
                     if price == "free":
                         free[uid] = name
