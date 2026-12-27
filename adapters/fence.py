@@ -163,7 +163,6 @@ def end_the_rest(name, *starters):
 
 
 def on_mac(folders, program, local=False):
-    import fcntl
     import termios
 
     name = "spool-fence-" + os.urandom(8).hex()
@@ -172,20 +171,20 @@ def on_mac(folders, program, local=False):
         # On macOS 27, netstat gets an empty list and no error below a program
         # without a developer's signature, such as a Spool built here. So this asks
         # nettop, and a server of our own has to be in its list.
-        try:
-            with socket.create_server(("127.0.0.1", 0)) as server:
-                own = "tcp", str(server.getsockname()[1])
-                try:
-                    listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True, timeout=10).stdout
-                except OSError as error:
-                    raise OSError(f"nettop did not start: {error}. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
-        except subprocess.TimeoutExpired as error:
-            raise OSError("nettop did not finish within 10 seconds. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
-        except subprocess.CalledProcessError as error:
-            raise OSError(f"nettop exited with status {error.returncode}. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
+        retry = "Check /usr/bin/nettop -L 1 -n -J state for errors, then retry."
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            own = "tcp", str(server.getsockname()[1])
+            try:
+                listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True, timeout=10).stdout
+            except OSError as error:
+                raise OSError(f"nettop did not start: {error}. {retry}") from error
+            except subprocess.TimeoutExpired as error:
+                raise OSError(f"nettop did not finish within 10 seconds. {retry}") from error
+            except subprocess.CalledProcessError as error:
+                raise OSError(f"nettop exited with status {error.returncode}. {retry}") from error
         taken = {*re.findall(r"^(tcp|udp).*[.:](\d+)<->[*]", listed.decode(errors="replace"), re.M)}
         if own not in taken:
-            raise OSError("nettop did not list this computer's own test server. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.")
+            raise OSError(f"nettop did not list this computer's own test server. {retry}")
         others = " ".join(f'(remote {kind}{ip} "localhost:{port}")' for kind, port in taken for ip in "46")
         rules.append(LOCAL.format(others and f"(deny network-outbound {others})"))  # Without a port, it would refuse all.
     for number, folder in enumerate(folders):
