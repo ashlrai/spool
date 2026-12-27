@@ -503,6 +503,18 @@ test("offer capture does not take promotion text from controls", () => {
   }
 });
 
+test("offer capture ignores groups inside controls", () => {
+  const p = panel();
+  const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
+    [], "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.");
+  const control = element("button", {}, [gift]);
+  control.parentElement = p;
+  p.children.push(control);
+  const offer = run("claude", [p], { offers: true }).offer;
+  assert.equal(offer.boost_until, "");
+  assert.equal(offer.claim_by, "");
+});
+
 test("Claude usage skips offer controls when offers are off", () => {
   const p = panel();
   let checks = 0;

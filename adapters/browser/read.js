@@ -84,7 +84,7 @@ function readDashboard(source, account, labels, offers) {
       const title = g.getAttribute("aria-label");
       const target = title === "Weekly reset" ? item :
         title === "2x usage and a free reset" ? promos : null;
-      if (target && !under.has(g) && !inside(g, blocked) && rendered(g) &&
+      if (target && !g.closest(clickable) && !under.has(g) && !inside(g, blocked) && rendered(g) &&
           target.push(g) > 1) return null;
     }
     let weekly_reset = "", boost_until = "", claim_by = "";
