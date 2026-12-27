@@ -904,6 +904,32 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(said["id"], "0199-synthetic")
         self.assertEqual(sum(read), path.stat().st_size)
 
+    def test_codex_start_searches_only_lines_that_can_start_a_thread(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        noise = (json.dumps(dict(type="item.completed", text="x")) + "\n").encode() * 64
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(noise)
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        searches, real = [], hosted.THREAD_STARTS
+
+        class Counted:
+            def search(self, data):
+                searches.append(len(data))
+                return real.search(data)
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                patch.object(hosted, "THREAD_STARTS", Counted()):
+            self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
+        self.assertEqual(len(searches), 1)
+
     def test_codex_start_copies_no_log_bytes_without_a_rare_line_end(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
