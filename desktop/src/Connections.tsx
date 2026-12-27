@@ -55,11 +55,11 @@ const fallback = (value:boolean|null) => value==null ? 'Unknown' : value ? 'Yes'
 type Signal = {label:string; tone:string; attention?:boolean}
 type Entry = {
   key:string; host:string; id:string; kind:Kind; name:string; origin:string; provider?:string
-  mark:string; signal:Signal; observed:number; failed:boolean; old:boolean; note?:string
+  mark:string; signal:Signal; observed:number; failed:boolean; old:boolean; untimed:boolean; note?:string
   item:Item
 }
 type Node = {
-  host:string; entries:Entry[]; connectors:Inventory|null; issues:string[]; hidden:number; old:boolean
+  host:string; entries:Entry[]; connectors:Inventory|null; issues:string[]; hidden:number; old:boolean; untimed:boolean
 }
 
 function signal(item:Item):Signal {
@@ -90,7 +90,9 @@ function inventory(data:ConnectionReport,now:number):Node[] {
     if(scan_failed)issues.push(connectors?'The last check failed. This is an older reading.':'The check failed.')
     let hidden=0
     // A computer that lists nothing has a reading of an age, too.
-    const old=scan_failed||!!connectors&&now-connectors.observed_at>=lasts
+    // A time that is missing or still to come says nothing about how old a reading is.
+    const untimed=!!connectors&&!(Number.isFinite(connectors.observed_at)&&connectors.observed_at<=now)
+    const old=scan_failed||untimed||!!connectors&&now-connectors.observed_at>=lasts
     for(const source of sourceIds) {
       const summary=connectors?.sources[source], {title,kind,provider}=origins[source]
       if(!summary)continue
@@ -103,11 +105,11 @@ function inventory(data:ConnectionReport,now:number):Node[] {
       hidden+=summary.other
       for(const item of summary.items)entries.push({
         key:[host,source,item.id].join('/'), id:item.id, host, kind, origin:title, provider, item,
-        name:nameOf(item.id),mark:item.id, signal:old?past(signal(item)):signal(item), observed:connectors!.observed_at, failed:scan_failed, old,
+        name:nameOf(item.id),mark:item.id, signal:old?past(signal(item)):signal(item), observed:connectors!.observed_at, failed:scan_failed, old, untimed,
         note:item.tools==null?undefined:count(item.tools,'tool'),
       })
     }
-    return {host,entries,connectors,issues,hidden,old}
+    return {host,entries,connectors,issues,hidden,old,untimed}
   })
 }
 
@@ -133,7 +135,7 @@ function matches(row:Entry,{host,status,query}:Filters) {
 function lines(rows:Entry[]) {
   const same=new Map<string,Entry[]>()
   for(const row of rows) {
-    const key=[row.origin,row.id,row.signal.label,row.old,row.item.tools].join('/')
+    const key=[row.origin,row.id,row.signal.label,row.old,row.untimed,row.item.tools].join('/')
     same.set(key,[...same.get(key)??[],row])
   }
   return [...same.values()]
@@ -190,7 +192,7 @@ function Listings({nodes,snapshot,found,filtered,onWorker}:Pick<Props,'snapshot'
         <span className="cnTitle"><strong title={row.name}>{row.name}</strong>{row.note&&<small>{row.note}</small>}</span>
         <span className="cnOrigin">{row.origin}</span>
         {many&&<span className="cnLocation" title={where}>{line.length>1&&line.length===nodes.length?'All computers':where}</span>}
-        <span className="cnSignal"><Result row={row}/>{row.old&&<small>Older reading</small>}</span>
+        <span className="cnSignal"><Result row={row}/>{row.old&&<small>{row.untimed?'Time not trusted':'Older reading'}</small>}</span>
         <ChevronRight className="cnChevron" size={16}/>
       </button>
     })}
@@ -247,10 +249,11 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
       </div>
       <div className="body" ref={body}>
         <div className="between"><Host name={row.host==='local'?null:row.host}/><Result row={row}/></div>
-        {row.old&&<p className="hint">{row.failed?'The last check failed.':'This was read more than a day ago.'} This is an older reading.</p>}
+        {row.old&&<p className="hint">{row.failed&&'The last check failed. '}{row.untimed?'The time of this reading is missing or in the future, so it does not show what works now.':
+          (row.failed?'':'This was read more than a day ago. ')+'This is an older reading.'}</p>}
         <div>
           <Detail label="Source">{row.origin}</Detail>
-          <Detail label="Read">{absolute(row.observed)}</Detail>
+          <Detail label="Read">{absolute(Number.isFinite(row.observed)?row.observed:null)}</Detail>
           <Evidence row={row}/>
         </div>
         {here.length>0&&<section className="cnRelated">
@@ -263,7 +266,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
         {related.length>0&&<section className="cnRelated">
           <h3>{row.name} elsewhere</h3>
           {related.map(other=><button key={other.key} onClick={()=>select(other.key)}>
-            <span>{other.origin}<small>{hostName(other.host)}{other.old&&', older reading'}</small></span>
+            <span>{other.origin}<small>{hostName(other.host)}{other.old&&(other.untimed?', time not trusted':', older reading')}</small></span>
             <Result row={other}/><ChevronRight size={14}/>
           </button>)}
         </section>}
@@ -279,12 +282,15 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
   const makers=['devin','grok'].filter(id=>[...Object.values(snapshot.workers),...Object.values(snapshot.disabled_workers)].some(w=>w.provider===id))
   const lists=useReport<ProviderReport>(app,tab==='models'?{op:'providers',refresh:false}:null)
   const access=useReport<AccessReport>(app,tab==='access'?{op:'accessReport',refresh:false}:null,30000)
-  const now=data?Math.max(app.now,data.as_of,snapshot.as_of):app.now
+  // This computer's clock. A time that a report gives must not move it.
+  // app.now is up to ten seconds behind, which would put a new reading in the future.
+  const now=Math.floor(Date.now()/1000)
   const nodes=useMemo(()=>data?inventory(data,now):[],[data,now])
   const read=nodes.some(n=>n.connectors||n.issues.length), tools=tab==='tools', join=tab==='agents'
   const all=nodes.flatMap(n=>n.entries), waits=lines(all.filter(row=>row.signal.attention)).length
   // The oldest reading, so that no computer looks newer than it is.
-  const answered=nodes.filter(n=>n.connectors), since=answered.length?Math.min(...answered.map(n=>n.connectors!.observed_at)):0
+  const answered=nodes.filter(n=>n.connectors)
+  const since=answered.length&&!answered.some(n=>n.untimed)?Math.min(...answered.map(n=>n.connectors!.observed_at)):0
   const outdated=answered.length>0&&answered.every(n=>n.old)
   const change=(update:Partial<Filters>)=>setFilters(f=>({...f,...update}))
   const filtered=!!(filters.host||filters.query||filters.status!=='all'), found=lines(all.filter(row=>matches(row,filters)))
