@@ -1509,6 +1509,17 @@ class PacketTests(unittest.TestCase):
         self.assertIn("claim_uncertain state means nothing was sent", errors.getvalue())
         self.assertIn("queue it as a new message", errors.getvalue())
 
+    def test_unwritten_unavailable_result_says_how_to_recover(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        with redirect_stdout(None), redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", side_effect=RuntimeError("PRIVATE")):
+            self.assertEqual(bus.main(cmd), 2)
+        self.assertIn("state: unavailable", errors.getvalue())
+        self.assertIn("unavailable state may have written a claim", errors.getvalue())
+        self.assertIn("only if Messages has no copy", errors.getvalue())
+        self.assertNotIn("PRIVATE", errors.getvalue())
+
     def test_closed_output_and_error_pipes_still_return_an_exit_status(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]
