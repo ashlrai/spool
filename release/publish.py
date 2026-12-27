@@ -570,8 +570,8 @@ def entry(tag, before):
 def source(file, read=Path.read_bytes):
     try:
         return read(ROOT / file)
-    except OSError as error:
-        detail = error.strerror or error
+    except (OSError, UnicodeError) as error:
+        detail = getattr(error, "strerror", None) or error
         raise ReleaseError(f"Cannot read {file}: {detail}. Restore it, then run this again.") from error
 
 
