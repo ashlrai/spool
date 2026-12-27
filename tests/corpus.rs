@@ -1321,6 +1321,41 @@ fn replaced_panic_hook_in_a_process_of_its_own() {
 }
 
 #[test]
+fn a_failure_after_the_reader_finished_can_be_understood() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "failure_after_a_reader_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("caller-check-text"), "{log}");
+    assert!(!log.contains("other-thread-text"), "{log}");
+    assert!(
+        log.contains("if a test that uses no reader failed, run it alone to see its message"),
+        "{log}"
+    );
+}
+
+#[test]
+#[ignore]
+fn failure_after_a_reader_in_a_process_of_its_own() {
+    odd::each(vec!["[1]".to_string()], |_| true);
+    let failed = std::panic::catch_unwind(|| {
+        panic!("caller-check-text");
+    });
+    assert!(failed.is_err());
+    let other = std::thread::spawn(|| {
+        panic!("other-thread-text");
+    });
+    assert!(other.join().is_err());
+}
+
+#[test]
 fn a_panic_in_a_readers_own_thread_does_not_print_the_input() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

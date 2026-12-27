@@ -377,20 +377,6 @@ impl Drop for Reading {
     }
 }
 
-struct Reporting(bool);
-
-impl Reporting {
-    fn enter() -> Self {
-        Self(REPORTING.with(|reporting| reporting.replace(true)))
-    }
-}
-
-impl Drop for Reporting {
-    fn drop(&mut self) {
-        let _ = REPORTING.try_with(|reporting| reporting.set(self.0));
-    }
-}
-
 // The panic hook runs before catch_unwind and may print the reader's input.
 fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
     thread_local! {
@@ -409,7 +395,7 @@ fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
                 .unwrap_or(false)
         {
             eprintln!(
-                "a thread panicked; its message is hidden because it may contain reader input; fix the reader and run again"
+                "a thread panicked; its message is hidden because it may contain reader input; fix the reader and run again; if a test that uses no reader failed, run it alone to see its message"
             );
         } else {
             previous(info);
@@ -444,7 +430,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
     patience: Duration,
 ) {
-    let _reporting = Reporting::enter();
+    // Stays set, so what the caller checks afterwards can still say why it failed.
+    REPORTING.with(|reporting| reporting.set(true));
     assert!(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
