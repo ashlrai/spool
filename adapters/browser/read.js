@@ -295,11 +295,11 @@ function readDashboard(source, account, labels, offers) {
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
     const tables = [];
     for (const table of document.querySelectorAll("table")) {
+      if (table.tHead?.rows.length !== 1 || table.tHead.rows[0].cells.length !== headers.length) continue;
       if (!rendered(table) || table.matches(modal + ',[role="textbox"],[role="searchbox"],[role="combobox"],[role="progressbar"]') ||
-          table.parentElement?.closest(unsafe + "," + modal + ',[role="progressbar"]') ||
-          table.tHead?.rows.length !== 1) continue;
+          table.parentElement?.closest(unsafe + "," + modal + ',[role="progressbar"]')) continue;
       const cells = [...table.tHead.rows[0].cells];
-      if (cells.length === headers.length && cells.every((cell, i) =>
+      if (cells.every((cell, i) =>
         rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
         !cell.querySelector(unsafe + "," + modal) && (headers[i] === null ?
           /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]))) {

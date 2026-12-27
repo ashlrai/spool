@@ -215,6 +215,21 @@ test("reject grant tables with footer rows", () => {
   assert.equal(run("openai", [button(), t]), null);
 });
 
+test("billing measures only tables with the expected header width", () => {
+  const others = Array.from({ length: 20 }, () => table([promo], true));
+  const target = table();
+  let checks = 0;
+  for (const t of [...others, target]) {
+    const measure = t.getBoundingClientRect;
+    t.getBoundingClientRect = function () {
+      checks++;
+      return measure.call(this);
+    };
+  }
+  assert.deepEqual(run("openai", [button(), ...others, target]), [credit]);
+  assert.equal(checks, 1);
+});
+
 test("billing stops inspecting tables after a second matching table", () => {
   let checks = 0;
   const tables = Array.from({ length: 20 }, () => {
