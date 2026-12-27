@@ -313,6 +313,8 @@ def python_sdks():
     width = max(map(len, prefixes))
     words = [name.split("_") for name in PYTHON]
 
+    found = set()
+
     def scan(root):
         try:
             entries = os.scandir(root)
@@ -334,6 +336,7 @@ def python_sdks():
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         name in PYTHON
+                        and PYTHON[name] not in found
                         and "0" <= version[:1] <= "9"
                         and (
                             real_directory(entry.path)
@@ -341,6 +344,7 @@ def python_sdks():
                             else entry.is_dir(follow_symlinks=False)
                         )
                     ):
+                        found.add(PYTHON[name])
                         yield PYTHON[name]
 
     return sdks(

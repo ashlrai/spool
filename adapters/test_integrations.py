@@ -453,6 +453,28 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
             self.assertEqual(scandir.call_count, 1)
 
+    def test_python_sdks_stop_checking_a_package_once_found(self):
+        checked = []
+
+        def is_dir(**kwargs):
+            checked.append(1)
+            return True
+
+        rows = [
+            SimpleNamespace(name=f"openai-{i}.dist-info", is_dir=is_dir) for i in range(32)
+        ]
+        with (
+            patch("integrations.WINDOWS", False),
+            patch("integrations.sysconfig.get_path", return_value=os.path.abspath("site")),
+            patch("integrations.site.getusersitepackages", return_value=None),
+            patch("integrations.site.getsitepackages", return_value=[]),
+            patch("integrations.os.path.islink", return_value=False),
+            patch("integrations.os.scandir") as entries,
+        ):
+            entries.return_value.__iter__.return_value = iter(rows)
+            self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+        self.assertEqual(len(checked), 1)
+
     def test_python_sdks_match_mixed_case_dist_info_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
