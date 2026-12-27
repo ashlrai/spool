@@ -339,8 +339,12 @@ def python_sdks():
 
     return sdks(
         label
-        for root in roots
-        if (real_directory(root) if WINDOWS else not os.path.islink(root))
+        # A linked parent, like a venv's lib64, can name one folder twice.
+        for root in {
+            root if WINDOWS else os.path.realpath(root): root
+            for root in roots
+            if (real_directory(root) if WINDOWS else not os.path.islink(root))
+        }.values()
         for label in scan(root)
     )
 
