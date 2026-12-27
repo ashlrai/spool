@@ -376,6 +376,23 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(list(newcomer.received(room)), [row])
         self.assertEqual(checks, [])
 
+    def test_rejected_result_types_need_no_path_resolution(self):
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            for system in newcomer.SYSTEMS:
+                folder = Path(room) / system
+                folder.mkdir()
+                (folder / "result.json").mkdir()
+            resolved = []
+            real_resolve = Path.resolve
+
+            def resolve(path, *args, **kwargs):
+                resolved.append(path)
+                return real_resolve(path, *args, **kwargs)
+
+            with patch.object(Path, "resolve", resolve):
+                self.assertEqual(list(newcomer.received(room)), [])
+            self.assertEqual(resolved, [Path(room)])
+
     def test_a_result_cannot_speak_for_another_system(self):
         row = {"system": FEDORA, "failed": {}}
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
