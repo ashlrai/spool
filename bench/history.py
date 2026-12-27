@@ -61,12 +61,24 @@ def fill(binary, factory, jobs, days):
     """Leave that many finished jobs, one after the other over the last days."""
     spool(binary, None, "up", str(factory), "--live")
     pool = load(factory / "pool.json")
+    # This is a fixed-cost reporting fixture, not a routing experiment. The
+    # demo's alternative pair action costs three units and may win automatically.
+    pool["resources"] = {"quick": pool["resources"]["quick"]}
+    pool["actions"] = {"solo": dict(pool["actions"]["solo"], max_attempts=1)}
+    pool["default"] = "solo"
     pool["groups"]["cpu"]["limit"] = 2 * jobs + 1000
     save(factory / "pool.json", pool)
     for task in TASKS:
         spool(binary, factory, "queue", "add", f"{task}/mission.json", "--id", task)
     spool(binary, factory, "queue", "work", "--live", "--learn")
     state = factory / ".spool"
+    for task in TASKS:
+        receipt = load(state / "queue/jobs" / task / "receipt.json")
+        record = load(state / "runs" / f"q-{task}" / "record.json")
+        if (receipt["status"] not in ("verified", "failed")
+                or record["status"] != receipt["status"]
+                or any(row["action"] != "solo" or row["units"] != 1 for row in (receipt, record))):
+            raise SystemExit(f"{task}: expected a finished, one-unit solo job")
     units = sum(repeat(state, TASKS[n % len(TASKS)], f"job-{n:05}", n * days * DAY // jobs)
                 for n in range(1, jobs - len(TASKS) + 1))
     ledger = load(state / "capacity.json")

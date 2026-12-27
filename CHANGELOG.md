@@ -3,6 +3,10 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.29 (2026-12-27)
+
+- Delivery repair reservations recover after an interrupted publication, reconcile matching receipts through resource-pool changes, and never treat another mission as the missing repair.
+
 ## v0.1.28 (2026-12-27)
 
 - The desktop queue defaults to automatic concurrency, using eligible account and computer capacity instead of a fixed job count. A manual limit remains available.

@@ -403,6 +403,480 @@ fn delivery_repair_status_distinguishes_waiting_from_queued() {
     );
 }
 
+#[cfg(unix)]
+fn pending_delivery_repair() -> Factory {
+    let f = four_wait("import a, b, c, d");
+    fs::write(f.root().join("app/outside.py"), "READY = False\n").unwrap();
+    f.commit("A file outside any area");
+    f.ships();
+    f.slow("import outside\nassert outside.READY\n");
+    assert_eq!(f.pass()["landed"], 4);
+    conflict_in_the_delivered_pair(&f);
+    f.checks(json!([{"name":"Linux","with":["a.py","return 1"],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]));
+    fs::write(
+        f.root().join("said22"),
+        "✗ slow 0.1 s\nAn assertion failed.",
+    )
+    .unwrap();
+    f.until("stage", json!("failing"));
+    f.remember(|old| old["delivery"]["red"]["since"] = json!(1));
+    assert!(
+        f.pass()["delivery"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("waiting")
+    );
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_repair_publication_releases_only_its_unpublished_grant() {
+    let f = pending_delivery_repair();
+    let before = f.pass()["granted_units"].as_u64().unwrap();
+    let budget = 2;
+    edit(&f.root().join("improve.json"), |plan| {
+        plan["attempts"] = json!(budget);
+        plan["budget"] = json!(before + budget);
+    });
+    let mut blocked = None;
+    f.remember(|progress| {
+        let serial = progress["serial"].as_u64().unwrap() + 1;
+        blocked = Some(format!("repair-main-delivery-{serial}"));
+    });
+    let blocked = blocked.unwrap();
+    let run = f.root().join(".spool/runs").join(format!("q-{blocked}"));
+    fs::create_dir_all(&run).unwrap();
+    f.json(&["improve", "continue"]);
+    let failed = f.run(&["improve", "run", "improve.json"]);
+    assert!(failed.status.success(), "{failed:?}");
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("delivery repair: run ID already in use"),
+        "{failed:?}"
+    );
+    assert!(!f.root().join(".spool/queue/jobs").join(&blocked).exists());
+    let active = f.root().join(".spool/queue/active");
+    fs::create_dir_all(&active).unwrap();
+    // A stop can leave an active marker before the job directory is renamed.
+    fs::write(active.join(&blocked), []).unwrap();
+    fs::remove_dir(&run).unwrap();
+    f.json(&["improve", "pause"]);
+    let pending = f.pass();
+    assert_eq!(
+        pending["granted_units"], before,
+        "unpublished repair: {}",
+        pending["delivery"]
+    );
+    assert!(
+        pending["delivery"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("waiting")
+    );
+    assert!(f.requests("delivery-repair").is_empty());
+    f.json(&["improve", "continue"]);
+    let queued = f.pass();
+    assert_eq!(queued["granted_units"], before + budget, "{queued}");
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    let saved: Value = serde_json::from_slice(&fs::read(progress).unwrap()).unwrap();
+    let repair = &saved["delivery"]["red"]["repair"];
+    let job = repair["job"].as_str().unwrap();
+    assert_ne!(job, blocked);
+    assert!(
+        f.root()
+            .join(".spool/queue/jobs")
+            .join(job)
+            .join("receipt.json")
+            .is_file()
+    );
+    assert_eq!(f.pass()["granted_units"], before + budget);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_reservation_without_a_queue_job_survives_restart() {
+    let f = pending_delivery_repair();
+    let before = f.pass()["granted_units"].as_u64().unwrap();
+    f.remember(|progress| {
+        let serial = progress["serial"].as_u64().unwrap() + 1;
+        progress["serial"] = json!(serial);
+        progress["granted"] = json!(before + 2);
+        let repair = &mut progress["delivery"]["red"]["repair"];
+        repair["job"] = json!(format!("repair-main-delivery-{serial}"));
+        repair["reserved"] = json!(2);
+    });
+    // The plan can change between runs; refund the saved grant, not this value.
+    edit(&f.root().join("improve.json"), |plan| {
+        plan["attempts"] = json!(1);
+        plan["budget"] = json!(before);
+    });
+    f.json(&["improve", "continue"]);
+    let pending = f.pass();
+    assert_eq!(
+        pending["granted_units"], before,
+        "unpublished repair after restart: {}",
+        pending["delivery"]
+    );
+    f.remember(|progress| {
+        let repair = &progress["delivery"]["red"]["repair"];
+        assert!(repair["job"].is_null());
+        assert_eq!(repair["done"], false);
+    });
+    assert!(f.requests("delivery-repair").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_published_repair_clears_its_prepublication_status_without_requeueing() {
+    let f = pending_delivery_repair();
+    let before = f.pass()["granted_units"].as_u64().unwrap();
+    f.json(&["improve", "continue"]);
+    let queued = f.pass();
+    let granted = queued["granted_units"].clone();
+    let jobs = f.root().join(".spool/queue/jobs");
+    let count = fs::read_dir(&jobs).unwrap().count();
+    let mut job = None;
+    let why = "Delivery repair request exceeds the 1-byte context limit.";
+    f.remember(|progress| {
+        let delivery = &mut progress["delivery"];
+        delivery["why"] = json!(why);
+        let repair = &mut delivery["red"]["repair"];
+        job = Some(repair["job"].as_str().unwrap().to_owned());
+        repair["why"] = json!(why);
+        repair["reserved"] = json!(granted.as_u64().unwrap() - before);
+    });
+    let receipt = jobs.join(job.unwrap()).join("receipt.json");
+    let original = fs::read(&receipt).unwrap();
+    let entry: Value = serde_json::from_slice(&original).unwrap();
+    f.remember(|progress| {
+        progress["delivery"]["red"]["repair"]["submission"] =
+            json!({"identity":entry,"priority":entry["priority"]});
+    });
+    let next = f.pass();
+    assert_eq!(next["granted_units"], granted);
+    assert_eq!(fs::read(&receipt).unwrap(), original);
+    assert_eq!(fs::read_dir(jobs).unwrap().count(), count);
+    assert!(
+        next["delivery"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("repair job has"),
+        "{next}"
+    );
+    f.remember(|progress| {
+        let repair = &progress["delivery"]["red"]["repair"];
+        assert!(repair["why"].is_null() && repair["reserved"].is_null());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_confirmed_delivery_repair_with_a_missing_job_ends_without_retrying() {
+    let f = pending_delivery_repair();
+    let before = f.pass()["granted_units"].as_u64().unwrap();
+    edit(&f.root().join("improve.json"), |plan| {
+        plan["attempts"] = json!(2);
+        plan["budget"] = json!(before + 2);
+    });
+    f.json(&["improve", "continue"]);
+    let queued = f.pass();
+    let mut id = String::new();
+    f.remember(|progress| {
+        let repair = &progress["delivery"]["red"]["repair"];
+        id = repair["job"].as_str().unwrap().to_owned();
+        assert!(repair["reserved"].is_null());
+        assert!(repair["submission"].is_object());
+    });
+    let path = f.root().join(".spool/queue/jobs").join(&id);
+    fs::rename(
+        path.join("receipt.json"),
+        f.root().join("repair-receipt.json"),
+    )
+    .unwrap();
+    edit(&f.root().join("improve.json"), |plan| {
+        plan["backlog"] = json!(1);
+        plan["budget"] = json!(before + 10);
+        plan["areas"] = json!([{"id":"outside","files":["outside.py"],
+            "tests":["check_a.py"],"test":["true"]}]);
+    });
+    let corrupt = f.run(&["improve", "run", "improve.json"]);
+    let error = String::from_utf8_lossy(&corrupt.stderr);
+    let report: Value = serde_json::from_slice(&corrupt.stdout).unwrap();
+    let all = f.json(&["improve", "status", "--all"]);
+    eprintln!(
+        "unreadable: exit={} status={} units={} outside={} stderr={error}",
+        corrupt.status, report["status"], report["granted_units"], all["open"]
+    );
+    assert!(corrupt.status.success() && error.contains("delivery repair: No such file"));
+    assert!(
+        all["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["area"] == "outside")
+    );
+    assert!(report["granted_units"].as_u64().unwrap() > queued["granted_units"].as_u64().unwrap());
+    f.remember(|progress| {
+        let repair = &progress["delivery"]["red"]["repair"];
+        assert_eq!(repair["job"], id);
+        assert_eq!(repair["done"], false);
+    });
+    fs::remove_dir_all(path).unwrap();
+    f.json(&["improve", "pause"]);
+    for _ in 0..2 {
+        let missing = f.run(&["improve", "run", "improve.json"]);
+        let error = String::from_utf8_lossy(&missing.stderr);
+        let now: Value = serde_json::from_slice(&missing.stdout).unwrap();
+        let why = f.json(&["improve", "status", "--all"])["delivery"]["why"].clone();
+        eprintln!(
+            "absent: exit={} status={} units={} why={why} stderr={error}",
+            missing.status, now["status"], now["granted_units"]
+        );
+        assert!(missing.status.success());
+        assert_eq!(now["granted_units"], report["granted_units"]);
+    }
+    f.remember(|progress| {
+        let delivery = &progress["delivery"];
+        assert_eq!(delivery["red"]["repair"]["job"], id);
+        assert_eq!(delivery["red"]["repair"]["done"], true);
+        assert_eq!(
+            delivery["why"],
+            "Delivery repair did not land: The job is gone."
+        );
+    });
+    assert!(!f.root().join(".spool/queue/jobs").join(id).exists());
+}
+
+#[cfg(unix)]
+fn delivery_repair_across_pool_rollover(pending: bool) {
+    let f = pending_delivery_repair();
+    let before = f.pass()["granted_units"].as_u64().unwrap();
+    edit(&f.root().join("improve.json"), |plan| {
+        plan["attempts"] = json!(2);
+        plan["budget"] = json!(before + 2);
+    });
+    let id = next_delivery_repair_id(&f);
+    f.json(&["improve", "continue"]);
+    let queued = f.pass();
+    assert_eq!(queued["granted_units"], before + 2);
+    let jobs = f.root().join(".spool/queue/jobs");
+    let count = fs::read_dir(&jobs).unwrap().count();
+    let receipt = jobs.join(&id).join("receipt.json");
+    let original: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    f.remember(|progress| {
+        let delivery = &mut progress["delivery"];
+        let repair = &mut delivery["red"]["repair"];
+        assert_eq!(repair["job"], id);
+        assert!(repair["reserved"].is_null());
+        assert_eq!(
+            repair["submission"]["identity"]["pool_sha256"],
+            original["pool_sha256"]
+        );
+        if pending {
+            repair["reserved"] = json!(2);
+            repair["why"] = json!("Waiting for repair publication.");
+            delivery["why"] = json!("Waiting for repair publication.");
+        }
+    });
+
+    let pool = f.root().join("pool.json");
+    edit(&pool, |pool| {
+        for name in ["ann", "bob"] {
+            pool["resources"][name]["context_bytes"] = json!(1);
+        }
+    });
+    let work = f.json(&["queue", "work", "--live"]);
+    let rolled_bytes = fs::read(&receipt).unwrap();
+    let rolled: Value = serde_json::from_slice(&rolled_bytes).unwrap();
+    assert_ne!(rolled["pool_sha256"], original["pool_sha256"], "{work}");
+    assert_eq!(rolled["status"], "blocked", "{work}");
+    assert_eq!(rolled["units"], 0);
+    assert!(f.requests("delivery-repair").is_empty());
+    for field in ["input_sha256", "definition_sha256", "origin", "priority"] {
+        assert_eq!(rolled[field], original[field], "{field}");
+    }
+    edit(&pool, |pool| {
+        for name in ["ann", "bob"] {
+            pool["resources"][name]["context_bytes"] = json!(65536);
+        }
+        pool["groups"]["ann"]["slots"] = json!(3);
+    });
+
+    f.json(&["improve", "pause"]);
+    let tick = f.run(&["improve", "run", "improve.json"]);
+    let error = String::from_utf8_lossy(&tick.stderr);
+    let recovered: Value = serde_json::from_slice(&tick.stdout).unwrap();
+    let why = f.json(&["improve", "status", "--all"])["delivery"]["why"].clone();
+    f.json(&["improve", "continue"]);
+    let continued = f.pass();
+    let after = fs::read_dir(&jobs).unwrap().count();
+    let mut job = Value::Null;
+    let mut reserved = Value::Null;
+    f.remember(|progress| {
+        let repair = &progress["delivery"]["red"]["repair"];
+        job = repair["job"].clone();
+        reserved = repair["reserved"].clone();
+    });
+    eprintln!(
+        "pool rollover pending={pending} original={id} pool={} -> {}: paused units={} why={why}; continued units={} job={job} jobs={count}->{after}; stderr={error}",
+        original["pool_sha256"],
+        rolled["pool_sha256"],
+        recovered["granted_units"],
+        continued["granted_units"]
+    );
+    assert!(
+        tick.status.success() && !error.contains("delivery repair:"),
+        "{error}"
+    );
+    assert_eq!(recovered["granted_units"], before + 2);
+    assert_eq!(continued["granted_units"], before + 2);
+    assert!(why.as_str().unwrap().contains("repair job has"), "{why}");
+    assert_eq!(job, id);
+    assert!(reserved.is_null());
+    assert_eq!(after, count);
+    assert_eq!(fs::read(receipt).unwrap(), rolled_bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pending_delivery_repair_recovers_after_pool_rollover() {
+    delivery_repair_across_pool_rollover(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_confirmed_delivery_repair_stays_bound_after_pool_rollover() {
+    delivery_repair_across_pool_rollover(false);
+}
+
+#[cfg(unix)]
+fn next_delivery_repair_id(f: &Factory) -> String {
+    let mut id = String::new();
+    f.remember(|progress| {
+        let next = progress["serial"].as_u64().unwrap() + 1;
+        id = format!("repair-main-delivery-{next}");
+    });
+    id
+}
+
+#[cfg(unix)]
+#[test]
+fn a_delivery_repair_does_not_adopt_an_unrelated_queue_receipt() {
+    let f = pending_delivery_repair();
+    let before = f.pass()["granted_units"].as_u64().unwrap();
+    let budget = 2;
+    edit(&f.root().join("improve.json"), |plan| {
+        plan["attempts"] = json!(budget);
+        plan["budget"] = json!(before + budget);
+    });
+    let id = next_delivery_repair_id(&f);
+    let jobs = f.root().join(".spool/queue/jobs");
+    fs::write(
+        f.root().join("unrelated.json"),
+        json!({"version":1,"family":"unrelated","goal":"A different job","root":"app",
+            "files":["a.py"],"writable":["a.py"],"verify":["true"],"budget":1,"timeout_ms":30000})
+        .to_string(),
+    )
+    .unwrap();
+    f.json(&[
+        "queue",
+        "add",
+        "unrelated.json",
+        "--id",
+        &id,
+        "--priority",
+        "10",
+    ]);
+    let receipt = jobs.join(&id).join("receipt.json");
+    let original = fs::read(&receipt).unwrap();
+    f.json(&["improve", "continue"]);
+    let collision = f.run(&["improve", "run", "improve.json"]);
+    let error = String::from_utf8_lossy(&collision.stderr);
+    assert!(
+        collision.status.success() && error.contains("ID belongs to a different submission"),
+        "{error}"
+    );
+    f.json(&["improve", "pause"]);
+    let waiting = f.pass();
+    assert_eq!(original, fs::read(&receipt).unwrap());
+    f.json(&["queue", "cancel", &id]);
+    let cancelled = fs::read(&receipt).unwrap();
+    let after = f.pass();
+    let mut done = Value::Null;
+    f.remember(|progress| done = progress["delivery"]["red"]["repair"]["done"].clone());
+    eprintln!(
+        "collision={error}waiting units={} why={}; after unrelated cancel units={} why={} done={done}",
+        waiting["granted_units"],
+        waiting["delivery"]["why"],
+        after["granted_units"],
+        after["delivery"]["why"]
+    );
+    assert_eq!(waiting["granted_units"], before);
+    assert_eq!(after["granted_units"], before);
+    assert!(
+        waiting["delivery"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("waiting")
+    );
+    assert_eq!(done, false);
+    f.json(&["improve", "continue"]);
+    let queued = f.pass();
+    assert_eq!(queued["granted_units"], before + budget);
+    assert!(
+        queued["delivery"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("repair job has")
+    );
+    f.remember(|progress| {
+        let next = progress["delivery"]["red"]["repair"]["job"]
+            .as_str()
+            .unwrap();
+        assert_ne!(next, id);
+        assert!(jobs.join(next).join("receipt.json").is_file());
+    });
+    assert_eq!(cancelled, fs::read(receipt).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_delivery_repair_keeps_its_grant_when_the_queue_receipt_is_unreadable() {
+    let f = pending_delivery_repair();
+    let before = f.pass()["granted_units"].as_u64().unwrap();
+    let id = next_delivery_repair_id(&f);
+    let corrupt = f.root().join(".spool/queue/jobs").join(&id);
+    fs::create_dir(&corrupt).unwrap();
+    f.json(&["improve", "continue"]);
+    let failed = f.run(&["improve", "run", "improve.json"]);
+    f.json(&["improve", "pause"]);
+    let later = f.run(&["improve", "run", "improve.json"]);
+    let why = f.json(&["improve", "status", "--all"])["delivery"]["why"].clone();
+    for tick in [failed, later] {
+        let error = String::from_utf8_lossy(&tick.stderr);
+        let report: Value = serde_json::from_slice(&tick.stdout).unwrap();
+        eprintln!(
+            "corrupt units={} why={why} error={error}",
+            report["granted_units"]
+        );
+        assert!(
+            tick.status.success()
+                && error.contains("delivery repair:")
+                && error.contains("No such file"),
+            "{error}"
+        );
+        assert!(report["granted_units"].as_u64().unwrap() > before);
+    }
+    f.remember(|progress| {
+        let repair = &progress["delivery"]["red"]["repair"];
+        assert_eq!(repair["job"], id);
+        assert_eq!(repair["done"], false);
+    });
+    assert!(why.as_str().unwrap().contains("waiting"), "{why}");
+    assert!(!corrupt.join("receipt.json").exists());
+}
+
 #[test]
 fn a_repair_goes_before_an_idea_for_another_area() {
     let f = four_parts("import a, b, c, d");
