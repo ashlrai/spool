@@ -113,9 +113,11 @@ def path_listings(names=None):
                                  if (len(entry) in lengths or not entry.isascii()) and entry.casefold() in wanted]
                     cache[parent] = Listing(found)
                 except PermissionError:
-                    raise
+                    cache[parent] = PermissionError
                 except OSError:
                     cache[parent] = None
+            if cache[parent] is PermissionError:
+                raise PermissionError()
             return cache[parent]
 
     return entries

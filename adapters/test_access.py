@@ -855,6 +855,14 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
                 self.assertEqual(run.call_args.args[0], exe)
 
+    def test_unreadable_path_listing_is_attempted_once(self):
+        entries = access.path_listings()
+        with patch.object(access.os, "listdir", side_effect=PermissionError) as listdir:
+            for _ in range(40):
+                with self.assertRaises(PermissionError):
+                    entries(self.root)
+        self.assertEqual(listdir.call_count, 1)
+
     def test_a_path_folder_that_cannot_be_listed_still_finds_its_program(self):
         exe = self.stub("codex")
         with patch.object(access.os, "listdir", side_effect=PermissionError(13, "Permission denied")), \
