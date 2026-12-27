@@ -395,7 +395,6 @@ Arguments = namedtuple("Arguments", "fetch map summary")
 @lru_cache(maxsize=8)
 def parse_arguments(argv):
     args = PARSER.parse_args(argv)
-    args = Arguments(args.fetch, tuple(args.map), args.summary)
     mappings = {}
     for mapping in args.map:
         period, _, target = mapping.partition("=")
@@ -413,7 +412,7 @@ def parse_arguments(argv):
                 "underscores or hyphens, not starting with a hyphen or naming a Windows device."
             )
         mappings[period] = target
-    return args, MappingProxyType(mappings)
+    return Arguments(args.fetch, tuple(args.map), args.summary), MappingProxyType(mappings)
 
 
 def observe(argv):
