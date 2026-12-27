@@ -672,8 +672,8 @@ class Readiness(unittest.TestCase):
         def popen(*args, **kwargs):
             starting.set()
             interrupted.wait(2)
-            # The child exists only after the interrupt has arrived.
-            time.sleep(0.1)
+            # The child exists only after the interrupt has arrived and the report's deadline has passed.
+            time.sleep(1.5)
             return fake
 
         def background(fn, *args):
@@ -684,11 +684,13 @@ class Readiness(unittest.TestCase):
             return Mock(result=interrupt)
 
         def inspect(tool, deadline):
-            return access.run(self.root, tool, ("login", "status"), self.root, deadline)
+            # The probe's own deadline stays ahead, so only the interrupt can end this child.
+            return access.run(self.root, tool, ("login", "status"), self.root, time.monotonic() + 5)
 
         with patch.object(access, "background", side_effect=background), \
                 patch.object(access, "inspect", side_effect=inspect), \
-                patch.object(access.subprocess, "Popen", side_effect=popen):
+                patch.object(access.subprocess, "Popen", side_effect=popen), \
+                patch.object(access, "DEADLINE", 0):
             try:
                 with self.assertRaises(KeyboardInterrupt):
                     access.observe(["codex"])

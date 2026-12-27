@@ -540,8 +540,9 @@ def observe(names=COMMANDS):
         # Ctrl-C does not reach a probe's own session, and no deadline outlives this process.
         stopped.set()
         for launch in tuple(launches):
-            with suppress(OSError, TimeoutError):
-                child = launch.result(timeout=max(1, end - time.monotonic()))
+            # No time limit: a launch given up on can still start a child.
+            with suppress(OSError):
+                child = launch.result()
                 if child:
                     child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
         raise
