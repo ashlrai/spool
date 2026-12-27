@@ -21,7 +21,7 @@ const NO_PLAN =
   "passes it no token or key from your terminal. If you are signed in, run claude update. If that " +
   "does not help, set a limit of your own: " +
   "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
-const AGAIN = "Start over in a new folder";
+// Plan mismatches tell the operator how to start over.
 const RETRY =
   "Run spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.";
 
@@ -132,7 +132,7 @@ export function observation(report, options, now) {
     change.push("without fable");
   }
   if (why.length) {
-    throw told(`Your plan ${why.join(" and ")}. ${AGAIN} ${change.join(" and ")}.`);
+    throw told(`Your plan ${why.join(" and ")}. Start over in a new folder ${change.join(" and ")}.`);
   }
   if (!options.fable) delete windows.fable;
   return { version: 1, observed_at: now, windows };
