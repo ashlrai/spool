@@ -153,6 +153,17 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_refused_map_says_why_without_a_second_fetch(self):
+        unused = dict(SHORT, percentage=0, nextResetTime=None)
+        for rows, found in (
+            ((unused,), "This reading: 5h unused, weekly missing."),
+            ((dict(SHORT, disabled=True), WEEK), "This reading: 5h disabled."),
+            ((dict(SHORT, nextResetTime=NOW * 1000), WEEK), "This reading: 5h reset_elapsed."),
+        ):
+            with self.subTest(found=found):
+                self.invoke(envelope(*rows), "--fetch", *MAPS, reason=found)
+        self.assertEqual(self.connection.request.call_count, 3)
+
     def test_disabled_unselected_period_does_not_block_a_selected_window(self):
         self.invoke(
             envelope(dict(SHORT, disabled=True), WEEK),

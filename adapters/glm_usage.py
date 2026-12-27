@@ -422,12 +422,16 @@ def observe(argv):
         return dict(sample, source="glm-coding-plan", periods=windows)
     if mappings:
         selected = {target: windows.get(period, {}) for period, target in mappings.items()}
-        if any(window.get("state") == "disabled" for window in selected.values()):
-            raise QuotaError("A quota period is disabled. " + LOOK)
-        if any(window.get("reset_at") is None for window in selected.values()):
+        refused = [p for p, target in mappings.items() if selected[target].get("reset_at") is None]
+        if refused:
+            # Say what --summary would, so nobody has to fetch again to learn it.
+            states = readings(limits(raw), now, summary=True)
+            found = " This reading: " + ", ".join(p + " " + states[p]["state"] for p in refused) + "."
+            if any(window.get("state") == "disabled" for window in selected.values()):
+                raise QuotaError("A quota period is disabled. " + LOOK + found)
             raise QuotaError(
                 "A selected period or future reset is missing. " + LOOK
-                + " An unused period has no reset yet: use the plan once, then try again."
+                + " An unused period has no reset yet: use the plan once, then try again." + found
             )
         return dict(sample, windows=selected)
     # A disabled period has no reading. Leave it out, like a missing one.
