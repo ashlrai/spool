@@ -656,9 +656,9 @@ def main(argv):
                        "Check the output stream and retry.")
     try:
         if sys.stderr:  # print(file=None) would write to stdout.
-            print(problem, file=sys.stderr)
+            print(problem, file=sys.stderr, flush=True)
     except (OSError, ValueError):
-        pass
+        sys.stderr = None
     return 1
 
 

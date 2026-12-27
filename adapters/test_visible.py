@@ -2816,6 +2816,22 @@ class VisibleTests(unittest.TestCase):
 
 
 class ProcessExit(unittest.TestCase):
+    def test_broken_error_pipe_keeps_the_exit_status(self):
+        script = ("import sys, visible\n"
+                  "def observe(argv):\n"
+                  "    raise ValueError()\n"
+                  "visible.observe = observe\n"
+                  "sys.exit(visible.main([]))\n")
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            run = subprocess.run([sys.executable, "-c", script], stderr=writer, stdout=subprocess.PIPE,
+                                 cwd=os.path.dirname(os.path.abspath(visible.__file__)), timeout=5)
+        finally:
+            os.close(writer)
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(run.stdout, b"")
+
     def test_broken_output_pipe_keeps_the_exit_status(self):
         script = ("import sys, visible\n"
                   "visible.observe = lambda argv: {}\n"
