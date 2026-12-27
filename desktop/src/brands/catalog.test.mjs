@@ -138,6 +138,11 @@ test('every agent that can be connected has a mark, found by its name in the poo
   }
 })
 
+test('the phone has the mark of every persistent agent', () => {
+  const engine = readFileSync(new URL('../../../src/remote.rs', import.meta.url), 'utf8')
+  for (const { mark } of agents.filter(agent => agent.kind === 'persistent')) assert.ok(engine.includes(`"${mark}.svg" => include_bytes`), mark)
+})
+
 test('the phone winds its spools in the colors of the app', () => {
   const threads = path => Object.fromEntries(readFileSync(new URL(path, import.meta.url), 'utf8').split('\n').flatMap(line =>
     Array.from(line.matchAll(/\[data-thread=([a-z-]+)\]/g), m => [m[1], line.match(/--thread:([^}]+)/)[1]])))

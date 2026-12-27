@@ -40,7 +40,7 @@ button:active{background:var(--hover)}
 .primary,.primary:active{background:var(--solid);border-color:transparent;color:#fff}
 .primary:active{filter:brightness(.92)}
 .icon{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-@media(prefers-color-scheme:dark){.mark:is(.anthropic,.devin,.grok,.ollama,.openai,.qwen,.xai,.zai){filter:brightness(0) invert(1)}}
+@media(prefers-color-scheme:dark){.mark:is(.anthropic,.chatgpt-dot,.devin,.grok,.grokbot,.instinct,.ollama,.openai,.qwen,.xai,.zai){filter:brightness(0) invert(1)}}
 .soft,.empty,.state,.hero p,.cards p,.lane,.scale,.legend,.awake,.flow time,.ship p,.spools :is(p,small,.icon,.words),.owner,::placeholder{color:var(--soft)}
 h1,h2,b,strong,th,button,.pair :is(input,label),.cards time,.ship h3,.goal,.notes li,.mine,.head,code{color:var(--ink)}
 h2,header strong,.head{letter-spacing:-.01em}
@@ -156,9 +156,10 @@ nav b{grid-area:1/3;justify-self:start;min-width:1.25rem;padding:0 .3rem;border-
   100%{transform:translate(242px,63px)}
 }
 .home-motion-toggle{font-size:.875rem;min-height:44px}
-.home-loop-note{font-size:.875rem;text-align:center}
+.home-loop-note{font-size:.9375rem;text-align:center}
 .home-bead rect{fill:var(--paper);stroke:var(--edge);stroke-width:.5}
 .home-bead text{fill:var(--ink)}
+.home-bead.reported rect{stroke:var(--ink);stroke-width:1;stroke-dasharray:2.5 1.5}
 .home-marks{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;width:100%}
 .home-marks li{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 9px;min-width:0;max-width:100%;border-radius:12px;background:var(--bg);font-size:.9375rem}
 .home-marks li span{min-width:0;overflow-wrap:anywhere}
@@ -170,7 +171,9 @@ nav b{grid-area:1/3;justify-self:start;min-width:1.25rem;padding:0 .3rem;border-
 .offline .home-motion-toggle{display:none}
 .home-host-note{margin-bottom:10px;font-size:.9375rem}
 .home-hosts li{display:grid;gap:3px;padding:12px 16px}
-.home-hosts li p{font-size:.9375rem}
+.home-hosts li p,.home-mates p{font-size:.9375rem}
+.home-mates li{display:flex;align-items:center;gap:13px;padding:12px 16px}
+.home-mates div{min-width:0}
 
 /* One question with everything that answers it. */
 .ask{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
