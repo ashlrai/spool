@@ -25,8 +25,9 @@ const unsaved=()=>[...document.querySelectorAll<HTMLInputElement>(
 export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>void,report:(e:unknown)=>void){
   const [spool,setSpool]=useState<Renewal|null>(null)
   const [renewed,setRenewed]=useState(false)
-  const touched=useRef(Date.now()),going=useRef(false)
+  const touched=useRef(Date.now()),going=useRef(false),latest=useRef<Renewal|null>(null)
   const hear=useCallback((next:Renewal)=>{
+    latest.current=next
     setSpool(next)
     const before=localStorage.getItem('spool.version')
     if(before&&before!==next.version)setRenewed(true)
@@ -67,7 +68,14 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
       // If the last restart brought nothing, the next one has time. Whoever said
       // yes has to answer macOS, and is still near after a minute.
       const early=restarted&&Date.now()-opened<60*MINUTE
-      if(next.ready&&!next.works&&!early&&rests(next.agreed))void restart(()=>rests(next.agreed))
+      if(next.ready&&next.on===true&&next.works===false&&!early&&rests(next.agreed)){
+        const target=next.ready
+        void restart(()=>{
+          const current=latest.current
+          // An earlier idle announcement is not permission after a newer one.
+          return !!current&&current.ready===target&&current.on===true&&current.works===false&&rests(current.agreed)
+        })
+      }
     }
     signs.forEach(e=>window.addEventListener(e,here,true));window.addEventListener('spool-update',news)
     return()=>{signs.forEach(e=>window.removeEventListener(e,here,true));window.removeEventListener('spool-update',news)}
