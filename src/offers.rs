@@ -479,27 +479,23 @@ fn decide(
     if let Some(c) = claim.as_mut() {
         // The clock was set back since. Its hold must not last until that time returns.
         c.requested_at = c.requested_at.min(at);
-    }
-    // A claim made under another pool still spends its offer, but can never
-    // restore a balance in this one.
-    if old.is_none()
-        && let Some(c) = claim.as_mut()
-        && c.status != "observed"
-    {
-        c.status = "review".into()
-    }
-    if let Some(c) = claim.as_mut()
-        && native
-        && c.status == "submitted"
-        && coupled
-        && p.observed_at > c.requested_at
-        && week.is_some_and(|(_, _, observed_at)| observed_at > c.requested_at)
-        && p.reset_at == c.reset_at
-        && p.remaining_bps >= 9500
-        && p.remaining_bps > c.prior_bps
-        && p.weekly_expires_at != Some(c.expires_at)
-    {
-        c.status = "observed".into()
+        // A claim made under another pool still spends its offer, but can never
+        // restore a balance in this one.
+        if old.is_none() && c.status != "observed" {
+            c.status = "review".into()
+        }
+        if native
+            && c.status == "submitted"
+            && coupled
+            && p.observed_at > c.requested_at
+            && week.is_some_and(|(_, _, observed_at)| observed_at > c.requested_at)
+            && p.reset_at == c.reset_at
+            && p.remaining_bps >= 9500
+            && p.remaining_bps > c.prior_bps
+            && p.weekly_expires_at != Some(c.expires_at)
+        {
+            c.status = "observed".into()
+        }
     }
     let ready_since = if native
         && coupled
