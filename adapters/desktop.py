@@ -323,7 +323,11 @@ def normalize(data, plan, now):
             "Pass the matching --plan or send a balance for that plan."
         )
     observed = data["observed_at"]
-    require(type(observed) is int)
+    if type(observed) is not int:
+        raise Failure(
+            "No reading. observed_at must be integer Unix seconds. "
+            "Use the input format shown in --demo."
+        )
     included = data["included"]
     periods = PLANS[plan]
     require(isinstance(included, dict))

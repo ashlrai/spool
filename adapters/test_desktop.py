@@ -2387,9 +2387,19 @@ class IncludedTests(unittest.TestCase):
             reading = dict(example, observed_at=NOW - 30, included=included)
             self.read(reading, plan, now=NOW + 0.9, error=message)
         general = "No reading. Check the plan and fresh included limits against --demo."
-        self.read(dict(example, observed_at=str(NOW)), plan, error=general)
         pro = desktop.demo("pro")["input"]
         self.read(dict(pro, included=None), "pro", error=general)
+
+    def test_noninteger_observed_at_is_named(self):
+        message = (
+            "No reading. observed_at must be integer Unix seconds. "
+            "Use the input format shown in --demo."
+        )
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        for observed in (str(NOW), float(NOW), True, None):
+            with self.subTest(observed=observed):
+                self.read(dict(obj, observed_at=observed), "max", error=message)
 
     def test_included_periods_mismatching_plan_are_named(self):
         example = desktop.demo("pro")["input"]
