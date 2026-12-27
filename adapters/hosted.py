@@ -70,7 +70,10 @@ def repository(remote):
 
 
 def codex_log(job):
-    return Path(job["folder"], identity(job["job"]) + ".jsonl")
+    name = identity(job["job"])
+    if name != name.lower():
+        raise ValueError("odd identity")
+    return Path(job["folder"], name + ".jsonl")
 
 
 def codex_mark(path):
@@ -673,7 +676,7 @@ def answer(args):
                 return dict(state=fallback,
                             why=f"The job needs a text field {key}.")
         try:
-            identity(job["job"])
+            codex_log(job)
         except ValueError:
             return dict(state=fallback,
                         why="The job identity is not a safe file name.")

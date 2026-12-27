@@ -1146,6 +1146,16 @@ class CodexTests(unittest.TestCase):
         self.assertFalse((self.root / "new.jsonl").exists())
         self.assertEqual(self.called(), [])
 
+    def test_codex_rejects_a_job_id_that_can_share_another_jobs_log(self):
+        self.job["job"] = "Offer-Main-Tree-12"
+        for action, state in (("start", "refused"), ("look", "unknown")):
+            with self.subTest(action=action):
+                said = self.say("starts", "codex", "--environment", ENVIRONMENT, action)
+                self.assertEqual(said["state"], state)
+                self.assertIn("not a safe file name", said["why"])
+        self.assertFalse((self.root / "cloud" / "offer-main-tree-12.jsonl").exists())
+        self.assertEqual(self.called(), [])
+
     def test_a_codex_look_names_a_missing_log_field(self):
         del self.job["folder"]
         said = self.say("starts", "codex", "--environment", ENVIRONMENT, "look")
