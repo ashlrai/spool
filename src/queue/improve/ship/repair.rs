@@ -1,7 +1,7 @@
 use super::{Delivery, Hub, Stage, Tree, check_lines, shorten};
 use crate::{
     queue::{
-        Snapshot,
+        Entry, Identity, Snapshot,
         improve::{Round, look::pack},
     },
     spec::{Map, Mission, materialize, source_path},
@@ -14,6 +14,19 @@ use std::fs;
 
 const PATCH: &str = "repair.diff";
 const TITLE: &str = "Repair delivery checks";
+const PRIORITY: u8 = 10;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Submission {
+    identity: Identity,
+    priority: u8,
+}
+
+impl Submission {
+    fn matches(&self, entry: &Entry) -> bool {
+        entry.matches_submission(&self.identity, self.priority)
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Request {
@@ -22,6 +35,10 @@ pub(super) struct Request {
     base: String,
     checks: Vec<Value>,
     job: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserved: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submission: Option<Submission>,
     pub(super) done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) why: Option<String>,
@@ -29,7 +46,13 @@ pub(super) struct Request {
 
 impl Request {
     pub(super) fn queued(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() && self.reserved.is_none()
+    }
+
+    fn published(&mut self) -> bool {
+        let reserved = self.reserved.take();
+        let why = self.why.take();
+        reserved.is_some() || why.is_some()
     }
 
     pub(super) fn new(hub: &Hub<'_>, sent: &str, head: &str, bad: &[&Value]) -> Result<Self> {
@@ -39,6 +62,8 @@ impl Request {
             base: hub.tree.text(&["rev-parse", "--verify", &hub.there()])?,
             checks: bad.iter().map(|c| (*c).clone()).collect(),
             job: None,
+            reserved: None,
+            submission: None,
             done: false,
             why: None,
         })
@@ -178,10 +203,48 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
         return Ok(false);
     };
     let hub = Hub::new(ship, &p.tree, &p.dir);
-    if let Some(job) = &request.job {
-        let Some(result) = p.over(job, true)? else {
+    if let Some(job) = request.job.clone() {
+        let matches = if request.submission.is_some() || request.reserved.is_some() {
+            if p.q.has_job(&job)? {
+                let submission = request
+                    .submission
+                    .as_ref()
+                    .context("unbound delivery repair reservation at an occupied queue ID")?;
+                submission.matches(&p.q.get(&job)?)
+            } else {
+                request.reserved.is_none()
+            }
+        } else {
+            true
+        };
+        if !matches {
+            let units = request
+                .reserved
+                .context("published delivery repair job has changed")?;
+            let granted = p
+                .progress
+                .granted
+                .checked_sub(u64::from(units))
+                .context("missing delivery repair grant")?;
+            request.job = None;
+            request.reserved = None;
+            request.submission = None;
+            d.why = red.repair_status();
+            p.progress.delivery = d;
+            p.progress.granted = granted;
+            p.save()?;
+            return Ok(true);
+        }
+        let Some(result) = p.over(&job, true)? else {
+            if request.published() {
+                d.why = red.repair_status();
+                p.progress.delivery = d;
+                p.save()?;
+                return Ok(true);
+            }
             return Ok(false);
         };
+        request.published();
         let expected = request.sent.clone();
         let ids = red.ids.clone();
         request.done = true;
@@ -192,7 +255,7 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
             }),
             Err(held) => Err(anyhow::anyhow!(
                 "{}",
-                p.ended(job, held)
+                p.ended(&job, held)
                     .1
                     .unwrap_or_else(|| "No patch was verified".into())
             )),
@@ -273,15 +336,27 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
         source: Default::default(),
     };
     let snapshot = Snapshot::frozen(mission, &p.dir, p.pool)?;
+    let submission = Submission {
+        identity: snapshot.identity.clone(),
+        priority: PRIORITY,
+    };
     let job = p.id("repair", "delivery");
     request.job = Some(job.clone());
+    request.reserved = Some(budget);
+    request.submission = Some(submission.clone());
     p.progress.delivery = d;
     p.progress.granted += u64::from(budget);
     p.save()?;
-    p.q.publish(job, 10, snapshot)?;
+    let result = p.q.publish(job.clone(), submission.priority, snapshot)?;
+    if result["duplicate"] == true {
+        ensure!(
+            submission.matches(&p.q.get(&job)?),
+            "queue submission does not match the delivery repair reservation"
+        );
+    }
     let d = &mut p.progress.delivery;
     let red = d.red.as_mut().expect("recorded failed checks");
-    red.repair.as_mut().expect("queued repair").why = None;
+    red.repair.as_mut().expect("queued repair").published();
     d.why = red.repair_status();
     p.save()?;
     Ok(true)
