@@ -170,6 +170,15 @@ def validated_system_root(value):
     return root if local_path(root) and re.fullmatch(r"[A-Za-z]:", root.drive) else None
 
 
+def system_directory():
+    # Windows itself says where it is installed; SystemRoot can be forged.
+    import ctypes
+    buffer = ctypes.create_unicode_buffer(260)
+    if hasattr(ctypes, "windll"):
+        ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
+    return Path(buffer.value or r"C:\Windows\System32")
+
+
 def environment(folder):
     return environment_for(folder, SEARCH, WINDOWS, os.environ.get("SystemRoot", "")).copy()
 
@@ -246,7 +255,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
             try:
                 if WINDOWS:
                     # kill() alone ends a shim's cmd.exe but not its node child.
-                    taskkill = Path(r"C:\Windows") / "System32/taskkill.exe"
+                    taskkill = system_directory() / "taskkill.exe"
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
