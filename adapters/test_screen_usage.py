@@ -138,6 +138,16 @@ class Reading(unittest.TestCase):
         screen.feed("\x1b[2J" + "\n" * 60 + "\rlast")
         self.assertEqual(screen.text().strip(), "last")
 
+    def test_erasing_up_to_the_cursor_keeps_what_follows(self):
+        screen = screen_usage.Screen()
+        answer = screen.feed("old row\r\nabc75% remaining\r\nreset soon\x1b[2;3H\x1b[1J\x1b[6n")
+        self.assertEqual(answer, "\x1b[2;3R")
+        self.assertEqual(screen.text().splitlines()[:3], ["", "   75% remaining", "reset soon"])
+        # Past the last column the row keeps its width.
+        screen.feed("\x1b[2J\x1b[H" + "x" * screen_usage.COLUMNS + "\x1b[1J")
+        self.assertEqual(len(screen.cells[0]), screen_usage.COLUMNS)
+        self.assertEqual(screen.text().strip(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
