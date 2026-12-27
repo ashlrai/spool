@@ -1021,6 +1021,16 @@ fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
         )
     })? {
         check_file(&path, &m, "offer lock path")?;
+        // Otherwise a lock nobody can take looks like a check that never ends.
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .with_context(|| {
+                format!(
+                    "could not open offer lock {}; check its permissions and retry",
+                    path.display()
+                )
+            })?;
     }
     Ok(path)
 }

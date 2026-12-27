@@ -3587,6 +3587,29 @@ fn touching_the_reset_marker_stats_it_only_once() {
     assert_eq!(META_STATS.with(|count| count.get()), 20);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_offer_lock_that_cannot_be_opened_is_not_called_a_check_in_progress() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("offers.lock");
+    fs::write(&path, "").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = offer_lock_path(d.path()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not open offer lock {}; check its permissions and retry",
+            path.display()
+        )
+    );
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(offer_lock_path(d.path()).unwrap(), path);
+}
+
 #[test]
 fn offer_lock_explains_when_the_lock_path_cannot_be_checked() {
     let d = tempfile::tempdir().unwrap();
