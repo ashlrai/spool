@@ -2433,6 +2433,40 @@ class Integrations(unittest.TestCase):
                     child.kill()
                     child.wait()
 
+    @unittest.skipIf(os.name == "nt", "process groups are Unix only")
+    def test_helpers_are_stopped_when_no_thread_can_start(self):
+        held, ready = os.pipe()
+        program = (
+            "import os, subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(10)'],\n"
+            f"    pass_fds=[{ready}])\n"
+            f"os.write({ready}, b'x')\n"
+            "time.sleep(10)\n"
+        )
+        real_popen = subprocess.Popen
+
+        def spawn(*args, **kwargs):
+            try:
+                child = real_popen(*args, pass_fds=[ready], **kwargs)
+            finally:
+                os.close(ready)
+            # The CLI writes only once its helper has started.
+            self.assertEqual(os.read(held, 1), b"x")
+            return child
+
+        try:
+            with (
+                patch("integrations.subprocess.Popen", side_effect=spawn),
+                patch("integrations.background", side_effect=RuntimeError(PRIVATE)),
+                self.assertRaises(RuntimeError),
+            ):
+                command = [sys.executable, "-I", "-S", "-c", program]
+                scan.run_cli(command, str(ROOT), {}, scan.time.monotonic() + 5)
+            # The pipe reaches its end only once the helper is gone.
+            self.assertEqual(scan.background(os.read, held, 1).result(timeout=3), b"")
+        finally:
+            os.close(held)
+
     def test_provider_wait_and_output_size_are_bounded(self):
         import time
 

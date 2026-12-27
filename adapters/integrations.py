@@ -533,15 +533,15 @@ def run_cli(command, cwd, env, deadline, found=None):
             with suppress(OSError):
                 if not WINDOWS:
                     os.killpg(child.pid, signal.SIGKILL)
-                elif not exited.done():
+                else:
                     child.kill()
 
         try:
             exited = background(child.wait)
         except BaseException:
-            # At the thread limit nothing would watch this CLI, so stop it here.
+            # At the thread limit nothing would watch this CLI or its helpers, so stop them here.
             with child:
-                child.kill()
+                kill()
             raise
         running.add(kill)
 
