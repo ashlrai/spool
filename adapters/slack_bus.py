@@ -458,7 +458,8 @@ def receive(local, token, msg, after=None, replay=False):
         check(isinstance(row, dict))
         if row.get("ts") == thread:
             # Only our own post must stay unedited. Another author may edit theirs.
-            check(index == 0 and (thread != root or row.get("edited") is None)
+            check(index == 0 and (thread != root or (row.get("edited") is None
+                  and not row.get("files") and not row.get("attachments")))
                   and row.get("type") in (None, "message")
                   and (row.get("subtype") in (None, "bot_message")
                        # Another author may start a thread with a file. It is never imported.

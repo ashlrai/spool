@@ -223,6 +223,25 @@ class SlackTests(unittest.TestCase):
                 bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual(calls, ["thread"])
 
+    def test_original_post_with_attachments_holds_the_reply_page(self):
+        root, answer = (f"1700000000.00000{n}" for n in "12")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        for key in ("files", "attachments"):
+            calls = []
+
+            def call(action, msg, digest=None, data=None):
+                calls.append(action)
+                return packet
+
+            rows = [dict(ts=root, text=BODY, **{key: [{}]}),
+                    dict(ts=answer, thread_ts=root, text="answer")]
+            with self.subTest(key=key), patch.object(bus, "connected", return_value=USER), \
+                    patch.object(bus, "api", return_value={"messages": rows}):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+            self.assertEqual(calls, ["thread"])
+
     def test_a_thread_parent_from_the_wrong_channel_holds_the_page(self):
         parent, posted, answer = ("1700000000.00000" + n for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted, thread=parent,
