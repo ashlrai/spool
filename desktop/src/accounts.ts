@@ -1,6 +1,6 @@
 import { arrange, owners, type Layout, type LayoutState } from './layout'
-import { about, until } from './model'
-import type { Account, Limit } from './types'
+import { about, lastUsed, meterName, percent, readingValid, until } from './model'
+import type { Account, Limit, Snapshot } from './types'
 import type { App } from './useSpool'
 
 // The engine names the accounts and their limits. This is how the app puts
@@ -154,6 +154,37 @@ export function mateAllowance(a:Account,accounts:Account[]|undefined,used:boolea
   return n?{number:n,says:prefix+', '+n+(used?' used':' left')}:{says:prefix+', shared limit not read'}
 }
 type Glance={known?:string;word?:string;number?:string;time?:string}
+/** A worker's declared windows are jointly required. The number on any one of
+ * them remains its own reading; it is not the percentage of a callable route. */
+export function windowContext(s:Snapshot,id:string,now:number){
+  const routes=Object.values(s.workers).filter(w=>!w.off&&w.windows.includes(id))
+  if(!routes.length)return
+  const other=[...new Set(routes.flatMap(w=>w.windows.filter(x=>x!==id)))],left=(key:string)=>{
+    const r=s.windows[key]
+    if(!r||r.doubt||!readingValid(r,now)||r.kind==='observed'&&(!Number.isFinite(r.observed_at)||r.observed_at!<=0||r.observed_at!>now))return null
+    const used=lastUsed(r,now)
+    return used!==null&&Number.isFinite(used)&&used>=0&&used<=100?100-used:null
+  }
+  const own=left(id),facts=other.map(key=>({key,left:left(key),name:meterName(key)}))
+  const empty=facts.filter(f=>f.left===0),unknown=facts.filter(f=>f.left===null),lower=facts.filter(f=>f.left!==null&&f.left>0&&own!==null&&f.left<own)
+  const scope=(f:typeof facts[number])=>routes.every(w=>w.windows.includes(f.key))?'All':'Some'
+  const notes=[...empty.map(f=>scope(f)+' configured routes also require exhausted '+f.name+'.'),
+    ...unknown.map(f=>scope(f)+' configured routes also require a reading not current: '+f.name+'.'),
+    ...lower.map(f=>scope(f)+' configured routes also require '+f.name+' '+percent(f.left)+' left.')]
+  if(!notes.length)return
+  // Keep the rack compact; the complete evidence is in its title and the account tooltip.
+  const summary=empty.length?scope(empty[0])+' routes: '+empty[0].name+' used up':unknown.length?scope(unknown[0])+' routes: '+unknown[0].name+' not current':
+    (scope(lower[0])==='All'?'Also required: ':'Some routes require: ')+lower[0].name+' '+percent(lower[0].left)+' left'
+  return {summary,detail:notes.join(' '),uncertain:unknown.length>0,blocked:empty.length>0,skipForecast:routes.every(w=>[...empty,...unknown].some(f=>w.windows.includes(f.key)))}
+}
+
+/** A model-specific window must not make the whole account look exhausted. */
+export function wholeWindow(s:Snapshot,a:Account,l:Limit){
+  if(l.only_for?.length)return false
+  const known=a.workers.map(id=>s.workers[id]).filter(w=>w&&!w.off)
+  return !known.length||l.id==='own'||known.every(w=>w.windows.includes(l.id))
+}
+
 /** One limit at a glance: what is left and when it starts over, or a word in place of both. */
 export function reading(l:Limit,now:number,used:boolean):Glance{
   // An empty credit says what comes next, not when nothing ends.

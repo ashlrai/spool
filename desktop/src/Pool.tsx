@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Ellipsis, type LucideIcon } from 'lucide-react'
-import { arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, reading, appearanceResting, roughly, said, spoken, tightest, mood } from './accounts'
+import { creditDollars, share, windowContext, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, reading, appearanceResting, roughly, said, spoken, tightest, mood } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
@@ -181,15 +181,20 @@ export function AccountTip({s,a,now,used,outside,facts=[]}:{s:Snapshot;a:Account
     {facts.length>0&&<section>{facts.map(f=><p key={f}>{f}</p>)}</section>}
     {a.teammate&&<Signs a={a} now={now}/>}
     {a.limits.map(l=>{
-      const end=l.resets_at??l.ends_at,over=l.state==='ended'||l.state==='started_over'
+      const end=l.resets_at??l.ends_at,over=l.state==='ended'||l.state==='started_over',context=windowContext(s,l.id,now)
+      const duet=l.id==='duet-day'||l.id==='duet-week',validDollar=duet&&['current','old','used_up'].includes(l.state)&&typeof l.read_at==='number'&&Number.isFinite(l.read_at)&&l.read_at>0&&l.read_at<=now&&(!end||end>now)&&!!creditDollars(l,used)
+      const amount=duet&&!validDollar?said({...l,dollars:undefined,dollars_left:undefined},used):said(l,used)
       return <section key={l.id} className={l.state}>
-        <h4>{l.name}<b className={l.state==='used_up'?'warn':undefined}>{said(l,used)}</b></h4>
+        <h4>{l.name}<b className={l.state==='used_up'?'warn':undefined}>{duet&&validDollar&&l.state==='old'?'Last known ':''}{amount}</b></h4>
         <Strand l={l}/>
         <p>{l.units_left!=null&&formatNum(l.units_left)+' of '+formatNum(l.units??0)+' units are left. '}
           {end&&(l.state==='blocked'?'Opens again ':l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
-          {l.dollars!=null&&'It was $'+formatNum(l.dollars)+' at first. '}
-          {l.runs_out_at&&<span className="warn">At this pace it runs out {clock(l.runs_out_at,now)}, in {duration(l.runs_out_at-now)}. </span>}
-          {l.lasts_until_reset&&'At this pace it lasts until then. '}
+          {l.dollars!=null&&(!duet||validDollar)&&'It was $'+formatNum(l.dollars)+' at first. '}
+          {duet&&!validDollar&&'Dollar amount unconfirmed. '}
+          {duet&&validDollar&&l.state==='used_up'&&creditDollars(l,used)+(l.percent_left!=null?' ('+share({...l,dollars:undefined,dollars_left:undefined},used)+')':'')+(used?' used. ':' left. ')}
+          {context&&<span className={context.blocked?'warn':undefined}>{context.detail} </span>}
+          {l.runs_out_at&&!context?.skipForecast&&<span className="warn">At this window’s pace it runs out {clock(l.runs_out_at,now)}, in {duration(l.runs_out_at-now)}. </span>}
+          {l.lasts_until_reset&&!context?.skipForecast&&'At this window’s pace it lasts until then. '}
           {l.only_for&&'Only for '+l.only_for.map(workerName).join(', ')+'. '}
           {l.note&&tidy(l.note)+' '}{!at&&l.read_at&&read(l.read_at)}{!help&&l.help&&tidy(l.help)}</p>
       </section>})}

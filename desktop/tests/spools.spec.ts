@@ -99,11 +99,11 @@ test('each allowance says when it starts over and whether it lasts until then',a
     'openai-grant':row(8300,12*24),own:{...row(0,36),observed_at:null,observed_remaining_bps:null,kind:'periodic',seconds:4*86400,limit:120,used:90,remaining:30}}}))
   const said=(text:string)=>rack.locator('.shelf>ul>li',{hasText:text})
   // 58% went in 2h 47m, so the rest is gone before the five hours are over.
-  await expect(said('42% left')).toContainText(/5 hoursResets in 2h 13m.*Runs out in about 1h 5\dm$/)
-  await expect(said('72% left')).toContainText(/WeeklyResets in 2d 12h.*Should last until then$/)
+  await expect(said('42% left')).toContainText(/5 hoursResets in 2h 13m.*Window runs out in about 1h 5\dm$/)
+  await expect(said('72% left')).toContainText(/WeeklyResets in 2d 12h.*Window should last until reset$/)
   // Its only limit is a week, whatever Codex calls it.
-  await expect(said('30% left')).toContainText(/WeeklyResets in 4d 4h.*Runs out in about 1d 5h$/)
-  await expect(said('25% left')).toContainText(/Resets in 1d 12h.*Runs out in about (19h 59m|20h 0m)$/)
+  await expect(said('30% left')).toContainText(/WeeklyResets in 4d 4h.*Window runs out in about 1d 5h$/)
+  await expect(said('25% left')).toContainText(/Resets in 1d 12h.*Window runs out in about (19h 59m|20h 0m)$/)
   // Used up, only just begun, or over for good: nothing to foresee.
   await expect(said('0% left').first()).toHaveText(/Claude FableResets in 2d 12h$/)
   await expect(said('10% left')).toHaveText(/5 hoursResets in 4h 55m$/)
@@ -203,5 +203,50 @@ for(const theme of ['light','dark'] as const)test('the '+theme+' rack fits narro
     const clipped=await rack.evaluate(el=>[...el.querySelectorAll('li')].some(x=>x.getBoundingClientRect().right>el.getBoundingClientRect().right+1))
     expect(clipped).toBe(false)
     if(process.env.SPOOL_TEST_SHOTS)await page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,`rack-${theme}-${width}.png`),animations:'disabled'})
+  }
+})
+
+
+test('the rack shows co-required windows without replacing an independent percentage',async({page})=>{
+  const {rack}=await usage(page,'light',row=>{
+    const worker=(windows:string[])=>({group:'plan',billing:'subscription',windows,remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:1}) as unknown as Snapshot['workers'][string]
+    return {windows:{'glm-short':row(10000,2),'glm-week':row(0,72), 'claude-week':row(9500,92),fable:row(10000,92),'google-week':row(485,40),'google-short':row(9707,2)},
+      workers:{glm:worker(['glm-short','glm-week']),claude:worker(['claude-week']),fable:worker(['fable','claude-week']),google:worker(['google-short','google-week'])}}
+  })
+  const glm=rack.locator('.shelf[data-thread=zai]>ul>li').filter({hasText:'100% left'})
+  await expect(glm).toContainText('100% left')
+  await expect(glm).toContainText('All routes: GLM weekly used up')
+  await expect(glm).not.toContainText(/last until|runs out/)
+  const fable=rack.locator('.shelf[data-thread=claude]>ul>li').filter({hasText:'100% left'})
+  await expect(fable).toContainText(/Also required: .*weekly 95% left/)
+  const google=rack.locator('.shelf[data-thread=gemini]>ul>li').filter({hasText:'97% left'})
+  await expect(google).toContainText(/Also required: .*weekly 4.85% left/)
+  await expect(google).not.toContainText(/used up/)
+})
+
+test('a model-only exhausted limit does not make the shared allowance or account exhausted',async({page})=>{
+  const {rack}=await usage(page,'light',row=>{
+    const worker=(windows:string[])=>({group:'claude',billing:'subscription',windows,remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:1}) as unknown as Snapshot['workers'][string]
+    const accounts:Account[]=[{id:'claude',name:'Claude subscription',kind:'Subscription',state:'ready',groups:[],workers:['claude','fable'],limits:[
+      {id:'claude-week',name:'Weekly',state:'current',percent_left:95,tightest:true}, {id:'fable',name:'Fable weekly',state:'used_up',percent_left:0,only_for:['fable']}]}]
+    return {windows:{'claude-week':row(9500,92),fable:row(0,92)},workers:{claude:worker(['claude-week']),fable:worker(['fable','claude-week'])},accounts}
+  })
+  await expect(page.locator('.intro .lead')).toHaveText('Some scoped limits are used up')
+  const shared=rack.locator('.shelf[data-thread=claude]>ul>li').filter({hasText:'95% left'})
+  await expect(shared).toContainText(/Some routes: .*Fable used up/)
+  await expect(shared).not.toContainText('All routes')
+})
+
+test('stale or future co-required readings do not prove a route blocked or available',async({page})=>{
+  const {rack}=await usage(page,'light',row=>{
+    const worker=(windows:string[])=>({group:'plan',billing:'subscription',windows,remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:1}) as unknown as Snapshot['workers'][string]
+    const future=row(0,72)
+    return {windows:{'glm-short':row(10000,2),'glm-week':row(0,72,'stale observation for glm-week'),'google-short':row(10000,2),'google-week':{...future,observed_at:future.observed_at!+3600}},
+      workers:{glm:worker(['glm-short','glm-week']),google:worker(['google-short','google-week'])}}
+  })
+  for(const thread of ['zai','gemini']){
+    const line=rack.locator('.shelf[data-thread='+thread+']>ul>li').filter({hasText:'100% left'})
+    await expect(line).toContainText(/All routes: .* not current/)
+    await expect(line).not.toContainText(/used up|last until|runs out/)
   }
 })

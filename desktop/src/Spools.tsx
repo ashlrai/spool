@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import { brandKey } from './brands'
-import { creditDollars } from './accounts'
+import { creditDollars, windowContext } from './accounts'
 import { isCredit, readAt, unread } from './inventory'
 import { about, absolute, duration, lastUsed, meterName, meterParts, percent, readingValid, until } from './model'
 import type { Reading, Snapshot } from './types'
@@ -94,17 +94,19 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
       const maker=label(rows[0][0]).owner
       return <li key={key} className="shelf" data-thread={key}>
         <ul>{rows.map(([id,r])=>{
-          const used=lastUsed(r,now)!,left=100-used,old=!readingValid(r,now),end=r.reset_at??r.expires_at
-          const {owner,window}=label(id),credit=isCredit(id,r),length=credit?0:lengthOf(id,r,s,now),run=length&&!old?pace(r,length,used,now):null
+          const used=lastUsed(r,now)!,left=100-used,clockAhead=r.kind==='observed'&&r.observed_at!=null&&r.observed_at>now,timeUnknown=r.kind==='observed'&&(!Number.isFinite(r.observed_at)||r.observed_at!<=0),old=!readingValid(r,now)||clockAhead||timeUnknown||!!r.doubt,end=r.reset_at??r.expires_at
+          const context=windowContext(s,id,now)
+          const {owner,window}=label(id),credit=isCredit(id,r),length=credit?0:lengthOf(id,r,s,now),run=length&&!old&&!context?.skipForecast?pace(r,length,used,now):null
           const name=id==='duet-day'?'24-hour credit':id==='duet-week'?'Weekly credit':id==='codex-primary'&&length?length===5*hour?'5 hours':'Weekly':window||owner
           const amount=rackDollars(s,id,r,left,now)
-          return <li key={id} className={old?'old':undefined} title={percent(left)+' left. '+readAt(r,now)+'.'}>
+          return <li key={id} className={old?'old':undefined} title={percent(left)+' left. '+readAt(r,now)+'. '+(context?.detail??'')}>
             <SpoolGauge left={left} old={old}/>
             <strong className={left<=10?'warn':''}>{about(left)}<span> left</span>{amount&&<small className="rackDollars">{amount}</small>}</strong>
             {name!==maker&&<b>{name}</b>}
             <small title={absolute(end)}>{end==null?'No reset date':end<=now?'It has reset since':(credit?'Ends in ':'Resets in ')+until(end,now)}</small>
-            {old?<small className={r.error?.startsWith('collector')?'warn':''}>{r.error&&!/^(?:stale|grant check)/.test(r.error)?unread(r):readAt(r,now)}</small>:run&&<small className={run.gone<Infinity?'warn':''} title={percent(used)+' used in the first '+duration(run.past)}>
-              {run.gone<Infinity?'Runs out in about '+duration(Math.max(60,run.gone-now)):'Should last until then'}</small>}
+            {old?<small className={r.error?.startsWith('collector')?'warn':''}>{clockAhead?'Reading clock ahead':timeUnknown?'Reading time unknown':r.doubt?'Reading unconfirmed':r.error&&!/^(?:stale|grant check)/.test(r.error)?unread(r):readAt(r,now)}</small>:run&&<small className={run.gone<Infinity?'warn':''} title={percent(used)+' used in the first '+duration(run.past)}>
+              {run.gone<Infinity?'Window runs out in about '+duration(Math.max(60,run.gone-now)):'Window should last until reset'}</small>}
+            {context&&<small className={'rackConstraint'+(context.blocked?' warn':'')} title={context.detail}>{context.summary}</small>}
           </li>
         })}</ul>
         <h3><MeterName id={rows[0][0]} s={s}>{maker}</MeterName></h3>
