@@ -2167,7 +2167,7 @@ class IncludedTests(unittest.TestCase):
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stderr, b"1\n" if mode == "--demo" else b"0\n")
+                self.assertEqual(result.stderr, b"0\n")
 
     def test_panel_report_loads_no_extra_modules(self):
         script = (

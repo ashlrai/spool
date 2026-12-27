@@ -341,9 +341,7 @@ DEMO_JSON = {}
 UNAVAILABLE_JSON = {}
 
 
-def demo(plan):
-    import copy
-
+def cached_demo(plan):
     cached = DEMOS.get(plan)
     if cached is None:
         # Use a fixed historical clock and an envelope rejected by spool observe.
@@ -357,7 +355,13 @@ def demo(plan):
         if plan == "pro":
             example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
         cached = DEMOS[plan] = {"demo": True, "input": example, "output": normalize(example, plan, now)}
-    return copy.deepcopy(cached)
+    return cached
+
+
+def demo(plan):
+    import copy
+
+    return copy.deepcopy(cached_demo(plan))
 
 
 def main(argv):
@@ -383,7 +387,7 @@ def main(argv):
             if argv[3] == "--demo":
                 output = DEMO_JSON.get(plan)
                 if output is None:
-                    output = DEMO_JSON[plan] = json.dumps(demo(plan), separators=(",", ":"))
+                    output = DEMO_JSON[plan] = json.dumps(cached_demo(plan), separators=(",", ":"))
             elif argv[3] == "--stdin":
                 import threading
 
