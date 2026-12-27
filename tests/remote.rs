@@ -2042,6 +2042,29 @@ fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
 }
 
 #[test]
+fn a_record_cut_short_does_not_spoil_the_next_one() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let path = factory.root().join(".spool/remote.log");
+    let torn = "{\"at\":1,\"dev";
+    let mut log = fs::File::options().append(true).open(&path).unwrap();
+    log.write_all(torn.as_bytes()).unwrap();
+    drop(log);
+    for action in ["pause", "resume"] {
+        let body = json!({"action":action,"id":null});
+        assert_eq!(factory.post("/api/queue", &token, body).0, 200);
+    }
+    let log = fs::read_to_string(&path).unwrap();
+    let rows: Vec<_> = log.lines().collect();
+    assert_eq!(rows.len(), 4, "{log}");
+    assert_eq!(rows[1], torn);
+    for (row, action) in [(0, "paired"), (2, "pause"), (3, "resume")] {
+        let row: Value = serde_json::from_str(rows[row]).unwrap();
+        assert_eq!(row["action"], action);
+    }
+}
+
+#[test]
 fn words_in_place_of_an_inbox_id_or_kind_are_never_logged() {
     let factory = Factory::new(&[]);
     let token = factory.join();

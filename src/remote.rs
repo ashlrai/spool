@@ -28,7 +28,7 @@ use std::sync::OnceLock;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -984,11 +984,19 @@ impl Server {
     fn log(&self, device: &str, action: &str, job: Option<&str>) {
         let row = json!({"at":now(), "device":device, "action":action, "job":job});
         if let Ok(mut file) = fs::File::options()
+            .read(true)
             .create(true)
             .append(true)
             .open(self.state.join("remote.log"))
         {
-            let _ = writeln!(file, "{row}");
+            // An interrupted write leaves half a row. This one starts below it.
+            let mut last = *b"\n";
+            let _ = file
+                .seek(SeekFrom::End(-1))
+                .and_then(|_| file.read_exact(&mut last));
+            let start = if last == *b"\n" { "" } else { "\n" };
+            // In one piece, so two phones at once do not mix their rows.
+            let _ = file.write_all(format!("{start}{row}\n").as_bytes());
         }
     }
 
