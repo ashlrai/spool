@@ -201,10 +201,12 @@ def open_on_mac():
     for line in io.BytesIO(result.stdout):
         line = line.rstrip(b"\r\n")
         if line.startswith(b"p"):
-            pid = line[1:].decode("ascii", "replace")
+            pid, disk = line[1:].decode("ascii", "replace"), None
         elif line.startswith(b"D"):
             disk = int(line[1:], 16)
         elif line.startswith(b"i") and line[1:].isdigit():
+            if pid is None or disk is None:
+                raise ValueError("lsof omitted a process or disk")
             yield pid, (disk, int(line[1:]))
 
 

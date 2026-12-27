@@ -1607,6 +1607,14 @@ class StorageTests(unittest.TestCase):
                     patch.object(storage.subprocess, "run", return_value=run):
                 self.assertIsNone(self.opened())
 
+    def test_an_lsof_inode_without_a_disk_is_treated_as_unknown(self):
+        disk, inode = storage.key(os.stat("."))
+        output = f"p{os.getpid()}\nD{disk:x}\ni{inode}\np999999\ni123\n".encode()
+        run = storage.subprocess.CompletedProcess([], 0, stdout=output)
+        with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", True), \
+                patch.object(storage.subprocess, "run", return_value=run):
+            self.assertIsNone(self.opened())
+
     @unittest.skipUnless(POSIX and os.getuid(), "owners and modes")
     def test_what_belongs_to_somebody_else_or_cannot_be_read_stays(self):
         folder = self.target()
