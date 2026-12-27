@@ -908,6 +908,15 @@ class VaultTests(unittest.TestCase):
         self.assertIn(b"with the stand-in where the key belongs", error)
         self.assertFalse(self.mark.exists())
 
+    def test_basic_credentials_without_a_password_separator_are_refused(self):
+        pair = base64.b64encode(TICKET.encode()).decode()
+        reply = self.ask(Authorization=f"Basic {pair}")
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 400)
+        self.assertIn("send Basic followed by base64-encoded UTF-8 username:password", error)
+        self.assertFalse(self.mark.exists())
+        self.assertFalse(hasattr(self.service, "seen"))
+
     def test_control_bytes_in_basic_credentials_are_refused(self):
         pair = base64.b64encode(f"user\nname:{TICKET}".encode()).decode()
         reply = self.ask(Authorization=f"Basic {pair}")
