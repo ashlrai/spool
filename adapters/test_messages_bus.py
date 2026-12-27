@@ -971,10 +971,31 @@ class PacketTests(unittest.TestCase):
                              "written and nothing was sent. This bridge requires macOS. Confirm "
                              "that /usr/bin/shortcuts list completes and prints exactly one line "
                              "equal to 'Spool iMessage - instinct'; create or rename one if needed, "
-                             "remove or rename any duplicates, then submit again.")})
+                             "remove or rename any duplicates, keep the whole list valid UTF-8 of at most "
+                             "1 MiB with no null bytes, then submit again.")})
                 self.assertEqual(runner.call_count, 2)
                 self.assertIn("preview", runner.call_args_list[0][0][0])
                 self.assertEqual(runner.call_args_list[1][0][0], [bus.SHORTCUTS, "list"])
+
+    def test_refused_shortcut_list_guidance_names_its_limits(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "submit",
+               "--expect", "b" * 64, "--confirm", "instinct"]
+        preview = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+        info = SimpleNamespace(st_mode=0o100700, st_uid=0)
+        line = b"Spool iMessage - instinct\n"
+        for names in [line + b"\x00", line + b"\xff", line + b"x" * (1024 * 1024)]:
+            listed = SimpleNamespace(returncode=0, stdout=names)
+            stdout = io.StringIO()
+            with patch.object(bus.sys, "platform", "darwin"), \
+                    patch.object(bus.os, "lstat", return_value=info), \
+                    patch.object(bus.os, "access", return_value=True), \
+                    patch.object(bus.subprocess, "run", side_effect=[preview, listed]), \
+                    redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "shortcuts_unavailable")
+            self.assertIn("valid UTF-8 of at most 1 MiB with no null bytes", result["next"])
 
     def test_refused_or_changed_message_never_lists_shortcuts(self):
         with tempfile.TemporaryDirectory() as root:

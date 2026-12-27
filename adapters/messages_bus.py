@@ -227,7 +227,8 @@ def main(argv=None):
                                       "written and nothing was sent. This bridge requires macOS. Confirm "
                                       "that /usr/bin/shortcuts list completes and prints exactly one line "
                                       "equal to 'Spool iMessage - %s'; create or rename one if needed, "
-                                      "remove or rename any duplicates, then submit again."),
+                                      "remove or rename any duplicates, keep the whole list valid UTF-8 of at most "
+                                      "1 MiB with no null bytes, then submit again."),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, not symlinks, "
                               "not writable by the group or others, and owned by the operator or root, so this run %s. "
                               "Resolve both paths to real files with a single leading slash and no '..' components, ensure they are owned by the operator or root, "
