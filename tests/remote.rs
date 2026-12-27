@@ -646,10 +646,16 @@ fn a_phone_address_with_an_invalid_port_is_refused() {
         "https://phone.example.test:65536",
         "https://phone.example.test:80:90",
     ] {
-        let out = factory.command(&["remote", "pair", "--url", url]).output().unwrap();
+        let out = factory
+            .command(&["remote", "pair", "--url", url])
+            .output()
+            .unwrap();
         assert!(!out.status.success(), "{url}");
     }
-    assert_eq!(factory.json(&["remote", "devices"])["pairing_expires_at"], Value::Null);
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
     let pair = factory.json(&["remote", "pair", "--url", "https://phone.example.test:8443"]);
     assert_eq!(pair["address"], "https://phone.example.test:8443");
 }

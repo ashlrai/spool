@@ -238,8 +238,7 @@ fn outside(url: &str) -> Result<String> {
             !port.is_empty()
                 && port.bytes().all(|b| b.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|port| port != 0)
-        })
-            && !host.is_empty()
+        }) && !host.is_empty()
             && host.len() <= 253
             && host.contains('.')
             && host
