@@ -848,32 +848,21 @@ impl View {
                     .iter()
                     .map(|l| l.text.as_str())
                     .filter(|t| seen[t] == [1, 1]));
-            let gone: Vec<_> = self
-                .lines
-                .iter()
-                .filter_map(|l| {
-                    let left = &mut seen.get_mut(l.text.as_str()).expect("counted")[1];
-                    if *left > 0 {
-                        *left -= 1;
-                        None
-                    } else {
-                        Some(l.text.as_str())
-                    }
-                })
-                .collect();
-            let new: Vec<_> = after
-                .lines
-                .iter()
-                .filter_map(|l| {
-                    let left = &mut seen.get_mut(l.text.as_str()).expect("counted")[0];
-                    if *left > 0 {
-                        *left -= 1;
-                        None
-                    } else {
-                        Some(l.text.as_str())
-                    }
-                })
-                .collect();
+            // The lines of each view that have no partner in the other one.
+            let [gone, new] = [(self, 1), (after, 0)].map(|(view, other)| {
+                view.lines
+                    .iter()
+                    .filter_map(|l| {
+                        let left = &mut seen.get_mut(l.text.as_str()).expect("counted")[other];
+                        if *left > 0 {
+                            *left -= 1;
+                            None
+                        } else {
+                            Some(l.text.as_str())
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            });
             let mut text = match gone.len() {
                 0..=20 => list(&gone, "- ", ""),
                 // After a change of page only the new one matters.
