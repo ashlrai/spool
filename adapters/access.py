@@ -577,16 +577,20 @@ if __name__ == "__main__":
         raise SystemExit(1)
 
     def write(kind, text):
+        when = "before it wrote"
         try:
             # Closed before Python started, it is None and print() drops the text without an error.
             if sys.stdout is None:
                 raise BrokenPipeError()
-            print(text(), flush=True)
+            body = text()
+            # From here on, some or all of it can reach the destination.
+            when = "while writing"
+            print(body, flush=True)
         except BrokenPipeError:
             closed_pipe(kind)
         except KeyboardInterrupt:
             with suppress(OSError, ValueError):
-                print(f"access.py was interrupted before it wrote its {kind}. Run it again.", file=sys.stderr)
+                print(f"access.py was interrupted {when} its {kind}. Run it again.", file=sys.stderr)
             raise SystemExit(130)
         except ValueError:
             if not sys.stdout.closed:

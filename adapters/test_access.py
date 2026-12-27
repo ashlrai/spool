@@ -1981,6 +1981,24 @@ class Readiness(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "access.py was interrupted before it wrote its report. Run it again.\n")
 
+    def test_an_interrupt_during_the_write_does_not_say_nothing_was_written(self):
+        class Interrupted(io.StringIO):
+            def flush(self):
+                raise KeyboardInterrupt()
+
+        source = Path(access.__file__).read_text()
+        stdout, stderr = Interrupted(), io.StringIO()
+        with patch.object(sys, "argv", [access.__file__]), \
+                patch.object(sys, "stdout", stdout), \
+                patch.object(sys, "stderr", stderr), \
+                patch.dict(os.environ, PATH=str(self.root)):
+            with self.assertRaises(SystemExit) as ended:
+                exec(compile(source, access.__file__, "exec"),
+                     {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 130)
+        self.assertIn('"providers"', stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "access.py was interrupted while writing its report. Run it again.\n")
+
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
