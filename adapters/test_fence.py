@@ -286,6 +286,17 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         self.assertEqual([one.args for one in kill.call_args_list], [(7, signal.SIGKILL), (8, signal.SIGKILL)])
 
+    def test_several_refused_kills_pause_only_once(self):
+        listings = [Mock(stdout=b" 7\n 8\n 9\n"), Mock(stdout=b" 1\n")]
+        refusal = PermissionError(errno.EPERM, "Operation not permitted")
+        with patch("fence.select"), patch("ctypes.CDLL") as library, patch("time.sleep") as sleep, \
+                patch("subprocess.run", side_effect=listings), patch("os.kill", side_effect=[refusal, refusal, None]) as kill:
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid in (7, 8, 9) and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        self.assertEqual(kill.call_count, 3)
+        sleep.assert_called_once_with(0.1)
+
     def test_what_is_left_ends_when_a_starter_is_already_gone(self):
         listings = [Mock(stdout=b" 7\n"), Mock(stdout=b" 1\n")]
         with patch("fence.select") as events, patch("ctypes.CDLL") as library, \
