@@ -1015,6 +1015,14 @@ class IssueTests(unittest.TestCase):
                 newcomer.github("issues/3/comments", "--method", "POST", input="{}")
         self.assertEqual(len(calls), 3)
 
+    def test_closing_an_issue_is_tried_again_after_a_dropped_connection(self):
+        error = newcomer.subprocess.CalledProcessError(1, ["gh", "api"], stderr="connection reset")
+        with patch.object(newcomer.subprocess, "check_output", side_effect=[error, "closed"]) as call:
+            told = newcomer.github("issues/3", "--method", "PATCH", "--input", "-", input='{"state": "closed"}')
+        self.assertEqual(told, "closed")
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args_list[0], call.call_args_list[1])
+
     def test_report_explains_when_github_run_id_is_missing(self):
         for env in ({}, {"GITHUB_RUN_ID": ""}):
             with self.subTest(env=env), tempfile.TemporaryDirectory() as room, \

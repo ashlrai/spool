@@ -436,7 +436,8 @@ def decide(failing, issues, link):
 
 def github(route, *options, **more):
     argv = ["gh", "api", f"repos/{REPO}/{route}", *options]
-    tries = 1 if "--method" in options else 2
+    # Closing an issue twice does no harm. A second POST could say the same thing twice.
+    tries = 1 if "POST" in options else 2
     for attempt in range(tries):
         try:
             return subprocess.check_output(argv, stderr=subprocess.PIPE, encoding="utf-8", timeout=60, **more)
