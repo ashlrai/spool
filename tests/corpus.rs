@@ -413,6 +413,13 @@ fn repeating_an_empty_segment_does_not_copy() {
 }
 
 #[test]
+#[should_panic(expected = "repeat range ends at 4; use an end no greater than 3")]
+fn a_repeat_past_the_end_names_the_bound_to_correct() {
+    let mut text = b"abc".to_vec();
+    odd::repeat(&mut text, 1..4, 1, || {});
+}
+
+#[test]
 fn oversized_repeats_fail_before_the_first_copy() {
     let mut text = b"abc".to_vec();
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

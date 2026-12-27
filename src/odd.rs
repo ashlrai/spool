@@ -177,6 +177,11 @@ pub(crate) fn repeat(
     let size = range.end - range.start;
     let start = text.len();
     assert!(
+        range.end <= start,
+        "repeat range ends at {}; use an end no greater than {start}",
+        range.end
+    );
+    assert!(
         count <= (isize::MAX as usize - start) / size,
         "repeated text is too large; reduce the repeat count or segment length"
     );
