@@ -353,7 +353,8 @@ def main(argv):
         plan = None
         output = None
         if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
-            output = __doc__
+            # -OO strips the docstring, and a help request must still never read the panel.
+            output = __doc__ or "No help text under -OO. Run again without it."
         elif argv != ["devin"]:
             require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
             if len(argv) == 4 and argv[3] not in ("--demo", "--stdin", "--unavailable"):

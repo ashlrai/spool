@@ -1009,6 +1009,16 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_stripped_help_text_never_reads_the_panel(self):
+        for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
+            out, err = io.StringIO(), io.StringIO()
+            with patch("desktop.__doc__", None), redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(argv), 0)
+            self.assertEqual(out.getvalue(), "No help text under -OO. Run again without it.\n")
+            self.assertEqual(err.getvalue(), "")
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_unwritable_stdout_on_help_is_named(self):
         class BlockedOutput:
             def write(self, _text):
