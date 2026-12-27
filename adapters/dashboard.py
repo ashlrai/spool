@@ -164,6 +164,9 @@ def next_reset(line, zone, now, *, today=None):
                 lo, hi = min(bounds), max(bounds)
                 if hi // 60 < now // 60:
                     continue
+                if lo // 60 > now // 60:
+                    # The jump is still ahead, wherever it falls between the bounds.
+                    raise UnclearDeadline()
                 base = datetime.fromtimestamp(lo, zone).utcoffset()
                 while hi - lo > 1:
                     mid = (lo + hi) // 2

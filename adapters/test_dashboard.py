@@ -240,6 +240,25 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(len(calls), 2)
 
+    def test_upcoming_skipped_reset_avoids_transition_search(self):
+        calls = []
+
+        class CountedDatetime(datetime.datetime):
+            @classmethod
+            def fromtimestamp(cls, *args):
+                calls.append(args)
+                return super().fromtimestamp(*args)
+
+        midnight = datetime.datetime(2030, 3, 10, tzinfo=ZONE)
+        now = int(midnight.timestamp())
+        with mock.patch.dict(D["next_reset"].__globals__, {"datetime": CountedDatetime}):
+            for minute in range(20):
+                with self.assertRaises(D["UnclearDeadline"]):
+                    D["next_reset"](
+                        "Resets at 2:30 AM", ZONE, now + minute * 60, today=midnight.date()
+                    )
+        self.assertEqual(len(calls), 40)
+
     def test_daily_resets_do_not_read_weekday_names(self):
         reads = []
 
