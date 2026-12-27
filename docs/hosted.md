@@ -76,15 +76,36 @@ worker in [your pool](protocol.md#the-pool), in a group of its own. This is one 
 ```
 
 Two may work at once, beside the calls on your own computer, and 100 may start in all.
-`windows` names the limits of that plan in your pool. When nothing is left there, none starts.
-`spool init` and updates put `hosted.py` beside the pool.
+`windows` names the limits of that plan in your pool. With a non-estimated observed window,
+missing or stale readings block work; exhausted windows also block work. Without `windows`,
+only the group limits are checked. `spool init` and updates put `hosted.py` beside the pool, but `spool init` and
+`spool pool --connect` only register local workers (`worker.py`), never a `hosted_session` worker.
+A `detected` cloud node in `spool topology --refresh` only reflects CLI flags (`advertises`), not
+a configured hosted route. Omit `host`, keep hosted workers out of `actions`, and list only
+variable names in `env` so no secret is copied into `pool.json` or `improve.json`.
 
-Then name the worker in `improve.json`. **This is your permission** to give its maker this
-repository and to draw on that account:
+Then name the worker in `improve.json`. **Running `spool improve run` with `cloud` is your
+permission** to give its maker this repository and to draw on that account (`--plan` only checks
+the plan locally and grants no external access):
 
 ```json
 "cloud": ["claude-cloud"]
 ```
+
+Check the registration before starting the loop:
+
+```sh
+spool doctor --allow subscription --live
+spool topology --allow subscription --live --focus worker:claude-cloud
+spool improve run improve.json --plan
+```
+
+To check a `hosted_session` target, use `--live`. With the supplied `hosted.py` adapter,
+`spool doctor --live` and `spool topology --live` run only `--probe`, which starts no session. `--allow subscription` checks
+subscription workers (`claude`, `codex`) without allowing `credit`. In `spool topology`, a
+configured hosted route links `worker:claude-cloud` through `cloud:target:claude-cloud`
+(`launched_from` `host:local`), distinct from a local worker (`runs_on`) and a `detected` CLI
+capability (`advertises`).
 
 Each job gets one session. If a start fails, the next worker in the list gets the job. If
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
@@ -97,7 +118,12 @@ Once there is room again, it takes more itself. If `backlog` in `improve.json` s
 begins, that number stays.
 
 A worker that is paid for each use or draws on credits starts nothing before its group in the pool
-has a `limit`. One on a plan starts nothing when the plan has nothing left.
+has a `limit`. One on a plan starts nothing when the plan has nothing left. `claude` and `codex`
+probe as `subscription`, while `devin` and `grok` probe as `credit` (any other group `billing`
+fails with `billing_mismatch`). `credit` routes are not proven to draw only on an included
+personal allowance; for included-only use with no paid overflow, list only monitored
+`subscription` workers with their tracked `windows`, switch off paid extra usage on the provider
+account, and leave `credit` workers out of `cloud`.
 
 In the app, a session stands beside the agents on your own computers. Choose it to see how it
 stands, with a link to its page and to its pull request.
@@ -135,8 +161,9 @@ claude --cloud "Do the job in issue 12 of this project, as it says there."
   and what its tests need, and publish it.
 - Sign in here with `codex login`. A session draws on your ChatGPT plan, and then on credits
   if you have some.
-- Write `"provider": "codex"` and `"env": ["HOME"]`, and end the command with `"codex",
-  "--environment", "asenvcfg_ID"`.
+- Write `"provider": "codex"`, `"env": ["HOME"]` and your Codex windows from `pool.json` (such as
+  `"windows": ["codex-primary"]`, or `["codex-primary", "codex-secondary"]` with `codex-dual`)
+  instead of `["claude-week"]`, and end the command with `"codex", "--environment", "asenvcfg_ID"`.
 
 OpenAI does not say that a session opens a pull request by itself. If yours does not, open it
 on [its page](https://chatgpt.com/codex), and Spool goes on from there. That is also where you
@@ -147,11 +174,12 @@ stop it.
 - Connect [GitHub](https://app.devin.ai/settings/connections/github) with this repository.
 - Make [a service user](https://docs.devin.ai/api-reference/getting-started/teams-quickstart)
   and keep its key: `spool vault set DEVIN_API_KEY --for api.devin.ai`.
-- Write `"provider": "devin"`, `"env": ["DEVIN_API_KEY"]` and `"billing": "credit"`, and end the
-  command with `"devin", "--organization", "org-ID", "--most-acus", "5"`. That ID stands at
-  the top of the page with the service users.
+- Write `"provider": "devin"`, `"env": ["DEVIN_API_KEY"]`, `"billing": "credit"` and your Devin
+  window from `pool.json` (such as `"windows": ["devin-max-week"]`) instead of `["claude-week"]`,
+  and end the command with `"devin", "--organization", "org-ID", "--most-acus", "5"`. That ID
+  stands at the top of the page with the service users.
 
-When the plan is used up, a session costs credits. This one ends once it has used five ACUs,
+These API sessions may cost credits. The example sets a five-ACU limit,
 the unit that Devin counts in.
 
 ### Grok
@@ -159,8 +187,8 @@ the unit that Devin counts in.
 - Connect [GitHub](https://grok.com/dashboard/integrations) with this repository.
 - Make [a key](https://grok.com/dashboard/api-keys) for its cloud agents, which run at Cursor,
   and keep it: `spool vault set GROK_BUILD_API_KEY --for api.cursor.com`.
-- Write `"provider": "grok"`, `"env": ["GROK_BUILD_API_KEY"]` and `"billing": "credit"`, and end
-  the command with `"grok"`.
+- Write `"provider": "grok"`, `"env": ["GROK_BUILD_API_KEY"]`, `"billing": "credit"` and
+  `"windows": ["grok-week"]` instead of `["claude-week"]`, and end the command with `"grok"`.
 
-When the plan is used up, a session costs credits. Set [a
+These API sessions may cost credits. Set [a
 limit](https://docs.grok.com/x-subscription/spending-caps) there too.
