@@ -1177,6 +1177,14 @@ class ComputeTests(unittest.TestCase):
         raw = " pswpin 4\n\tpswpout 12\n"
         self.assertEqual(m.linux_counters(raw, ("pswpin", "pswpout"), [], 4096), [16384, 49152])
 
+    def test_linux_counters_do_not_copy_rows_to_check_their_names(self):
+        class Line(str):
+            def lstrip(self, *args):
+                raise AssertionError("counter row copied")
+
+        raw = [Line("  unused " + "1 " * 1000), Line("\tpswpin 4\n")]
+        self.assertEqual(m.linux_counters(raw, ("pswpin",), [], 4096), [16384])
+
     def test_linux_counters_bound_splitting_of_malformed_wanted_rows(self):
         fields = []
 
