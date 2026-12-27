@@ -518,6 +518,31 @@ test("offer capture does not take promotion text from controls", () => {
   }
 });
 
+test("offer capture does not take promotion text from controls that are not visible", () => {
+  const message = "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.";
+  for (const hide of [
+    node => { node.css = { opacity: "0" }; },
+    node => { node.attrs["aria-hidden"] = "true"; },
+  ]) {
+    const p = panel();
+    const control = button(message);
+    hide(control);
+    const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
+      [control], message);
+    gift.parentElement = p;
+    p.children.push(gift);
+    const offer = run("claude", [p], { offers: true }).offer;
+    assert.equal(offer.boost_until, "");
+    assert.equal(offer.claim_by, "");
+    for (const label of ["", "Details"]) {
+      control.innerText = label;
+      const kept = run("claude", [p], { offers: true }).offer;
+      assert.equal(kept.boost_until, "Jan 3, 4 PM PT");
+      assert.equal(kept.claim_by, "Dec 25, 2:59 AM EST");
+    }
+  }
+});
+
 test("offer capture ignores groups inside controls", () => {
   const p = panel();
   const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },

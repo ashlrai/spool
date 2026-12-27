@@ -109,7 +109,9 @@ function readDashboard(source, account, labels, offers) {
         weekly_reset = matches[0].slice(8);
       }
     }
-    if (promos.length && !nodes.some(b => b.matches(clickable) && promos[0].contains(b) && rendered(b))) {
+    // innerText keeps transparent and aria-hidden text, so check unseen controls too.
+    if (promos.length && !nodes.some(b => b.matches(clickable) && promos[0].contains(b) &&
+        (rendered(b) || (text(b) && text(promos[0]).includes(text(b)))))) {
       const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2])(?::[0-5][0-9])? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\./.exec(text(promos[0]));
       if (match) [, boost_until, claim_by] = match;
     }
