@@ -1123,6 +1123,18 @@ class Import(unittest.TestCase):
         self.note.write_text('Read config["password"] from the keychain.', encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_underscore_emphasis_cannot_hide_a_labeled_secret(self):
+        args = self.args("markdown", self.note)
+        for line in ("__Password__: PRIVATE", "_token_ = PRIVATE", "__Password__ is PRIVATE"):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("Keep the __password__ in the keychain.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_stripe_key_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         for prefix in ("sk_live_", "sk_test_", "rk_live_", "rk_test_"):
