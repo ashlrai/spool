@@ -7,6 +7,9 @@ function readDashboard(source, account, labels, offers) {
   const unsafe = 'input,textarea,select,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],form,table,iframe';
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const busy = '[aria-busy="true"]';
+  // Never part of an account label, a weekly region or a grant table.
+  const barred = [unsafe, modal, busy, '[role="progressbar"]'].join(",");
+  const clickable = 'button,a,[role="button"],[role="link"]';
   const group = 'div[role="group"]';
   const names = ["This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"];
   const clean = text => text.trim().replace(/\s+/g, " ");
@@ -16,6 +19,7 @@ function readDashboard(source, account, labels, offers) {
     if (!texts.has(el)) texts.set(el, clean(el.innerText ?? ""));
     return texts.get(el);
   };
+  const fromControl = (el, line) => [...el.querySelectorAll(clickable)].some(c => text(c).includes(line));
 
   // The page cannot change during one synchronous read. Check each node once,
   // caching both visible and hidden subtrees from the top down.
@@ -87,7 +91,7 @@ function readDashboard(source, account, labels, offers) {
     if (item.length) {
       const controls = [], buttons = [];
       for (const b of nodes) {
-        if (!b.matches('button,a,[role="button"],[role="link"]') || !item[0].contains(b)) continue;
+        if (!b.matches(clickable) || !item[0].contains(b)) continue;
         buttons.push(b);
         if (b.matches("button") && !inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
             (text(b) === "Reset for free" ||
@@ -101,8 +105,7 @@ function readDashboard(source, account, labels, offers) {
         weekly_reset = matches[0].slice(8);
       }
     }
-    if (promos.length && !nodes.some(b =>
-      b.matches('button,a,[role="button"],[role="link"]') && promos[0].contains(b) && rendered(b))) {
+    if (promos.length && !nodes.some(b => b.matches(clickable) && promos[0].contains(b) && rendered(b))) {
       const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2])(?::[0-5][0-9])? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\./.exec(text(promos[0]));
       if (match) [, boost_until, claim_by] = match;
     }
@@ -118,7 +121,7 @@ function readDashboard(source, account, labels, offers) {
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
     const pass = [heading, busy, meter, unsafe, modal, '[role="progressbar"]'].join(",") +
-      (offers ? "," + group + ',button,a,[role="button"],[role="link"]' : "");
+      (offers ? "," + group + "," + clickable : "");
     const matches = [];
     for (const d of document.querySelectorAll(dialog)) {
       if (d.closest(unsafe + ',[role="alertdialog"],[role="progressbar"]') ||
@@ -183,8 +186,7 @@ function readDashboard(source, account, labels, offers) {
         if (pct ? Number(pct[1]) > 100 :
             !value.endsWith(" USD used") || balance(value.slice(0, -9), " / ") === null) return null;
         if (!/^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M$/.test(resets[0])) return null;
-        if ([...p.querySelectorAll('button,a,[role="button"],[role="link"]')].some(control =>
-          text(control).includes(resets[0]))) return null;
+        if (fromControl(p, resets[0])) return null;
         found.set(keys[0], [keys[0], value, resets[0]]);
         break;
       }
@@ -209,7 +211,7 @@ function readDashboard(source, account, labels, offers) {
     const wanted = typeof account === "string" ? clean(account) : "";
     if (!valid(wanted) || wanted.length > 128) return null;
     const button = 'button,[role="button"]';
-    const control = table ? button + ',a,[role="link"]' : button;
+    const control = table ? clickable : button;
     const paging = '[aria-label*="pagination" i],a[rel]';
     const controls = new Set(document.querySelectorAll(table ? control + "," + paging : control));
     const inTable = new Set();
@@ -237,8 +239,7 @@ function readDashboard(source, account, labels, offers) {
         if (!rendered(b)) continue;
         if (pagingControl) return false;
         if (accountControl) {
-          const hit = b.querySelector(unsafe + "," + modal + "," + busy + ',[role="progressbar"]') ||
-            b.closest(unsafe + "," + modal + "," + busy + ',[role="progressbar"]');
+          const hit = b.querySelector(barred) || b.closest(barred);
           if (hit?.closest(busy) || (hit && b.querySelector(busy))) return null;
           if (!hit && ++count > 1) return null;
         }
@@ -269,8 +270,7 @@ function readDashboard(source, account, labels, offers) {
     const label = "Weekly included usage";
     const section = singleRendered(document.querySelectorAll('div[role="region"]'), label);
     if (!section) return null;
-    if (section.closest(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]') ||
-        section.querySelector(unsafe + "," + modal + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
+    if (section.closest(barred) || section.querySelector(barred + ',[role="region"]')) return null;
     const bar = singleRendered(section.querySelectorAll('[role="meter"]'));
     if (!bar || bar.getAttribute("aria-label") !== label ||
         bar.getAttribute("aria-valuemin") !== "0" || bar.getAttribute("aria-valuemax") !== "100") return null;
@@ -279,8 +279,7 @@ function readDashboard(source, account, labels, offers) {
     if (!/^(?:0|[1-9]\d?|100)$/.test(amount) || value !== amount + "% used") return null;
     const resets = section.innerText.split(/\r?\n/).map(clean).filter(line => /^Resets\b/.test(line));
     if (resets.length !== 1 || !/^Resets [A-Z][a-z]{2} \d{1,2}, \d{4} \(UTC\)$/.test(resets[0])) return null;
-    if ([...section.querySelectorAll('button,a,[role="button"],[role="link"]')].some(control =>
-      text(control).includes(resets[0]))) return null;
+    if (fromControl(section, resets[0])) return null;
     return [["weekly", value, resets[0]]];
   }
 
@@ -310,8 +309,7 @@ function readDashboard(source, account, labels, offers) {
     const index = table.tHead.rows[0].getAttribute("aria-rowindex");
     if (index !== null && index !== "1") return null;
     const tableControls = scanAccountControls(table);
-    if (!tableControls || table.closest('[aria-busy="true"]') ||
-        table.querySelector(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]')) return null;
+    if (!tableControls || table.closest(busy) || table.querySelector(barred)) return null;
     if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
     const bodies = new Set([...table.tBodies]);
     const controlsByBody = new Map();
