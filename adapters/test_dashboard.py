@@ -2727,3 +2727,17 @@ class Dashboard(unittest.TestCase):
             "openai", rows, ZoneInfo("UTC"), NOW, ["credit=grant"], account="Example"
         )
         self.assertEqual(result, expected)
+
+    def test_grant_balances_never_borrow_another_rows_amounts(self):
+        class Disguised(str):
+            def __hash__(self):
+                return 1
+
+            def __eq__(self, other):
+                return isinstance(other, Disguised)
+
+        rows = [
+            ["Nov 1, 2029", "Inactive", Disguised("$0.00 / $120.00"), "-"],
+            ["Dec 1, 2029", "Active", Disguised("$54.00 / $120.00"), "Jan 4, 2030"],
+        ]
+        self.assertEqual(D["grants"]("openai", rows, ZONE, NOW, None)[0], 4500)

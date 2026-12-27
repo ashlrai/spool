@@ -370,13 +370,13 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
-            left, total = cents(balance)
+            left, total = cents(str.__str__(balance))
             scopes = grant_scopes(scope)
             if name != grant or "API" not in scopes:
                 continue
         else:
             received, state, balance, expires = row
-            left, total = cents(balance)
+            left, total = cents(str.__str__(balance))
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.
                 start = when(received)
