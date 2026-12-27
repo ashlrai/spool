@@ -1235,6 +1235,15 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
         self.assertIn(("exec", "--help"), self.calls)
 
+    def test_command_rows_with_trailing_space_are_commands(self):
+        _, commands = cloud.help_fields("Usage: codex\nCommands:\n  exec \n", "codex")
+        self.assertEqual(commands, {"exec"})
+        row = self.inspect("codex", "Commands:\n  exec \n", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
     def test_command_rows_with_aliases_still_expose_the_canonical_command(self):
         row = self.inspect("codex", "Commands:\n  e, exec <prompt>   Run non-interactively", {
             ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
