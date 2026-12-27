@@ -223,15 +223,13 @@ _BUTTONS = r"""
     var accountControls = Array.from(document.querySelectorAll('button,input[type="button" i],input[type="submit" i],input[type="reset" i],[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[href]'));
     for (const b of accountControls) {
         const aria = b.getAttribute('aria-label') || '';
+        const tag = (b.tagName || '').toUpperCase();
         if (/pagination/i.test(aria) ||
-            ((b.tagName || '').toUpperCase() === 'A' &&
-             /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
+            (tag === 'A' && /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        const value = (b.tagName || '').toUpperCase() === 'INPUT' ? (b.value || '').trim().replace(/\s+/g, ' ') : '';
-        const paging = [name, aria && aria.trim().replace(/\s+/g, ' '), value].some(v =>
-            PAGING.test(v));
-        if (paging) return '';
-        if ((b.tagName || '').toUpperCase() === 'A' && b.getAttribute('role') !== 'button') continue;
+        const value = tag === 'INPUT' ? (b.value || '').trim().replace(/\s+/g, ' ') : '';
+        if ([name, aria && aria.trim().replace(/\s+/g, ' '), value].some(v => PAGING.test(v))) return '';
+        if (tag === 'A' && b.getAttribute('role') !== 'button') continue;
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && (name.length <= 128 || Array.from(name).length <= 128) &&
             !b.closest('form,table,[aria-busy="true" i],[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
