@@ -207,6 +207,11 @@ class IssueTests(unittest.TestCase):
     def test_a_c1_string_terminator_does_not_swallow_the_log(self):
         self.assertEqual(newcomer.tail("\x1b]0;title\x9cvisible", 100), "    visible")
 
+    def test_an_8_bit_string_escape_leaves_no_text_behind(self):
+        for introducer in "\x90\x98\x9d\x9e\x9f":
+            with self.subTest(introducer=introducer):
+                self.assertEqual(newcomer.tail(introducer + "0;title\x9cvisible", 100), "    visible")
+
     def test_the_end_of_a_long_log_is_kept_and_github_takes_the_worst_case(self):
         shown = newcomer.tail("first\n" + "x\n" * 999 + "last", 2000)
         self.assertLessEqual(len(shown.splitlines()), 20)
