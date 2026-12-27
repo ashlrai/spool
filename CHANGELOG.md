@@ -3,6 +3,14 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.27 (2026-12-27)
+
+- The home and fleet views keep the agent marks consistent, show persistent agents with evidence, and distinguish provider-hosted work from local work. The phone shows persistent-agent reports too.
+- Usage views account for shared weekly and shorter windows without calling a blocked resource available; nested reset displays, model catalog observations, connection freshness and credit accounting are clearer.
+- The updater releases partial factory locks instead of waiting with them held; registry retry does not require draining unrelated work, and provider software status explains what is actually known.
+- The improvement loop records verified and held outcomes more accurately, avoids duplicated writable context, and includes a regression test for its own update path.
+- Provider routing and checks are more accurate, and public documentation uses the canonical Spool domain.
+
 ## v0.1.26 (2026-12-26)
 
 What changed since v0.1.25, in the words of those who did it.
