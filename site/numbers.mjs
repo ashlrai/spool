@@ -34,7 +34,7 @@ export function tell(n, at) {
   const others = n.people_without_account, commit = n.commit.slice(0, 12)
   return `# ${whole(n.verified)} verified changes
 
-This is the dated build snapshot, counted ${day(n.read_at)} at ${hour(n.read_at)}. A change counts here when GitHub had run the checks on its pull request, and they had passed before it was merged. Spool began on ${day(n.started_at)}. Of ${some(n.changes, 'change')} since then, ${whole(n.verified)} can show that.
+This is the dated build snapshot. It was made from the count of ${day(n.read_at)} at ${hour(n.read_at)}. A change counts here when GitHub had run the checks on its pull request, and they had passed before it was merged. Spool began on ${day(n.started_at)}. Of ${some(n.changes, 'change')} since then, ${whole(n.verified)} can show that.
 
 The repository schedules a count every 30 minutes; GitHub may run it later. You can get this snapshot [as JSON](https://spoolsf.com/numbers.json), and [the newest one](${REPO}/tree/numbers) is always on GitHub.
 

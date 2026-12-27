@@ -642,7 +642,7 @@ describe('site pages', { concurrency: 6 }, () => {
 
   test('The thread of the numbers has its words in the window and says each moment', () => withPage({ reducedMotion: 'reduce' }, async page => {
     await page.goto('/numbers')
-    await expect(page.locator('.numbers .hero').first().locator('p').first()).toContainText('counted January 3, 2028 at 00:00 UTC')
+    await expect(page.locator('.numbers .hero').first().locator('p').first()).toContainText('made from the count of January 3, 2028 at 00:00 UTC')
     for (const width of [320, 390, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 })
       for (const word of await page.locator('.curve').first().locator('.label, time').all()) {
