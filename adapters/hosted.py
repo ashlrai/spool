@@ -581,12 +581,11 @@ def grok_start(args, job):
         made = grok("POST", "", body).get("agent")
         if not isinstance(made, dict):
             made = {}
-    except OSError as failed:
-        if failed.args != (409,):
-            raise
+    except (OSError, InvalidReply) as failed:
+        # It can have begun anyway. Its identity is known, so ask for it.
         try:
             found = grok("GET", "/" + own)
-        except Refused:
+        except (OSError, InvalidReply, Refused):
             raise failed from None
         return started("grok", own, found.get("url"))
     return started("grok", made.get("id"), made.get("url"))
