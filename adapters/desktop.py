@@ -156,11 +156,10 @@ def read_rows():
         monotonic = time.monotonic
         deadline = monotonic() + 15
         # The reader's new session misses a SIGTERM or SIGHUP sent to this adapter, so unwind and stop it.
-        stops = (signal.SIGTERM, signal.SIGHUP)
         caught = []
         code = None
         try:
-            for number in stops:
+            for number in (signal.SIGTERM, signal.SIGHUP):
                 if signal.getsignal(number) == signal.SIG_DFL:
                     # Record first: the signal can arrive as soon as its handler is installed.
                     caught.append(number)
