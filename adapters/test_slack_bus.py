@@ -124,6 +124,17 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(json.loads(body), data)
         self.assertLess(len(body), 15 * 4096 + 1000)
 
+    def test_a_reply_page_blocked_by_a_pending_post_says_to_reconcile_it(self):
+        local = bus.Local.__new__(bus.Local)
+        local.scope, local.argv, local.environment = "0" * 64, ["spool"], {}
+        item = dict(version=1, pool_sha256=local.scope, id="issue", check_local_receipt=True,
+                    state="reconcile_required", pending_id="pending")
+        completed = SimpleNamespace(returncode=1, stdout=json.dumps(item).encode("utf8"))
+        with patch.object(bus.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(bus.Hold, "reconcile_required") as held:
+                local.call("receive-page", "issue", "2" * 64, {"rows": []})
+        self.assertEqual(held.exception.details, {"id": "pending", "next": "reconcile"})
+
     def test_reply_boundaries_are_parsed_once(self):
         root, after = "1700000000.000001", "1700000000.000002"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

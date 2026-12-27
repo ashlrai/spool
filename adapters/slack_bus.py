@@ -288,7 +288,7 @@ class Local:
             if item["state"] == "reconcile_required":
                 pending = item.get("pending_id")
                 check(_matches(NAME, pending) and pending != msg)
-                raise Hold("reconcile_required", id=pending)
+                raise Hold("reconcile_required", id=pending, next="reconcile")
             raise Hold(item["state"])
         check(completed.returncode == 0, "local_hold")
         item = decode(completed.stdout)
