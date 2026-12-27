@@ -193,7 +193,11 @@ def executable(name):
         # Path.is_file can raise on an unreadable PATH entry and end the search.
         if listed is None or folded in listed:
             candidate = parent / program
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            if os.path.isfile(candidate):
+                if not os.access(candidate, os.X_OK):
+                    # It is on PATH, so it is not missing. A later folder can still hold one that runs.
+                    unreadable = True
+                    continue
                 # A local folder can hold a link to a program on another computer's share.
                 require(not WINDOWS or not os.path.realpath(candidate).startswith("\\\\"))
                 return candidate

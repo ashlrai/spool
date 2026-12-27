@@ -1039,6 +1039,20 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
                 self.assertEqual(run.call_args.args[0], exe)
 
+    @unittest.skipIf(access.WINDOWS, "POSIX permissions")
+    def test_a_program_without_execute_permission_is_unknown_unless_a_later_one_runs(self):
+        exe = self.stub("codex")
+        first = self.root / "first"
+        first.mkdir()
+        blocked = first / "codex"
+        blocked.touch()
+        blocked.chmod(0o600)
+        with patch.object(access, "SEARCH", (first,)), patch.object(access, "run") as run:
+            self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
+            run.assert_not_called()
+        with patch.object(access, "SEARCH", (first, self.root)):
+            self.assertEqual(access.executable("codex"), exe)
+
     def test_unreadable_path_listing_is_attempted_once(self):
         entries = access.path_listings()
         with patch.object(access.os, "listdir", side_effect=PermissionError) as listdir:
