@@ -2798,6 +2798,15 @@ print(json.dumps(%r))
             usage.agy_models("agy", ".", {})
         self.assertEqual(events, ["cancel", "join", "stop"])
 
+    def test_agy_models_kills_the_cli_when_the_deadline_interrupts_cleanup(self):
+        child = Mock(stdout=Mock(read=Mock(return_value=b"")), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, WINDOWS=True, spawn=Mock(return_value=child),
+            stop=Mock(side_effect=TimeoutError), Timer=Mock()
+        ), self.assertRaises(TimeoutError):
+            usage.agy_models("agy", ".", {})
+        child.kill.assert_called_once_with()
+
     def test_a_silent_codex_model_list_keeps_the_limits(self):
         ended = threading.Event()
         row = {"model": "gpt-6.3-astra", "isDefault": True, "defaultReasoningEffort": "medium"}

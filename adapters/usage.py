@@ -600,9 +600,14 @@ def agy_models(binary, cwd, env, timeout=10):
         said = child.stdout.read(MAX_BYTES + 1)
         require(len(said) <= MAX_BYTES and child.wait() == 0)
     finally:
-        timer.cancel()
-        timer.join()
-        stop(child)
+        try:
+            timer.cancel()
+            timer.join()
+            stop(child)
+        except TimeoutError:
+            # The fetch's alarm can cut this cleanup short. Leave nothing running.
+            kill_group(child)
+            raise
     require(not expired)
     models = {}
     seen = set()
