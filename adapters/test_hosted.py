@@ -1488,6 +1488,21 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(programs, [str(self.root / "codex")])
         self.assertEqual(which.call_count, 1)
 
+    def test_a_repeated_codex_start_before_confirmation_says_what_happened(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.started"}\n')
+        args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+        with patch.object(hosted.shutil, "which", return_value=str(self.root / "codex")), \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+            said = hosted.answer(args)
+        self.assertEqual(said["state"], "unclear")
+        self.assertIn("already exists", said["why"])
+        self.assertIn("no new session was started", said["why"])
+        self.assertIn("may still be running", said["why"])
+        self.assertIn(hosted.PAGES["codex"], said["why"])
+
     def test_a_codex_start_timeout_says_what_to_do_next(self):
         args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
                                          seconds=10, routine=None, organization=None, most_acus=None, model=None)

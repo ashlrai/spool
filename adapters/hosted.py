@@ -689,6 +689,10 @@ def answer(args):
             return act(args, job)
         except Refused as no:
             return dict(state="refused", why=str(no))
+        except FileExistsError:
+            return dict(state="unclear", why="A Codex job log already exists, so no new session was started, but no "
+                                             "usable session identity is recorded. An earlier start may still be "
+                                             f"running. Look for one at {PAGES[args.maker]} before trying again.")
         except CodexStartTimeout:
             return dict(state="unclear", why=f"{args.maker} did not say within {args.seconds} seconds that it "
                                              f"started a session. The session may still start. Look for one at "
