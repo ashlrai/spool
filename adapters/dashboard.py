@@ -8,7 +8,7 @@ Use an IANA timezone matching the display. No background sign-in or requests.
 
 import argparse
 import contextlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import errno
 import fcntl
 from fractions import Fraction
@@ -506,7 +506,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                     r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
                 )
                 require(match)
-                end = date_time(match[1], ZoneInfo("UTC"))
+                end = date_time(match[1], timezone.utc)
                 if end // 60 <= now // 60:
                     raise ResetDue()
                 require(now < end <= now + 7 * 86400)

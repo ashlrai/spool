@@ -373,6 +373,17 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read("1% used", "Resets " + invalid)
 
+    def test_grok_utc_reset_does_not_need_the_time_zone_database(self):
+        rows = [["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]]
+        unavailable = mock.Mock(side_effect=OSError("database missing"))
+        with mock.patch.dict(D["normalize"].__globals__, {"ZoneInfo": unavailable}):
+            result = D["normalize"]("grok", rows, ZONE, NOW, ["weekly=plan"])
+        self.assertEqual(
+            result["windows"]["plan"]["reset_at"],
+            int(datetime.datetime(2030, 1, 7, tzinfo=ZoneInfo("UTC")).timestamp()),
+        )
+        unavailable.assert_not_called()
+
     def test_grok_reset_minute_is_reported_as_reset_due(self):
         due = int(datetime.datetime(2030, 1, 7, tzinfo=ZoneInfo("UTC")).timestamp())
         rows = [["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]]
