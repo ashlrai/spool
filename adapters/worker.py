@@ -300,7 +300,7 @@ class Steps:
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
-        self.spent, self.said = {}, []
+        self.spent, self.said, self.new = {}, [], False
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -338,6 +338,9 @@ class Steps:
             self.spent[message.get("id")] = row
         elif change.get("usage"):
             self.spent[change.get("step_index", len(self.spent))] = counts(change["usage"], model=change.get("model"))
+        else:
+            return
+        self.new = True
 
     def used(self):
         """One row for each model, with the most tokens first."""
@@ -349,8 +352,9 @@ class Steps:
         return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
-        used = self.used()
-        if self.on and used != self.said:
+        used = self.used() if self.on and self.new else self.said
+        self.new = False
+        if used != self.said:
             self.said = used
             while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
                 used = used[:-1]
@@ -943,6 +947,7 @@ def api_request(args, task, role):
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
         args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
+        args.steps.new = True
         return api_result(provider, data, strict=args.replace and role == "writer")
     finally:
         conn.close()

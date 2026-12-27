@@ -8,10 +8,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
+import worker
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -297,6 +299,18 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         done = self.start("pathlib.Path('sum.py').write_bytes(b'\\xff')")
         self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
         self.assertEqual(done.stderr, "a changed file is not UTF-8 text\n")
+
+    def test_token_use_is_counted_only_when_there_is_more_of_it(self):
+        with mock.patch.dict(os.environ, LC_SPOOL_TRACE="1"), mock.patch.object(worker.Steps, "write"):
+            steps = worker.Steps()
+            with mock.patch.object(steps, "used", wraps=steps.used) as used:
+                for count, name in enumerate(("a", "b"), 1):
+                    steps.spend(dict(type="assistant", message=dict(id=name, usage=dict(input_tokens=1))))
+                    steps.flush()
+                    steps.spend(dict(type="user"))
+                    steps.flush()
+                    self.assertEqual(used.call_count, count)
+            self.assertEqual(steps.said, [{"input": 2}])
 
     def test_a_reader_reports_and_changes_nothing(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
