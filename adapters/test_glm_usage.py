@@ -1707,6 +1707,23 @@ class GlmTests(unittest.TestCase):
         )
         self.assertFalse(os.get_blocking(read_end))
 
+    @unittest.skipIf(glm_usage.WINDOWS, "Windows leaves pipe blocking unchanged.")
+    def test_blocking_stdin_needs_no_mode_changes(self):
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        self.addCleanup(os.close, write_end)
+        self.stdin.fileno.return_value = read_end
+        self.assertTrue(os.get_blocking(read_end))
+        with patch.object(glm_usage.os, "set_blocking", wraps=os.set_blocking) as change:
+            for _ in range(10):
+                self.invoke(
+                    envelope(SHORT),
+                    expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+                )
+        self.assertEqual(change.call_count, 0)
+        self.assertEqual(self.stdin.buffer.read.call_count, 10)
+        self.assertTrue(os.get_blocking(read_end))
+
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
         self.invoke(b"", reason="terminal")
