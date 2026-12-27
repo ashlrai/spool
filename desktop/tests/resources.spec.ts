@@ -4,6 +4,7 @@ import { expect, type Page } from '@playwright/test'
 import { visit } from './app'
 import { demo, offered } from './demo'
 import { createFleet, nativeBridge, test } from './native'
+import { limitedUntil } from '../src/model'
 import type { Operation, Reading, Snapshot, TopologyReport, Worker } from '../src/types'
 
 const row=(page:Page,name:string)=>page.locator('.rsRow',{has:page.getByRole('button',{name,exact:true})})
@@ -254,6 +255,66 @@ test('the worker switch, account pause and age of a reading are independent',asy
   await page.getByRole('button',{name:'Show it',exact:true}).click()
   await expect(row(page,'parked').locator('.rsState')).toHaveText('OffIn the pool file')
   await expect(row(page,'parked').getByRole('switch')).toBeDisabled()
+})
+
+test('a worker waits for every exhausted limit that belongs to it, not the first one',async({page})=>{
+  const now=Math.floor(Date.now()/1000), day=now+3600, week=now+3*86400, later=now+4*86400, pause=now+1200
+  const reading=(reset_at:number|null,remaining=0,extra:Partial<Reading>={}):Reading=>({kind:'observed',limit:100,used:100-remaining,remaining,
+    observed_at:now-20,observed_remaining_bps:remaining*100,reset_at,expires_at:null,expired:false,error:null,valid_until:now+600,...extra})
+  const plan={...offered.groups.xai,windows:[],paused_until:null}, held={...plan,paused_until:pause}, heldLater={...plan,paused_until:later}
+  const worker=(windows:string[],more:Partial<Worker>={}):Worker=>({...offered.workers.codex,uses:null,account:null,provider:null,group:'plan',windows,units:1,state:'blocked',
+    observation:null,blocked:'quota exhausted in window day',...more})
+  const workers={
+    both:worker(['day','week']),
+    shorter:worker(['day','week'],{group:'held',blocked:'group held paused until later'}),
+    longer:worker(['day','week'],{group:'heldLater',blocked:'group heldLater paused until later'}),
+    quotaAndPause:worker(['day','week'],{group:'held'}),
+    pauseOnly:worker(['available'],{group:'held',blocked:'group held paused until later'}),
+    unknownPause:worker(['available'],{blocked:'group plan paused until later'}),
+    positive:worker(['day','available']),
+    scoped:worker(['day']),
+    partial:worker(['day','insufficient'],{units:2}),
+    missing:worker(['day','missing']),
+    uncertain:worker(['day','uncertain']),
+    unreadReset:worker(['day','unreadReset']),
+    oldEmpty:worker(['day','oldEmpty']),
+    doubt:worker(['day','doubt']),
+    ended:worker(['day','ended']),
+    groupCap:worker(['day','week'],{group:'spent'}),
+    expiring:worker(['day','week'],{group:'expiring'}),
+    expiryOnly:worker(['day','expiryOnly']),
+    futureReading:worker(['day','futureReading']),
+    rolling:worker(['day','rolling'],{units:2}),
+    credit:worker(['day','credit']),
+    groupOnly:worker(['day','week'],{blocked:'quota exhausted in plan'}),
+    unrelated:worker(['day','week'],{blocked:'no free slots in plan'}),
+  }
+  const snapshot:Snapshot={...offered,as_of:now,workers,accounts:[],actions:{},eligible_actions:{},disabled_workers:{},queue:{...offered.queue,jobs:[],away:[]},
+    groups:{plan,held,heldLater,spent:{...plan,limit:1,used:1},expiring:{...plan,expires_at:now+2*86400}},windows:{day:reading(day),week:reading(week),
+      available:reading(week,90),insufficient:reading(week,1),missing:reading(null,0,{observed_at:null,observed_remaining_bps:null,used:null,error:'missing observation'}),
+      uncertain:reading(week,90,{error:'stale observation',valid_until:now-1}),unreadReset:reading(null),
+      oldEmpty:reading(week,0,{error:'stale observation',valid_until:now-1}),doubt:reading(week,0,{doubt:true}),
+      ended:reading(week,0,{expired:true}),expiryOnly:reading(week,0,{kind:'expires',expires_at:week}),
+      futureReading:reading(week,0,{observed_at:now+1}),rolling:reading(week,0,{kind:'rolling'}),
+      credit:{...reading(week),credit:{ends_at:week}} as Reading}}
+  const expected:Record<keyof typeof workers,number|null>={both:week,shorter:week,longer:later,quotaAndPause:week,pauseOnly:pause,unknownPause:null,positive:day,scoped:day,partial:week,missing:null,uncertain:null,
+    unreadReset:null,oldEmpty:week,doubt:null,ended:null,groupCap:null,expiring:null,expiryOnly:null,futureReading:null,rolling:null,credit:null,groupOnly:null,unrelated:null}
+  for(const id of Object.keys(workers) as (keyof typeof workers)[])expect(limitedUntil(snapshot,workers[id]),id).toBe(expected[id])
+  for(const w of Object.values(workers))w.leader_blocked=w.blocked
+  snapshot.actions=Object.fromEntries(['shorter','longer','missing'].map(id=>[id,{readers:[],writer:id}]))
+  await demo(page,{snapshot},now)
+  const details=page.getByRole('complementary',{name:'Leader'}).locator('.disclosure')
+  await expect(details.locator('summary')).toContainText('shorter is back in 3d')
+  await details.locator('summary').click()
+  await expect(details).toContainText('longer: used up, back in 4d.')
+  await expect(details).toContainText('missing: used up.')
+  await visit(page,'Everything')
+  const date=(at:number)=>new Date(at*1000).toLocaleDateString([],{month:'short',day:'numeric'})
+  await expect(row(page,'both').locator('.rsState')).toHaveText('LimitedUntil '+date(week))
+  await expect(row(page,'shorter').locator('.rsState')).toHaveText('LimitedUntil '+date(week))
+  await expect(row(page,'longer').locator('.rsState')).toHaveText('LimitedPaused until '+date(later))
+  await expect(row(page,'positive').locator('.rsState')).toHaveText('Limited')
+  await expect(row(page,'unreadReset').locator('.rsState')).toHaveText('Limited')
 })
 
 test('whatever keeps an agent from work is said beside it in plain words, and only once',async({page})=>{
