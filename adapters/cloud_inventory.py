@@ -211,7 +211,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
     until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
-    env = environment(cwd)
+    env = environment_for(cwd, SEARCH, WINDOWS, os.environ.get("SystemRoot", ""))
     if profile is not None:
         # Only the supported active-session metadata command needs the
         # operator's default Claude directory. HOME and cwd stay disposable.

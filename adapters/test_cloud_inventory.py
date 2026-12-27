@@ -513,6 +513,26 @@ class InventoryTests(unittest.TestCase):
                     cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5,
                               profile=self.root / ".claude")
 
+    def test_child_start_does_not_copy_the_cached_environment(self):
+        copies = []
+
+        class Settings(dict):
+            def copy(self):
+                copies.append(1)
+                return dict(self)
+
+        child = Mock(returncode=0)
+        child.wait.return_value = 0
+        child.stdout = io.BytesIO(b"ok\n")
+        with patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "environment_for", return_value=Settings()), \
+                patch.object(os, "killpg", create=True), \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True), \
+                patch.object(subprocess, "Popen", return_value=child):
+            self.assertEqual(cloud.run(self.root / "codex", ["--version"], self.root,
+                                       time.monotonic() + 5), "ok\n")
+        self.assertEqual(copies, [])
+
     def test_changed_child_environment_does_not_affect_later_starts(self):
         env = cloud.environment(self.root)
         env["OPENAI_API_KEY"] = "PRIVATE_key"
@@ -605,12 +625,12 @@ class InventoryTests(unittest.TestCase):
     def test_expired_environment_setup_does_not_start_a_cli(self):
         clock = [0.0]
 
-        def environment(folder):
+        def environment_for(folder, entries, windows, root):
             clock[0] = 5.0
             return {}
 
         with patch.object(cloud.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(cloud, "environment", environment), \
+                patch.object(cloud, "environment_for", environment_for), \
                 patch.object(cloud, "MAC", False), \
                 patch.object(subprocess, "Popen") as popen:
             with self.assertRaises(TimeoutError):
