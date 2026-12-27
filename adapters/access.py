@@ -221,7 +221,9 @@ def run(exe, tool, args, folder, deadline):
                 '(deny file-write* (subpath (param "PROFILE")))')
         # Only the exact, advertised Antigravity status operation verifies
         # its current sign-in with Google. Help probes stay offline.
-        if not (tool == "agy" and status):
+        if tool == "agy" and status:
+            rule += " (deny network-inbound) (deny network-bind)"
+        else:
             rule += " (deny network*)"
         profile = Path(env["HOME"]) if status and "HOME" in env else Path.home()
         require(profile.is_absolute())

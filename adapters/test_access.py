@@ -1113,6 +1113,19 @@ class Readiness(unittest.TestCase):
             self.assertLess(rule.index('(allow file-write*'),
                             rule.index('(deny file-write* (subpath (param "PROFILE")))'))
 
+    def test_macos_antigravity_status_cannot_listen_for_network_input(self):
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE"))
+        fake.wait.return_value = 0
+        with patch.object(access, "MAC", True):
+            with patch.object(access.subprocess, "Popen", return_value=fake) as start:
+                access.run(self.root, "agy", ("login", "--status"), self.root, time.monotonic()+2)
+        argv = start.call_args.args[0]
+        rule = argv[argv.index("-p") + 1]
+        self.assertIn("(deny network-inbound)", rule)
+        self.assertIn("(deny network-bind)", rule)
+        self.assertNotIn("(deny network*)", rule)
+        self.assertNotIn("(deny network-outbound)", rule)
+
     def test_macos_help_probes_also_block_writes_to_the_real_home(self):
         folder = self.root / "temporary"
         fake = Mock(returncode=0, stdout=io.BytesIO(b"codex-cli 0.179.0"))
