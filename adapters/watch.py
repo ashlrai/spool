@@ -153,7 +153,15 @@ def fingerprint(path, collect=None, before=None):
     if before is None:
         before = stamp(path)
     # A rename between lstat and open must not redirect us to a link or block on a FIFO.
-    fd = os.open(path, open_flags())
+    while True:
+        try:
+            fd = os.open(path, open_flags())
+            break
+        except OSError as error:
+            # A full file table or low memory passes. It says nothing about the file.
+            if error.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+                raise
+            time.sleep(1)
     try:
         stream = os.fdopen(fd, "rb")
     except BaseException:

@@ -1738,6 +1738,24 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_full_file_table_does_not_refuse_a_touched_input(self):
+        pins = watch.Pins()
+        pins.pin(self.guard, "verify_file")
+        info = self.guard.stat()
+        os.utime(self.guard, ns=(info.st_atime_ns, info.st_mtime_ns + 2000000000))
+        real_open = os.open
+        full = iter([True, False])
+
+        def open_once_full(path, flags):
+            if next(full):
+                raise OSError(errno.ENFILE, "PRIVATE")
+            return real_open(path, flags)
+
+        with patch.object(watch, "time") as clock:
+            with patch.object(watch.os, "open", open_once_full):
+                pins.check()
+        clock.sleep.assert_called_once_with(1)
+
     def test_touched_verify_file_is_not_statted_twice_before_rehashing(self):
         pins = watch.Pins()
         pins.pin(self.guard, "verify_file")
