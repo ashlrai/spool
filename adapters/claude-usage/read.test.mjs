@@ -1834,6 +1834,18 @@ test("when Claude cannot fetch limits, say when to read them again", async () =>
   );
 });
 
+test("an event that fails while it is read cannot expose its own words", async () => {
+  const data = events();
+  Object.defineProperty(data[1], "session_id", {
+    get() {
+      throw new Error("PRIVATE");
+    },
+  });
+  const end = await collect(mock([builtin], data, {}), {}, {}).catch((e) => e);
+  assert.equal(end.constructor, Error);
+  assert.equal(end.message, "No reliable Claude usage observation");
+});
+
 test("a malformed usage report is no evidence of a missing plan", async () => {
   for (const value of [false, 0, ""]) {
     const data = events();

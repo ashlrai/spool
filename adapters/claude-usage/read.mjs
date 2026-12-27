@@ -459,6 +459,9 @@ export async function collect(query, options, config) {
       }, 30000);
     });
     return await Promise.race([run(), timeout]);
+  } catch (error) {
+    check(error instanceof Told);
+    throw error;
   } finally {
     closed = true;
     clearTimeout(timer);
