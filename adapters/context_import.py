@@ -324,7 +324,8 @@ def read_source(args):
         require(member is None, "member_requires_zip_input_or_remove_member")
         name = path.name
     if args.source == "chatgpt":
-        require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
+        require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name),
+                "conversation_file_select_conversations_json_or_numbered_conversations_json")
     elif args.source == "project":
         require(name in PROJECT, "project_file_select_" + "_or_".join(Path(p).stem for p in PROJECT) + "_md")
     else:

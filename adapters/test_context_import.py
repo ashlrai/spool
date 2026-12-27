@@ -1288,6 +1288,15 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
 
+    def test_wrong_chatgpt_file_reason_names_the_file_to_select(self):
+        reason = "conversation_file_select_conversations_json_or_numbered_conversations_json"
+        for name, extra in (("user.json", []), ("chat.html", []), ("export.zip", ["--member", "user.json"])):
+            args = self.args("chatgpt", self.root / name, *SCOPE, *extra)
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 
