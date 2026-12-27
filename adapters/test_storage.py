@@ -2313,6 +2313,17 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
                 self.assertEqual(report["refused"], {})
 
+    def test_a_relative_lm_studio_download_folder_does_not_reach_the_working_directory(self):
+        base = self.home / ".lmstudio"
+        self.file(base / "models/maker/Chat-4bit/model.safetensors")
+        self.file(self.root / "job/maker/Decoy/model.safetensors")
+        self.file(base / "settings.json", json.dumps({"downloadsFolder": "job"}).encode())
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        models = self.models()
+        self.assertIn("Chat-4bit", models)
+        self.assertNotIn("Decoy", models)
+
     def test_deeply_nested_settings_hide_no_lm_studio_models(self):
         self.file(self.home / ".lmstudio/settings.json", b"[[]]")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
