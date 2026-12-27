@@ -11,6 +11,21 @@ const places={desktop:'in its app',terminal:'in a terminal',editor:'in an editor
 /** A session without a sign of life for so long is over, as far as anybody can tell. */
 const LATELY=900
 
+/** Outside scanners report activity, not a provider-authenticated execution. A stale
+ * cached observation must not stay in the live loop if the scanner stops reporting. */
+export const outsideKey=(s:Outside)=>s.mark+':'+(s.id??[s.app,s.folder,s.since].join(':'))
+export function outsideWorking(sessions:Outside[],now:number){
+  const seen=new Set<string>()
+  return sessions.filter(s=>{
+    if(!s.working||!Number.isSafeInteger(s.seen)||s.seen<=0||s.seen>now||now-s.seen>=LATELY)return false
+    const key=outsideKey(s)
+    if(seen.has(key))return false
+    seen.add(key)
+    return true
+  })
+}
+export const outsideWorkLabel=(s:Outside)=>s.tool+', activity observed outside Spool on this computer; provider session unverified'
+
 /** What the person does outside Spool with this account, or null. It says nothing about jobs: whether
     Spool may use the account is another thing, and both are shown. `live` lets its threads run. */
 export function outsideOf(app:Pick<App,'outside'|'snapshot'|'now'>,id:string):null|{words:string;agents:number;live:boolean;say:string;tip:ReactNode}{

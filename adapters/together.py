@@ -55,6 +55,7 @@ def swift(test, define, source, *flags, data=b""):
 
 def cases(test, jobs):
     """Run every (fields, function). Each function gets a fresh copy of the test."""
+    jobs = list(jobs)  # Read twice below, which would exhaust a generator.
     def run(job):
         copy = type(test)(test._testMethodName)
         try:

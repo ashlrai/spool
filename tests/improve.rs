@@ -1441,6 +1441,38 @@ fn a_judge_reads_the_largest_changes_first_and_only_what_fits() {
 }
 
 #[test]
+fn an_unfit_small_judge_does_not_block_a_fitting_authorized_judge() {
+    let f = Factory::new();
+    f.lands_first();
+    f.json(&["improve", "pause"]);
+    landed(&f, &[("defect", "needs review", 1)], 1);
+    let pool = f.root().join("pool.json");
+    edit(&pool, |pool| {
+        let mut small = pool["resources"]["bob"].clone();
+        small["context_bytes"] = json!(1);
+        pool["resources"]["small"] = small;
+        pool["actions"]["small"] = json!({"writer":"small"});
+        pool["resources"]["bob"]["context_bytes"] = json!(1);
+    });
+    assert_eq!(f.pass()["unread"]["changes"], 1);
+    assert!(f.requests("faults").is_empty());
+    edit(&pool, |pool| {
+        pool["resources"]["bob"]["context_bytes"] = json!(65_536);
+    });
+    f.turns(2);
+    let requests = f.requests("faults");
+    assert_eq!(requests.len(), 1, "the change still needs a judge");
+    assert_eq!(requests[0]["by"], "bob");
+    assert!(
+        requests[0]["files"]["100.diff"]
+            .as_str()
+            .unwrap()
+            .contains("needs review")
+    );
+    assert_eq!(f.pass()["unread"]["changes"], 0);
+}
+
+#[test]
 fn while_others_are_out_a_judge_waits_for_more_to_read() {
     let f = Factory::new();
     f.lands_first();

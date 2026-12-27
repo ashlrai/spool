@@ -179,6 +179,21 @@ impl Red {
     fn repairing(&self) -> bool {
         self.repair.as_ref().is_some_and(|repair| !repair.done)
     }
+
+    fn repair_status(&self) -> Option<String> {
+        let repair = self.repair.as_ref().filter(|repair| !repair.done)?;
+        Some(repair.why.clone().unwrap_or_else(|| {
+            let status = if repair.queued() {
+                "A repair job has the whole request"
+            } else {
+                "The repair is waiting to be queued"
+            };
+            format!(
+                "Still failing on GitHub: {}. {status}",
+                self.names.join(", ")
+            )
+        }))
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1450,12 +1465,9 @@ impl<'a> Hub<'a> {
             red.repair = Some(repair::Request::new(self, head, &candidate, bad)?);
         }
         let red = d.red.as_ref().expect("recorded failed checks");
-        if red.repairing() {
+        if let Some(why) = red.repair_status() {
             d.stage = Stage::Failing;
-            d.why = Some(format!(
-                "Still failing on GitHub: {}. A repair job has the whole request",
-                red.names.join(", ")
-            ));
+            d.why = Some(why);
             return Ok(true);
         }
         Ok(false)

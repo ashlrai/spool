@@ -2,8 +2,9 @@ import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
 import { appearanceResting, glance, mateWork, mood, resting } from '../src/accounts'
 import { demo, stuck } from './demo'
+import { reportedCloudWorking } from '../src/reportedCloud'
 import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
-import type { Account, Job, Operation, Reading, Snapshot, Worker } from '../src/types'
+import type { Account, Job, Operation, Outside, Reading, ReportedCloud, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
 // A worker can load this file minutes before a test starts. For exact ages
@@ -27,7 +28,7 @@ async function countDates(page:Page){
   return ()=>page.evaluate(()=>(window as unknown as {drawn:number}).drawn)
 }
 /** Starts the app on this fleet. What it returns is what the page asked so far. */
-async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
+async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',outside:Outside[]=[],cloudFeed:{on:boolean;reported_cloud?:unknown;respond?:(on:boolean|undefined)=>unknown}={on:true}){
   const asked:Operation[]=[]
   const snapshot={pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
@@ -42,6 +43,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
     if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
+    if(r.op==='outside')return cloudFeed.respond?cloudFeed.respond(r.on):{...cloudFeed,sessions:outside}
     if(r.op==='activity')return {as_of:now,since:0,runs:[],unreadable:0,truncated:false,hands_stopped:false}
     if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed'].includes(j.status)||j.updated_at>=(r.since??0))}}
     if(r.op==='trace')return []
@@ -213,7 +215,8 @@ test('only fresh owner-local activity reports move persistent marks, separately 
   snapshot.accounts![5].teammate!.state='idle'
   snapshot.queue.jobs=[{...job('blocked-route','dot',false),status:'blocked',reason:'no_eligible_route',writer:null} as Job];snapshot.queue.counts={blocked:1}
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
-  await expect(page.getByRole('heading',{name:'1 job waiting',level:1})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Local activity',level:1})).toBeVisible()
+  await expect(page.getByRole('region',{name:'Waiting'})).toBeVisible()
   await expect(page.locator('.bead.localActivity')).toHaveCount(2)
   snapshot.workers.dot=agent('dot',{provider:'chatgpt-dot'})
   snapshot.accounts![0].workers=['dot']
@@ -229,8 +232,8 @@ test('only fresh owner-local activity reports move persistent marks, separately 
 
 test('every bead stays on the thread, on top of it, all the way round',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
-  await page.clock.install()
-  await boot(page)
+  await page.clock.install({time:now*1000})
+  const {snapshot}=await boot(page)
   const seen=new Set<string>()
   for(let part=0;part<8;part++){
     await expect.poll(async()=>{
@@ -249,7 +252,14 @@ test('every bead stays on the thread, on top of it, all the way round',async({pa
       if(on.length===3&&on.every(Boolean))seen.add(at)
       return on
     },{message:'part '+part}).toEqual([true,true,true])
-    await page.clock.fastForward(33_750)
+    // Keep the synthetic queue observations current while testing a whole orbit.
+    // No real queue reading is promised to remain fresh for a 270s animation.
+    for(const ms of [16_875,16_875]){
+      await page.clock.fastForward(ms)
+      snapshot.as_of=Math.floor(await page.evaluate(()=>Date.now()/1000))
+      await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+      await expect(beads(page)).toHaveCount(3)
+    }
   }
   expect(seen.size).toBe(8)
 })
@@ -349,6 +359,159 @@ test('the loop stands still once the queue has stopped',async({page})=>{
   await boot(page,s=>{s.queue.consumer_active=false})
   await expect(beads(page)).toHaveCount(3)
   expect(await moves(page)).toBe(false)
+})
+
+test('Home keeps hosted, local, outside and persistent evidence separate and deduplicated',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
+  await page.setViewportSize({width:680,height:930})
+  const outside=(id:string,more:Partial<Outside>={}):Outside=>({id,tool:'Codex',mark:'codex',folder:'example',since:now-100,seen:now-10,agents:1,working:true,...more})
+  const direct=job('local-call','claude')
+  const hosted={...job('hosted-call','cloud'),run:'hosted-call',away:{id:41,title:'Hosted work',status:'A session works on it.'}} as unknown as Job
+  const persistent=(id:string,name:string,mark:string,seen:number,activity?:NonNullable<Account['teammate']>['activity']):Account=>({id,name,kind:'Persistent agent',mark,state:'no_limit',groups:[],workers:[],limits:[],teammate:{kind:mark,state:'working',seen_at:seen,open:[{number:1,title:'Reported work',url:'https://github.com/example/repo/pull/1'}],activity}})
+  const local=persistent('dot','OpenAI Dot','chatgpt-dot',now-1,{source:'owner_local',at:now-5,until:now+115})
+  const reported=persistent('duet','Claude Duet','claude-duet',now-10)
+  const expired=persistent('old','Old report','instinct',now-86401,{source:'owner_local',at:now-121,until:now-1})
+  await boot(page,s=>{
+    s.disabled_workers.cloud=agent('cloud',{provider:'claude',target:{kind:'hosted_session',provider:'claude'}} as Partial<Worker>)
+    s.queue.jobs=[direct];s.queue.away=[hosted,hosted];s.queue.counts={running:1}
+    s.accounts=[local,local,reported,expired]
+  },'light',[outside('external'),outside('external'),outside(direct.id),outside('stale',{seen:now-901}),outside('future',{seen:now+1}),outside('idle',{working:false})])
+  await expect(page.getByRole('heading',{name:'2 work entries',level:1})).toBeVisible()
+  await expect(beads(page)).toHaveCount(5)
+  await expect(beads(page).and(page.getByRole('button',{name:/hosted-call, hosted session/}))).toHaveCount(1)
+  const external=beads(page).and(page.getByRole('button',{name:/Codex, activity observed outside Spool/}))
+  await expect(external).toHaveCount(2) // Exact outside duplicate collapsed; cross-provider ID collision remains separate.
+  await expect(external.first().locator('img')).toHaveAttribute('data-brand','codex')
+  await expect(external.first()).toHaveClass(/outsideActivity/)
+  await expect(page.locator('.bead.localActivity')).toHaveCount(1)
+  const recent=page.getByRole('list',{name:'Reported persistent agents'})
+  await expect(recent.getByRole('button',{name:/Claude Duet, recent reported evidence; live session unconfirmed/})).toHaveCount(1)
+  await expect(recent).not.toContainText('Old report')
+  await expect(recent.getByRole('button')).toHaveCount(1)
+  const working=page.getByRole('region',{name:'Working now'})
+  await expect(working).toContainText('hosted session')
+  await expect(working).toContainText('OpenAI Dot')
+  await expect(working).toContainText('activity observed outside Spool')
+  await expect(working).not.toContainText('Old report')
+  await expect(page.getByRole('region',{name:'Persistent agent evidence'})).toContainText('Current status not confirmed')
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+})
+
+test('a stale queue does not move the loop, while fresh independent observations remain separate',async({page})=>{
+  await page.clock.install({time:now*1000})
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const outside:Outside={id:'external',tool:'Codex',mark:'codex',folder:'example',since:now-100,seen:now-10,agents:1,working:true}
+  const {snapshot}=await boot(page,s=>{
+    s.as_of=now-31
+    s.workers.cloud=agent('cloud',{target:{kind:'hosted_session',provider:'claude'}} as Partial<Worker>)
+    s.queue.away=[{...job('hosted-old','cloud'),away:{id:41,title:'Hosted work',status:'A session works on it.'}} as unknown as Job]
+    s.accounts=[{id:'dot',name:'OpenAI Dot',kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],teammate:{kind:'chatgpt-dot',state:'unseen',open:[],activity:{source:'owner_local',at:now-1,until:now+119}}}]
+  },'light',[outside])
+  await expect(page.getByRole('heading',{name:'Local activity',level:1})).toBeVisible()
+  await expect(beads(page)).toHaveCount(2)
+  const last=page.getByRole('region',{name:'Last observed work'})
+  await expect(last).toContainText('Current status unknown')
+  await expect(last).toContainText('hosted-old')
+  await expect(last).toContainText('first')
+  await expect(page.getByRole('region',{name:'Working now'})).not.toContainText('hosted-old')
+  await expect(beads(page).and(page.locator('.outsideActivity'))).toHaveCount(1)
+  await page.clock.fastForward(901000)
+  await expect(page.getByRole('heading',{name:'Last queue reading',level:1})).toBeVisible()
+  await expect(beads(page)).toHaveCount(0)
+  await expect.poll(()=>moves(page)).toBe(false)
+  snapshot.as_of=now+901
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(beads(page)).toHaveCount(4)
+  await expect(last).toHaveCount(0)
+})
+
+test('owner-local external cloud reports appear separately from jobs and expire without exposing IDs',async({page})=>{
+  await page.clock.install({time:now*1000})
+  await page.setViewportSize({width:680,height:930})
+  const report=(mark:'codex'|'devin',hex:string,more:Partial<ReportedCloud>={}):ReportedCloud=>({id:mark+':'+hex.repeat(64),tool:mark==='codex'?'Codex':'Devin',mark,source:'owner_local',observed_at:now-1,until:now+119,working:true,...more})
+  const codex=report('codex','a'),devin=report('devin','b'),conflict=report('devin','c')
+  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+1,until:now+121}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
+  const feed={on:true,reported_cloud:[codex,codex,devin,...invalid] as unknown}
+  expect(reportedCloudWorking(feed.reported_cloud,now)).toEqual([codex,devin])
+  expect(reportedCloudWorking(undefined,now)).toEqual([])
+  const outside:Outside={id:'external',tool:'Codex',mark:'codex',folder:'example',since:now-100,seen:now-10,agents:1,working:true}
+  const {snapshot}=await boot(page,s=>{
+    s.queue.jobs=[job('local-call','claude')];s.queue.counts={running:1}
+    s.workers.cloud=agent('cloud',{target:{kind:'hosted_session',provider:'claude'}} as Partial<Worker>)
+    s.queue.away=[{...job('hosted-call','cloud'),away:{id:41,title:'Hosted work',status:'A session works on it.'}} as unknown as Job]
+    s.accounts=[{id:'dot',name:'OpenAI Dot',kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],teammate:{kind:'chatgpt-dot',state:'unseen',open:[],activity:{source:'owner_local',at:now-1,until:now+119}}}]
+  },'light',[outside],feed)
+  await expect(page.getByRole('heading',{name:'2 work entries',level:1})).toBeVisible()
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(2)
+  for(const row of [codex,devin]){
+    const name=row.tool+', owner-local external cloud activity report; provider session unverified'
+    const badge=page.locator('.bead.cloudActivity').and(page.getByRole('img',{name,exact:true}))
+    await expect(badge.locator('img')).toHaveAttribute('data-brand',row.mark)
+    await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0)
+    await expect(page.getByRole('region',{name:'Working now'})).toContainText(name)
+    await expect(page.locator('body')).not.toContainText(row.id)
+    await expect(page.locator('[title*="'+row.id+'"],[aria-label*="'+row.id+'"]')).toHaveCount(0)
+  }
+  await expect(page.getByText('Double-ring marks: 2 owner-local external cloud activity reports. Provider sessions unverified; not observed jobs.')).toBeVisible()
+  await expect(page.locator('.bead.localActivity')).toHaveCount(1)
+  await expect(page.locator('.bead.outsideActivity')).toHaveCount(1)
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+  // Off suppresses even a stale returned field; legacy engine responses omit it.
+  feed.on=false
+  await page.clock.fastForward(10_000)
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(0)
+  feed.on=true;feed.reported_cloud=undefined
+  await page.clock.fastForward(10_000)
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(0)
+  // A fresh assertion following the off observation may appear; old assertions may not.
+  const freshAt=Math.floor(await page.evaluate(()=>Date.now()/1000))+1
+  feed.reported_cloud=[codex,devin].map(r=>({...r,observed_at:freshAt,until:freshAt+120}))
+  await page.clock.fastForward(10_000)
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(2)
+  await page.clock.fastForward(121_000)
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(0)
+  await expect(page.getByRole('region',{name:'Working now'})).not.toContainText('owner-local external cloud activity report')
+  snapshot.as_of=Math.floor(await page.evaluate(()=>Date.now()/1000))
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{name:'2 work entries',level:1})).toBeVisible()
+})
+
+test('switching outside observations off clears cloud reports before a delayed poll or switch returns',async({page})=>{
+  await page.clock.install({time:now*1000})
+  const old:ReportedCloud={id:'devin:'+('a'.repeat(64)),tool:'Devin',mark:'devin',source:'owner_local',observed_at:now-2,until:now+118,working:true}
+  let delayPoll=false,startedPoll=false,startedOff=false,releasePoll=()=>{},releaseOff=()=>{},on=true,rows=[old]
+  const feed={on:true,respond:(w:boolean|undefined)=>{
+    if(w===undefined&&delayPoll){delayPoll=false;startedPoll=true;return new Promise(done=>{releasePoll=()=>done({on:true,sessions:[],reported_cloud:[old]})})}
+    if(w===false){startedOff=true;return new Promise(done=>{releaseOff=()=>{on=false;done({on:false,sessions:[],reported_cloud:[]})}})}
+    if(w===true)on=true
+    return {on,sessions:[],reported_cloud:rows}
+  }}
+  await boot(page,()=>{},'light',[],feed)
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(1)
+  await visit(page,'Settings')
+  const box=page.getByRole('checkbox',{name:/^Show what you work on outside Spool/})
+  await expect(box).toBeChecked()
+  delayPoll=true
+  await page.clock.fastForward(10_000)
+  await expect.poll(()=>startedPoll).toBe(true)
+  await box.click()
+  await expect.poll(()=>startedOff).toBe(true)
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(0)
+  releaseOff()
+  await expect(box).not.toBeChecked()
+  // Even after off completed, the earlier successful poll cannot restore the bead.
+  releasePoll()
+  await page.clock.runFor(50)
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(0)
+  // The on response returns a prior assertion; it is not a fresh observation.
+  await box.click()
+  await expect(box).toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(0)
+  const at=Math.floor(await page.evaluate(()=>Date.now()/1000))+1
+  rows=[{...old,observed_at:at,until:at+120}]
+  await page.clock.fastForward(10_000)
+  await expect(page.locator('.bead.cloudActivity')).toHaveCount(1)
 })
 
 test('a session in the cloud goes on without the queue, and one that has nothing to do waits for no one',async({page})=>{

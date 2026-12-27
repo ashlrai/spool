@@ -1,6 +1,7 @@
 .nowList{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:0 32px;list-style:none;margin:0;padding:0}
 .nowList li,.laneNow li{display:flex;align-items:center;gap:4px;min-width:0}
 .nowList li{height:48px}
+.nowList.nowReports li{display:block;height:auto;min-height:32px;padding:4px 0;overflow-wrap:anywhere}
 .nowList li[aria-hidden]{visibility:hidden}
 .nowCall{flex:1;min-width:0;height:100%;justify-content:flex-start;gap:12px;text-align:left;color:var(--soft);font-weight:430;border-radius:5px}
 /* Who, on what and for how long are three columns. Only a very long name of a model takes more. */

@@ -1360,3 +1360,92 @@ fn whoever_is_paid_for_each_use_starts_only_within_a_limit() {
         }
     }
 }
+
+#[test]
+fn owner_cloud_report_is_display_only_and_respects_outside_off() {
+    use std::{
+        io::Write,
+        process::Stdio,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.env_clear()
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", root.path())
+            .current_dir(root.path());
+        cmd
+    };
+    let read = |args: &[&str]| {
+        let output = command().args(args).output().unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let observed_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let body = json!({"observed_at":observed_at,"sessions":[{"id":"b".repeat(64),"working":true}]});
+    let report = |worker: bool| {
+        let mut cmd = command();
+        if worker {
+            cmd.env("SPOOL_WORKER", "1");
+        }
+        let mut child = cmd
+            .args(["outside", "--report-cloud", "devin", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Rejected commands may close stdin before the fixture writes; no real input is needed.
+        if let Err(error) = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.to_string().as_bytes())
+        {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+        child.wait_with_output().unwrap()
+    };
+    let before = read(&["outside", "--json"]);
+    assert_eq!(before["reported_cloud"], json!([]));
+    assert!(report(false).status.success());
+    let after = read(&["outside", "--json"]);
+    assert_eq!(after["sessions"], before["sessions"]);
+    assert_eq!(after["reported_cloud"].as_array().unwrap().len(), 1);
+    assert_eq!(after["reported_cloud"][0]["source"], "owner_local");
+    let brief = command()
+        .args([
+            "outside",
+            "--brief",
+            &format!("devin:{}", "b".repeat(64)),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!brief.status.success());
+    // Run the worker control with a valid fresh input; no receipt change.
+    assert!(!report(true).status.success());
+    let receipt = root.path().join("spool/outside-cloud/devin.json");
+    let bytes = fs::read(&receipt).unwrap();
+    let off = read(&["outside", "--off", "--json"]);
+    assert_eq!(off["reported_cloud"], json!([]));
+    assert_eq!(off["sessions"], json!([]));
+    assert!(!report(false).status.success());
+    assert_eq!(fs::read(&receipt).unwrap(), bytes);
+    // Legacy local scanning may still be enabled on a malformed switch, but
+    // external owner reports must be fail-closed independently.
+    fs::write(root.path().join("spool/outside.json"), "{").unwrap();
+    let malformed = read(&["outside", "--json"]);
+    assert_eq!(malformed["reported_cloud"], json!([]));
+    assert!(!report(false).status.success());
+    assert_eq!(fs::read(&receipt).unwrap(), bytes);
+    let on = read(&["outside", "--on", "--json"]);
+    assert_eq!(on["on"], true);
+    assert_eq!(on["reported_cloud"], json!([]));
+    assert!(!report(false).status.success());
+    assert_eq!(fs::read(receipt).unwrap(), bytes);
+}

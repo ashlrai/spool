@@ -5,7 +5,7 @@ import { allWork, countAtWork, inputSizes, pretty, sizeHeading, splitAdvice, sta
 import { useLasting } from './lasting'
 import { Count, Slide } from './motion'
 import type { Account, Job, Page, Snapshot } from './types'
-import { mateActive, roughly, wholeWindow, windowContext } from './accounts'
+import { mateActive, mood, roughly, wholeWindow, windowContext } from './accounts'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
 import { atWork, inventory, ownLimit, tally, type Row } from './inventory'
@@ -13,6 +13,8 @@ import { Empty, JobName, JobWorkers, MetricBar, SearchBox, Status, useMore, Work
 import { FleetMap, mapAccount } from './Topology'
 import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
+import { outsideWorking } from './Outside'
+import { reportedCloudWorking } from './reportedCloud'
 import { Leftovers } from './Leftovers'
 import { Shares } from './Share'
 import { Standstill } from './Factories'
@@ -114,19 +116,27 @@ function Waiting({app,groups,home=false,of=''}:{app:App;groups:Wait[];home?:bool
 
 export function Home({app,left,panels,customize}:{app:App;left:number;panels:Panel[];customize:()=>void}){
   const s=app.snapshot!,{navigate}=app
-  const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
+  const rows=useMemo(()=>inventory(s,null).filter(r=>r.worker),[s]),agents=rows.filter(r=>!r.disabled)
+  const observed=useMemo(()=>{const seen=new Set<string>();return atWork(s,rows).filter(w=>{const key=w.row.worker+':'+w.job.run;if(seen.has(key))return false;seen.add(key);return true})},[s,rows])
+  const stale=staleQueue(s,app.readError),all=stale?[]:observed
+  // Outside observations have no canonical identity linking them to a queue run.
+  // A coincidentally identical ID is not proof that two providers share a session.
+  const outside=outsideWorking(app.outside,app.now),cloudReports=reportedCloudWorking(app.cloudReports,app.now)
   const accounts=[...new Map((s.accounts??[]).map(a=>[a.id,a])).values()]
-  const mates=accounts.filter(a=>a.teammate?.state==='working'),local=accounts.filter(a=>mateActive(a,app.now)&&!all.some(w=>a.workers.includes(w.row.worker!)))
-  const active=all.length,total=agents.length+new Set([...mates,...local].map(a=>a.id)).size
+  const mates=accounts.filter(a=>a.teammate?.state==='working'),accountWorks=(a:Account)=>all.some(w=>a.workers.includes(w.row.worker!))
+  const local=accounts.filter(a=>mateActive(a,app.now)&&!accountWorks(a))
+  const recentReports=mates.filter(a=>!local.includes(a)&&!accountWorks(a)&&mood(a,app.now)==='reported work')
+  const active=all.length,total=agents.length+new Set([...mates,...local].map(a=>a.id)).size+outside.length+cloudReports.length+new Set(observed.filter(w=>w.row.disabled).map(w=>w.row.worker)).size
   const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
-  const blocked=later.some(w=>w.route),stalled=blocked&&!active&&!mates.length&&!countAtWork(s)
+  const blocked=later.some(w=>w.route),stalled=blocked&&!active&&!local.length&&!outside.length&&!cloudReports.length&&!mates.length&&!countAtWork(s)
   const waitsHere=<Waiting key="waiting" app={app} groups={later} home/>
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const here=agents.filter(r=>!s.workers[r.worker!].target),computer=agents.filter(r=>s.workers[r.worker!].target?.kind==='computer').length,cloud=agents.length-here.length-computer
   const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' configured for cloud execution',computer&&rangeCount(computer,'agent')+' with a computer use target']
   const reported=mates.filter(a=>!local.includes(a))
-  const states=[working(agents,all.length),local.length&&rangeCount(local.length,'persistent agent')+' with owner-local activity reports',reported.length&&rangeCount(reported.length,'persistent agent')+' with reported evidence'].filter(Boolean)
-  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all} local={local}/>,out=<Summary app={app} left={left}/>
+  const finishing=new Set(all.filter(w=>w.row.disabled).map(w=>w.row.worker)).size
+  const states=[stale?'Last queue reading; current status unknown':working(agents,all.filter(w=>!w.row.disabled).length),finishing&&rangeCount(finishing,'disabled agent')+' still finishing observed work',local.length&&rangeCount(local.length,'persistent agent')+' with owner-local activity reports',reported.length&&rangeCount(reported.length,'persistent agent')+' with reported evidence',outside.length&&rangeCount(outside.length,'session')+' with activity observed outside Spool',cloudReports.length&&rangeCount(cloudReports.length,'owner-local external cloud activity report')+' (provider unverified)'].filter(Boolean)
+  const busy=!stale&&(running(s)||app.working||all.some(w=>w.job.away))||outside.length>0||local.length>0||cloudReports.length>0,loop=<Loop app={app} agents={agents} all={all} local={local} outside={outside} cloudReports={cloudReports} reported={recentReports} stale={stale}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:(agents.length>0||s.accounts?.some(mapAccount))&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       <FleetMap app={app} s={s} outside={app.outside} onPick={pick} onQueue={queue}/></section>,
@@ -137,8 +147,8 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const questions=asks(app), entry=questions[0]
   const passive=questions.length===1&&entry.kind==='page'&&entry.account==='claude-duet'&&entry.provider==='claude'&&entry.waiting===0&&entry.due==null&&entry.job==null&&entry.from==null&&entry.text==null&&entry.doing==null
   const ordinaryHero=<div className="intro hero">
-      <div><h1>{stalled?staleQueue(s,app.readError)?'Last queue reading':count(later.reduce((n,w)=>n+w.jobs.length,0),'job')+' waiting':
-        active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:local.length?'Local activity':mates.length?'Reported activity':headline(total,0)}</h1>
+      <div><h1>{stalled?stale?'Last queue reading':count(later.reduce((n,w)=>n+w.jobs.length,0),'job')+' waiting':
+        active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:local.length?'Local activity':outside.length?'Outside activity':cloudReports.length?'Reported cloud activity':stale?'Last queue reading':mates.length?'Reported activity':headline(total,0)}</h1>
         {total?<>{passive?out:<Calm app={app} blocked={blocked}>{out}</Calm>}<p>{where.some(Boolean)&&where.filter(Boolean).join(' and ')+'. '}<span>{states.join(', ')}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
@@ -149,7 +159,8 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     <Standstill app={app}/>
     {questions.length?<Inbox app={app} compact={passive}>{passive?ordinaryHero:<>{loop}{out}</>}</Inbox>:ordinaryHero}
     {stalled&&waitsHere}
-    {busy&&<WorkingNow app={app} all={all}/>}
+    {busy&&<WorkingNow app={app} all={all} local={local} outside={outside} cloudReports={cloudReports}/>}
+    {stale&&observed.length>0&&<section aria-label="Last observed work"><div className="sectionHead"><h3>Last observed work</h3></div><p className="caption" role="status">Current status unknown. These work entries are from the last queue reading.</p><ul>{observed.map(w=><li key={w.key}><b>{w.row.tool}</b> — <JobName id={w.job.id}/>{w.job.away?' (hosted session)':''}</li>)}</ul></section>}
     <PersistentEvidence app={app} mates={mates}/>
     {!stalled&&waitsHere}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}

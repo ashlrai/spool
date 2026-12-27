@@ -8,8 +8,12 @@ import { short, spent } from './Spend'
 import { openTrace, traceSays } from './Trace'
 import { AgentLabel, Empty, JobName, useWidth, WorkerLabel } from './ui'
 import './live.css'
+import { outsideKey, outsideWorkLabel } from './Outside'
+import { Brand } from './brands'
+import { mateWork } from './accounts'
+import { cloudReportLabel } from './reportedCloud'
 import { useSeconds, type App } from './useSpool'
-import type { Account, Activity, ActivityCall, ActivityRun, Awake } from './types'
+import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud } from './types'
 
 const spans=[15,60,360,1440] as const
 const spanName=(m:number)=>m<60?m+' min':m<1440?m/60+(m===60?' hour':' hours'):'1 day'
@@ -103,9 +107,9 @@ const took=(c:ActivityCall)=>c.elapsed_ms!=null&&c.elapsed_ms<60_000?(c.elapsed_
 export const doing=(call?:Pick<ActivityCall,'role'>|null)=>!call?'checks':call.role==='reader'?'reviews':'writes'
 /** An agent at work: on what and for how long. It opens the steps, and beside it is the way to steer.
  * Between two calls the checks of its job run. */
-function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<Pick<ActivityCall,'micro_usd'|'tokens'>>;since:number;took:string;children?:React.ReactNode}){
+function NowCall({app,run,worker,call,since,took,children,hosted=false}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<Pick<ActivityCall,'micro_usd'|'tokens'>>;since:number;took:string;children?:React.ReactNode;hosted?:boolean}){
   const id=runJob(run.run), name=jobName(id), attempt=call&&call.step>1?', attempt '+call.step:''
-  const does=[children||call?.role!=='writer'?doing(call):'',sum(call)].filter(Boolean).join(', ')
+  const does=[hosted?'hosted session':'',children||call?.role!=='writer'?doing(call):'',sum(call)].filter(Boolean).join(', ')
   return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. '+traceSays(app,run.run)}
       onClick={()=>openTrace(app,run.run,call&&{worker,step:call.step,start:since})}>
       {children}<span className="nowJob"><JobName id={id}/>{does&&<small>{does}</small>}</span><time>{took}</time></button>
@@ -137,7 +141,7 @@ export function PersistentEvidence({app,mates}:{app:App;mates:Account[]}){
     })}</ul></section>
 }
 /** Home shows the longest work entries first, with an inline option to show all. */
-export function WorkingNow({app,all}:{app:App;all:AtWork}){
+export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:App;all:AtWork;local?:Account[];outside?:Outside[];cloudReports?:ReportedCloud[]}){
   // The jobs say who works. Only what agents do in apps needs the record, and it is dear to read.
   const {data}=useActivity(app,1,15_000)
   const [expanded,setExpanded]=useLasting('home.workingNowExpanded',false)
@@ -149,10 +153,11 @@ export function WorkingNow({app,all}:{app:App;all:AtWork}){
   const places=used.filter(at=>at>app.now-120).length
   return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{!expanded&&all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button ref={viewAll} className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
-      <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
+      <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={row.worker!} hosted={!!job.away} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
       {!places&&<p className="caption">No work entries observed in this snapshot.</p>}
       {(all.length>FEW||expanded)&&<button className="btn" aria-expanded={expanded} onClick={()=>{if(expanded&&all.length<=FEW)viewAll.current?.focus();setExpanded(!expanded)}}>{expanded?'Show fewer work entries':'Show all '+all.length+' work entries'}</button>}
+      {!!(local.length||outside.length||cloudReports.length)&&<><p className="caption">Separate activity reports, not observed jobs</p><ul className="nowList nowReports">{local.map(a=><li key={'mate:'+a.id}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/> {a.name}</button> — {mateWork(a,app.now)}</li>)}{outside.map(a=><li key={'outside:'+outsideKey(a)}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark} size={16}/> {outsideWorkLabel(a)}</button></li>)}{cloudReports.map(a=><li key={'cloud-report:'+a.id}><Brand id={a.mark} size={16}/> {cloudReportLabel(a)}</li>)}</ul></>}
       {data&&<Hands app={app} data={data}/>}</section>
 }
 
