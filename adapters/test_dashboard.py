@@ -1384,6 +1384,11 @@ class Dashboard(unittest.TestCase):
             value = Amount(f"$1,234.{cents:02d}")
             self.assertEqual(D["dollars"](value), 123400 + cents)
         self.assertEqual(replacements, [(",", "")] * 20)
+        replacements.clear()
+        for cents in range(20):
+            value = Amount(f"$1234.{cents:02d}")
+            self.assertEqual(D["dollars"](value), 123400 + cents)
+        self.assertEqual(replacements, [])
 
     def test_dollar_limit_does_not_depend_on_comma_grouping(self):
         for value in ("$9999999999.99", "$9,999,999,999.99"):
