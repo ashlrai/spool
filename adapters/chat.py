@@ -727,7 +727,8 @@ class Email:
             if not changed and nxt <= self.after + 1:
                 return
             status, found = box.uid(
-                "SEARCH", None, "UID", f"{self.after + 1}:*", "TO", f'"{self.tagged}"'
+                "SEARCH", None, "UID", f"{self.after + 1}:*", "TO", f'"{self.tagged}"',
+                "FROM", f'"{self.me}"'
             )
             if status != "OK" or not found or found[0] is None:
                 raise Trouble("offline")

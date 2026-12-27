@@ -844,6 +844,42 @@ class ChatTests(unittest.TestCase):
         self.assertIn("10:*", mail.searches[0])
         self.assertNotIn(4, mail.fetches)
 
+    def test_mail_searches_the_senders_address_before_fetching_bodies(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        valid = self.letter(box, Message_ID="<valid@mail>")
+        rows = {5: valid}
+        for number in range(6, 37):
+            rows[number] = self.letter(box, From="Other <other@example.com>",
+                                       Message_ID=f"<forged{number}@mail>")
+        mail = self.mailbox(8, 37, rows)
+        real = mail.uid
+
+        def uid(command, *args):
+            if command != "SEARCH":
+                return real(command, *args)
+            mail.searches.append(args)
+            wanted = ""
+            if "FROM" in args:
+                wanted = args[args.index("FROM") + 1].strip('"')
+            listed = []
+            for number, raw in sorted(rows.items()):
+                if wanted:
+                    m = chat.email.message_from_bytes(raw, policy=chat.email.policy.default)
+                    senders = [a.lower() for _, a in chat.getaddresses(
+                        [str(v) for v in m.get_all("From", [])])]
+                    if not any(wanted in sender for sender in senders):
+                        continue
+                listed.append(str(number).encode())
+            return ("OK", [b" ".join(listed)])
+
+        mail.uid = uid
+        with patch.object(box, "inbox", return_value=mail):
+            got = list(box.read())
+        self.assertEqual([m["text"] for m in got if "text" in m], ["status"])
+        self.assertEqual(mail.fetches, [5])
+        self.assertGreaterEqual(len(rows), 10 * len(mail.fetches))
+        self.assertEqual(box.after, 36)
+
     def test_a_failed_fetch_is_retried_then_stepped_over(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         mail = self.mailbox(8, 20, {5: None, 6: self.letter(box)})
