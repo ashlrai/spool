@@ -217,8 +217,8 @@ function readDashboard(source, account, labels, offers) {
       const isPaging = table && b.matches(paging);
       const isControl = !table || !isPaging || b.matches(control);
       if (isControl && ++controlCount > 64) return null;
-      if (isPaging && rendered(b) &&
-          (b.matches('[aria-label*="pagination" i]') || pageLink(b))) return null;
+      if (isPaging && (b.matches('[aria-label*="pagination" i]') || pageLink(b)) &&
+          rendered(b)) return null;
       if (!isControl) continue;
       const container = b.closest("form,table");
       if (table && container) {
@@ -226,10 +226,13 @@ function readDashboard(source, account, labels, offers) {
         if (containers.get(container)) inTable.add(b);
       }
       if (!container) {
-        if (!rendered(b)) continue;
         const label = text(b);
-        if (table && turnsPage(b, label)) return false;
-        if (label === wanted && (!table || b.matches(button))) {
+        const pagingControl = table && turnsPage(b, label);
+        const accountControl = label === wanted && (!table || b.matches(button));
+        if (!pagingControl && !accountControl) continue;
+        if (!rendered(b)) continue;
+        if (pagingControl) return false;
+        if (accountControl) {
           const hit = b.querySelector(unsafe + "," + modal + "," + busy + ',[role="progressbar"]') ||
             b.closest(unsafe + "," + modal + "," + busy + ',[role="progressbar"]');
           if (hit?.closest(busy) || (hit && b.querySelector(busy))) return null;

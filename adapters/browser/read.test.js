@@ -724,7 +724,7 @@ test("an old OpenAI grant row allows fixed no-expiry words only when inactive", 
 test("hidden subtrees and visible ancestors are checked once per read", () => {
   let styles = 0;
   const hidden = Array.from({ length: 60 }, (_, i) => {
-    const b = button("Item " + i);
+    const b = element("button", { "aria-label": "Next page" });
     Object.defineProperty(b, "css", { get() { styles++; return {}; } });
     return b;
   });
@@ -759,19 +759,21 @@ test("billing scans the page once for account controls and pagination", () => {
   assert.equal(scans, 1);
 });
 
-test("billing measures rel links once across account and pagination checks", () => {
+test("billing measures only controls that can affect account or pagination checks", () => {
   let rects = 0;
-  const links = Array.from({ length: 20 }, (_, i) => {
-    const link = element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i);
-    const measure = link.getBoundingClientRect;
-    link.getBoundingClientRect = function () {
+  const watch = control => {
+    const measure = control.getBoundingClientRect;
+    control.getBoundingClientRect = function () {
       rects++;
       return measure.call(this);
     };
-    return link;
-  });
-  assert.deepEqual(run("openai", [button(), table(), ...links]), [credit]);
-  assert.equal(rects, links.length);
+    return control;
+  };
+  const account = watch(button());
+  const links = Array.from({ length: 20 }, (_, i) =>
+    watch(element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i)));
+  assert.deepEqual(run("openai", [account, table(), ...links]), [credit]);
+  assert.equal(rects, 1);
 });
 
 test("reject grant tables paginated by a form button or padded aria-label", () => {
