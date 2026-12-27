@@ -786,6 +786,9 @@ def publish(given, every=0, at_once=False):
             f"{tag} has duplicate file names. Delete the draft and run this again.")
     require(len(release["assets"]) == ASSETS,
             f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
+    required = {name for target in PLATFORMS for name in asset_names(tag, target)}
+    require(required <= {asset["name"] for asset in release["assets"]},
+            f"{tag} is missing a package. Delete the draft and run this again.")
     if sent is None:
         sent = outside(before, head)
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest",
