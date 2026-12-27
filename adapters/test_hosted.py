@@ -1686,6 +1686,18 @@ class ServiceTests(unittest.TestCase):
                     self.assertIn("start returned", said["why"])
         self.assertEqual(self.asked, [])
 
+    def test_a_look_without_a_text_remote_explains_the_missing_field(self):
+        for remote in (None, 123):
+            for maker, args in (("devin", self.DEVIN), ("grok", ["grok"])):
+                with self.subTest(maker=maker, remote=remote):
+                    self.job = {part: value for part, value in self.job.items() if part != "remote"}
+                    if remote is not None:
+                        self.job["remote"] = remote
+                    said = self.say(*args, "look")
+                    self.assertEqual(said["state"], "unknown")
+                    self.assertIn("text field remote", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_routine_of_claude_gets_the_task(self):
         claude, link = ["claude", "--routine", ROUTINE], "https://claude.ai/code/session_01Synthetic"
         self.replies = [(200, dict(type="routine_fire", claude_code_session_id="session_01Synthetic",

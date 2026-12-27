@@ -672,6 +672,9 @@ def answer(args):
         except (TypeError, ValueError):
             return dict(state=fallback,
                         why="The job has no usable session id. Use the id that start returned.")
+        if args.action == "look" and not isinstance(job.get("remote"), str):
+            return dict(state=fallback,
+                        why="The job needs a text field remote.")
     if args.action == "look" and args.maker == "codex":
         for key in ("folder", "job"):
             if not isinstance(job.get(key), str):
