@@ -101,7 +101,12 @@ def call(host, method, path, headers, body=None, timeout=20):
                 conn, reused = factory(host, 443, timeout=timeout, context=trust()), False
             except (OSError, http.client.HTTPException):
                 raise Trouble("offline") from None
+        sent = False
         try:
+            # Connect on its own, so a failure here is known to have sent nothing.
+            if not reused:
+                conn.connect()
+            sent = True
             conn.request(method, path, payload, headers)
             response = conn.getresponse()
             raw = response.read(LIMIT + 1)
@@ -112,7 +117,9 @@ def call(host, method, path, headers, body=None, timeout=20):
             conn.close()
             if reused and method == "GET":
                 continue
-            raise Trouble("offline") from None
+            e = Trouble("offline")
+            e.unsent = not sent
+            raise e from None
         if keep:
             pool[host] = (factory, conn)
         else:

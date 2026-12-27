@@ -29,6 +29,9 @@ class Wire:
         self.host = host
         return self
 
+    def connect(self):
+        pass
+
     def request(self, method, path, body, headers):
         self.sent.append((self.host, method, path, json.loads(body) if body else None, headers))
 
@@ -1436,6 +1439,31 @@ class ChatTests(unittest.TestCase):
              patch.object(chat, "say") as said:
             chat.deliver(chat.Email(EMAIL), dict(chat="me@gmail.com", text="hi"), Never())
         self.assertEqual(sent.call_count, 1)
+        said.assert_not_called()
+
+    def test_a_chat_reply_is_sent_after_the_service_could_not_be_reached(self):
+        class Down(Wire):
+            down = True
+
+            def connect(self):
+                if self.down:
+                    self.down = False
+                    raise OSError("down")
+
+            def request(self, *args):
+                # The real one connects first when nobody has.
+                self.connect()
+                super().request(*args)
+
+        class Never:
+            def wait(self, _):
+                pass
+
+        wire = Down((200, dict(ok=True, result={})))
+        with patch.object(chat.http.client, "HTTPSConnection", wire), \
+             patch.object(chat, "say") as said:
+            chat.deliver(chat.Telegram(TELEGRAM), dict(chat="70", text="hi"), Never())
+        self.assertEqual([row[3]["text"] for row in wire.sent], ["hi"])
         said.assert_not_called()
 
     def test_a_busy_smtp_greeting_is_retried(self):
