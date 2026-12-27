@@ -113,6 +113,13 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/refresh":
+            self.send_response(200)
+            self.send_header("Refresh", "0; url=/api.other.dev/v1/x")
+            self.send_header("X-Kept", "2")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/hsts":
             self.send_response(200)
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -1482,6 +1489,12 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/alt-service", Authorization=TICKET)
         self.assertEqual((reply.status, reply.read()), (200, b""))
         self.assertIsNone(reply.headers["Alt-Svc"])
+        self.assertEqual(reply.headers["X-Kept"], "2")
+
+    def test_service_refresh_directions_cannot_reach_other_jobs(self):
+        reply = self.ask(f"/{self.host}/refresh", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b""))
+        self.assertIsNone(reply.headers["Refresh"])
         self.assertEqual(reply.headers["X-Kept"], "2")
 
     def test_service_transport_rules_cannot_reach_other_jobs(self):
