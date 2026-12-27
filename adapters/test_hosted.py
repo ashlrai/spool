@@ -1009,6 +1009,16 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(mark.read_text(), before)
         self.assertEqual([item.name for item in mark.parent.iterdir()], [mark.name])
 
+    def test_codex_write_json_removes_nothing_after_a_good_write(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        mark = hosted.codex_mark(path)
+        with patch.object(Path, "unlink", autospec=True) as removed:
+            for at in range(16):
+                hosted.codex_write_json(mark, dict(at=at))
+        self.assertEqual(removed.call_count, 0)
+        self.assertEqual(json.loads(mark.read_text()), dict(at=15))
+
     def test_a_second_codex_start_does_not_read_a_symlinked_log(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
