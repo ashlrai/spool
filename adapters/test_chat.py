@@ -346,6 +346,11 @@ class ChatTests(unittest.TestCase):
         with on:
             self.trouble("bad_secret", lambda: bot.api("auth.test"))
 
+    def test_an_expired_slack_token_is_a_bad_secret(self):
+        _, on = through((200, dict(ok=False, error="token_expired")))
+        with on:
+            self.trouble("bad_secret", chat.Slack(SLACK).open)
+
     def test_slack_escapes_a_reply_in_one_scan(self):
         class Counted(str):
             scanned = 0

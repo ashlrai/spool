@@ -421,6 +421,7 @@ class Slack:
     escaped = str.maketrans({"&": "&amp;", "<": "&lt;", ">": "&gt;"})
     states = {"invalid_auth": "bad_secret", "token_revoked": "bad_secret",
               "account_inactive": "bad_secret", "not_authed": "bad_secret",
+              "token_expired": "bad_secret",
               "missing_scope": "missing_scope", "user_not_found": "bad_person",
               "cannot_dm_bot": "bad_person", "user_disabled": "bad_person",
               "channel_not_found": "cannot_reach_you", "ratelimited": "slow_down",
