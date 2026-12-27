@@ -63,8 +63,10 @@ def result(state="unknown", evidence="unavailable"):
     return {"state": state, "evidence": evidence}
 
 
-def path_listings():
+def path_listings(names=None):
     cache, locks, lock = {}, {}, Lock()
+    # A report looks up only these. Other names in a folder need not be kept.
+    wanted = None if names is None else {name + end for name in names for end in ("", ".exe", ".cmd", ".bat")}
 
     class Listing:
         def __init__(self, entries):
@@ -102,7 +104,10 @@ def path_listings():
         with parent_lock:
             if parent not in cache:
                 try:
-                    cache[parent] = Listing(os.listdir(parent))
+                    found = os.listdir(parent)
+                    if wanted is not None:
+                        found = [entry for entry in found if entry.casefold() in wanted]
+                    cache[parent] = Listing(found)
                 except OSError:
                     cache[parent] = None
             return cache[parent]
@@ -465,7 +470,7 @@ def inspect(tool, deadline):
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    entries = path_listings()
+    entries = path_listings(names)
     user = cached(posix_user)
 
     def probe(name):

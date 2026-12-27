@@ -990,6 +990,21 @@ class Readiness(unittest.TestCase):
         self.assertIsNone(access.executable("codex"))
         self.assertEqual(folded, ["other"])
 
+    def test_a_report_keeps_only_the_listed_names_it_can_look_up(self):
+        self.stub("codex")
+        for i in range(100):
+            (self.root / f"other{i}").touch()
+        kept = []
+
+        def fake_inspect(tool, deadline):
+            listed = access.PATH_LISTINGS.current(self.root)
+            kept.append(sum(map(len, listed.ascii_by_length.values())) + len(listed.other))
+            return IN
+
+        with patch.object(access, "inspect", side_effect=fake_inspect):
+            access.observe(["codex"])
+        self.assertEqual(kept, [1])
+
     def test_observe_scans_path_folders_once_for_all_providers(self):
         folders = [self.root / f"folder{i}" for i in range(10)]
         for folder in folders:
