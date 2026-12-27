@@ -2706,6 +2706,31 @@ class WatchTests(unittest.TestCase):
         )
         self.assertFalse(self.calls.exists())
 
+    def test_missing_git_inputs_are_still_invalid(self):
+        git = self.root / ".git"
+        git.mkdir()
+        (self.root / "link").symlink_to(git)
+        spec = json.loads(self.mission.read_text())
+        for patch_spec in (
+            dict(root=".git/missing", files=["config"]),
+            dict(verify_files=[".git/config"]),
+            dict(verify_files=["link/config"]),
+        ):
+            with self.subTest(patch_spec=patch_spec):
+                self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="use a mission and its inputs outside .git, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_verify_files_cannot_reach_git_metadata(self):
         spec = json.loads(self.mission.read_text())
         git = self.root / ".git"
