@@ -943,11 +943,17 @@ fn reserve_with(
         check_file(&path, m, "offer receipt path")?;
         claim.status = "review".into();
         // Nothing is requested now, so only what is left of the first hold counts.
-        if let Ok(bytes) = fs::read(&path)
+        claim.requested_at = if let Ok(bytes) = fs::read(&path)
             && let Ok(first) = serde_json::from_slice::<Claim>(&bytes)
         {
-            claim.requested_at = first.requested_at.min(at);
-        }
+            first.requested_at.min(at)
+        } else {
+            m.modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |time| time.as_secs())
+                .min(at)
+        };
     } else {
         save(&path, &claim).with_context(|| {
             format!(

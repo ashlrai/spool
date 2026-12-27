@@ -3635,6 +3635,34 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
 }
 
 #[test]
+fn a_receipt_that_cannot_be_read_as_a_claim_keeps_its_file_time_hold() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(131), "ready");
+
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir(d.path().join("offers")).unwrap();
+    let path = receipt(d.path(), 1200);
+    fs::write(&path, "not a claim").unwrap();
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(written)
+        .unwrap();
+
+    assert_eq!(reserve(&l, d.path(), &view, &mut e, 131).unwrap(), None);
+    assert_eq!(e.state(131), "review");
+    assert_eq!(e.claim.as_ref().unwrap().requested_at, 60);
+    assert_eq!(e.hold("claude", 131), Some(150));
+    assert_eq!(e.hold("claude", 150), None);
+}
+
+#[test]
 fn reserve_reports_the_path_and_remedy_for_a_receipt_that_is_not_a_file() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
