@@ -643,6 +643,15 @@ class InventoryTests(unittest.TestCase):
         with patch.object(cloud, "SEARCH", folders), patch.object(cloud, "WINDOWS", True):
             self.assertEqual(cloud.executable("codex"), shim)
 
+    def test_windows_shim_path_rejects_command_metacharacters(self):
+        for char in '&|<>^()%!"':
+            with self.subTest(char=char):
+                folder = self.root / ("bad" + char + "path")
+                with patch.object(cloud, "folder_entries", return_value={"codex.cmd"}), \
+                        patch.object(Path, "is_file", return_value=True), \
+                        patch.object(os, "access", return_value=True):
+                    self.assertIsNone(cloud.executable_in("codex", (folder,), True))
+
     def test_windows_timeout_ends_the_whole_process_tree(self):
         real = subprocess.Popen
         for failure in (None, OSError(), subprocess.TimeoutExpired("taskkill", 2)):

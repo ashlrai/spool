@@ -113,8 +113,9 @@ def executable_in(name, entries, windows):
                 continue
             try:
                 candidate = parent / filename
-                # cmd.exe runs what follows an "&" in a shim's path as a command.
-                if windows and filename.endswith(".cmd") and "&" in str(candidate):
+                # cmd.exe interprets metacharacters in a shim's path.
+                if windows and filename.endswith(".cmd") and any(
+                        char in str(candidate) for char in '&|<>^()%!"'):
                     continue
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     return candidate
