@@ -191,6 +191,15 @@ def codex_events(lines, *kinds):
                 yield event
 
 
+def codex_heard(lines, signed_out, last):
+    # Whether Codex is signed out, and the last thing it said.
+    signed_out = signed_out or any(b"Not logged in" in line for line in lines)
+    for line in reversed(lines):
+        if line.strip():
+            return signed_out, "".join(ch for ch in line.decode("utf-8", "replace").strip() if ch.isprintable())
+    return signed_out, last
+
+
 def codex_start(args, job):
     """Codex stays connected until the session has answered. So it goes on by
     itself, and what it says is read from a file."""
@@ -273,11 +282,7 @@ def codex_start(args, job):
                 lines = pending.splitlines(True) if scan else []
                 if lines:
                     pending = bytearray() if over and not chunk or LINE_ENDS.search(lines[-1][-1:]) else lines.pop()
-                signed_out = signed_out or any(b"Not logged in" in line for line in lines)
-                for line in reversed(lines):
-                    if line.strip():
-                        last = "".join(ch for ch in line.decode("utf-8", "replace").strip() if ch.isprintable())
-                        break
+                signed_out, last = codex_heard(lines, signed_out, last)
                 for event in codex_events(lines, "thread.started"):
                     errors.close()
                     return started("codex", codex_note_thread(path, event))
@@ -294,12 +299,7 @@ def codex_start(args, job):
             delay = min(5.0, delay * 2)
     if over:
         errors.seek(0)
-        error_lines = errors.read().translate(NEWLINES).splitlines()
-        signed_out = signed_out or any(b"Not logged in" in line for line in error_lines)
-        for line in reversed(error_lines):
-            if line.strip():
-                last = "".join(ch for ch in line.decode("utf-8", "replace").strip() if ch.isprintable())
-                break
+        signed_out, last = codex_heard(errors.read().translate(NEWLINES).splitlines(), signed_out, last)
         errors.close()
         # The longer first: one key can be the start of the other.
         for key in sorted((env.get("OPENAI_API_KEY", ""), env.get("CODEX_API_KEY", "")), key=len, reverse=True):
