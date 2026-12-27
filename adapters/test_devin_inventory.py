@@ -1766,6 +1766,32 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
         self.assertLessEqual(max(asked), devin.LIMIT // 100)
 
+    def test_catalog_output_that_grows_while_reading_is_rejected(self):
+        class GrowingOutput(BytesIO):
+            grown = False
+
+            def read(self, size=-1):
+                chunk = super().read(size)
+                if (
+                    chunk
+                    and not self.grown
+                    and self.getvalue().startswith(b"{\"families\"")
+                ):
+                    position = self.tell()
+                    self.seek(0, 2)
+                    self.write(b"!")
+                    self.seek(position)
+                    self.grown = True
+                return chunk
+
+        with (
+            patch.object(devin.tempfile, "TemporaryFile", side_effect=lambda **_: GrowingOutput()),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertIn("Could not read temporary storage", str(stopped.exception))
+        self.assertEqual(len(self.args), 3)
+
     def test_incomplete_command_output_is_rejected(self):
         class ShortOutput(BytesIO):
             def read(self, size=-1):

@@ -374,12 +374,13 @@ def inventory(included_only=False):
                     raw = bytearray()
                     while len(raw) < size <= LIMIT and (chunk := f.read(min(65536, LIMIT + 1 - len(raw)))):
                         raw += chunk
+                    stable = f.seek(0, 2) == size
                 except (OSError, ValueError):
                     raise FailedCommand(
                         "Could not read temporary storage for Devin output; "
                         "check the temporary directory and free disk space and try again"
                     ) from None
-                if len(raw) < size <= LIMIT:
+                if len(raw) < size <= LIMIT or not stable:
                     raise FailedCommand(
                         "Could not read temporary storage for Devin output; "
                         "check the temporary directory and free disk space and try again"
