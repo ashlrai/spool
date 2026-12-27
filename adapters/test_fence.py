@@ -1280,6 +1280,8 @@ class CommandTests(unittest.TestCase):
         with patch("os.close"), patch("os.waitpid", return_value=(20, 9)):
             result = fence.Call.result(call)
         self.assertTrue(result["isError"])
+        self.assertIn("It already had the most time allowed.", result["content"][0]["text"])
+        self.assertNotIn("set seconds up to", result["content"][0]["text"])
         self.assertIn("Split commands that need longer.", result["content"][0]["text"])
 
     def test_a_command_that_ended_before_it_was_stopped_keeps_its_exit_code(self):
