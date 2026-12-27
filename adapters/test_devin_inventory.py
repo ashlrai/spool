@@ -2440,6 +2440,23 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(child_env["HOME"], str(self.home))
             self.assertEqual(child_env["USERPROFILE"], str(self.home))
 
+    def test_interrupted_inventory_says_so_without_a_traceback(self):
+        with (
+            patch.object(sys, "argv", [devin.__file__]),
+            patch("subprocess.run", side_effect=KeyboardInterrupt),
+        ):
+            try:
+                runpy.run_path(devin.__file__, run_name="__main__")
+            except SystemExit as stopped:
+                self.assertEqual(
+                    stopped.code,
+                    "Devin inventory was interrupted; run python3 -I -S devin_inventory.py again",
+                )
+            except KeyboardInterrupt:
+                self.fail("the interrupt escaped as a traceback")
+            else:
+                self.fail("the interrupted inventory did not stop")
+
     def test_unexpected_arguments_are_reported_apart_from_other_failures(self):
         message = "Devin inventory takes no arguments; run python3 -I -S devin_inventory.py"
         with (

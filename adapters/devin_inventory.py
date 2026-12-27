@@ -456,6 +456,8 @@ if __name__ == "__main__":
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit(TIMEOUT_MESSAGE)
+    except KeyboardInterrupt:
+        sys.exit("Devin inventory was interrupted; run python3 -I -S devin_inventory.py again")
     except (MissingCLI, MissingEnvironment, UnusableCatalog, FailedCommand) as err:
         sys.exit(str(err))
     except Exception:
