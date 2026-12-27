@@ -1155,6 +1155,22 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"inventorycache"})
         self.assertEqual(walked, [1])
 
+    def test_repeated_help_checks_do_not_copy_cached_results(self):
+        copies = []
+
+        def copy(value):
+            copies.append(1)
+            return set(value)
+
+        text = "Usage: codex [OPTIONS]\nCommands:\n  exec  Run\nOptions:\n  --json\n"
+        cloud.help_fields(text, "codex")
+        with patch.object(cloud, "set", copy, create=True):
+            for _ in range(16):
+                flags, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(flags, {"json"})
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(len(copies), 0)
+
     def test_help_parsing_keeps_only_the_latest_page(self):
         class Text(str):
             pass

@@ -299,8 +299,7 @@ def usage_pattern(usage, windows):
 
 
 def help_fields(text, usage):
-    flags, commands = cached_help_fields(text, usage, WINDOWS)
-    return set(flags), set(commands)
+    return cached_help_fields(text, usage, WINDOWS)
 
 
 @lru_cache(maxsize=1)
