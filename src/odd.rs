@@ -436,8 +436,17 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
 
 pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     valid: Vec<S>,
+    read: impl FnMut(&[u8]) -> bool + Send + 'static,
+    patience: Duration,
+) {
+    each_with(valid, read, patience, fingerprint);
+}
+
+pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
+    valid: Vec<S>,
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
     patience: Duration,
+    fingerprint: impl Fn(&[u8]) -> [u64; 2] + Send + 'static,
 ) {
     // Stays set, so what the caller checks afterwards can still say why it failed.
     let before = REPORTING.with(|reporting| reporting.replace(true));
@@ -476,7 +485,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             });
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (bytes, unique, runs) = pack(valid, &stopped, &preparing, &reading_example);
+            let (bytes, unique, runs) =
+                pack_until(valid, &fingerprint, &stopped, &preparing, &reading_example);
             if stopped.load(Ordering::Acquire) {
                 return Err(0);
             }
@@ -486,20 +496,20 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             let positions = Positions::from_runs(runs, distinct, total);
             let examples: Vec<&[u8]> = unique
                 .iter()
-                .map(|(range, _)| &bytes[range.clone()])
+                .map(|(range, ..)| &bytes[range.clone()])
                 .collect();
             let mut known = HashMap::with_capacity(distinct.saturating_add(MANY));
-            let mut give = |text: &[u8]| {
+            let mut give = |text: &[u8], key: [u64; 2]| {
                 let input = known.len() + 1;
-                unseen(&mut known, fingerprint(text), |_| {
+                unseen(&mut known, key, |_| {
                     *now.lock().unwrap() = (input, text.len(), false);
                     hide_reader_panics();
                     read(text)
                 })
             };
-            for (&text, &(_, position)) in examples.iter().zip(&unique) {
+            for (&text, &(_, position, key)) in examples.iter().zip(&unique) {
                 reading_example.store(position, Ordering::Release);
-                if stopped.load(Ordering::Acquire) || give(text) == Some(false) {
+                if stopped.load(Ordering::Acquire) || give(text, key) == Some(false) {
                     return Err(position);
                 }
             }
@@ -511,7 +521,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             Ok(std::iter::from_fn(|| {
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     odd.fill_with(total, pick, &mut text);
-                    give(&text)
+                    give(&text, fingerprint(&text))
                 })
             })
             .flatten()
@@ -715,7 +725,7 @@ pub(crate) fn pack<S: AsRef<[u8]>>(
     stopped: &AtomicBool,
     prepared: &AtomicUsize,
     example: &AtomicUsize,
-) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
+) -> (Vec<u8>, Vec<(Range<usize>, usize, [u64; 2])>, Vec<(usize, usize)>) {
     pack_until(valid, fingerprint, stopped, prepared, example)
 }
 
@@ -741,9 +751,9 @@ fn pack_until<S: AsRef<[u8]>>(
     stopped: &AtomicBool,
     prepared: &AtomicUsize,
     example: &AtomicUsize,
-) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
+) -> (Vec<u8>, Vec<(Range<usize>, usize, [u64; 2])>, Vec<(usize, usize)>) {
     let mut bytes = Vec::new();
-    let mut unique: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut unique: Vec<(Range<usize>, usize, [u64; 2])> = Vec::new();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut packed: HashMap<[u64; 2], usize> = HashMap::new();
     let mut addresses: HashMap<(usize, usize), usize> = HashMap::new();
@@ -788,7 +798,7 @@ fn pack_until<S: AsRef<[u8]>>(
                 .or_else(|| {
                     unique
                         .iter()
-                        .position(|(range, _)| &bytes[range.clone()] == text)
+                        .position(|(range, ..)| &bytes[range.clone()] == text)
                 })
             {
                 addresses.insert(address, id);
@@ -801,7 +811,7 @@ fn pack_until<S: AsRef<[u8]>>(
         addresses.insert(address, id);
         let start = bytes.len();
         bytes.extend_from_slice(text);
-        unique.push((start..bytes.len(), position));
+        unique.push((start..bytes.len(), position, key));
         runs.push((id, position));
     }
     (bytes, unique, runs)

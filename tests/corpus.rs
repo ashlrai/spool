@@ -2471,6 +2471,33 @@ fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
 }
 
 #[test]
+fn odd_each_fingerprints_each_example_once() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let valid: Vec<Vec<u8>> = (0..64u8).map(|i| vec![i]).collect();
+    // Refusing the last example stops before any odd text needs a fingerprint.
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_with(
+            valid,
+            |text| text[0] != 63,
+            std::time::Duration::from_secs(60),
+            move |text| {
+                count.fetch_add(1, Ordering::Relaxed);
+                [u64::from(text[0]), 0]
+            },
+        );
+    }));
+    let error = failed.expect_err("a refused example was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(error.contains("example 64 in the supplied list"), "{error}");
+    assert_eq!(calls.load(Ordering::Relaxed), 64);
+}
+
+#[test]
 fn odd_each_drops_examples_after_copying_them() {
     use std::sync::{
         Arc,
