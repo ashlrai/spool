@@ -1301,6 +1301,18 @@ class GlmTests(unittest.TestCase):
             other.buffer.read.assert_not_called()
         self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
 
+    def test_piped_input_is_not_asked_whether_it_is_a_terminal(self):
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        self.addCleanup(os.close, write_end)
+        self.stdin.fileno.return_value = read_end
+        for _ in range(10):
+            self.invoke(
+                envelope(SHORT),
+                expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+            )
+        self.stdin.isatty.assert_not_called()
+
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
         self.invoke(b"", reason="terminal")

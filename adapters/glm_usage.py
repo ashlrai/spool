@@ -391,9 +391,10 @@ def observe(argv):
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:
-            if sys.stdin.isatty():
+            mode = os.fstat(sys.stdin.fileno()).st_mode
+            if stat.S_ISCHR(mode) and sys.stdin.isatty():  # A pipe is never a terminal.
                 problem = "Standard input is a terminal, not a quota response."
-            elif stat.S_ISREG(mode := os.fstat(sys.stdin.fileno()).st_mode):
+            elif stat.S_ISREG(mode):
                 problem = "Standard input is a saved file, not a fresh quota response."
             elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
                 raise ValueError()
