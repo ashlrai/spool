@@ -2254,6 +2254,12 @@ class StorageTests(unittest.TestCase):
             server.return_value.getresponse.return_value.read.return_value = payload
             self.assertEqual(self.ask(11435, "ps"), [{"name": "good:latest", "size": 50000}])
 
+    def test_an_answer_too_long_for_a_list_of_models_is_not_read_in_full(self):
+        body = b'{"models": [{"name": "m", "size": 1}]' + b" " * 20 * storage.MB + b"}"
+        with patch.object(storage.http.client, "HTTPConnection") as server:
+            server.return_value.getresponse.return_value.read = io.BytesIO(body).read
+            self.assertEqual(self.ask(11435, "ps"), [])
+
     def test_a_server_of_ollama_with_null_models_says_nothing(self):
         with patch.object(storage.http.client, "HTTPConnection") as server:
             server.return_value.getresponse.return_value.read.return_value = b'{"models": null}'

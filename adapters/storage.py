@@ -314,7 +314,8 @@ def ask(port, what):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         conn.request("GET", "/api/" + what)
-        models = json.loads(conn.getresponse().read())["models"]
+        # Another user can take the port while Ollama is down, and send without end.
+        models = json.loads(conn.getresponse().read(16 * MB))["models"]
         if not isinstance(models, list):
             return []
         return [model for model in models if isinstance(model, dict) and isinstance(model.get("name"), str)
