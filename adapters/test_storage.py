@@ -555,6 +555,21 @@ class StorageTests(unittest.TestCase):
         inside = [path for path in scanned if path == walked or path.startswith(walked + os.sep)]
         self.assertEqual(inside, [])
 
+    def test_measuring_only_matches_names_that_can_be_locks(self):
+        folder = self.work / "plain"
+        for n in range(40):
+            self.file(folder / str(n))
+        names = ("lock", "7.lock", ".cargo-build-lock")
+        for name in names:
+            self.file(folder / name, b"")
+        told = storage.Storage(60)
+        with patch.object(storage, "LOCK", wraps=storage.LOCK) as locks:
+            row = told.look(storage.Row("caches", str(folder)))
+        self.assertIsNotNone(row)
+        self.assertTrue(row.idle)
+        self.assertEqual(sorted(row.locks), sorted(os.sep + name for name in names))
+        self.assertEqual(locks.fullmatch.call_count, 3)
+
     def test_measuring_with_no_open_files_does_not_make_keys_for_each_file(self):
         folder = self.work / "plain"
         for n in range(40):

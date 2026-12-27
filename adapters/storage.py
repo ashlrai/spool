@@ -553,7 +553,7 @@ class Storage:
                     checkout = row.kind == "caches" and item.name == ".git"
                     if folder and ours(s) and not checkout:
                         stack.append(item.path)
-                    if not folder and LOCK.fullmatch(item.name):
+                    if not folder and item.name.endswith("lock") and LOCK.fullmatch(item.name):
                         row.locks.append(item.path[len(path):])
                     if row.kind == "caches":
                         # Somebody works in a checkout there, and that is no cache.
