@@ -62,11 +62,9 @@ def decode(body):
 def _valid_text(text):
     if not isinstance(text, str) or len(text) > 4096 or not text or text.isspace():
         return False
-    try:
-        return ((len(text) <= 4096 // 4 or text.isascii() or len(text.encode("utf8")) <= 4096)
-                and (text.isprintable() or text.translate(_PRINTABLE).isprintable()))
-    except UnicodeEncodeError:
-        return False
+    # A lone surrogate is never printable, so it only has to survive the length count.
+    return ((len(text) <= 4096 // 4 or text.isascii() or len(text.encode("utf8", "surrogatepass")) <= 4096)
+            and (text.isprintable() or text.translate(_PRINTABLE).isprintable()))
 
 
 def service_time(header):
