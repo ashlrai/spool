@@ -376,7 +376,10 @@ func grokRows<Element>(
             if scope == .navigation {
                 try check(field(node,kAXElementBusyAttribute) == nil)
                 let names = ["AXDescription","AXTitle"].compactMap { field(node,$0) }.filter { !$0.isEmpty }
-                if !names.isEmpty && names.allSatisfy({ $0.utf8.elementsEqual(account.utf8) }) { accounts += 1 }
+                if names.contains(where: { $0.utf8.elementsEqual(account.utf8) }) {
+                    try check(names.allSatisfy { $0.utf8.elementsEqual(account.utf8) })
+                    accounts += 1
+                }
             }
             continue
         case "AXLevelIndicator", "AXProgressIndicator":

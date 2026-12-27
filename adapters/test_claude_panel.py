@@ -770,6 +770,10 @@ do {
 }
 nav.items.removeLast()
 precondition(result() == expected)
+duplicateAccount.fields["AXDescription"] = "Other Plan"
+nav.items.append(duplicateAccount)
+precondition(result() == nil)
+nav.items.removeLast()
 button.fields["AXRole"] = "AXButton"
 nav.fields["AXRole"] = "AXLandmarkNavigation"
 panel.fields["AXRole"] = "AXLandmarkRegion"
