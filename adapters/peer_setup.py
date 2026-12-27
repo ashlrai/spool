@@ -498,9 +498,12 @@ def setup(worker_sha256, expected, payload_hex):
         outdated = []
 
         def prune():
-            for name in outdated:
+            for name, before in outdated:
                 with suppress(OSError):
-                    os.unlink(name, dir_fd=folder)
+                    current = lookup(folder, name)
+                    if (current is not None and stamp(current) == stamp(before)
+                            and current.st_ctime_ns == before.st_ctime_ns):
+                        os.unlink(name, dir_fd=folder)
 
         # A killed install leaves its stage file. Remove it before writing another,
         # or every killed retry keeps one more until the disk is full.
@@ -516,7 +519,7 @@ def setup(worker_sha256, expected, payload_hex):
                             if stage:
                                 os.unlink(name, dir_fd=folder)
                             else:
-                                outdated.append(name)
+                                outdated.append((name, entry.stat(follow_symlinks=False)))
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)

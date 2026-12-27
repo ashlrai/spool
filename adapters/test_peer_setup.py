@@ -2013,6 +2013,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_an_older_backup_changed_after_the_scan_is_kept(self):
+        self.prior()
+        older = self.folder / f".worker-{'0' * 64}.bak"
+        older.write_bytes(b"older")
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == peer.WORKER:
+                before = older.stat()
+                older.write_bytes(b"edited recovery copy")
+                os.utime(older, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        with patch.object(peer, "move", race):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(older.read_bytes(), b"edited recovery copy")
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_a_failed_upgrade_keeps_an_older_backup(self):
         self.prior()
         older_backup = self.folder / f".worker-{'0' * 64}.bak"
@@ -2259,7 +2278,9 @@ class PeerSetupTests(unittest.TestCase):
 
         with patch.object(peer, "lookup", count):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
-        self.assertEqual([name for name in lookups if name in stale], [])
+        # Only backups need a second check after publication; stages are removed during the scan.
+        self.assertEqual(sorted(name for name in lookups if name in stale),
+                         sorted(name for name in stale if name.endswith(".bak")))
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, keep})
 
     def test_first_install_with_fence_syncs_home_before_publishing_fence(self):
@@ -2410,7 +2431,8 @@ class PeerSetupTests(unittest.TestCase):
                 sha = hashlib.sha256(data).hexdigest()
                 self.call("upgraded", current, data.hex(), current=sha, backup=current, sha=sha)
                 current = sha
-        self.assertEqual(len(lookups), 8 * upgrades)
+        # Later upgrades also verify the older backup before removing it.
+        self.assertEqual(len(lookups), 9 * upgrades - 1)
 
     def test_the_fence_is_not_reread_while_the_backup_and_worker_are_published(self):
         self.prior()
