@@ -48,10 +48,8 @@ img {display: block; max-width: 100%; height: auto}
 .top nav a:not(.button):hover {color: var(--dye)}
 .top .button {padding: .55em 1em; font-size: 16px}
 .top .star-nav {font-weight: 600}
-/* A mark on a bead, as everywhere on the thread. */
 .bead {display: grid; place-items: center; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
 .bead img {width: 46%; height: 50%; object-fit: contain}
-/* The mark of a system, in the color of the text beside it. */
 .mark {display: inline-block; width: 1.1em; height: 1.1em; background: currentcolor; -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat}
 .macos {--mark: url(/systems/macos.svg)}
 .windows {--mark: url(/systems/windows.svg)}
@@ -60,7 +58,6 @@ img {display: block; max-width: 100%; height: auto}
 .system {white-space: nowrap}
 .system .mark {margin-right: .25em; vertical-align: -.16em}
 
-/* The picture stays while the four texts pass beside it. */
 .story {position: relative}
 .track {position: absolute; inset: 0}
 .stage {position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden}
@@ -113,7 +110,6 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .top nav {gap: 18px}
   .top nav a:nth-child(-n + 3):not(.star-nav) {display: none}
   .top .star-nav span {display:none}
-  /* The name with the loop, then one part after the other, each with its picture above it. */
   h1 {font-size: clamp(48px, 16.5vw, 104px)}
   .track {display: none}
   .step, .words .step, .words .step:last-child {display: block; width: auto; min-height: 0; margin: 0 var(--edge) 64px; padding: 0}
@@ -132,11 +128,11 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .hole .front {stroke: var(--dye)}
   .hole .on {stroke: var(--bead); stroke-width: 12.8; stroke-linecap: round; stroke-dasharray: 0 15.6}
   .live > :not(canvas) {display: none}
-  /* Nothing moves for somebody who asked for that. A finished picture appears slowly. */
+/* Reduced motion keeps a finished picture. */
   .calm canvas {opacity: 0; transition: opacity 1.2s}
   .calm canvas.seen {opacity: 1}
 
-  /* A long list opens over the page and leaves the words in peace. */
+/* Mobile tool list is an overlay. */
   .words details[open] {
     position: fixed; z-index: 9; inset: 20vh 0 0; margin: 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--edge) 32px;
     border-radius: 24px 24px 0 0; background: var(--paper); box-shadow: 0 0 0 100vmax rgb(0 0 0 / .5);
@@ -160,7 +156,6 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .story > .step .hole {max-height: 25vh}
   .key {gap: 4px 16px; font-size: 13px}
 }
-/* A phone on its side has the picture beside the words. */
 @media (max-width: 900px) and (orientation: landscape) {
   h1 {font-size: 60px}
   h2 {font-size: clamp(28px, 4.5vw, 52px)}
@@ -169,12 +164,11 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .story > .step .hole {top: 60px; height: calc(88vh - 60px); max-height: none}
 }
 @media (min-width: 600px) and (max-width: 900px) and (orientation: portrait) {.words .step {font-size: 20px; line-height: 1.5}}
-/* No room beside the name. The end of the page has this link, too. */
+/* Compact navigation; footer retains links. */
 @media (max-width: 520px) {.top nav {gap: 12px}}
 @media (max-width: 350px) {.top nav a:not(.button):not(.star-nav) {display:none}}
 @media (max-width: 300px) {.top .name {gap: 6px; font-size: 26px} .top .button {padding-inline: 12px} .top nav .star-nav {display:none}}
 
-/* A change on its way round the makers, on the longer thread of the same mark. */
 .beside {display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 72px; align-items: end; padding: 0 var(--edge)}
 .change {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 0 72px; padding: 120px var(--edge); background: #3f4bd1; color: #fff}
 .change .beside {position: sticky; top: 110px; display: flex; flex-direction: column; align-items: start; gap: 28px; align-self: start; padding: 0}
@@ -191,7 +185,6 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 .turns .behind {stroke: #8f9bff}
 .turns .gap {stroke: #3f4bd1; stroke-width: 36}
 .turns .front {stroke: #fff}
-/* The page winds it. The script says how far that is. */
 .turns .gap, .turns .front {stroke-dasharray: 1 1; stroke-dashoffset: calc(1 - var(--wound, 1))}
 
 .app, .any, .pool, .pair, .get, .help {padding-top: 130px}
@@ -206,8 +199,6 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 .views img {width: 100%; border: 1px solid var(--line); border-radius: 16px}
 figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 
-/* A list to look something up in. What one of them does stands below its group, where
-   nothing has to move for it. */
 .works {margin: 64px var(--edge) 0}
 .works section {display: grid; grid-template-columns: minmax(200px, 1fr) 3.4fr; gap: 20px 56px; padding: 30px 0 22px; border-top: 1px solid var(--line)}
 .works h3, .audiences h3 {margin: 0 0 8px; font-size: 21px; line-height: 1.3}
@@ -223,13 +214,12 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .works a.persistent-agent, .works a.grok-family {min-height: 44px; white-space: normal}
 .works a.grok-family {min-width: 0; white-space: nowrap}
 .works a.persistent-agent img, .works a.grok-family img {flex: none}
-/* Compute resources can have longer names; let their labels wrap on a phone. */
+/* Long compute labels wrap. */
 .works section:last-child a {white-space: normal; min-width: 0; min-height: 44px}
 .works section:last-child img {flex: none}
 .yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
 
-/* Parts of the app, as it draws them. */
 .drawn {display: block; margin: 56px var(--edge) 0}
 .drawn img {display: block; width: 100%; max-width: 1280px; height: auto}
 .pool .drawn + .beside {margin-top: 110px}
@@ -284,7 +274,6 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .keys li img {width: 104px; height: 104px; padding: 22px; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
 .keys figure {margin: 0}
 
-/* Three beads on the thread. The chosen one is wound with it. */
 .get {padding-inline: var(--edge)}
 .ways {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 40px clamp(48px, 7vw, 120px); margin-top: 48px}
 .ways h3 {margin: 0 0 8px; font-size: 23px; line-height: 1.3}
@@ -319,7 +308,7 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .help .copy {align-self: start; margin-top: 0}
 .copy {position: relative; margin-top: 20px; padding-right: 74px; border-radius: 14px; background: var(--wash)}
 .copy .button {position: absolute; right: 14px; top: 15px; padding: .45em .85em; border: 1.5px solid var(--line); background: var(--paper); color: var(--dye); font-size: 15px}
-/* A sentence for an agent is no code. */
+/* Agent prompt is prose. */
 [data-send] :is(pre, code) {font: 400 17px/1.5 system-ui, sans-serif}
 pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere}
 code {font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
@@ -329,7 +318,7 @@ code {font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mo
 .audiences ul {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 24px; margin: 28px 0; padding: 0; list-style: none}
 .audiences a {display: inline-flex; align-items: center; min-height: 44px}
 
-/* An inquiry stays on the page until the visitor opens an email draft. */
+/* Local email draft; no submission. */
 .contact {margin: 100px var(--edge) 0; padding-top: 40px; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(30px, 6vw, 92px)}
 .contact .lede {margin: 16px 0 20px}
 .contact a {overflow-wrap: anywhere}
@@ -396,11 +385,9 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   pre {padding: 16px 18px; font-size: 13px}
   footer {margin-top: 80px}
   footer nav {gap: 0 30px}
-  /* Room for a finger. */
   .top nav a, .quiet, footer nav a {padding-block: 10px}
   .button, .top .button {padding-block: 13px}
 }
-/* A window onto the app, large enough to read. The rest is a swipe away. */
 @media (max-width: 600px) {
   .pool .drawn {margin-right: 0; overflow: auto hidden}
   .pool .drawn img {width: 760px; max-width: none}

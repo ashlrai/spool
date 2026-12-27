@@ -202,7 +202,7 @@ const facts = {
     : `Spool builds itself, with people steering. This build has no count. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`,
   proven: numbers ? line(numbers) : '<a href="/numbers">What a check has proven</a>',
   'star total': `<span class="star-total" data-latest-star-total${stars ? '' : ' hidden'}>${stars ? stars.count.toLocaleString('en-US') + (stars.count === 1 ? ' star' : ' stars') : ''}</span>`,
-  'star date': stars ? `Counted <time datetime="${safe(stars.observed_at)}">${long(stars.observed_at)} at ${new Date(stars.observed_at).toISOString().slice(11, 16)} UTC</time>` : 'Star count unavailable.',
+  'star date': stars ? `Counted <time data-latest-star-at datetime="${safe(stars.observed_at)}">${long(stars.observed_at)} at ${new Date(stars.observed_at).toISOString().slice(11, 16)} UTC</time>` : 'Star count unavailable.',
 }
 
 const made = { '@type': 'Organization', '@id': `${SITE}/#maker`, name: 'Ashlr', url: 'https://ashlr.ai/', sameAs: ['https://github.com/ashlrai'] }

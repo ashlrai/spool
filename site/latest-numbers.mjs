@@ -117,6 +117,7 @@ export function paintStar(doc,n){
   const prior=starDate(note.querySelector('time')?.getAttribute('datetime'))
   if(Number.isFinite(prior)&&starDate(star.observed_at)<=prior)return false
   const time=doc.createElement('time')
+  time.setAttribute('data-latest-star-at','')
   time.setAttribute('datetime',star.observed_at)
   time.textContent=stamp(star.observed_at)
   total.textContent=whole(star.count)+(star.count===1?' star':' stars')
