@@ -393,6 +393,8 @@ class Mission:
                 try:
                     entry = entries.get(path) or seen.get(path) or updates.get(path)
                     if entry is None:
+                        if ("missing", path) in seen:
+                            raise FileNotFoundError()
                         mark = seen["linked", path] if ("linked", path) in seen else stamp(path)
                         if mark[2] > remaining:
                             self.unstable_reason = "input_too_large"
@@ -416,6 +418,7 @@ class Mission:
                     marks.append(entry)
                     entries[path] = entry
                 except (FileNotFoundError, NotADirectoryError):
+                    seen["missing", path] = True
                     self.missing = path
                     self.unstable_reason = "input_missing"
                     raise
