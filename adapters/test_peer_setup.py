@@ -680,6 +680,28 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(self.backup.read_bytes(), OLD)
 
+    def test_a_linux_scan_timeout_explains_why_the_upgrade_stopped(self):
+        import signal
+
+        self.prior()
+        # The alarm, the check during the scan and the one after it.
+        for listing, clock in ((lambda path: signal.raise_signal(signal.SIGALRM), [0.0]),
+                               (lambda path: ["123"], [0.0, 21.0]),
+                               (lambda path: ["123"], [0.0, 0.0, 21.0])):
+            stream = io.StringIO()
+            with redirect_stderr(stream), patch.object(peer, "works", self.works), \
+                    patch.object(peer.sys, "platform", "linux"), \
+                    patch.object(peer.os, "listdir", side_effect=listing), \
+                    patch("builtins.open", side_effect=FileNotFoundError), \
+                    patch.object(peer.time, "monotonic", side_effect=clock):
+                self.call("unsafe", BEFORE, PAYLOAD)
+            self.assertEqual(stream.getvalue(),
+                             "timed out scanning for running workers in /proc; retry when the computer responds\n")
+            self.assertEqual(self.worker.read_bytes(), OLD)
+            self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_an_empty_process_table_is_unsafe_not_idle(self):
         self.prior()
         stream = io.StringIO()

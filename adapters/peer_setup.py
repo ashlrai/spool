@@ -254,7 +254,7 @@ def works():
         # A small Linux has no ps.
         uid = os.geteuid()
         def expired(signum, frame):
-            raise ValueError()
+            raise Unsafe("timed out scanning for running workers in /proc; retry when the computer responds")
 
         with ExitStack() as handles:
             # Interrupt blocked process-table reads as well as a long scan.
@@ -270,8 +270,8 @@ def works():
                 raise FileNotFoundError()
             pattern = None
             for count, number in enumerate(numbers):
-                if count % 16 == 0:
-                    require(time.monotonic() < deadline)
+                if count % 16 == 0 and time.monotonic() >= deadline:
+                    expired(None, None)
                 with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                     owner = os.fstat(called.fileno()).st_uid
                     if owner == uid:
@@ -284,7 +284,8 @@ def works():
                             for arg in re.finditer(pattern, cmdline):
                                 if matches(arg.group()):
                                     return True
-            require(time.monotonic() < deadline)
+            if time.monotonic() >= deadline:
+                expired(None, None)
     except subprocess.TimeoutExpired:
         raise Unsafe("timed out scanning for running workers with /bin/ps; retry when the computer responds") from None
     except FileNotFoundError:
