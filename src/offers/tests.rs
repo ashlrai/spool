@@ -189,6 +189,16 @@ fn reset_submission_errors_do_not_expose_transport_diagnostics() {
 }
 
 #[test]
+fn an_unconfirmed_reset_submission_reports_the_accessibility_repair() {
+    let failure = swift_error(&["--redeem-free", "1200", "2000"], Some(41), None);
+    let error = confirm_submission(Err(failure)).unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "could not confirm free reset submission; review the prior reset before retrying: Open the Claude Usage dialog in Chrome and check Accessibility access"
+    );
+}
+
+#[test]
 fn failed_reset_submissions_skip_read_classification() {
     SWIFT_CLASSIFICATIONS.with(|count| count.set(0));
     for _ in 0..20 {

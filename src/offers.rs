@@ -596,11 +596,23 @@ impl std::fmt::Display for ClaudeReadFailure {
 
 impl std::error::Error for ClaudeReadFailure {}
 
+/// A fixed instruction for a failed submission, safe to report unlike transport errors.
+#[derive(Debug)]
+struct ClaudeSubmitFailure;
+
+impl std::fmt::Display for ClaudeSubmitFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Open the Claude Usage dialog in Chrome and check Accessibility access")
+    }
+}
+
+impl std::error::Error for ClaudeSubmitFailure {}
+
 fn swift_error(args: &[&str], code: Option<i32>, signal: Option<i32>) -> anyhow::Error {
     if args.first() != Some(&"--redeem-free") && swift_reads_only(args) {
         ClaudeReadFailure(claude_read_failure(code, signal)).into()
     } else {
-        anyhow::anyhow!("Open the Claude Usage dialog in Chrome and check Accessibility access")
+        ClaudeSubmitFailure.into()
     }
 }
 
@@ -617,10 +629,13 @@ fn missed_reason(error: &anyhow::Error, obstacle: impl FnOnce() -> Option<String
 }
 
 fn confirm_submission(result: Result<Vec<u8>>) -> Result<()> {
-    let output = result.map_err(|_| {
-        anyhow::anyhow!(
-            "could not confirm free reset submission; review the prior reset before retrying"
-        )
+    let output = result.map_err(|error| {
+        let review =
+            "could not confirm free reset submission; review the prior reset before retrying";
+        match error.downcast::<ClaudeSubmitFailure>() {
+            Ok(known) => anyhow::Error::new(known).context(review),
+            Err(_) => anyhow::Error::msg(review),
+        }
     })?;
     ensure!(
         output.trim_ascii() == b"submitted",
