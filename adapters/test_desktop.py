@@ -884,6 +884,22 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
 
+    def test_quit_adapter_stops_swift_child_too(self):
+        previous = signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGQUIT, previous)
+
+        def quit_adapter(*args):
+            handler = signal.getsignal(signal.SIGQUIT)
+            self.assertTrue(callable(handler))
+            handler(signal.SIGQUIT, None)
+
+        self.select.side_effect = quit_adapter
+        with self.assertRaises(SystemExit) as stopped:
+            desktop.read_rows()
+        self.assertEqual(stopped.exception.code, 128 + signal.SIGQUIT)
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.assertEqual(signal.getsignal(signal.SIGQUIT), signal.SIG_DFL)
+
     def test_worker_thread_read_keeps_reader_cleanup(self):
         import threading
 

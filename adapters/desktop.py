@@ -123,7 +123,7 @@ def regular_file(path):
 
 def exit_on_signal(number, _frame):
     # A second signal must not interrupt the cleanup that stops the reader group.
-    for other in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for other in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
         if signal.getsignal(other) == exit_on_signal:
             signal.signal(other, signal.SIG_IGN)
     if number == signal.SIGINT:
@@ -165,6 +165,7 @@ def read_rows():
             signal.SIGINT: signal.default_int_handler,
             signal.SIGTERM: signal.SIG_DFL,
             signal.SIGHUP: signal.SIG_DFL,
+            signal.SIGQUIT: signal.SIG_DFL,
         }
         caught = []
         code = None
