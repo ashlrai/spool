@@ -1718,7 +1718,7 @@ precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
 precondition(lastRedeemError != nil && String(describing:lastRedeemError!) == "redeemCharge")
 precondition(panelFailure(["--redeem-free","15","5"], lastRedeemError!).contains("No confirmation was pressed"))
-for wording in ["This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars","Total USD5.00","You will be billed for this reset","This is a paid reset"] {
+for wording in ["This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars","Total USD5.00","You will be billed for this reset","This is a paid reset","This reset uses 5 credits"] {
     precondition(!confirms([node("AXStaticText",["AXValue":wording])]))
 }
 for kind in ["AXImage","AXGroup"] {
