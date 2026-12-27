@@ -10,7 +10,6 @@ Reads one line of JSON, prints its port, and ends when its input closes.
 """
 
 import base64
-import binascii
 import functools
 import heapq
 from email.errors import MissingHeaderBodySeparatorDefect
@@ -242,7 +241,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
                 if encoded not in decoded:
                     decoded[encoded] = base64.b64decode(encoded, validate=True).decode()
                 value = decoded[encoded]
-            except (binascii.Error, UnicodeDecodeError, ValueError):
+            except ValueError:
                 raise Refused(400, "the Authorization header is not valid; send Basic followed by base64-encoded UTF-8 username:password with the stand-in where the key belongs") from None
         units.append((name, value, scheme, basic))
 
