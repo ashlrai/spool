@@ -2526,7 +2526,7 @@ class WatchTests(unittest.TestCase):
     def test_windows_spellings_of_metadata_are_refused(self):
         spec = json.loads(self.mission.read_text())
         # Refused by name alone. Creating these folders would collide on Windows.
-        for folder in (".git.", ".git ", ".spool. ", "GIT~1", "spool~1"):
+        for folder in (".git.", ".git ", ".spool. ", "GIT~1", "spool~1", "GIT~2", "spool~12"):
             name = folder + "/config"
             with self.subTest(folder=folder):
                 self.mission.write_text(json.dumps(dict(spec, files=[name])))
@@ -2538,7 +2538,7 @@ class WatchTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "these folders collide on Windows")
     def test_windows_spellings_cannot_disguise_root_or_verify_files(self):
         spec = json.loads(self.mission.read_text())
-        for folder in (".git.", "GIT~1", ".spool ", "spool~1"):
+        for folder in (".git.", "GIT~1", ".spool ", "spool~1", "GIT~2", "spool~12"):
             name = folder + "/config"
             (self.root / folder).mkdir()
             (self.root / name).write_text("PRIVATE")

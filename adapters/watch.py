@@ -95,7 +95,7 @@ def contained(parent, name, kind, cache):
         return candidate, resolved
     # FAT mounts also open these by short name or with trailing dots, and resolve() keeps that spelling.
     for folder, short in ((".git", "git~1"), (".spool", "spool~1")):
-        if any(part.translate(IGNORABLE).rstrip(". ").casefold() in (folder, short) for path in (candidate, resolved) for part in path.parts):
+        if any(part.translate(IGNORABLE).rstrip(". ").casefold() == folder or re.fullmatch(short[:-1] + r"[0-9]+", part.translate(IGNORABLE).rstrip(". ").casefold()) for path in (candidate, resolved) for part in path.parts):
             raise Refused("invalid", "mission",
                           action=f"use a mission and its inputs outside {folder}, then restart watch")
     cache[key] = resolved
@@ -352,7 +352,7 @@ class Mission:
             windows = PureWindowsPath(name)
             # Windows opens .git as ".git." or by its short name "GIT~1".
             if "\\" in name or ":" in name or windows.is_absolute() or windows.drive or not all(
-                p.translate(IGNORABLE).rstrip(". ").casefold() not in ("", ".git", "git~1", ".spool", "spool~1") for p in name.split("/")
+                p.translate(IGNORABLE).rstrip(". ").casefold() not in ("", ".git", "git~1", ".spool", "spool~1") and not re.fullmatch(r"(?:git|spool)~[0-9]+", p.translate(IGNORABLE).rstrip(". ").casefold()) for p in name.split("/")
             ):
                 raise Refused("invalid", "mission")
             path = paths[name]
