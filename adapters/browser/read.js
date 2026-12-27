@@ -87,9 +87,9 @@ function readDashboard(source, account, labels, offers) {
     if (item.length) {
       const controls = [], buttons = [];
       for (const b of nodes) {
-        if (!b.matches("button") || !item[0].contains(b)) continue;
+        if (!b.matches('button,a,[role="button"],[role="link"]') || !item[0].contains(b)) continue;
         buttons.push(b);
-        if (!inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
+        if (b.matches("button") && !inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
             (text(b) === "Reset for free" ||
              (!text(b) && b.getAttribute("aria-label") === "Reset for free Weekly reset"))) {
           if (controls.push(b) > 1) break;
