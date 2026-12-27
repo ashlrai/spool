@@ -602,7 +602,7 @@ class Door(BaseHTTPRequestHandler):
             cleaned = [part.decode("latin-1") for part in scrub.feed(boundary.join(raw), True).split(boundary)]
         # HTTP/1.0 hears the end as a close, so a cut answer would look whole. Read it first.
         whole = None
-        if not stream and not empty and answer.length is not None:
+        if not stream and not empty and (answer.chunked or answer.length is not None):
             whole = scrub.feed(answer.read(), True)
         self.started = True
         self.send_response_only(answer.status, cleaned[0])
