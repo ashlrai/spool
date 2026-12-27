@@ -233,6 +233,8 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
     let mut left = [None; 2];
     // Before the next quote of the same kind, closes gives the same answer.
     let mut cached = [None; 2];
+    // A quote, and the next one after it if any, so that the search is not repeated.
+    let mut ahead: [Option<(usize, Option<usize>)>; 2] = [None; 2];
     let mut closes = |rest: &[u8], quote: u8| {
         let pos = text.len() - rest.len();
         let slot = usize::from(quote == b'"');
@@ -241,7 +243,13 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
         {
             return answer;
         }
-        let Some(i) = next_quote(rest, quote) else {
+        let found = match ahead[slot] {
+            Some((from, next)) if pos > from && next.is_none_or(|next| pos <= next) => {
+                next.map(|next| next - pos)
+            }
+            _ => next_quote(rest, quote),
+        };
+        let Some(i) = found else {
             cached[slot] = Some((text.len() + 1, false));
             return false;
         };
@@ -252,7 +260,9 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
         } else {
             // This quote may open the next field instead. See where that would end.
             let next = &rest[i + 1..];
-            if let Some(end) = next_quote(next, quote) {
+            let second = next_quote(next, quote);
+            ahead[slot] = Some((next_at, second.map(|end| next_at + 1 + end)));
+            if let Some(end) = second {
                 let after = &next[end + 1..];
                 if !apart(&next[0]) {
                     false

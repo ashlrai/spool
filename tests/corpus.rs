@@ -408,6 +408,20 @@ fn escaped_quotes_are_not_rescanned_for_every_unfinished_line() {
 }
 
 #[test]
+fn the_gap_after_an_unfinished_line_is_looked_through_only_once() {
+    let text = format!("\"a\n{}", ",".repeat(97)).repeat(1_000);
+    let len = text.len();
+    let mut inspected = 0;
+    let found = odd::word_with(text.as_bytes(), len, || inspected += 1);
+    assert_eq!(found, len..len);
+    // One pass to read the text and one to look ahead.
+    assert!(
+        inspected <= 2 * len,
+        "inspected {inspected} bytes of a text of {len}"
+    );
+}
+
+#[test]
 fn zero_repeats_of_a_reversed_empty_range_do_not_panic() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;
