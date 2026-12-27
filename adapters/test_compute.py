@@ -2138,6 +2138,26 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
 
+    def test_linux_processor_does_not_copy_unused_field_values(self):
+        copied = []
+
+        class Line(str):
+            def partition(self, separator):
+                parts = super().partition(separator)
+                copied.extend(len(part) for part in (parts[0], parts[2]))
+                return parts
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                if isinstance(key, slice):
+                    copied.append(len(part))
+                return part
+
+        raw = [Line("flags: " + "x " * 1000 + "\n") for _ in range(100)]
+        raw.append(Line("model name: Example CPU\n"))
+        self.assertEqual(m.linux_processor(raw), "Example CPU")
+        self.assertEqual(sum(copied), 523)
+
     def test_linux_processor_accepts_carriage_return_line_separators(self):
         for ending in ("\r", "\r\n", "\n"):
             with self.subTest(ending=ending):
