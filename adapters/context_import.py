@@ -30,7 +30,7 @@ NOTE_LIMIT = 4096
 TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
+JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"(?:[^"\[\]{}]*"[^"\\]*(?:\\.[^"\\]*)*"){0,64}|([\[{])|([\]}])', re.DOTALL)
 ASCII_CONTROL = re.compile(r"[^\t\n\r -~]")
 # Conservative guard for common accidentally pasted secrets. Never print
 # a match or offer to bypass the guard. A human must still inspect the note.

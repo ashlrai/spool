@@ -1800,6 +1800,23 @@ class Import(unittest.TestCase):
         self.assertEqual(converter.decode(payload), [{"text": '"' + "[" * 200 + "\\"}])
         self.assertEqual(Raw.steps, 0)
 
+    def test_json_depth_check_takes_runs_of_strings_together(self):
+        class Counted:
+            def __init__(self, pattern):
+                self.pattern = pattern
+                self.matches = 0
+
+            def finditer(self, raw):
+                for match in self.pattern.finditer(raw):
+                    self.matches += 1
+                    yield match
+
+        rows = [{f"key-{i}": "[" for i in range(200)}]
+        counted = Counted(converter.JSON_TOKEN)
+        with mock.patch.object(converter, "JSON_TOKEN", counted):
+            self.assertEqual(converter.decode(converter.encode(rows)), rows)
+        self.assertLess(counted.matches, 20)
+
     def test_invalid_utf8_and_json_report_unsupported_format(self):
         chat_args = self.args("chatgpt", self.chat, *SCOPE)
         for raw in (b"{", b"\xffPRIVATE_DATA"):
