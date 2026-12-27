@@ -459,7 +459,7 @@ def linux_stalls(raw):
     try:
         for line in text_lines(raw):
             parts = line.split(None, 2)
-            if len(parts) >= 2 and parts[1].startswith("avg10="):
+            if len(parts) >= 2 and parts[0] in ("some", "full") and parts[1].startswith("avg10="):
                 percentage = optional(float, parts[1][6:])
                 if percentage is not None and 0 <= percentage <= 100:
                     if parts[0] == "some":

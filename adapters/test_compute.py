@@ -2405,6 +2405,12 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls(raw), "elevated")
         self.assertEqual(fields, [3, 3])
 
+    def test_linux_stalls_converts_only_relevant_pressure_rows(self):
+        raw = "other avg10=2.50\n" * 100 + "some avg10=2.50\nfull avg10=0.00\n"
+        with patch.object(m, "float", wraps=float, create=True) as converted:
+            self.assertEqual(m.linux_stalls(raw), "elevated")
+        self.assertEqual(converted.call_count, 2)
+
     def test_linux_stalls_skips_malformed_lines_and_keeps_valid_readings(self):
         raw = "some avg10=bad avg60=0.00\nfull avg10=2.50 avg60=0.00\n"
         self.assertEqual(m.linux_stalls(raw), "critical")
