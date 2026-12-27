@@ -212,6 +212,12 @@ class IssueTests(unittest.TestCase):
             with self.subTest(introducer=introducer):
                 self.assertEqual(newcomer.tail(introducer + "0;title\x9cvisible", 100), "    visible")
 
+    def test_a_long_log_does_not_leak_an_8_bit_string_escape(self):
+        for introducer in "\x90\x98\x9d\x9e\x9f":
+            with self.subTest(introducer=introducer):
+                shown = newcomer.tail("x" * 100 + introducer + "0;title" + "y" * 95, 100)
+                self.assertEqual(shown, "    " + "x" * 100)
+
     def test_the_end_of_a_long_log_is_kept_and_github_takes_the_worst_case(self):
         shown = newcomer.tail("first\n" + "x\n" * 999 + "last", 2000)
         self.assertLessEqual(len(shown.splitlines()), 20)

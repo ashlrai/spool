@@ -326,6 +326,7 @@ def trouble(results):
 def ending(log, most):
     """The last lines of a log that an issue has room for, as plain text."""
     log = log.rstrip()
+    ascii_log = log.isascii()
     end = len(log)
     start = max(0, end - most)
     line = end + 1
@@ -336,8 +337,10 @@ def ending(log, most):
             line, bare = log.rfind("\n", 0, start) + 1, 0
         while start > bare:
             esc = log.rfind("\x1b", line, start)
-            # Only a later one matters, so the line before `esc` is not searched again.
-            esc = max(esc, log.rfind("\x9b", max(line, esc), start))
+            if not ascii_log:
+                # Only a later one matters, so the line before `esc` is not searched again.
+                for introducer in "\x90\x98\x9b\x9d\x9e\x9f":
+                    esc = max(esc, log.rfind(introducer, max(line, esc), start))
             if esc == -1:
                 bare = start
                 break
