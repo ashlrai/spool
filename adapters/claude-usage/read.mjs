@@ -282,7 +282,7 @@ export async function collect(query, options, config) {
       },
     });
   } catch (error) {
-    if (error?.code === "EAGAIN") {
+    if (error?.code === "EAGAIN" || error?.code === "ENOMEM") {
       throw late("The system could not start another process for Claude Code just now. " + RETRY);
     }
     // The system can refuse the file at once, before there is a stream.
