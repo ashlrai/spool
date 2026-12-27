@@ -1860,6 +1860,18 @@ class StorageTests(unittest.TestCase):
                          "and move it back before you clean again"})
         self.assertTrue((aside / "debug/deps/libapp.rlib").exists())
 
+    @unittest.skipIf(storage.WINDOWS, "it refuses what is in use")
+    def test_a_folder_that_cannot_be_moved_aside_says_why(self):
+        folder = self.target()
+        with patch.object(storage.os, "rename", side_effect=PermissionError(13, "Permission denied")):
+            report = self.sweep("--free", "all")
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["kinds"]["caches"]["freed"], 0)
+        self.assertEqual(report["refused"], {
+            str(folder): "could not be moved aside (Permission denied), so it was left alone, "
+                         f"check that you can write to {folder.parent} and clean again"})
+        self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
+
     def test_a_disk_error_marks_a_measurement_incomplete(self):
         folder = self.target()
         told = storage.Storage(60)

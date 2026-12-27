@@ -817,7 +817,15 @@ class Storage:
                 if (listed is not None) != row.listed or (listed.st_mtime if listed else laid(name)[0]) > was[1]:
                     return 0
             here = key(os.stat("."))
-            patiently(os.rename, name, aside)
+            try:
+                patiently(os.rename, name, aside)
+            except OSError as error:
+                # Windows refuses when it is in use, and that is no fault.
+                if not WINDOWS and os.path.lexists(name):
+                    self.refuse(row.path,
+                        f"could not be moved aside ({error.strerror}), so it was left alone, "
+                        f"check that you can write to {parent} and clean again")
+                return 0
             try:
                 busy = yield True
                 os.chdir(parent)
