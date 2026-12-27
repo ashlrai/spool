@@ -100,10 +100,17 @@ AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
             '{number, body: (.body // ""), comments}')
 
 
+# Without escape sequences and control characters, and with plain line ends.
 def visible(text):
+    text = ESCAPES.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     categories = {}
     return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or
                    (categories[c] if c in categories else categories.setdefault(c, unicodedata.category(c)))[0] != "C")
+
+
+# A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
+def inert(text):
+    return visible(text).replace("::", ":\u200b:").replace("##[", "##\u200b[")
 
 
 def start(*argv, **options):
@@ -124,9 +131,7 @@ def start(*argv, **options):
         out, err = said.read(), complained.read() + note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
-    # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
-    shown = visible(ESCAPES.sub("", log).replace("\r\n", "\n").replace("\r", "\n"))
-    print(shown.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
+    print(inert(log), flush=True)
     return code, out, log
 
 
@@ -285,7 +290,7 @@ def tail(log, most):
             if not match or match.end() <= start:
                 break
             start = esc
-        part = visible(ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")).strip()
+        part = visible(log[start:end]).strip()
         # Only 20 lines are shown. With one more, the first of them is whole.
         if len(part) >= most or not start or part.count("\n") >= 20:
             break
@@ -428,8 +433,7 @@ def received(folder, errors=None):
                        "Fix the cause above, then run the workflow again.")
             if errors is not None:
                 errors[system] = message
-            shown = visible(ESCAPES.sub("", message).replace("\r\n", "\n").replace("\r", "\n"))
-            print(shown.replace("::", ":\u200b:").replace("##[", "##\u200b["))
+            print(inert(message))
 
 
 def threads(rows, failing):
@@ -467,9 +471,7 @@ def report(folder):
             detail = detail.decode("utf-8", "replace")
         detail = detail.strip() if isinstance(detail, str) else ""
         message = f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
-        message += "\nFix the GitHub error above, then run report again with the same result directory."
-        message = visible(ESCAPES.sub("", message).replace("\r\n", "\n").replace("\r", "\n"))
-        return message.replace("::", ":\u200b:").replace("##[", "##\u200b[")
+        return inert(message + "\nFix the GitHub error above, then run report again with the same result directory.")
 
 
 def main(argv):
