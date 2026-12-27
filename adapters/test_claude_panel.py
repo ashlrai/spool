@@ -1473,6 +1473,13 @@ let crowded = node("AXGroup",[:],[node("AXGroup",[:],[card(week[0],week[1],"")])
 precondition(rows([],[crowded]) == nil)
 precondition(rows([week,[credit[0],"Unlimited",credit[2]]]) == [week,[credit[0],"",credit[2]]])
 precondition(rows([week,[day[0],"Unlimited",day[2]]]) == nil)
+// An unreadable week cannot be rescued by any of its reset labels.
+let unreadableWeek = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":week[0],"AXValueDescription":"Unlimited"])
+let resetNotes = (0..<100).map { _ in node("AXStaticText",["AXValue":week[2]]) }
+let unreadableCard = node("AXGroup",[:],[unreadableWeek] + resetNotes)
+valueReads = [:]
+precondition(rows([],[unreadableCard]) == nil)
+precondition(valueReads.values.reduce(0,+) == 0)
 for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week","",week[2]],["This week","1..2% used",week[2]]] {
     precondition(rows([bad,credit,day]) == nil)
 }

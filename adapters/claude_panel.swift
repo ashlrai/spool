@@ -241,6 +241,8 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
     try check([description,title].filter{!$0.isEmpty}.allSatisfy{$0==label})
     let value = text(bar,"AXValueDescription")
     let readable = value.count <= 80 && matches(value,#"^([0-9]+(?:\.[0-9]+)?%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#)
+    // Only Duet can keep its reset without a readable value.
+    try check(readable || label == "Claude Duet credit")
     var reset = "", p = bar
     for _ in 0..<6 where reset.isEmpty {
         let seen = p
@@ -252,8 +254,7 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
         let resets=resetLabels(scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")})
         if !resets.isEmpty {reset=try only(resets)}
     }
-    // offers.py accepts a blank only for Duet, which is separate from the week.
-    try check(readable && (!reset.isEmpty || label == "24-hour limit") || label == "Claude Duet credit")
+    try check(!reset.isEmpty || label == "24-hour limit" || label == "Claude Duet credit")
     return [label,readable ? value : "",reset]
 }
 struct View {
