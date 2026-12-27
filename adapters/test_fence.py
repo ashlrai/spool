@@ -1485,6 +1485,14 @@ class CommandTests(unittest.TestCase):
         opened.assert_called_once_with(7)
         waiting.assert_called_once_with([pidfd], [], [])
 
+    def test_a_child_pid_too_large_for_pidfd_falls_back_to_proc(self):
+        status = io.StringIO('{"child-pid": 999999999999999999999}\n')
+        with patch("builtins.open", return_value=status), patch("os.close"), \
+                patch.object(os, "pidfd_open", side_effect=OverflowError, create=True), \
+                patch.object(Path, "read_text", return_value="7 (sh) Z 0") as read:
+            fence.wait_for_the_rest(10, 11)
+        read.assert_called_once_with()
+
     def test_a_pidfd_too_high_for_select_falls_back_to_proc(self):
         status = io.StringIO('{"child-pid": 7}\n')
         with patch("builtins.open", return_value=status), patch("os.close") as close, \

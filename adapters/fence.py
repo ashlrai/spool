@@ -223,7 +223,7 @@ def wait_for_the_rest(status, ours):
     if type(first) is not int or first < 1:
         return
     pidfd = None
-    with suppress(AttributeError, OSError):
+    with suppress(AttributeError, OSError, OverflowError):
         pidfd = os.pidfd_open(first)
     if pidfd is not None:
         try:
