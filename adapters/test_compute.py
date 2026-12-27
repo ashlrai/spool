@@ -716,6 +716,21 @@ class ComputeTests(unittest.TestCase):
                 list(m.running())
         self.assertEqual(events, ["start", "wait", "cancel"])
 
+    @unittest.skipUnless(hasattr(os, "fork"), "process groups")
+    def test_running_stops_helpers_that_hold_the_process_list_open(self):
+        child = "import os, time; os.fork(); time.sleep(10)"
+        real_popen, real_timer = subprocess.Popen, m.threading.Timer
+
+        def ps(_command, **kwargs):
+            return real_popen([sys.executable, "-I", "-S", "-c", child], **kwargs)
+
+        start = time.monotonic()
+        with patch.object(m.subprocess, "Popen", side_effect=ps), \
+                patch.object(m.threading, "Timer", side_effect=lambda _seconds, fn: real_timer(1, fn)):
+            with self.assertRaises(subprocess.CalledProcessError):
+                list(m.running())
+        self.assertLess(time.monotonic() - start, 6)
+
     def test_failed_system_probe_does_not_accept_partial_output(self):
         command = [sys.executable, "-I", "-S", "-c", "print('partial'); raise SystemExit(1)"]
         with self.assertRaises(subprocess.CalledProcessError) as failed:

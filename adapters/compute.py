@@ -339,8 +339,13 @@ def running():
     timer = None
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
-            timer = threading.Timer(5, ps.kill)
+                              stderr=subprocess.DEVNULL, env=PROBE_ENV, start_new_session=True) as ps:
+            def kill():
+                # A helper can hold the output open after ps ends.
+                optional(lambda: os.killpg(ps.pid, 9))
+                ps.kill()
+
+            timer = threading.Timer(5, kill)
             timer.start()
             # A command can be megabytes long. Its program is named at the start.
             while line := ps.stdout.readline(16 * 1024):
