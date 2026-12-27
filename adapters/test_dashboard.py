@@ -1556,6 +1556,17 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("not a valid IANA time zone", raised.exception.code)
         load.assert_not_called()
 
+    def test_corrupt_time_zone_data_is_not_an_invalid_command(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        broken = mock.Mock(side_effect=ValueError("bad data"))
+        with mock.patch.dict(D["main"].__globals__, {"ZoneInfo": broken}), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(D["TimeZoneUnreadable"]):
+            D["main"]()
+
     def test_timezone_keys_cannot_reach_files_outside_the_zone_database(self):
         keys = []
 

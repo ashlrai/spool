@@ -566,17 +566,19 @@ def main():
                 require_text(value, compact=compact)
             except ValueError:
                 raise InvalidCommand(message)
+    invalid = f"--timezone {args.timezone!r} is not a valid IANA time zone"
+    if not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", args.timezone):
+        raise InvalidCommand(invalid)
     try:
-        require(re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", args.timezone))
         zone = ZoneInfo(args.timezone)
     except OSError as error:
         if error.errno in (errno.EMFILE, errno.ENFILE):
             raise
         raise TimeZoneUnreadable()
+    except ValueError:
+        raise TimeZoneUnreadable()
     except Exception:
-        raise InvalidCommand(
-            f"--timezone {args.timezone!r} is not a valid IANA time zone"
-        )
+        raise InvalidCommand(invalid)
     try:
         # A mapping that can never be accepted must not cost a capture on every run.
         mapped = destinations(args.source, args.map)
