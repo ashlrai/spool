@@ -35,6 +35,9 @@ STATUS_LINE = re.compile(
     r"(?:\A|(?<=[\r\n]))[ \t✓✔]*(?:plan|(?:status:[ \t✓✔]*)?(?:signed|logged) in)[^\r\n]*",
     re.I,
 )
+SIGN_IN = re.compile(
+    r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in(?:[ \t]+as[ \t]+[^ \t]|[ \t]*$)"
+)
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
@@ -76,23 +79,6 @@ def parse_plan(text):
         return "unknown"
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
-    def confirmed(line):
-        rest = line.lstrip(" \t✓✔").casefold()
-        if rest.startswith("status:"):
-            rest = rest[7:].lstrip(" \t✓✔")
-        for prefix in ("signed in", "logged in"):
-            if rest.startswith(prefix):
-                rest = rest[len(prefix):]
-                if not rest.strip(" \t"):
-                    return True
-                if rest[0] not in " \t":
-                    return False
-                rest = rest.lstrip(" \t")
-                if not rest.startswith("as") or len(rest) == 2 or rest[2] not in " \t":
-                    return False
-                return bool(rest[2:].lstrip(" \t"))
-        return False
-
     plan, positive = None, False
     for line in re.finditer(STATUS_LINE, plain):
         line = line[0]
@@ -100,13 +86,13 @@ def parse_plan(text):
         sign_in = head.startswith(("signed in", "logged in")) or (
             head.startswith("status:") and ("signed in" in head or "logged in" in head)
         )
-        if sign_in and not confirmed(line):
+        if sign_in and not SIGN_IN.match(line.casefold()):
             return "unknown"
         if not (head.startswith("plan") or (not positive and sign_in)):
             continue
         match = re.match(
             r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))|"
-            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in(?:[ \t]+as(?=[ \t]+\S)|(?=[ \t]*$)))",
+            r"(" + SIGN_IN.pattern + ")",
             line,
             re.I,
         )
