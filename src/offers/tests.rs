@@ -3385,7 +3385,7 @@ fn a_state_file_explains_why_read_only_offers_cannot_be_checked() {
 }
 
 #[test]
-fn a_state_file_explains_why_the_state_directory_cannot_be_created() {
+fn a_state_file_explains_why_refresh_cannot_proceed() {
     let (p, _, _) = fixture();
     let d = tempfile::tempdir().unwrap();
     let state = d.path().join("state");
@@ -3408,7 +3408,22 @@ fn a_state_file_explains_why_the_state_directory_cannot_be_created() {
     assert_eq!(
         error.to_string(),
         format!(
-            "could not create state directory {}; check the state path and retry",
+            "state path {} is not a directory; remove or replace it and retry",
+            state.display()
+        )
+    );
+}
+
+#[test]
+fn create_state_names_a_file_blocking_the_state_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    assert_eq!(
+        create_state(&state).unwrap_err().to_string(),
+        format!(
+            "state path {} is not a directory; remove or replace it and retry",
             state.display()
         )
     );

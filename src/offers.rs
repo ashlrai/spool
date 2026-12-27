@@ -941,7 +941,12 @@ fn state_meta(state: &Path) -> Result<Option<fs::Metadata>> {
 }
 
 fn create_state(state: &Path) -> Result<()> {
-    if state_meta(state)?.is_some_and(|m| m.is_dir()) {
+    if let Some(m) = state_meta(state)? {
+        ensure!(
+            m.is_dir(),
+            "state path {} is not a directory; remove or replace it and retry",
+            state.display()
+        );
         return Ok(());
     }
     fs::create_dir_all(state).with_context(|| {
