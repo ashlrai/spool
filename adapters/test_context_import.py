@@ -126,6 +126,22 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
         self.assertEqual(rows.visits, len(rows))
 
+    def test_chatgpt_keeps_only_the_chosen_conversation_messages(self):
+        others = [dict(conversation(), id=f"other-{i}", conversation_id=f"other-{i}") for i in range(20)]
+        self.chat.write_bytes(converter.encode([*others, conversation()]))
+        real = converter.decode
+        kept = []
+
+        def counted(*args):
+            rows = real(*args)
+            kept.append(sum(len(row.get("mapping") or ()) for row in rows))
+            return rows
+
+        with mock.patch.object(converter, "decode", side_effect=counted):
+            result = self.convert(*self.args("chatgpt", self.chat, *SCOPE))
+        self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
+        self.assertEqual(kept, [len(conversation()["mapping"])])
+
     def test_chatgpt_reads_each_active_node_once(self):
         class Nodes(dict):
             reads = 0

@@ -82,7 +82,7 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def decode(raw):
+def decode(raw, keep=None):
     depth = 0
     for match in JSON_TOKEN.finditer(raw):
         if match.lastindex == 1:
@@ -94,6 +94,10 @@ def decode(raw):
     def unique(items):
         result = dict(items)
         require(len(result) == len(items), "duplicate_fields")
+        # Only the chosen conversation's messages are read. Free each other map once parsed.
+        if (keep is not None and isinstance(result.get("current_node"), str)
+                and keep not in (result.get("id"), result.get("conversation_id"))):
+            result.pop("mapping", None)
         return result
 
     def finite(value):
@@ -332,7 +336,7 @@ def read_source(args):
 def chatgpt(raw, args):
     # Support the exported conversation mapping, never HTML, archived
     # assistant state, tool payloads, hidden branches or session stores.
-    rows = decode(raw)
+    rows = decode(raw, args.conversation)
     require(isinstance(rows, list) and 0 < len(rows) <= 8192)
     matches = []
     for row in rows:
