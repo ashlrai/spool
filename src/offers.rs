@@ -1107,12 +1107,13 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         );
     }
     let redeem = cfg!(target_os = "macos") && options.redeem_free;
+    let offer_lock = || {
+        create_state(state)?;
+        lock(&offer_lock_path(state)?).context("offer check in progress; wait for it to finish and retry")
+    };
     let mut updated = false;
     let native = if options.refresh {
-        create_state(state)?;
-        let lock_path = offer_lock_path(state)?;
-        let guard =
-            lock(&lock_path).context("offer check in progress; wait for it to finish and retry")?;
+        let guard = offer_lock()?;
         if redeem {
             touch(state)?;
         }
@@ -1155,11 +1156,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         } else {
             let p = capture(input)?;
             check_panel(&p, now())?;
-            create_state(state)?;
-            let lock_path = offer_lock_path(state)?;
-            let guard = lock(&lock_path)
-                .context("offer check in progress; wait for it to finish and retry")?;
-            (p, guard)
+            (p, offer_lock()?)
         };
         let mut requested = None;
         if !redeem {
