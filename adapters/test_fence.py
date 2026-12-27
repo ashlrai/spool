@@ -1251,6 +1251,19 @@ class CommandTests(unittest.TestCase):
                 self.assertIs(call.read(), chunk)
         self.assertEqual(copied[0], 0)
 
+    def test_output_written_a_byte_at_a_time_is_kept_in_few_pieces(self):
+        output, theirs = os.pipe()
+        with patch("os.pipe", return_value=(output, theirs)), patch("os.fork", return_value=7):
+            call = fence.Call(1, {}, ".", "true", 1)
+        written = [b"%d" % (number % 10) for number in range(20000)]
+        with patch("os.read", side_effect=written):
+            for _ in written:
+                call.read()
+        self.assertLess(len(call.kept), 80)
+        with patch("os.waitpid", return_value=(7, 0)):
+            text = call.result()["content"][0]["text"]
+        self.assertTrue(text.endswith("\n" + b"".join(written[-fence.KEPT:]).decode()))
+
     def test_stopping_a_call_twice_kills_it_only_once(self):
         call = Mock(pid=20, ends=1)
         with patch("os.kill") as kill:

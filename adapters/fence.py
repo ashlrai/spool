@@ -374,7 +374,12 @@ class Call:
             if len(said) >= KEPT:
                 self.kept.clear()
                 self.length = 0
-            self.kept.append((said[-KEPT:] if len(said) >= KEPT else said, 0))
+            if len(said) >= 512:
+                self.kept.append((said[-KEPT:] if len(said) >= KEPT else said, 0))
+            elif self.kept and type(last := self.kept[-1][0]) is bytearray and len(last) < 1024:
+                last += said  # A piece for every short write would take far more room than what it says.
+            else:
+                self.kept.append((bytearray(said), 0))
             self.length += min(len(said), KEPT)
             while self.length > KEPT:
                 first, at = self.kept[0]
