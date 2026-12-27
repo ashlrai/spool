@@ -595,17 +595,16 @@ def main():
                 action = "run watch again" if app.once else "watch retries on the next tick"
                 if reason == "resource_limit" and app.once:
                     action = "free process, memory or file descriptor capacity, then run watch again"
-                if reason == "input_missing":
-                    action = "restore missing source files" + (", then " if app.once else "; ") + action
-                if reason == "input_hardlinked":
-                    action = "remove extra hard links to source files" + (", then " if app.once else "; ") + action
-                if reason == "input_unreadable":
-                    action = "make source files readable" + (", then " if app.once else "; ") + action
-                if reason == "input_too_large":
-                    action = f"reduce source files to {MAX} bytes or fewer" + (", then " if app.once else "; ") + action
-                if reason in ("input_unstable", "spool_timeout"):
-                    check = "check source files" if reason == "input_unstable" else "check that spool responds"
-                    action = check + (", then " if app.once else "; ") + action
+                prefix = {
+                    "input_missing": "restore missing source files",
+                    "input_hardlinked": "remove extra hard links to source files",
+                    "input_unreadable": "make source files readable",
+                    "input_too_large": f"reduce source files to {MAX} bytes or fewer",
+                    "input_unstable": "check source files",
+                    "spool_timeout": "check that spool responds",
+                }.get(reason)
+                if prefix:
+                    action = prefix + (", then " if app.once else "; ") + action
                 event(
                     name,
                     mission=index,
