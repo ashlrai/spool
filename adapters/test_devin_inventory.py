@@ -227,6 +227,13 @@ class DevinCatalogTests(unittest.TestCase):
                 self.assertEqual(devin.parse_plan("Logged in\nPlan: Max\n"), "max")
         self.assertEqual(scans, 100)
 
+    def test_unfinished_terminal_string_cannot_hide_signout_evidence(self):
+        for start in ("\x1b]0;devin", "\x1b_", "\x1bP", "\x9d0;devin", "\x90"):
+            for end in ("", "\x1b[0m"):
+                text = f"Logged in\nPlan: Max\n{start}\nSigned out{end}"
+                with self.subTest(text=text):
+                    self.assertEqual(devin.parse_plan(text), "unknown")
+
     def test_plain_plan_skips_terminal_cleanup(self):
         real = devin.re.sub
         with patch.object(devin.re, "sub", wraps=real) as cleanup:
