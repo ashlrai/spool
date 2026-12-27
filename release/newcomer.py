@@ -311,7 +311,8 @@ def attempt(person, newest):
     code, out, log = person.spool("up spool-demo")
     if code or not proven(out):
         if not code:
-            log += 'It exited 0, without JSON having "status": "verified" and "promoted": true.\n'
+            log += ('It exited 0, without JSON having "status": "verified" and "promoted": true.\n'
+                    'Check the demo log above, fix why the change was not verified and promoted, then run try again.\n')
         failed["demo"] = log
     if person.app:
         try:

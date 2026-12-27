@@ -1917,6 +1917,8 @@ class PersonTests(unittest.TestCase):
         failed = self.tried()
         self.assertEqual(list(failed), ["demo"])
         self.assertIn('It exited 0, without JSON having "status": "verified" and "promoted": true.', failed["demo"])
+        self.assertIn("Check the demo log above, fix why the change was not verified and promoted, "
+                      "then run try again.", failed["demo"])
 
     def test_an_app_that_fails_is_missing_or_changes_is_named(self):
         fails = "echo 'It runs.' >&2; exit 1"
