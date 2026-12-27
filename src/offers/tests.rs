@@ -1348,6 +1348,38 @@ fn an_empty_browser_pin_does_not_hash_the_pool() {
 }
 
 #[test]
+fn captures_without_a_claude_subscription_do_not_hash_the_pool() {
+    let (mut p, _, _) = fixture();
+    p.groups
+        .get_mut("claude")
+        .unwrap()
+        .windows
+        .retain(|id| id != WEEK);
+    p.validate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let key = hash(&p).unwrap();
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..20 {
+        let options = Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(key.clone()),
+            all_in: false,
+        };
+        let error = run_with(&p, dir.path(), options, &b""[..]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Track the Claude weekly subscription first"
+        );
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
+    assert!(!dir.path().join("offers.lock").exists());
+}
+
+#[test]
 fn wrong_length_browser_pins_do_not_hash_the_pool() {
     let (p, _, _) = fixture();
     let dir = tempfile::tempdir().unwrap();
