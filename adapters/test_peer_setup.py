@@ -89,7 +89,9 @@ class PeerSetupTests(unittest.TestCase):
             (self.home / name).write_text("raise SystemExit('planted module ran')\n")
         source = Path(peer.__file__).read_text(encoding="utf-8")
         line = f"works = lambda: False\nmain({AFTER!r}, 'absent', {PAYLOAD!r})"
-        for path in ("/nonexistent" + os.pathsep, "."):
+        alias = self.home / "alias"
+        alias.symlink_to(self.home)
+        for path in ("/nonexistent" + os.pathsep, ".", str(alias)):
             child = subprocess.run([sys.executable, "-S", "-"], input=source + "\n" + line,
                                    capture_output=True, text=True, timeout=10, cwd=self.home,
                                    env={"HOME": str(self.home), "PYTHONPATH": path})

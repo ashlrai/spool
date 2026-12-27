@@ -8,8 +8,18 @@ if __name__ == "__main__" and sys.path[:1] == [""]:
     # PYTHONPATH can name it again, by an empty or relative entry.
     if "posix" in sys.builtin_module_names:
         import posix
-        here = posix.getcwd()
-        sys.path[:] = [path for path in sys.path if path.startswith("/") and path != here]
+
+        def folder_id(path):
+            try:
+                info = posix.stat(path)
+            except OSError:
+                return None
+            return info.st_dev, info.st_ino
+
+        # A symlink can name the starting folder too, so compare what each path opens.
+        here = folder_id(".")
+        sys.path[:] = [path for path in sys.path
+                       if path.startswith("/") and folder_id(path) not in (None, here)]
 
 from contextlib import ExitStack, suppress
 import errno
