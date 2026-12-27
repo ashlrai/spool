@@ -185,6 +185,7 @@ def publish(folder, name, payload, previous, guard):
             if retries == 9:
                 raise
     cleanup = None
+    cleanup_data = payload
     try:
         with os.fdopen(fd, "wb") as output:
             try:
@@ -227,12 +228,13 @@ def publish(folder, name, payload, previous, guard):
             raise
         if swap:
             cleanup = previous[0]
+            cleanup_data = previous[1]
         return staged
     finally:
-        # A later writer can replace either name. Never clean up its entry.
-        with suppress(OSError):
+        # A later writer can replace or edit either name. Keep its bytes.
+        with suppress(Changed, OSError, ValueError):
             item = lookup(folder, stage)
-            if item and stamp(item) == cleanup:
+            if item and stamp(item) == cleanup and read(folder, stage) == (cleanup, cleanup_data):
                 os.unlink(stage, dir_fd=folder)
 
 

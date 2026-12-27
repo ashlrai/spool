@@ -1614,6 +1614,30 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(stage.read_bytes(), b"earlier attempt")
         self.assertEqual(set(self.folder.iterdir()), {self.worker, stage})
 
+    def test_stage_cleanup_keeps_an_edit_with_unchanged_metadata(self):
+        self.folder.mkdir(mode=0o700)
+        edited = b"x" * len(NEW)
+        stages = []
+
+        def guard():
+            stage = next(self.folder.iterdir())
+            before = stage.stat()
+            stage.write_bytes(edited)
+            os.utime(stage, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(peer.stamp(stage.stat()), peer.stamp(before))
+            stages.append(stage)
+            raise peer.Changed()
+
+        fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            with self.assertRaises(peer.Changed):
+                peer.publish(fd, peer.WORKER, NEW, None, guard)
+        finally:
+            os.close(fd)
+        self.assertFalse(self.worker.exists())
+        self.assertEqual(list(self.folder.iterdir()), stages)
+        self.assertEqual(stages[0].read_bytes(), edited)
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):
