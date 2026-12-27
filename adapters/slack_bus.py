@@ -323,9 +323,12 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
           and row.get("type") in (None, "message")
           # A reply also sent to the channel is still a reply in this thread.
           and (row.get("subtype") in (None, "bot_message")
-               or reply and row.get("subtype") == "thread_broadcast")
-          and not row.get("files") and (reply or not row.get("attachments")))
+               or reply and row.get("subtype") in ("thread_broadcast", "file_share"))
+          and (reply or not row.get("files") and not row.get("attachments")))
     message = row.get("text")
+    # A shared file is never imported, but it must not hold the replies after it.
+    if reply and message == "" and row.get("files"):
+        message = "[file not imported]"
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message != packet["text"] and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]

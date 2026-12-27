@@ -618,6 +618,18 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(packet, dict(ts=root, text=BODY, edited={"ts": answer}))
 
+    def test_replies_sharing_a_file_are_received_without_the_file(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        base = dict(ts="1700000000.000002", thread_ts=packet["external_id"],
+                    files=[{"name": "PRIVATE_FILE"}])
+        for extra, text in (({"text": "see this"}, "see this"),
+                            ({"text": "see this", "subtype": "file_share"}, "see this"),
+                            ({"text": "", "subtype": "file_share"}, "[file not imported]")):
+            with self.subTest(extra=extra):
+                receipt = bus.proof(packet, dict(base, **extra), True)
+                self.assertEqual(receipt["text"], text)
+                self.assertNotIn("PRIVATE_FILE", json.dumps(receipt))
+
     def test_reply_attachments_are_ignored_but_post_attachments_still_hold(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         reply = dict(ts="1700000000.000002", thread_ts=packet["external_id"],
