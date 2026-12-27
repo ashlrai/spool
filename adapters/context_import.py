@@ -48,7 +48,7 @@ SENSITIVE = re.compile(
     r"|[?&](?:amp;)?sig="
     r"|;[ \t]*pwd[ \t]*="
     r"|<password(?:\s[^>]*)?>"
-    r"|(?<![a-z0-9])machine\s+\S+\s+login\s+\S+\s+password\s+\S"
+    r"|(?<![a-z0-9])(?:machine\s+\S+|default)\s+login\s+\S+\s+password\s+\S"
     r"|(?:<(?P<tag>[^<>]*?))?"
     r"(?P<label>authorization|set.cookie|cookie|password|passwd|passphrase|credentials?|private[ _-]?key|"
     r"api[ _-]?key|(?:access|account)[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"

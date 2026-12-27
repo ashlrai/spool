@@ -1679,6 +1679,17 @@ class Import(unittest.TestCase):
                 with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
                     self.convert(*args)
 
+    def test_default_netrc_password_is_refused(self):
+        args = self.args("markdown", self.note)
+        for gap in (" ", "\n  "):
+            self.note.write_text(gap.join(("default", "login app", "password PRIVATE")),
+                                 encoding="utf-8")
+            with self.subTest(gap=gap):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+
     def test_netrc_password_is_refused(self):
         args = self.args("markdown", self.note)
         for gap in (" ", "\n  "):
