@@ -1256,6 +1256,27 @@ class Readiness(unittest.TestCase):
             access.observe(["codex"])
         self.assertEqual(folded, ["Codex"])
 
+    def test_a_posix_report_casefolds_no_names_as_long_as_a_windows_program(self):
+        folded = []
+
+        class Entry(str):
+            def casefold(self):
+                folded.append(self)
+                return super().casefold()
+
+        # As long as codex.exe, and with the same first letter.
+        names = [Entry(f"c{i:08d}") for i in range(40)] + [Entry("Codex")]
+
+        def fake_inspect(tool, deadline):
+            access.PATH_LISTINGS.current(self.root)
+            return IN
+
+        with patch.object(access, "WINDOWS", False), \
+                patch.object(access.os, "listdir", return_value=names), \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            access.observe(["codex"])
+        self.assertEqual(folded, ["Codex"])
+
     def test_observe_scans_path_folders_once_for_all_providers(self):
         folders = [self.root / f"folder{i}" for i in range(10)]
         for folder in folders:

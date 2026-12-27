@@ -67,7 +67,7 @@ def result(state="unknown", evidence="unavailable"):
 def path_listings(names=None):
     cache, locks, lock = {}, {}, Lock()
     # A report looks up only these. Other names in a folder need not be kept.
-    wanted = None if names is None else {name + end for name in names for end in ("", ".exe", ".cmd", ".bat")}
+    wanted = None if names is None else {name + end for name in names for end in (("", ".exe", ".cmd", ".bat") if WINDOWS else ("",))}
     lengths = set(map(len, wanted or ()))
     firsts = {initial for name in wanted or () for initial in (name[:1], name[:1].upper())}
 
