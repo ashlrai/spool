@@ -285,7 +285,10 @@ fn it_says_what_is_missing_and_makes_nothing() {
             "Start aider once and sign in",
         ),
         ("--connect aider", "--connect aider needs --project"),
-        ("--connect claude", "requires --track claude and --all-in"),
+        (
+            "--connect claude",
+            "--connect claude requires --track claude, claude-web, claude-cli or claude-cli-dual and --all-in",
+        ),
         (
             "--connect claude --project repo",
             "--project is for agents without --track",
