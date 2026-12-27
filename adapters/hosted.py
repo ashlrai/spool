@@ -453,7 +453,11 @@ def api(host, name, method, path, body=None, headers=None):
     if not key:
         raise Refused(f"{name} is not set." if not os.environ.get(name) else
                       f"{name} is not a valid API key. Check it for spaces, newlines or truncation.")
-    line = http.client.HTTPSConnection(host, timeout=30, context=trust())
+    try:
+        line = http.client.HTTPSConnection(host, timeout=30, context=trust())
+    except OSError as failed:
+        raise Refused(f"The trusted certificates could not be loaded: {failed.strerror or failed}. "
+                      "No session request was sent. Check the certificate trust settings and try again.") from None
     try:
         try:
             line.connect()

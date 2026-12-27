@@ -2208,6 +2208,14 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("Check the network connection and try again", said["why"])
         self.assertEqual(self.asked, [])
 
+    def test_a_start_is_refused_when_the_trusted_certificates_cannot_be_loaded(self):
+        with patch.object(hosted, "trust", side_effect=PermissionError(13, "Permission denied")):
+            said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("certificates could not be loaded: Permission denied", said["why"])
+        self.assertIn("No session request was sent", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_tls_failure_says_how_to_retry(self):
         self.connect_error = hosted.ssl.SSLError("certificate verify failed")
         said = self.say("grok", "start")
