@@ -180,11 +180,10 @@ def codex_limits(data, limit_id):
         key = default.get("limitId")
         require(key is None or (type(key) is str and key != ""))
         # Legacy responses can be selected by ID only if the ID is explicit.
-        require(limit_id in (None, key))
-        if not key or buckets is None or key not in buckets:
+        if limit_id in (None, key) and (not key or buckets is None or key not in buckets):
             return default, None
     # Cross-check only a known alias. Never substitute a different bucket.
-    if key not in buckets:
+    if limit_id not in (None, key) or key not in buckets:
         raise Reason("The Codex usage report lacks the selected limit bucket. Check --limit-id "
                      "and that Codex is signed in to the right plan.")
     bucket = buckets[key]

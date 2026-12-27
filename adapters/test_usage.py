@@ -1319,7 +1319,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             rpc, *CODEX, "--limit-id", "other", "--map", "secondary=week", short=2000, week=9999
         )
         self.reject(rpc, *CODEX, "--limit-id", "codex", why=NO_BUCKET)  # no fallback across buckets
-        self.reject({"rateLimits": default}, *CODEX, "--limit-id", "other")
+        self.reject({"rateLimits": default}, *CODEX, "--limit-id", "other", why=NO_BUCKET)
         self.reject(dict(rpc, error=PRIVATE), *CODEX)
         other["limitId"] = "wrong"
         self.reject(rpc, *CODEX, "--limit-id", "other")
@@ -1391,7 +1391,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             data["result"]["rateLimitsByLimitId"]["codex"] = bad
             self.reject(data, *dual)
             self.reject(data, *CODEX_INVENTORY)
-        self.reject({"rateLimits": dict(default, limitId=PRIVATE)}, *CODEX_INVENTORY)
+        self.reject({"rateLimits": dict(default, limitId=PRIVATE)}, *CODEX_INVENTORY, why=NO_BUCKET)
 
     def test_codex_strict_views_require_the_same_windows_in_either_order(self):
         primary = {"usedPercent": 15, "resetsAt": RESET}
@@ -1475,6 +1475,9 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         for args in ((*CODEX, "--limit-id", "codex"), CODEX_INVENTORY):
             with self.subTest(args=args):
                 self.assertEqual(self.reject(data, *args, why=NO_BUCKET), 1)
+                # An older report holds one bucket, named otherwise or not at all.
+                for limit in ({"limitId": PRIVATE}, {}):
+                    self.assertEqual(self.reject({"rateLimits": limit}, *args, why=NO_BUCKET), 1)
 
     def test_codex_rejects_invalid_limit_ids(self):
         window = {"usedPercent": 0, "resetsAt": RESET}
