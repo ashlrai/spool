@@ -2230,6 +2230,15 @@ class Dashboard(unittest.TestCase):
             self.assertIn(f"argument {argument}: invalid choice", raised.exception.code)
             self.assertIn("Run --help", raised.exception.code)
 
+    def test_value_attached_to_help_never_reaches_the_log(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help=private-name"]), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertNotIn("private-name", raised.exception.code)
+        self.assertIn("--help: ignored explicit argument.", raised.exception.code)
+
     def test_values_of_unknown_options_never_reach_the_log(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
