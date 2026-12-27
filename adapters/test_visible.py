@@ -2347,6 +2347,14 @@ class VisibleTests(unittest.TestCase):
                            "timestamp in seconds and retry.\n")
         self.spawn.assert_not_called()
 
+    def test_reset_time_that_is_not_a_number_says_to_use_unix_seconds(self):
+        for value in ("2027-01-01", "1798761600.5", "", PRIVATE):
+            self.args[9] = value
+            self.observe(error=(
+                "The reset time is not a whole number, so the browser was not read. Set "
+                "--reset-at to a future Unix timestamp in seconds and retry.\n"))
+        self.spawn.assert_not_called()
+
     def test_non_macos_platform_reports_unsupported_os(self):
         self.mock("visible.sys.platform", "linux")
         self.observe(error="Reading the browser directly is only supported on macOS. "

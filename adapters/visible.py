@@ -581,6 +581,9 @@ class Parser(argparse.ArgumentParser):
         # These two argparse messages name options only, never a typed value.
         if message.startswith(("the following arguments are required: ", "one of the arguments ")):
             raise _Problem(f"The browser was not read: {message}. Add what is missing and retry.")
+        if message.startswith("argument --reset-at: "):
+            raise _Problem("The reset time is not a whole number, so the browser was not read. Set "
+                           "--reset-at to a future Unix timestamp in seconds and retry.")
         require_option(False)
 
 
