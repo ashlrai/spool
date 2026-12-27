@@ -201,6 +201,16 @@ def fingerprint(path, collect=None, before=None):
     return before, digest.digest()
 
 
+def admit(kind, mark):
+    """Refuse a mission too large to load or a verify file that has other links."""
+    if kind == "mission" and mark[2] > MAX:
+        raise Refused("invalid", "mission",
+                      action=f"reduce the mission JSON to {MAX} bytes or fewer, then restart watch")
+    if kind == "verify_file" and mark[5] != 1:
+        raise Refused("invalid", "mission",
+                      action="use a verify file with a single link, then restart watch")
+
+
 class Pins:
     """Retain both the operator's original path and its canonical destination."""
 
@@ -225,13 +235,7 @@ class Pins:
                 raise Refused("trusted_input_changed", kind)
             if kind == "verify_file" and self.files[path][3] != kind:
                 with refusing(kind):
-                    links = stamp(self.files[path][0])[5]
-                if links != 1:
-                    raise Refused(
-                        "invalid",
-                        "mission",
-                        action="use a verify file with a single link, then restart watch",
-                    )
+                    admit(kind, stamp(self.files[path][0]))
             return self.files[path][0]
         target = locate(path, kind)
         if expected is not None and target != expected:
@@ -244,17 +248,7 @@ class Pins:
             raise Refused("missing", kind) from None
         contents = bytearray() if kind == "mission" else None
         with refusing(kind, OSError, ValueError):
-            if kind == "mission" and before[2] > MAX:
-                raise Refused(
-                    "invalid", "mission",
-                    action=f"reduce the mission JSON to {MAX} bytes or fewer, then restart watch",
-                )
-            if kind == "verify_file" and before[5] != 1:
-                raise Refused(
-                    "invalid",
-                    "mission",
-                    action="use a verify file with a single link, then restart watch",
-                )
+            admit(kind, before)
             self.files[path] = (target, *fingerprint(target, contents, before), kind)
         if contents is not None:
             self.contents[path] = bytes(contents)
@@ -310,11 +304,7 @@ class Mission:
         before = pins.files[path][1]
         raw = pins.contents.pop(path, None)
         with refusing("mission", OSError, ValueError, RuntimeError):
-            if before[2] > MAX:
-                raise Refused(
-                    "invalid", "mission",
-                    action=f"reduce the mission JSON to {MAX} bytes or fewer, then restart watch",
-                )
+            admit("mission", before)
             if raw is None:
                 fd = os.open(self.path, open_flags())
                 try:
