@@ -1109,7 +1109,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     let redeem = cfg!(target_os = "macos") && options.redeem_free;
     let offer_lock = || {
         create_state(state)?;
-        lock(&offer_lock_path(state)?).context("offer check in progress; wait for it to finish and retry")
+        lock(&offer_lock_path(state)?)
+            .context("offer check in progress; wait for it to finish and retry")
     };
     let mut updated = false;
     let native = if options.refresh {
