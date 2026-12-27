@@ -2288,6 +2288,32 @@ class Integrations(unittest.TestCase):
                 os.chdir(old_cwd)
         self.assertEqual(Path(cli.call_args[0][1]).parent, home)
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_linked_temp_in_the_project_keeps_cli_scratch_out_of_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            home, project = root / "home", root / "project"
+            home.mkdir()
+            project.mkdir()
+            linked = root / "linked-temp"
+            linked.symlink_to(project, target_is_directory=True)
+            old_cwd = os.getcwd()
+            os.chdir(project)
+            try:
+                with (
+                    patch.dict(
+                        os.environ,
+                        {"HOME": str(home), "TMPDIR": "", "TEMP": "", "TMP": ""},
+                    ),
+                    patch("integrations.tempfile.tempdir", str(linked)),
+                    patch("integrations.run_cli", return_value=b"unsupported") as cli,
+                ):
+                    scan.scan("codex", "/binary", ["codex_plugins"], 1)
+            finally:
+                os.chdir(old_cwd)
+        self.assertEqual(cli.call_count, 1)
+        self.assertEqual(Path(cli.call_args[0][1]).parent, home)
+
     def test_default_temp_in_the_project_keeps_cli_scratch_out_of_it(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

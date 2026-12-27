@@ -636,7 +636,7 @@ def scan(cli, binary, keys, deadline, path=None):
             places = fallbacks
         # With no usable temp directory, Python's default is the current one.
         with suppress(OSError):
-            if tempfile.gettempdir() == os.path.abspath("."):
+            if os.path.realpath(tempfile.gettempdir()) == os.path.realpath("."):
                 places = fallbacks
         for place in places:
             with suppress(OSError):
