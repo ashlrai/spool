@@ -300,6 +300,11 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
         self.assertEqual(done.stderr, "a changed file is not UTF-8 text\n")
 
+    def test_a_deleted_writable_file_is_not_silently_ignored(self):
+        done = self.start("pathlib.Path('sum.py').unlink(); pathlib.Path('new.py').write_text('x')")
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
+        self.assertEqual(done.stderr, "the agent deleted a writable file\n")
+
     def test_a_change_outside_the_writable_files_says_where_to_work(self):
         done = self.start("pathlib.Path('tool.py').write_text('x')")
         self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))

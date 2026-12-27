@@ -2195,7 +2195,7 @@ def hands_request(args, request, tmp):
     for name in writable:
         path = room / name
         if not os.path.lexists(path):
-            continue
+            raise EditRejected("the agent deleted a writable file")
         require(not path.is_symlink() and path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
         require(path.stat().st_size <= LIMIT, "changed file too large")
         try:
