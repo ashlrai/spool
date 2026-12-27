@@ -550,6 +550,23 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None)
             "after": receipts[-1]["external_id"] if receipts else after}
 
 
+def drain(local, token, msg, after=None, replay=False):
+    """Read up to ten pages in one run. Each page keeps its own checks and commit."""
+    total = receive(local, token, msg, after, replay)
+    for _ in range(9):
+        if not total["more"]:
+            break
+        try:
+            page = receive(local, token, msg, total["after"] if total["replay"] else None, total["replay"])
+        except Hold:
+            # Earlier pages are saved, so report them. The next run names a hold that lasts.
+            break
+        for key in ("matched", "imported"):
+            page[key] += total[key]
+        total = page
+    return total
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--spool", required=True, type=Path)
@@ -584,7 +601,7 @@ def main():
         elif args.action == "reconcile":
             result = reconcile(local, token, args.id, args.expect, args.timestamp, args.sender)
         else:
-            result = receive(local, token, args.id, args.after, args.replay)
+            result = drain(local, token, args.id, args.after, args.replay)
         print(json.dumps(result))
         return 0
     except Hold as err:

@@ -1044,6 +1044,62 @@ class SlackTests(unittest.TestCase):
             self.assertEqual(http.call_count, 10)
             self.assertEqual(len(set(contexts)), 1)
 
+    def test_one_command_receives_ten_pages_of_waiting_replies(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        thread = [dict(ts=f"1700000000.{n:06d}", thread_ts=root, text=f"row-{n}")
+                  for n in range(2, 152)]
+        argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
+                "--expect-pool", "0" * 64, "--id", "issue", "replies"]
+
+        def service(token, method, args):
+            rows = [row for row in thread if row["ts"] > args.get("oldest", root)]
+            return {"messages": [dict(ts=root, text=BODY), *rows[:args["limit"]]],
+                    "has_more": len(rows) > args["limit"]}
+
+        for extra in ([], ["--replay"]):
+            packet["after"] = None
+            pages = []
+
+            def call(action, msg, digest=None, data=None, pages=pages):
+                if action == "thread":
+                    return dict(packet)
+                pages.append(data)
+                if not data["replay"]:
+                    packet["after"] = data["rows"][-1]["external_id"]
+                return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+            stdout = io.StringIO()
+            with self.subTest(extra=extra), patch.object(bus, "Local") as factory, \
+                    patch.object(bus.os, "getenv", return_value=TOKEN), \
+                    patch.object(bus, "connected", return_value=USER) as connected, \
+                    patch.object(bus, "api", side_effect=service), \
+                    patch.object(sys, "argv", argv + extra), \
+                    patch.object(sys, "stdout", stdout):
+                factory.return_value.call = call
+                self.assertEqual(bus.main(), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), dict(
+                    state="checked", matched=150, imported=150, more=False,
+                    replay=bool(extra), after=thread[-1]["ts"]))
+                # Every page keeps its own channel check and its own small commit.
+                self.assertEqual(connected.call_count, 10)
+                self.assertEqual([len(page["rows"]) for page in pages], [15] * 10)
+                self.assertEqual([row["external_id"] for page in pages for row in page["rows"]],
+                                 [row["ts"] for row in thread])
+                self.assertEqual(packet["after"], None if extra else thread[-1]["ts"])
+
+    def test_a_hold_on_a_later_page_still_reports_the_saved_pages(self):
+        page = dict(state="checked", matched=15, more=True, imported=15, replay=False,
+                    after="1700000000.000016")
+        held = bus.Hold("rate_limited", retry_after_seconds=60)
+        with patch.object(bus, "receive", side_effect=[dict(page), held]) as receive:
+            self.assertEqual(bus.drain(None, TOKEN, "issue"), page)
+        self.assertEqual(receive.call_count, 2)
+        with patch.object(bus, "receive", side_effect=held):
+            with self.assertRaisesRegex(bus.Hold, "rate_limited"):
+                bus.drain(None, TOKEN, "issue")
+
     def test_rate_limit_output_carries_the_retry_after_second_count(self):
         stdout = io.StringIO()
         argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
