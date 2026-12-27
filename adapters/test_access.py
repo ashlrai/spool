@@ -855,6 +855,24 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
                 self.assertEqual(run.call_args.args[0], exe)
 
+    def test_path_folder_io_error_is_unknown_unless_a_later_program_is_found(self):
+        blocked = self.root / "blocked"
+        exe = self.stub("codex")
+        real = os.listdir
+
+        def listdir(parent):
+            if parent == blocked:
+                raise OSError(5, "Input/output error")
+            return real(parent)
+
+        with patch.object(access.os, "listdir", side_effect=listdir):
+            with patch.object(access, "SEARCH", (blocked,)):
+                self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
+            with patch.object(access, "SEARCH", (blocked, self.root)), \
+                    patch.object(access, "run", side_effect=access.Unavailable) as run:
+                self.assertEqual(access.observe(["codex"])["providers"], {"codex": UNKNOWN})
+                self.assertEqual(run.call_args.args[0], exe)
+
     def test_unreadable_path_listing_is_attempted_once(self):
         entries = access.path_listings()
         with patch.object(access.os, "listdir", side_effect=PermissionError) as listdir:
