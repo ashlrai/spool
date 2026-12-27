@@ -147,13 +147,9 @@ def end_the_rest(name, *starters):
         listed = []
         with suppress(OSError, subprocess.CalledProcessError):  # Those that are left may have used up all the processes that the user can have.
             listed = subprocess.run(["/bin/ps", "-Axo", "pid="], stdout=subprocess.PIPE, check=True).stdout.split()
-        if not listed:  # It lists at least itself, so it failed. That does not mean that all are gone.
-            time.sleep(pause)
-            pause = min(2 * pause, 1)
-            continue
+        held = not listed  # It lists at least itself, so it failed. That does not mean that all are gone.
         # Another fence may refuse everything. Only this one tells the two names apart.
         inside = [pid for pid in map(int, listed) if refused(pid, own) > 0 and refused(pid, other) == 0]
-        held = False
         for pid in inside:
             try:
                 os.kill(pid, signal.SIGKILL)
@@ -161,7 +157,7 @@ def end_the_rest(name, *starters):
                 pass
             except PermissionError:  # It runs as another user now. The others still have to end.
                 held = True
-        if not inside:
+        if listed and not inside:
             return
         if held:
             time.sleep(pause)
