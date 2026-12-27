@@ -505,6 +505,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             });
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // An example may have replaced the hook before the next one is read.
+            let valid = valid.into_iter().inspect(|_| hide_reader_panics());
             let (bytes, unique, runs) =
                 pack_until(valid, &fingerprint, &stopped, &preparing, &reading_example);
             if stopped.load(Ordering::Acquire) {
@@ -829,7 +831,7 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
 }
 
 fn pack_until<S: AsRef<[u8]>>(
-    valid: Vec<S>,
+    valid: impl IntoIterator<Item = S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
     stopped: &AtomicBool,
     prepared: &AtomicUsize,
