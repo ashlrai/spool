@@ -1260,6 +1260,19 @@ class MainTests(unittest.TestCase):
         person.verify.return_value = (0, "", "")
         self.assertEqual(newcomer.attempt(person, "v9.8.7"), {"app": "disk full\n"})
 
+    def test_a_repeat_install_says_what_it_changed_and_what_it_has_to_do(self):
+        first = ["/spool", 1, "digest", 493, 2]
+        for second, did in ((["/spool", 1, "digest", 448, 2], "changed the file's mode"),
+                            (["/spool", 3, "other", 493, 4],
+                             "changed the file's modification time, checksum, change time"),
+                            (None, "removed the file")):
+            with self.subTest(did=did):
+                person = unittest.mock.Mock()
+                person.install.return_value = (0, second, "installed\n")
+                log = newcomer.repeat(person, "line", "/spool", first)
+                self.assertIn("installed\nBefore: ", log)
+                self.assertIn(f"It exited 0, and {did}. The line has to leave an installed file as it is.", log)
+
     def test_plain_output_needs_no_unicode_category_lookups(self):
         plain = "plain output " * 1000
         with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:

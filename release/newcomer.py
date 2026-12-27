@@ -81,6 +81,9 @@ if meta is not None and stat.S_ISREG(meta.st_mode):
     print(json.dumps([path, meta.st_mtime_ns, digest.hexdigest(), meta.st_mode, meta.st_ctime_ns]))
 """
 
+# What LOOK prints, in its order.
+LOOKED = ("path", "modification time", "checksum", "mode", "change time")
+
 STEPS = {
     "install": "The line that installs it fails.",
     "version": "`spool --version` is not the newest release.",
@@ -261,7 +264,14 @@ def repeat(person, line, program, first):
         except (OSError, RuntimeError) as error:
             second = f"Unknown: {error}"
     if code or second != first:
-        return f"{log}Before: {first}\nAfter:  {second}"
+        log += f"Before: {first}\nAfter:  {second}\n"
+        if not code:
+            did = "removed the file"
+            if second:
+                changed = [name for name, old, new in zip(LOOKED, first, second) if old != new]
+                did = "changed the file's " + ", ".join(changed)
+            log += f"It exited 0, and {did}. The line has to leave an installed file as it is.\n"
+        return log
 
 
 def attempt(person, newest):
