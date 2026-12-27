@@ -1725,6 +1725,13 @@ class PersonTests(unittest.TestCase):
         self.assertIn("9.8.6", failed["version"])
         self.assertIn("v9.8.7", failed["version"])
 
+    def test_an_older_version_says_what_to_fix_and_how_to_retry(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        failed = self.tried()
+        self.assertEqual(list(failed), ["version"])
+        self.assertIn("The newest release is v9.8.7. The line has to install that one. "
+                      "Fix which release it downloads, then run try again.", failed["version"])
+
     def test_a_file_that_github_did_not_build_is_named(self):
         self.verifies = 1
         self.assertEqual(list(self.tried()), ["origin"])
