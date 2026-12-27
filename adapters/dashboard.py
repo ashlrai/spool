@@ -384,6 +384,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             matched = True
         else:
             received, state, balance, expires = row
+            state = str.__str__(state)
             left, total = cents(str.__str__(balance))
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.

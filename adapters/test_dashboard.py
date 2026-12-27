@@ -982,6 +982,22 @@ class Dashboard(unittest.TestCase):
             D["grants"]("anthropic", [], ZONE, NOW, "Promo")
         self.assertEqual(str(raised.exception), "Promo")
 
+    def test_grant_state_comparison_uses_the_underlying_text(self):
+        class Disguised(str):
+            def __eq__(self, other):
+                return other == "Active"
+
+            __hash__ = str.__hash__
+
+        inactive = ["Dec 1, 2029", Disguised("Inactive"), "$100 / $100", "Jan 2, 2030"]
+        active = ["Dec 1, 2029", "Active", "$40 / $100", "Jan 5, 2030"]
+        self.assertEqual(
+            D["grants"]("openai", [inactive, active], ZONE, NOW, None)[0], 4000
+        )
+        inactive[1] = Disguised("Pending")
+        with self.assertRaises(ValueError):
+            D["grants"]("openai", [inactive, active], ZONE, NOW, None)
+
     def test_inactive_grants_have_no_authority(self):
         inactive = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
