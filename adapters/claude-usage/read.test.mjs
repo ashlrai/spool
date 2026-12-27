@@ -1228,6 +1228,39 @@ test("stop reading after too many display events without a result", async () => 
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("reject oversized command and alias lists before scanning their entries", async () => {
+  let names = 0;
+  const longCommands = Array.from({ length: 257 }, (_, i) => ({
+    name: i ? `cmd-${i}` : "usage",
+    builtin: !i,
+    aliases: [],
+  }));
+  Object.defineProperty(longCommands[0], "name", {
+    get() {
+      names++;
+      return "usage";
+    },
+  });
+  let aliases = 0;
+  const longAliases = Array(257).fill("other");
+  Object.defineProperty(longAliases, 0, {
+    get() {
+      aliases++;
+      return "other";
+    },
+  });
+  for (const commands of [longCommands, [builtin, { name: "other", aliases: longAliases }]]) {
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.deepEqual(state, { closed: true });
+  }
+  assert.equal(names, 0);
+  assert.equal(aliases, 0);
+});
+
 test("unsupported, custom and shadowed names close input without submitting a prompt", async () => {
   for (const commands of [
     [],

@@ -307,7 +307,7 @@ export async function collect(query, options, config) {
     }
     if (closed) return;
     listed = true;
-    check(Array.isArray(commands));
+    check(Array.isArray(commands) && commands.length <= 256);
     let usage;
     const checked = new Set();
     const matchesUsage = (value) => {
@@ -321,7 +321,7 @@ export async function collect(query, options, config) {
       check(Object.hasOwn(item, "name"));
       const name = item.name;
       const list = item.aliases;
-      check(list === undefined || Array.isArray(list));
+      check(list === undefined || (Array.isArray(list) && list.length <= 256));
       if (matchesUsage(name)) {
         check(!usage && name === "usage" && Object.hasOwn(item, "builtin") && item.builtin === true);
         usage = true;
