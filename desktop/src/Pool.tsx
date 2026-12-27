@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Ellipsis, type LucideIcon } from 'lucide-react'
-import { arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, reading, resting, roughly, said, spoken, tightest, mood } from './accounts'
+import { arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, reading, appearanceResting, roughly, said, spoken, tightest, mood } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
@@ -108,7 +108,7 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   const lines=full?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
   const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} outside={own?.tip}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
+  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
     {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={16}/><b className={known?undefined:'wide'}>{short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
@@ -148,9 +148,10 @@ const tidy=(text:string)=>text.replace(/'/g,'’')
 
 /** What says that a persistent agent is there. Its words and titles are those of others, so they are only text. */
 function Signs({a,now}:{a:Account;now:number}){
-  const {state,seen,seen_at,asks,open,failed}=a.teammate!,word=mood(a)!
+  const {state,seen,seen_at,asks,open,failed}=a.teammate!,word=mood(a,now)!
   return <><p className={state==='waits'?'warn':undefined}>{word[0].toUpperCase()+word.slice(1)}{asks&&': “'+tidy(asks)+'”'}. {seen_at&&(seen??'Seen')+' '+(now-seen_at<60?'just now':roughly(now-seen_at)+' ago')+'. '}
     {failed&&'GitHub did not answer the last time.'}</p>
+    {a.fix==='refresh'&&mateActive(a,now)&&<p>{mateWork(a,now)}.</p>}
     {open.length>0&&<ul>{open.slice(0,4).map(o=><li key={o.url}><b>#{o.number}</b> {o.title}</li>)}{open.length>4&&<li>and {open.length-4} more</li>}</ul>}</>
 }
 

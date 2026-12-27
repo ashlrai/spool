@@ -5,7 +5,7 @@ import { allWork, countAtWork, inputSizes, pretty, sizeHeading, splitAdvice, sta
 import { useLasting } from './lasting'
 import { Count, Slide } from './motion'
 import type { Account, Job, Page, Snapshot } from './types'
-import { roughly } from './accounts'
+import { mateActive, roughly } from './accounts'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
 import { atWork, inventory, ownLimit, tally, type Row } from './inventory'
@@ -115,15 +115,18 @@ function Waiting({app,groups,home=false,of=''}:{app:App;groups:Wait[];home?:bool
 export function Home({app,left,panels,customize}:{app:App;left:number;panels:Panel[];customize:()=>void}){
   const s=app.snapshot!,{navigate}=app
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
-  const mates=[...new Map((s.accounts??[]).filter(a=>a.teammate?.state==='working').map(a=>[a.id,a])).values()],active=all.length,total=agents.length+mates.length
+  const accounts=[...new Map((s.accounts??[]).map(a=>[a.id,a])).values()]
+  const mates=accounts.filter(a=>a.teammate?.state==='working'),local=accounts.filter(a=>mateActive(a,app.now)&&!all.some(w=>a.workers.includes(w.row.worker!)))
+  const active=all.length,total=agents.length+new Set([...mates,...local].map(a=>a.id)).size
   const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
   const blocked=later.some(w=>w.route),stalled=blocked&&!active&&!mates.length&&!countAtWork(s)
   const waitsHere=<Waiting key="waiting" app={app} groups={later} home/>
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=agents.length-here.length
   const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' in the cloud']
-  const states=[working(agents,all.length),mates.length&&rangeCount(mates.length,'persistent agent')+' with reported evidence'].filter(Boolean)
-  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all}/>,out=<Summary app={app} left={left}/>
+  const reported=mates.filter(a=>!local.includes(a))
+  const states=[working(agents,all.length),local.length&&rangeCount(local.length,'persistent agent')+' with owner-local activity reports',reported.length&&rangeCount(reported.length,'persistent agent')+' with reported evidence'].filter(Boolean)
+  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all} local={local}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       <FleetMap app={app} s={s} outside={app.outside} onPick={pick} onQueue={queue}/></section>,
@@ -135,7 +138,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const passive=questions.length===1&&entry.kind==='page'&&entry.account==='claude-duet'&&entry.provider==='claude'&&entry.waiting===0&&entry.due==null&&entry.job==null&&entry.from==null&&entry.text==null&&entry.doing==null
   const ordinaryHero=<div className="intro hero">
       <div><h1>{stalled?staleQueue(s,app.readError)?'Last queue reading':count(later.reduce((n,w)=>n+w.jobs.length,0),'job')+' waiting':
-        active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:mates.length?'Reported activity':headline(total,0)}</h1>
+        active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:local.length?'Local activity':mates.length?'Reported activity':headline(total,0)}</h1>
         {total?<>{passive?out:<Calm app={app} blocked={blocked}>{out}</Calm>}<p>{where.some(Boolean)&&where.filter(Boolean).join(' and ')+'. '}<span>{states.join(', ')}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
