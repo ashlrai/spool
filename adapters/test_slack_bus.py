@@ -1310,6 +1310,43 @@ class SlackTests(unittest.TestCase):
                 self.assertEqual(actions.count("receive-page"), 10)
                 self.assertEqual(actions.count("thread"), reads)
 
+    def test_ten_reply_pages_escape_the_token_once_per_run(self):
+        root = "1700000000.000001"
+        token = "synthetic<&readonly"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        thread = [dict(ts=f"1700000000.{n:06d}", thread_ts=root,
+                       text="key: synthetic&lt;&amp;readonly synthetic<&readonly")
+                  for n in range(2, 152)]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return dict(packet)
+            pages.append(data)
+            if data["rows"]:
+                packet["after"] = data["rows"][-1]["external_id"]
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        def service(token, method, args):
+            rows = [row for row in thread if row["ts"] > args.get("oldest", root)]
+            return {"messages": [dict(ts=root, text=BODY), *rows[:args["limit"]]],
+                    "has_more": len(rows) > args["limit"]}
+
+        local = SimpleNamespace(call=call)
+        with patch.object(bus, "connected", return_value=USER) as connected, \
+                patch.object(bus, "api", side_effect=service), \
+                patch.object(bus.html, "escape", wraps=bus.html.escape) as escape:
+            result = bus.drain(local, token, "issue")
+            self.assertEqual((result["imported"], result["more"]), (150, False))
+            self.assertEqual(escape.call_count, 1)
+            self.assertEqual(connected.call_count, 10)
+            self.assertEqual([len(page["rows"]) for page in pages], [15] * 10)
+            self.assertEqual([row["text"] for page in pages for row in page["rows"]],
+                             ["key: [redacted] [redacted]"] * 150)
+            self.assertEqual(bus.drain(local, token, "issue")["imported"], 0)
+            self.assertEqual(escape.call_count, 2)
+
     def test_a_hold_on_a_later_page_still_reports_the_saved_pages(self):
         page = dict(state="checked", matched=15, more=True, imported=15, replay=False,
                     after="1700000000.000016")

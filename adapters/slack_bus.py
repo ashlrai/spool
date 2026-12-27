@@ -439,7 +439,7 @@ def stamp(value):
     return tuple(map(int, value.split(".")))
 
 
-def receive(local, token, msg, after=None, replay=False, skip=None, packet=None, who=None, read=None):
+def receive(local, token, msg, after=None, replay=False, skip=None, packet=None, who=None, read=None, escape=None):
     requested = stamp(after) if after is not None else None
     packet = packet or (read or local.call)("thread", msg)
     root = packet.get("external_id")
@@ -498,7 +498,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None,
             rows, data["has_more"] = rows[:end], True
     receipts = []
     senders = {}
-    escaped_token = html.escape(token, quote=False)
+    escaped_token = (escape or html.escape)(token, quote=False)
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
         ts = row.get("ts")
@@ -538,7 +538,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None,
                 or (len(rows) >= 15 and "has_more" not in data and "next_cursor" not in metadata))
     # A page of only deleted replies has nothing to save as a cursor, so read past it now.
     if more and not receipts and rows and rows[-1].get("subtype") == "tombstone" and rows[-1].get("ts") != thread:
-        return receive(local, token, msg, after if replay else None, replay, rows[-1]["ts"], packet)
+        return receive(local, token, msg, after if replay else None, replay, rows[-1]["ts"], packet, escape=escape)
     # Never advertise a next page that would just request this page again.
     check(len(receipts) <= 15 and (not more or receipts))
     # One engine transaction also checks the previous private cursor. A lost
@@ -559,16 +559,17 @@ def drain(local, token, msg, after=None, replay=False):
     """Read up to ten pages in one run. Each page keeps its own checks and commit."""
     # One token has one identity, so ask once in this run. Each page still checks its channel.
     who = functools.lru_cache(maxsize=1)(identity)
+    escape = functools.lru_cache(maxsize=1)(html.escape)
     # A replay never moves the saved cursor, so its thread is read once too.
     read = (functools.lru_cache(maxsize=1)(lambda action, msg: local.call(action, msg))
             if replay or after is not None else None)
-    total = receive(local, token, msg, after, replay, who=who, read=read)
+    total = receive(local, token, msg, after, replay, who=who, read=read, escape=escape)
     for _ in range(9):
         if not total["more"]:
             break
         try:
             page = receive(local, token, msg, total["after"] if total["replay"] else None,
-                           total["replay"], who=who, read=read)
+                           total["replay"], who=who, read=read, escape=escape)
         except Hold:
             # Earlier pages are saved, so report them. The next run names a hold that lasts.
             break
