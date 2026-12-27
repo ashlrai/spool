@@ -196,6 +196,9 @@ pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Opti
         Some(None) => return None,
     };
     let said = Access::open(&path).ok()??;
+    if said.observed_at.saturating_sub(now()) > 300 {
+        return None;
+    }
     if let Some(prior) = prior
         && !cleared(&path, &failed, &said, prior)
     {

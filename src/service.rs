@@ -328,6 +328,11 @@ impl Kept {
         format!("{name:wide$}  {}\n", lines.join(&gap))
     }
 
+    fn begin(&mut self, at: u64) {
+        self.starts = self.starts.saturating_add(1);
+        (self.since, self.next_at, self.after) = (Some(at), None, false);
+    }
+
     /// Writes down how a run ended and when the next one may start.
     fn finish(&mut self, status: Option<String>, error: Option<String>, quick: bool) {
         (self.since, self.ended_at, self.after) = (None, Some(now()), false);
@@ -950,10 +955,7 @@ impl Note {
             return false;
         };
         match self {
-            Self::Started { at, .. } => {
-                kept.starts = kept.starts.saturating_add(1);
-                (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
-            }
+            Self::Started { at, .. } => kept.begin(at),
             Self::Ended {
                 status,
                 error,
@@ -1204,7 +1206,7 @@ impl<'a> Keeper<'a> {
             // One that may start is asked about at once.
             let late = looked.is_none_or(|at| at.elapsed() >= LOOK);
             let may_start = remaining(current) > 0;
-            let stops = if current.wanted().any(|(name, kept)| {
+            let checked = if current.wanted().any(|(name, kept)| {
                 kept.order.stops.is_some()
                     && if runs.contains_key(name) {
                         late
@@ -1214,10 +1216,12 @@ impl<'a> Keeper<'a> {
             }) {
                 looked = Some(Instant::now());
                 self.stop_checks += 1;
-                queue.stop_generation()?
+                queue.stop_generation()
             } else {
-                0
+                Ok(0)
             };
+            // Even if the check failed, write down how the runs ended.
+            let stops = checked.as_ref().copied().unwrap_or(0);
             let halted = current.wanted().any(|(_, kept)| kept.halted(stops));
             let gone = current
                 .commands
@@ -1245,7 +1249,7 @@ impl<'a> Keeper<'a> {
                     run.child.stdin = None;
                 }
             }
-            let start: Vec<_> = if left > 0 {
+            let mut start: Vec<_> = if left > 0 && checked.is_ok() {
                 current
                     .wanted()
                     .filter(|(name, kept)| !runs.contains_key(*name) && kept.due())
@@ -1254,27 +1258,8 @@ impl<'a> Keeper<'a> {
             } else {
                 vec![]
             };
-            if !start.is_empty() && began.is_none() {
-                began = Some(Instant::now());
-            }
-            let mut started = vec![];
-            let mut failed = None;
-            for (name, order) in start {
-                match self.begin(&name, &order, left) {
-                    Ok((run, note)) => {
-                        started.push(note);
-                        if let Some(run) = run {
-                            runs.insert(name, run);
-                        }
-                    }
-                    Err(err) => {
-                        failed = Some(err);
-                        break;
-                    }
-                }
-            }
-            let prune = !ended.is_empty() || halted || gone;
-            if (prune || !started.is_empty())
+            let mut pending = Map::new();
+            if (!ended.is_empty() || halted || gone)
                 && !self.edit(|book| {
                     let mut changed = false;
                     for note in ended {
@@ -1286,11 +1271,65 @@ impl<'a> Keeper<'a> {
                             changed = true;
                         }
                     }
-                    if prune {
-                        let before = book.commands.len();
-                        book.commands
-                            .retain(|name, kept| !kept.stopped || runs.contains_key(name));
-                        changed |= book.commands.len() != before;
+                    let before = book.commands.len();
+                    book.commands
+                        .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+                    // Write the end and the next start together, before the
+                    // next one can run. Keep what to restore if it cannot start.
+                    start.retain(|(name, order)| {
+                        let Some(kept) = book.commands.get_mut(name) else {
+                            return false;
+                        };
+                        if kept.stopped || &kept.order != order || !kept.due() {
+                            return false;
+                        }
+                        pending.insert(name.clone(), kept.clone());
+                        kept.begin(now());
+                        true
+                    });
+                    changed || book.commands.len() != before || !start.is_empty()
+                })?
+            {
+                return Ok(false);
+            }
+            checked?;
+            if !start.is_empty() && began.is_none() {
+                began = Some(Instant::now());
+            }
+            let mut started = vec![];
+            let mut failed = None;
+            for (name, order) in start {
+                match self.begin(&name, &order, left) {
+                    Ok((run, note)) => {
+                        if let Some(run) = run {
+                            let recorded = pending.remove(&name).is_some();
+                            runs.insert(name, run);
+                            if recorded {
+                                continue;
+                            }
+                        }
+                        started.push(note);
+                    }
+                    Err(err) => {
+                        failed = Some(err);
+                        break;
+                    }
+                }
+            }
+            if (!pending.is_empty() || !started.is_empty())
+                && !self.edit(|book| {
+                    let mut changed = false;
+                    // Only starts that failed or were never tried remain here.
+                    for (name, old) in pending {
+                        if let Some(kept) = book.commands.get_mut(&name)
+                            && kept.order == old.order
+                        {
+                            kept.starts = old.starts;
+                            kept.since = old.since;
+                            kept.next_at = old.next_at;
+                            kept.after = old.after;
+                            changed = true;
+                        }
                     }
                     for note in started {
                         changed |= note.apply(book);

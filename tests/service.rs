@@ -2825,6 +2825,49 @@ fn a_retried_stop_unloads_after_a_partial_entry_removal() {
 }
 
 #[test]
+fn a_short_command_does_not_restart_if_its_end_cannot_be_saved() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::write(place.at("hold"), "").unwrap();
+    let fast = r#"#!/bin/sh
+case "$*" in
+*" --kept usage "*) exec cat >/dev/null;;
+esac
+sleep 1
+while [ -f hold ]; do sleep 0.05; done
+echo '{"status":"done"}'
+"#;
+    let program = place.tools().join("fast");
+    executable(&program, fast);
+    let book = json!({"version":1,"program":program,"commands":{
+        "long":{"args":["usage","--watch","60"],"seconds":600,
+            "folder":place.pool(),"pool":place.at("pool.json")},
+        "queue":{"args":["queue","work","--live"],"seconds":1,
+            "folder":place.pool(),"pool":place.at("pool.json")}
+    }});
+    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    let mut run = place
+        .command(&place.program(), &["service", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    place.until("first shift", || {
+        place.record()["commands"]["queue"]["starts"] == 1
+    });
+
+    let lock = place.at(".spool/service-edit.lock");
+    fs::remove_file(&lock).unwrap();
+    symlink("service-edit.lock", &lock).unwrap();
+    fs::remove_file(place.at("hold")).unwrap();
+
+    let status = run.wait().unwrap();
+    assert_eq!(status.code(), Some(2));
+    assert_eq!(place.events("ended")[0]["status"], "done");
+    assert_eq!(place.events("started").len(), 2);
+}
+
+#[test]
 fn restarting_a_short_command_during_a_longer_round_batches_record_writes() {
     let place = Place::new();
     place.start("queue work --live --for-seconds 1");
