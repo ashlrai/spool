@@ -1102,7 +1102,8 @@ class SlackTests(unittest.TestCase):
 
     def test_an_approved_channel_not_yet_joined_says_to_join_it(self):
         channel = dict(id=ROUTE["target"], is_member=False, is_archived=False, is_ext_shared=False)
-        for extra, details in (({}, {"next": "join_channel"}), ({"is_ext_shared": True}, {})):
+        for extra, details in (({}, {"next": "join_channel"}), ({"is_ext_shared": True}, {}),
+                               ({"is_member": None}, {}), ({"is_member": 0}, {})):
             with self.subTest(extra=extra), patch.object(bus, "identity", return_value=USER), \
                     patch.object(bus, "api", return_value={"channel": dict(channel, **extra)}):
                 with self.assertRaisesRegex(bus.Hold, "channel_not_approved") as held:

@@ -211,8 +211,9 @@ def connected(token, workspace, target, labels=None, *, posting=False):
                               "connected_team_ids", "connected_limited_team_ids",
                               "shared_team_ids", "internal_team_ids")), "channel_not_approved")
     # Checked last, so we only advise joining when that is all it takes.
-    if info.get("is_member") is not True:
+    if info.get("is_member") is False:
         raise Hold("channel_not_approved", next="join_channel")
+    check(info.get("is_member") is True, "channel_not_approved")
     _label(labels, "channel_name", info.get("name"))
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
