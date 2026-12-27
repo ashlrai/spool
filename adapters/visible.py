@@ -252,7 +252,7 @@ _METERS = r"""
             .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
-    if (dialog.closest('form,[aria-busy="true" i]') || dialog.querySelector('[aria-busy="true" i],form div[role="meter"]')) return '';
+    if (dialog.closest('form,[aria-busy="true" i]') || dialog.querySelector('[aria-busy="true" i],form div[role="meter"],[contenteditable] div[role="meter"]')) return '';
     const meterCounts = new Map();
     const countMeters = el => {
         if (!meterCounts.has(el))
