@@ -615,7 +615,7 @@ pub enum Request {
         undo: bool,
     },
     Work {
-        jobs: u8,
+        jobs: Option<u8>,
         seconds: u32,
         /// Start it again after each shift, until somebody stops it.
         #[serde(default)]

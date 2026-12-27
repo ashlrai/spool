@@ -8,6 +8,46 @@ fn request(data: Value) -> Request {
 }
 
 #[test]
+fn queue_parallelism_is_automatic_only_when_no_limit_is_given() {
+    assert!(matches!(
+        request(json!({"op":"work","seconds":15})),
+        Request::Work { jobs: None, .. }
+    ));
+    assert!(matches!(
+        request(json!({"op":"work","seconds":15,"jobs":3})),
+        Request::Work { jobs: Some(3), .. }
+    ));
+    assert_eq!(
+        queue_work_args(None, "15", "allowed.json"),
+        [
+            "queue",
+            "work",
+            "--for-seconds",
+            "15",
+            "--live",
+            "--learn",
+            "--allowed-pool",
+            "allowed.json"
+        ]
+    );
+    assert_eq!(
+        queue_work_args(Some("3"), "15", "allowed.json"),
+        [
+            "queue",
+            "work",
+            "--jobs",
+            "3",
+            "--for-seconds",
+            "15",
+            "--live",
+            "--learn",
+            "--allowed-pool",
+            "allowed.json"
+        ]
+    );
+}
+
+#[test]
 fn requests_do_not_accept_paths_or_commands() {
     for data in [
         json!({"op":"run","args":["hello"]}),
@@ -441,7 +481,7 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
         app.handle(
             &ws.token,
             Request::Work {
-                jobs: 1,
+                jobs: Some(1),
                 seconds: 0,
                 keep: false
             }
@@ -1279,7 +1319,7 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
         app.handle(
             token,
             Request::Work {
-                jobs: 1,
+                jobs: Some(1),
                 seconds: 0,
                 keep: false
             }
@@ -1335,7 +1375,7 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
         app.handle(
             token,
             Request::Work {
-                jobs: 1,
+                jobs: Some(1),
                 seconds: 0,
                 keep: false
             }
