@@ -247,7 +247,11 @@ def works():
             handles.callback(signal.setitimer, signal.ITIMER_REAL, 0)
             deadline = time.monotonic() + 20
             signal.setitimer(signal.ITIMER_REAL, 20)
-            for number in filter(str.isdecimal, os.listdir("/proc")):
+            numbers = list(filter(str.isdecimal, os.listdir("/proc")))
+            if not numbers:
+                # An unmounted /proc can be an empty folder. A real one lists this process.
+                raise FileNotFoundError()
+            for number in numbers:
                 require(time.monotonic() < deadline)
                 with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                     owner = os.fstat(called.fileno()).st_uid

@@ -618,6 +618,19 @@ class PeerSetupTests(unittest.TestCase):
         ])
         self.assertFalse(self.folder.exists())
 
+    def test_an_empty_process_table_is_unsafe_not_idle(self):
+        self.prior()
+        stream = io.StringIO()
+        with redirect_stderr(stream), patch.object(peer, "works", self.works), \
+                patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=[]):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(stream.getvalue().splitlines(), [
+            "cannot scan for running workers without /proc; mount /proc, then retry",
+        ])
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_an_unreadable_process_entry_is_unsafe_not_ignored(self):
         original = open
 
