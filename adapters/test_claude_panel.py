@@ -1780,7 +1780,8 @@ precondition(lastRedeemError == .redeemCharge)
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
 precondition(lastRedeemError != nil && String(describing:lastRedeemError!) == "redeemCharge")
 precondition(panelFailure(["--redeem-free","15","5"], lastRedeemError!).contains("No confirmation was pressed"))
-for wording in ["Charging your card","Upgrading your plan","This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars","Total USD5.00","You will be billed for this reset","This is a paid reset","This reset uses 5 credits","This weekly reset is not free"] {
+for wording in ["Charging your card","Upgrading your plan","This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars","Total USD5.00","You will be billed for this reset","This is a paid reset","This reset uses 5 credits","This weekly reset is not free",
+                "Purchasing more usage restarts this limit","See our pricing","This changes your subscription","Enabling extra usage restarts this limit"] {
     precondition(!confirms([node("AXStaticText",["AXValue":wording])]))
 }
 for kind in ["AXImage","AXGroup"] {
