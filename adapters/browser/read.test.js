@@ -457,6 +457,15 @@ test("readings cannot carry text from controls that are not visible", () => {
   }
 });
 
+test("reject grant names supplied by form output", () => {
+  const t = table([["private note", ...promo.slice(1)]], true);
+  const name = t.tBodies[0].rows[0].cells[0];
+  const output = element("output", {}, [], name.innerText);
+  output.parentElement = name;
+  name.children.push(output);
+  assert.equal(run("anthropic", [button(), t]), null);
+});
+
 test("reject grant names supplied by a custom text box", () => {
   const t = table([["private note", ...promo.slice(1)]], true);
   const name = t.tBodies[0].rows[0].cells[0];

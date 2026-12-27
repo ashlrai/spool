@@ -4,7 +4,7 @@ function readDashboard(source, account, labels, offers) {
   const dialog = '[role="dialog"]';
   const modal = 'dialog,[role="dialog"],[role="alertdialog"]';
   const meter = 'div[role="meter"]';
-  const unsafe = 'input,textarea,select,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],[role="listbox"],form,table,iframe';
+  const unsafe = 'input,textarea,select,output,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],[role="listbox"],form,table,iframe';
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const busy = '[aria-busy="true"]';
   // Nothing inside these belongs to the page around them.
