@@ -666,6 +666,16 @@ def answer(args):
         except (TypeError, ValueError):
             return dict(state=fallback,
                         why="The job has no usable session id. Use the id that start returned.")
+    if args.action == "look" and args.maker == "codex":
+        for key in ("folder", "job"):
+            if not isinstance(job.get(key), str):
+                return dict(state=fallback,
+                            why=f"The job needs a text field {key}.")
+        try:
+            identity(job["job"])
+        except ValueError:
+            return dict(state=fallback,
+                        why="The job identity is not a safe file name.")
     if args.action == "start":
         try:
             missing = lacks(args)

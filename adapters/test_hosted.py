@@ -1112,12 +1112,21 @@ class CodexTests(unittest.TestCase):
         (self.root / "cloud").mkdir()
         (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')
         self.job["job"] = "../outside"
-        self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "look"), dict(state="unknown"))
+        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "look")
+        self.assertEqual(said["state"], "unknown")
+        self.assertIn("not a safe file name", said["why"])
         self.job["job"] = "../new"
         said = self.say("starts", "codex", "--environment", ENVIRONMENT, "start")
         self.assertEqual(said["state"], "refused")
         self.assertIn("not a safe file name", said["why"])
         self.assertFalse((self.root / "new.jsonl").exists())
+        self.assertEqual(self.called(), [])
+
+    def test_a_codex_look_names_a_missing_log_field(self):
+        del self.job["folder"]
+        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "look")
+        self.assertEqual(said["state"], "unknown")
+        self.assertIn("text field folder", said["why"])
         self.assertEqual(self.called(), [])
 
     def test_codex_refuses_when_its_log_folder_cannot_be_created(self):
