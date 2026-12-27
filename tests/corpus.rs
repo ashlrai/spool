@@ -1503,6 +1503,46 @@ fn a_timed_out_fingerprint_does_not_send_text_to_the_reader() {
 }
 
 #[test]
+fn a_fingerprint_panic_before_hung_cleanup_does_not_blame_the_reader() {
+    use std::{cell::Cell, sync::mpsc, time::Duration};
+    struct Guard(mpsc::Receiver<()>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.recv();
+        }
+    }
+    let (go, wait) = mpsc::channel();
+    let guard = Guard(wait);
+    let first = Cell::new(true);
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_with(
+            vec!["[1]"],
+            move |_| {
+                let _ = &guard;
+                true
+            },
+            Duration::from_millis(200),
+            move |_| {
+                assert!(first.replace(false), "broke");
+                [0, 0]
+            },
+        );
+    }))
+    .expect_err("a panicking fingerprint was accepted");
+    let _ = go.send(());
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("reader did not finish cleaning up"),
+        "{message}"
+    );
+    assert!(
+        message.contains("panic while making odd text; check text generation"),
+        "{message}"
+    );
+    assert!(!message.contains("the reader panicked"), "{message}");
+}
+
+#[test]
 fn idle_reader_checks_ten_times_per_second() {
     let checks = std::time::Duration::from_secs(1).as_millis() / odd::POLL.as_millis();
     assert_eq!(checks, 10);
@@ -1635,7 +1675,11 @@ fn fingerprint_panics_after_a_reader_drops_the_hook_stay_private() {
     assert!(output.status.success());
     let log = String::from_utf8_lossy(&output.stderr);
     assert!(!log.contains("private-fingerprint-text"));
-    assert!(log.contains("the reader panicked before answering input 1"));
+    assert!(
+        log.contains("panic while making odd text after input 1; check text generation"),
+        "{log}"
+    );
+    assert!(!log.contains("fix the reader"), "{log}");
 }
 
 #[test]

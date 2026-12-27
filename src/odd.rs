@@ -568,6 +568,9 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             Err(_) if now.lock().unwrap().0 == 0 => {
                 "; panic while preparing examples; check how each example supplies its bytes and run again"
             }
+            Err(_) if making_text.load(Ordering::Acquire) => {
+                "; panic while making odd text; check text generation and fingerprinting and run again"
+            }
             Err(_) => "; the reader panicked; fix the reader and run again",
         };
         now.lock().unwrap().2 = Some(reason);
@@ -681,6 +684,12 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 "panic while preparing examples{}; check how each example supplies its bytes and run again",
                 supplied_example()
             ),
+            Ok(None) | Err(_) if generating.load(Ordering::Acquire) => {
+                let input = given.lock().unwrap().0;
+                panic!(
+                    "panic while making odd text after input {input}; check text generation and fingerprinting and run again"
+                )
+            }
             Ok(None) | Err(_) => panic!(
                 "the reader panicked before answering {}; fix the reader and run again",
                 last()
