@@ -487,7 +487,7 @@ test("probe each Windows shim candidate only once", (t) => {
     const original = fs.realpathSync.native;
     let calls = 0;
     fs.realpathSync.native = (...args) => {
-      if (/claude\\.(cmd|bat)$/.test(args[0])) calls++;
+      if (/claude\\.(cmd|bat|exe)$/.test(args[0])) calls++;
       return original(...args);
     };
     syncBuiltinESMExports();
@@ -504,7 +504,7 @@ test("probe each Windows shim candidate only once", (t) => {
   });
   assert.equal(end.status, 1);
   assert.match(JSON.parse(end.stdout).reason, /Could not start claude/);
-  assert.equal(end.stderr, "2");
+  assert.equal(end.stderr, "3");
 });
 
 test("a client that stays alive does not keep the collector running", (t) => {

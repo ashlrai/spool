@@ -459,7 +459,7 @@ export async function collect(query, options, config) {
   }
 }
 
-export function executable(directories, windows) {
+export function executable(directories, windows, found = {}) {
   // Never select a .cmd or .bat shim for direct native execution. Check
   // the final target as well as the name supplied by the PATH directory.
   const seen = new Set();
@@ -472,7 +472,11 @@ export function executable(directories, windows) {
     seen.add(candidate);
     try {
       const path = windows ? realpathSync.native(candidate) : candidate;
-      if (windows && !path.toLowerCase().endsWith(".exe")) continue;
+      if (windows && !path.toLowerCase().endsWith(".exe")) {
+        // A claude.exe that links to another kind of file is a shim too.
+        found.shim ||= statSync(path).isFile();
+        continue;
+      }
       accessSync(path, constants.X_OK);
       if (statSync(path).isFile()) return path;
     } catch {
@@ -484,13 +488,12 @@ export function executable(directories, windows) {
 function windowsShim(directories) {
   const seen = new Set();
   for (const dir of directories) {
-    for (const name of ["claude.cmd", "claude.bat", "claude.exe"]) {
+    for (const name of ["claude.cmd", "claude.bat"]) {
       const candidate = join(dir, name);
       if (seen.has(candidate)) continue;
       seen.add(candidate);
       try {
         const path = realpathSync.native(candidate);
-        if (name === "claude.exe" && path.toLowerCase().endsWith(".exe")) continue;
         if (statSync(path).isFile()) return true;
       } catch {
         // Continue to the next candidate.
@@ -528,9 +531,10 @@ async function main() {
     );
   }
   const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
-  const binary = executable(directories, windows);
+  const found = {};
+  const binary = executable(directories, windows, found);
   if (!binary) {
-    if (windows && windowsShim(directories)) {
+    if (windows && (found.shim || windowsShim(directories))) {
       throw told(
         "Could not start claude because PATH only has a shim, not a native claude.exe. " +
           "Install the native Windows Claude Code, put the folder with claude.exe on PATH, " +
