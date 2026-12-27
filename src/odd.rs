@@ -135,7 +135,7 @@ impl Odd {
         let at = self.below(text.len() + 1);
         let end = (at + self.below(24)).min(text.len());
         match self.below(10) {
-            0 if at < end => text[at] = self.below(256) as u8,
+            0 if at < text.len() => text[at] = self.below(256) as u8,
             0 => {}
             1 => text.truncate(at),
             2 => drop(text.drain(at..end)),

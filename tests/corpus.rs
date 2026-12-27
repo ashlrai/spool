@@ -506,6 +506,23 @@ fn odd_change_scans_for_a_word_only_when_replacing_one() {
 }
 
 #[test]
+fn a_byte_change_with_an_empty_span_still_changes_the_byte() {
+    let seed = (0..20_000u64)
+        .find(|&seed| {
+            let mut probe = odd::Odd::new(seed);
+            probe.below(2) == 0
+                && probe.below(24) == 0
+                && probe.below(10) == 0
+                && probe.below(256) as u8 != b'x'
+        })
+        .expect("no seed chose a byte change with an empty span");
+    let mut text = b"x".to_vec();
+    odd::Odd::new(seed).change_with(&mut text, b"other", odd::word);
+    assert_ne!(text, b"x");
+    assert_eq!(text.len(), 1);
+}
+
+#[test]
 fn a_byte_change_with_no_byte_to_change_stays_a_no_op() {
     let seed = (0..1024u64)
         .find(|&seed| {
