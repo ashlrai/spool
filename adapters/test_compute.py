@@ -796,7 +796,7 @@ class ComputeTests(unittest.TestCase):
     def test_each_system_says_whether_it_runs_on_its_battery(self):
         def new(kind):
             return kind.__new__(kind)
-        for left, battery in ((-2.0, False), (-1.0, None), (3600.0, True)):
+        for left, battery in ((-2.0, False), (-1.0, True), (3600.0, True)):
             lib = Mock(IOPSGetTimeRemainingEstimate=Mock(return_value=left))
             with patch.object(m.c, "CDLL", return_value=lib):
                 self.assertIs(new(m.Mac).on_battery(), battery)
@@ -820,6 +820,17 @@ class ComputeTests(unittest.TestCase):
                 self.assertIs(host.on_battery(), battery, name)
         if sys.platform == "darwin":
             self.assertIn(m.Mac().on_battery(), (True, False))
+
+    def test_a_mac_just_unplugged_reports_battery_use_before_its_estimate_is_ready(self):
+        host = Fixture()
+        host.on_battery = m.Mac.__new__(m.Mac).on_battery
+        lib = Mock(IOPSGetTimeRemainingEstimate=Mock(return_value=-1.0))
+        with patch.object(m.c, "CDLL", return_value=lib):
+            self.assertIs(sample(host)["on_battery"], True)
+        # A reading that fails is still unknown.
+        host.readings = Fixture().readings
+        with patch.object(m.c, "CDLL", side_effect=OSError):
+            self.assertIsNone(sample(host)["on_battery"])
 
     def test_windows_without_a_system_battery_never_reports_battery_use(self):
         host = m.Windows.__new__(m.Windows)

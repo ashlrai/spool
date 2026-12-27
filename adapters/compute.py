@@ -648,8 +648,9 @@ class Mac:
     def on_battery(self):
         lib = c.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
         lib.IOPSGetTimeRemainingEstimate.restype = c.c_double
-        remaining = lib.IOPSGetTimeRemainingEstimate()
-        return None if remaining == -1 else remaining != -2  # Unknown, or kIOPSTimeRemainingUnlimited
+        # Only kIOPSTimeRemainingUnlimited is outside power. Unknown (-1) is a
+        # battery whose time macOS still estimates, as just after unplugging.
+        return lib.IOPSGetTimeRemainingEstimate() != -2
 
     def idle(self):
         """Seconds since somebody used the keyboard or the mouse, also when asked over SSH."""
