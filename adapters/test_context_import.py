@@ -2063,6 +2063,16 @@ class Import(unittest.TestCase):
                 self.convert(*args)
         opening.assert_called_once()
 
+    def test_source_parent_replaced_by_file_before_open_reports_source_changed(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        with mock.patch.object(converter.os, "open",
+                               side_effect=NotADirectoryError(errno.ENOTDIR, "parent changed")) as opening:
+            with self.assertRaisesRegex(converter.Refused, "^source_changed$"):
+                self.convert(*args)
+        opening.assert_called_once()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_source_replaced_by_symlink_before_open_reports_source_changed(self):
         args = self.args("markdown", self.note)
         with mock.patch.object(converter.os, "open", side_effect=OSError(errno.ELOOP, "symlink")) as opening:

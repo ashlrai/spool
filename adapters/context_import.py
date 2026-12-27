@@ -185,7 +185,7 @@ def open_source(path, limit):
     except PermissionError:
         raise Refused("source_not_readable_check_permissions")
     except OSError as exc:
-        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", None)):
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", None)):
             raise Refused("source_changed")
         raise
     try:
