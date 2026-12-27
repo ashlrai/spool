@@ -216,6 +216,8 @@ def publish(folder, name, payload, previous, guard):
                 staged = stamp(info), payload
                 # A failed write leaves only the start of the payload, or nothing.
                 cleanup = staged[0], payload[:info.st_size]
+                # Closing the buffer first would write what is left in it after this stamp.
+                output.raw.close()
             require(stat.S_IMODE(info.st_mode) == 0o600)
             unchanged(read(folder, stage) == staged)
 

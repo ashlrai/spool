@@ -1819,6 +1819,29 @@ class PeerSetupTests(unittest.TestCase):
                 self.assertEqual(self.worker.read_bytes(), OLD)
                 self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_closing_a_failed_stage_file_writes_nothing_more(self):
+        self.prior()
+        original = os.fdopen
+        failed = []
+
+        class Interrupted(io.BufferedWriter):
+            def flush(self):
+                if not failed:
+                    failed.append(True)
+                    raise OSError("private diagnostic")
+                super().flush()
+
+        def interrupted(fd, mode):
+            return Interrupted(io.FileIO(fd, "w")) if mode == "wb" else original(fd, mode)
+
+        with patch.object(os, "fdopen", side_effect=interrupted):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(failed, [True])
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):
