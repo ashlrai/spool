@@ -256,8 +256,11 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
                     finally:
                         child.kill()
                 else:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    killed = True
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        killed = True
+                    except OSError:
+                        child.kill()
             except (OSError, subprocess.TimeoutExpired):
                 pass
             try:
