@@ -1216,6 +1216,7 @@ for (const bad of [
   t=>t.querySelector=s=>s.split(",").includes("embed"),
   (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
   (_,r,c)=>c.value="Page 2",
+  (_,r,c)=>c.value="Page 1 of 2",
   (_,r,c)=>{ c.value="Next page"; c.closest=s=>s.includes("form"); },
   (_,r,c)=>{ c.value=""; c.getAttribute=()=>" Next\n  page "; },
 ]) if (project(bad)!=="") process.exit(2);
