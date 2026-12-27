@@ -7,8 +7,10 @@ function readDashboard(source, account, labels, offers) {
   const unsafe = 'input,textarea,select,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],form,table,iframe';
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const busy = '[aria-busy="true"]';
+  // Nothing inside these belongs to the page around them.
+  const foreign = [unsafe, modal, '[role="progressbar"]'].join(",");
   // Never part of an account label, a weekly region or a grant table.
-  const barred = [unsafe, modal, busy, '[role="progressbar"]'].join(",");
+  const barred = foreign + "," + busy;
   const clickable = 'button,a,[role="button"],[role="link"]';
   const group = 'div[role="group"]';
   const names = ["This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"];
@@ -126,7 +128,7 @@ function readDashboard(source, account, labels, offers) {
     // Never examine chat text, including on /new. Start only at an open dialog.
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
-    const pass = [heading, busy, meter, unsafe, modal, '[role="progressbar"]'].join(",") +
+    const pass = [heading, busy, meter, foreign].join(",") +
       (offers ? "," + group + "," + clickable : "");
     const matches = [];
     for (const d of document.querySelectorAll(dialog)) {
@@ -136,13 +138,9 @@ function readDashboard(source, account, labels, offers) {
       const under = new Set();
       const blocked = new Map([[d, false]]);
       for (const u of nodes) {
-        if (u.matches(unsafe) || u.matches(modal) || u.matches('[role="progressbar"]')) {
-          blocked.set(u, true);
-          for (let p = u; p && p !== d; p = p.parentElement) {
-            if (under.has(p)) break;
-            under.add(p);
-          }
-        }
+        if (!u.matches(foreign)) continue;
+        blocked.set(u, true);
+        for (let p = u; p && p !== d && !under.has(p); p = p.parentElement) under.add(p);
       }
       if (!nodes.some(h =>
         h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage" &&
@@ -300,7 +298,7 @@ function readDashboard(source, account, labels, offers) {
     for (const table of document.querySelectorAll("table")) {
       if (table.tHead?.rows.length !== 1 || table.tHead.rows[0].cells.length !== headers.length) continue;
       if (!rendered(table) || table.matches(modal + ',[role="textbox"],[role="searchbox"],[role="combobox"],[role="progressbar"]') ||
-          table.parentElement?.closest(unsafe + "," + modal + ',[role="progressbar"]')) continue;
+          table.parentElement?.closest(foreign)) continue;
       const cells = [...table.tHead.rows[0].cells];
       if (cells.every((cell, i) =>
         rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
