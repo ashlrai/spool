@@ -2247,10 +2247,9 @@ class WatchTests(unittest.TestCase):
 
     def test_windows_spellings_of_metadata_are_refused(self):
         spec = json.loads(self.mission.read_text())
-        for folder in (".git.", ".git ", ".spool. "):
+        # Refused by name alone. Creating these folders would collide on Windows.
+        for folder in (".git.", ".git ", ".spool. ", "GIT~1", "spool~1"):
             name = folder + "/config"
-            (self.source.parent / folder).mkdir()
-            (self.source.parent / name).write_text("PRIVATE")
             with self.subTest(folder=folder):
                 self.mission.write_text(json.dumps(dict(spec, files=[name])))
                 (refusal,) = self.once(code=2)
