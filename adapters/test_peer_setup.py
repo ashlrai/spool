@@ -646,6 +646,25 @@ class PeerSetupTests(unittest.TestCase):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertFalse(self.folder.exists())
 
+    def test_payload_hex_is_not_encoded_again_to_validate_it(self):
+        encoded = []
+        data = NEW * 100
+        sha = hashlib.sha256(data).hexdigest()
+
+        class Payload(bytes):
+            def hex(self):
+                encoded.append(len(self))
+                return super().hex()
+
+        class Bytes:
+            @staticmethod
+            def fromhex(text):
+                return Payload(bytes.fromhex(text))
+
+        with patch.object(peer, "bytes", Bytes, create=True):
+            self.assertEqual(peer.unhex(data.hex(), sha), data)
+        self.assertEqual(encoded, [])
+
     def test_malformed_requests_never_create_directories(self):
         for expected, payload in (("absent", None), (BEFORE, None), (None, PAYLOAD), ("absent", OLD.hex()),
                                   ("absent", "00 11"), ("absent", "xyz"), ("absent", ""),

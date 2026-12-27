@@ -41,6 +41,7 @@ BESIDE = "fence.py"
 FENCE = None
 LIMIT = 1024 * 1024
 DIGEST = re.compile("[a-f0-9]{64}")
+HEX = re.compile("[a-f0-9]*")
 TOKEN = re.compile("[a-f0-9]{32}")
 RENAME = {}
 
@@ -72,8 +73,9 @@ def valid_digest(text): return isinstance(text, str) and DIGEST.fullmatch(text)
 
 def unhex(text, sha256):
     require(isinstance(text, str) and 0 < len(text) <= LIMIT * 2)
+    require(HEX.fullmatch(text))
     data = bytes.fromhex(text)
-    require(data.hex() == text and digest(data) == sha256)
+    require(digest(data) == sha256)
     return data
 
 
