@@ -1090,7 +1090,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                         )))
             {
                 let prev = prev.clone();
-                let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh, duet)?;
+                let (observed, current) =
+                    decide(pool, &key, &mut ledger, &p, at, options.refresh, duet)?;
                 if !observed.duet
                     // A rejected reading can still contribute to the usage history.
                     && ledger.heard.is_empty()
@@ -1109,7 +1110,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         if saved.is_none() {
             change_ledger(state, |ledger| {
                 let at = now();
-                let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh, duet)?;
+                let (mut observed, current) =
+                    decide(pool, &key, ledger, &p, at, options.refresh, duet)?;
                 if observed.duet {
                     ledger.claude_page = None;
                 } else if duet {
