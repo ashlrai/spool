@@ -291,7 +291,9 @@ def help_fields(text, usage):
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     last_line, last_match = None, None
-    for line in plain.splitlines():
+    # Only a page naming a table can list commands: do not walk the others.
+    named = re.search(r"(?i)(?:commands|sessions):", plain)
+    for line in plain.splitlines() if named else ():
         if section and (not line or line.isspace()):
             section = False
         if line and not line[0].isspace():

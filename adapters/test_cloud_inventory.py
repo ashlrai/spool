@@ -1326,6 +1326,21 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(checks, ["  exec  Run", "   "])
 
+    def test_help_without_a_command_table_is_not_walked(self):
+        walked = []
+
+        class Text(str):
+            def splitlines(self):
+                lines = super().splitlines()
+                walked.extend(lines)
+                return lines
+
+        text = Text("Usage: codex exec [OPTIONS]\nOptions:\n" + "  --json  Output\n" * 16)
+        flags, commands = cloud.help_fields(text, "codex exec")
+        self.assertEqual(flags, {"json"})
+        self.assertEqual(commands, set())
+        self.assertEqual(len(walked), 0)
+
     def test_blank_line_ends_a_command_table(self):
         top = ("Commands:\n  sessions  List sessions\n\n"
                "  cloud  mentioned outside the table\nOptions:\n  -p, --single [prompt]\n")
