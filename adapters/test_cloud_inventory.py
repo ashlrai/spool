@@ -1948,6 +1948,17 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(loaded["SEARCH"], (PureWindowsPath(r"C:\Program Files\nodejs"),
                                             PureWindowsPath(r"C:\Tools\bin")))
 
+    def test_windows_quoted_path_entry_keeps_its_semicolon(self):
+        from pathlib import PureWindowsPath
+
+        with patch("pathlib.Path", PureWindowsPath), patch.object(os, "pathsep", ";"), \
+                patch.dict(os.environ, PATH=r'"C:\Tools;old\bin";C:\bin'):
+            loaded = runpy.run_path(cloud.__file__, {"READY": True, "WINDOWS": True})
+            rendered = loaded["search_path"](loaded["SEARCH"])
+        self.assertEqual(loaded["SEARCH"], (PureWindowsPath(r"C:\Tools;old\bin"),
+                                            PureWindowsPath(r"C:\bin")))
+        self.assertEqual(rendered, r'"C:\Tools;old\bin";C:\bin')
+
     def test_search_path_ignores_double_slash_entries(self):
         with patch.dict(os.environ, PATH=os.pathsep.join(["//evil/share", str(self.root)])):
             loaded = runpy.run_path(cloud.__file__)

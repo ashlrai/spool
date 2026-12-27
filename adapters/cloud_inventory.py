@@ -50,8 +50,10 @@ def local_path(path):
 # Exclude relative, empty and double-slash entries even on Windows, where
 # which() can otherwise resolve a file from the current checkout before PATH.
 # cmd.exe accepts a quoted PATH entry, and no Windows file name holds a quote.
+# A semicolon between quotes belongs to the folder's name.
 SEARCH = tuple(p for p in (Path(entry.replace('"', "") if WINDOWS else entry)
-                           for entry in os.environ.get("PATH", "").split(os.pathsep))
+                           for entry in (re.findall(r'(?:"[^"]*"|[^;])+', os.environ.get("PATH", ""))
+                                         if WINDOWS else os.environ.get("PATH", "").split(os.pathsep)))
                if local_path(p) and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 
@@ -190,7 +192,8 @@ def environment(folder):
 
 @lru_cache(maxsize=8)
 def search_path(entries):
-    return os.pathsep.join(map(str, search_entries(entries)))
+    return os.pathsep.join('"' + entry + '"' if os.pathsep in entry else entry
+                           for entry in map(str, search_entries(entries)))
 
 
 @lru_cache(maxsize=8)
