@@ -473,6 +473,16 @@ fn oversized_repeats_fail_before_the_first_copy() {
 }
 
 #[test]
+fn repeating_one_byte_takes_one_copy() {
+    let mut text = b"abcdef".to_vec();
+    let mut copies = 0;
+    odd::repeat(&mut text, 1..2, 200, || copies += 1);
+    assert_eq!(copies, 1);
+    assert_eq!(&text[..6], b"abcdef");
+    assert_eq!(&text[6..], &[b'b'; 200]);
+}
+
+#[test]
 fn repeated_segments_take_fewer_copies() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;
