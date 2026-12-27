@@ -1835,6 +1835,19 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual(len(self.asked), before + 1)
                     self.assertEqual(self.asked[-1][0], "POST")
 
+    def test_a_successful_start_without_a_usable_session_id_is_explained(self):
+        for maker, options, reply in (
+            ("claude", ["claude", "--routine", ROUTINE], (200, {})),
+            ("devin", self.DEVIN, (200, {})),
+            ("grok", ["grok"], (201, {})),
+        ):
+            with self.subTest(maker):
+                self.replies = [reply]
+                said = self.say(*options, "start")
+                self.assertEqual(said["state"], "unclear")
+                self.assertIn("returned no usable session identity", said["why"])
+                self.assertIn(hosted.PAGES[maker], said["why"])
+
     def test_an_oversized_start_reply_remains_unclear(self):
         raw = json.dumps(dict(session_id="devin-1")).encode().ljust(4 << 20) + b"invalid"
         self.replies = [(200, raw)]

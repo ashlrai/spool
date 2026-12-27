@@ -465,7 +465,11 @@ def pull_request(items, field, remote):
 def started(maker, session_id, link=None):
     hosts = {"claude": r"claude\.ai", "devin": r"app\.devin\.ai", "grok": r"(?:cursor|grok)\.com"}
     url = link if isinstance(link, str) and re.fullmatch(rf"https://{hosts[maker]}/[\x21-\x7e]*", link) else PAGES[maker]
-    return dict(state="started", id=identity(session_id), url=url)
+    try:
+        session_id = identity(session_id)
+    except (TypeError, ValueError):
+        raise InvalidReply(f"{maker} returned no usable session identity.") from None
+    return dict(state="started", id=session_id, url=url)
 
 
 def status_is_working(now, working, ended):
@@ -481,7 +485,7 @@ def claude_start(args, job):
     and the owner's word that it may do what comes in."""
     made = api(CLAUDE, CLAUDE_KEY, "POST", f"/v1/claude_code/routines/{args.routine}/fire", dict(text=job["task"]),
                {"anthropic-version": "2026-10-21", "anthropic-beta": "experimental-cc-routine-2026-04-01"})
-    return started("claude", made["claude_code_session_id"], made.get("claude_code_session_url"))
+    return started("claude", made.get("claude_code_session_id"), made.get("claude_code_session_url"))
 
 
 def devin(args, method, path="", body=None):
@@ -492,7 +496,7 @@ def devin_start(args, job):
     made = devin(args, "POST", body=dict(
         prompt=job["task"], title=job["title"], repos=[repository(job["remote"])], tags=["spool"],
         max_acu_limit=args.most_acus))
-    return started("devin", made["session_id"], made.get("url"))
+    return started("devin", made.get("session_id"), made.get("url"))
 
 
 def devin_look(args, job):
@@ -525,7 +529,9 @@ def grok_start(args, job):
     if args.model:
         body["model"] = dict(id=args.model)
     try:
-        made = grok("POST", "", body)["agent"]
+        made = grok("POST", "", body).get("agent")
+        if not isinstance(made, dict):
+            made = {}
     except OSError as failed:
         if failed.args != (409,):
             raise
@@ -534,7 +540,7 @@ def grok_start(args, job):
         except Refused:
             raise failed from None
         return started("grok", own, found.get("url"))
-    return started("grok", made["id"], made.get("url"))
+    return started("grok", made.get("id"), made.get("url"))
 
 
 def grok_run(job):
