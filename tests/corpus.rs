@@ -486,6 +486,15 @@ fn unfinished_quote_leaves_a_field_that_starts_with_a_separator_whole() {
 }
 
 #[test]
+fn an_apostrophe_does_not_close_an_unfinished_quote_before_it() {
+    let text = b"'job\ndon't stop";
+    assert_eq!(odd::word(text, 2), 0..4);
+    assert_eq!(odd::word(text, 6), 5..10);
+    assert_eq!(odd::word(b"'a\nb' c", 1), 0..5);
+    assert_eq!(odd::word(b"'a\nb'.", 1), 0..5);
+}
+
+#[test]
 fn unfinished_quotes_do_not_cross_control_separators() {
     let text = b"\"file\0other";
     assert_eq!(odd::word(text, 2), 0..5);

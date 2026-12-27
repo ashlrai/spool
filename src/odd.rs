@@ -214,7 +214,11 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
             return false;
         };
         if i > 0 && !apart(&rest[i - 1]) {
-            return true;
+            // Inside a word it is an apostrophe.
+            return quote == b'"'
+                || rest
+                    .get(i + 1)
+                    .is_none_or(|b| b.is_ascii() && !b.is_ascii_alphanumeric());
         }
         // This quote may open the next field instead. See where that would end.
         let next = &rest[i + 1..];
