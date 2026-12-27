@@ -1442,6 +1442,7 @@ class ServiceTests(unittest.TestCase):
 
             def getresponse(self):
                 self.status, self.body = test.replies.pop(0)
+                self.length = None
                 if self.status is None:
                     raise TimeoutError
                 return self
@@ -1966,6 +1967,20 @@ class ServiceTests(unittest.TestCase):
             said = self.say(*self.DEVIN, "start")
         self.assertEqual(said["state"], "unclear")
         self.assertIn("answer that is too large", said["why"])
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_truncated_start_response_remains_unclear(self):
+        self.replies = [(200, b'{"session_id":"devin-1"}')]
+        read = hosted.http.client.HTTPSConnection.read
+
+        def truncated(line, most):
+            line.length = 10
+            return read(line, most)
+
+        with patch.object(hosted.http.client.HTTPSConnection, "read", truncated):
+            said = self.say(*self.DEVIN, "start")
+        self.assertEqual(said["state"], "unclear")
+        self.assertIn("did not send a complete answer", said["why"])
         self.assertEqual(len(self.asked), 1)
 
     def test_a_malformed_refusal_still_refuses(self):

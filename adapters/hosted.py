@@ -434,6 +434,8 @@ def api(host, name, method, path, body=None, headers=None):
             **(headers or {})})
         reply = line.getresponse()
         raw = reply.read((4 << 20) + 1)
+        if reply.length is not None and reply.length > 0 and len(raw) <= 4 << 20:
+            raise InvalidReply(f"{host} did not send a complete answer.")
     except (OSError, http.client.HTTPException):
         raise InvalidReply(f"{host} did not send a complete answer.") from None
     finally:
