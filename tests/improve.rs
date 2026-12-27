@@ -4380,7 +4380,257 @@ fn with_issues(issues: &[Value]) -> Factory {
 }
 
 #[cfg(unix)]
+fn hosted_offer(maker: &str, remote: &str) -> Factory {
+    use std::{os::unix::fs::PermissionsExt, time::SystemTime};
+
+    let f = with_issues(&[issue(12, "Hosted work", &[])]);
+    f.program(json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":1}));
+    f.hosted_pass();
+    let root = f.root();
+    fs::write(root.join("hosted-remote"), remote).unwrap();
+    let git = root.join("bin/git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+case " $* " in
+    *" remote get-url origin ") cat "${0%/*}/../hosted-remote"; exit;;
+esac
+PATH=${PATH#*:}
+export GIT_ALLOW_PROTOCOL=file
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(git, fs::Permissions::from_mode(0o755)).unwrap();
+    let worker = root.join("hosted-fixture.py");
+    fs::write(
+        &worker,
+        r#"
+import importlib.util, io, json, sys
+from pathlib import Path
+root, maker, action = Path(__file__).parent, sys.argv[2], sys.argv[-1]
+spec = importlib.util.spec_from_file_location("hosted", sys.argv[1])
+hosted = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hosted)
+hosted.token = lambda name: "synthetic-key"
+def api(host, name, method, path, body=None, headers=None):
+    if method == "POST" and maker == "devin":
+        assert path.endswith("/sessions") and body["repos"] == ["acme/app"]
+        return {"session_id": "session-12"}
+    if method == "POST" and maker == "grok":
+        assert path == "/v1/agents" and body["repos"][0]["url"] == "https://github.com/acme/app"
+        return {"agent": {"id": "session-12"}}
+    assert method == "GET"
+    if path == "/v1/agents/session-12":
+        return {"latestRunId": "run-12"}
+    assert path.endswith(("/sessions/session-12", "/session-12/runs/run-12"))
+    return json.loads((root / "hosted-reply").read_text())
+hosted.api = api
+if action != "--probe":
+    job = json.load(sys.stdin)
+    with (root / "hosted-calls").open("a") as log:
+        print(json.dumps([action, job.get("remote")]), file=log)
+    sys.stdin = io.StringIO(json.dumps(job))
+sys.argv = ["hosted.py", maker, "--organization", "org-test", "--most-acus", "1", action]
+hosted.main()
+"#,
+    )
+    .unwrap();
+    let file = root.join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/hosted.py");
+    pool["groups"]["cloud"] = json!({"billing":"credit","slots":1,"limit":1});
+    pool["resources"]["cloud"] = json!({"group":"cloud","units":1,"context_bytes":65536,
+        "target":{"kind":"hosted_session","provider":maker},"probe":true,
+        "command":[PYTHON,"-I","-S","-B",worker,adapter,maker]});
+    fs::write(file, pool.to_string()).unwrap();
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":1,
+        "offer":1,"cloud":["cloud"]}),
+    );
+    let at = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    f.remember(|old| {
+        old["tracker"]["offers"]["jobs"]["12"] = json!({
+            "job":"offer-12","area":"mean","angle":"simplify","source":"","at":at,
+            "title":"Hosted work","heard":0,"pulls":{},"withdrawn":false,"judged":0
+        });
+    });
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hosted_job_is_looked_at_without_starting_it_again() {
+    let f = hosted_offer("devin", "https://synthetic:fixture@github.com/acme/app.git");
+    f.remember(|old| {
+        let offer = &mut old["tracker"]["offers"]["jobs"]["12"];
+        offer["session"] = json!({"worker":"cloud","units":1,"at":offer["at"],"looked":0,
+            "id":"session-12","waits":false,"over":false});
+    });
+    let pull = "https://github.com/acme/app/pull/55";
+    for (status, detail, pulls, waits, over, receipt) in [
+        ("unrecognized", "", json!([]), false, false, Value::Null),
+        (
+            "running",
+            "waiting_for_user",
+            json!([]),
+            true,
+            false,
+            Value::Null,
+        ),
+        (
+            "running",
+            "waiting_for_user",
+            json!([{"pr_url":"https://github.com/other/repo/pull/99"}]),
+            true,
+            false,
+            Value::Null,
+        ),
+        (
+            "running",
+            "finished",
+            json!([{"pr_url":pull}]),
+            false,
+            true,
+            json!(pull),
+        ),
+    ] {
+        let reply = json!({"status":status,"status_detail":detail,"pull_requests":pulls});
+        fs::write(f.root().join("hosted-reply"), reply.to_string()).unwrap();
+        let calls = f.root().join("hosted-calls");
+        fs::write(&calls, "").unwrap();
+        f.hosted_pass();
+        assert_eq!(
+            fs::read_to_string(calls).unwrap(),
+            "[\"look\", \"https://github.com/acme/app.git\"]\n",
+            "{status}/{detail}: expected one look with a public repository and no start"
+        );
+        f.remember(|old| {
+            let session = &mut old["tracker"]["offers"]["jobs"]["12"]["session"];
+            assert_eq!(session["waits"], waits, "{detail}");
+            assert_eq!(session["over"], over, "{detail}");
+            assert_eq!(session["pull"], receipt, "{detail}");
+            session["looked"] = json!(0);
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_looks_validate_the_saved_repository_without_falling_back() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    let own = "https://github.com/acme/app/pull/55";
+    let other = "https://github.com/other/repo/pull/99";
+    for (saved, current, pull, sent, receipt) in [
+        (
+            "https://synthetic:fixture@evil.com/acme/app.git",
+            "https://github.com/acme/app.git",
+            own,
+            Value::Null,
+            Value::Null,
+        ),
+        (
+            "https://synthetic:fixture@github.com/acme/app.git",
+            "https://github.com/other/repo",
+            other,
+            json!("https://github.com/acme/app.git"),
+            Value::Null,
+        ),
+        (
+            "https://synthetic:fixture@github.com/acme/app.git",
+            "https://github.com/other/repo",
+            own,
+            json!("https://github.com/acme/app.git"),
+            json!(own),
+        ),
+    ] {
+        f.remember(|old| {
+            let offer = &mut old["tracker"]["offers"]["jobs"]["12"];
+            offer["session"] = json!({"worker":"cloud","units":1,"at":offer["at"],"looked":0,
+                "id":"session-12","waits":false,"over":false,"remote":saved});
+        });
+        fs::write(f.root().join("hosted-remote"), current).unwrap();
+        let reply = json!({"status":"running","status_detail":"finished",
+            "pull_requests":[{"pr_url":pull}]});
+        fs::write(f.root().join("hosted-reply"), reply.to_string()).unwrap();
+        let calls = f.root().join("hosted-calls");
+        fs::write(&calls, "").unwrap();
+        f.hosted_pass();
+        assert_eq!(
+            fs::read_to_string(calls).unwrap(),
+            format!("[\"look\", {sent}]\n"),
+            "{pull}"
+        );
+        f.remember(|old| {
+            let session = &old["tracker"]["offers"]["jobs"]["12"]["session"];
+            assert_eq!(session["over"], !sent.is_null(), "{pull}");
+            assert_eq!(session["pull"], receipt, "{pull}");
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_starts_and_later_looks_use_the_same_public_repository() {
+    let pull = "https://github.com/acme/app/pull/55";
+    for (maker, remote, reply) in [
+        (
+            "devin",
+            "https://synthetic:fixture@github.com/acme/app.git",
+            json!({"status":"running","status_detail":"finished","pull_requests":[{"pr_url":pull}]}),
+        ),
+        (
+            "grok",
+            "ssh://synthetic@github.com:22/acme/app.git",
+            json!({"status":"FINISHED","git":{"branches":[{"prUrl":pull}]}}),
+        ),
+    ] {
+        let f = hosted_offer(maker, remote);
+        f.hosted_pass();
+        f.remember(|old| {
+            let session = &mut old["tracker"]["offers"]["jobs"]["12"]["session"];
+            assert_eq!(session["id"], "session-12", "{maker} start");
+            assert_eq!(
+                session["remote"], "https://github.com/acme/app.git",
+                "{maker}"
+            );
+            session["looked"] = json!(0);
+        });
+        fs::write(f.root().join("hosted-remote"), "git@github.com:other/repo").unwrap();
+        fs::write(f.root().join("hosted-reply"), reply.to_string()).unwrap();
+        f.hosted_pass();
+        assert_eq!(
+            fs::read_to_string(f.root().join("hosted-calls")).unwrap(),
+            concat!(
+                "[\"start\", \"https://github.com/acme/app.git\"]\n",
+                "[\"look\", \"https://github.com/acme/app.git\"]\n",
+            ),
+            "{maker}"
+        );
+        f.remember(|old| {
+            let session = &old["tracker"]["offers"]["jobs"]["12"]["session"];
+            assert_eq!(session["over"], true, "{maker}");
+            assert_eq!(session["pull"], pull, "{maker}");
+        });
+    }
+}
+
+#[cfg(unix)]
 impl Factory {
+    fn hosted_pass(&self) {
+        let out = self
+            .spool(&["improve", "run", "improve.json"])
+            .env("HOME", self.root())
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     fn issues(&self, issues: &[Value]) {
         fs::write(self.root().join("issues"), json!(issues).to_string()).unwrap();
     }
