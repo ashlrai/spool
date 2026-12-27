@@ -420,13 +420,14 @@ class CommandTests(unittest.TestCase):
         room = "/run/user/1000/room"
         with patch.dict(os.environ, TMPDIR=""), patch("os.path.isdir", return_value=True), \
                 patch("os.path.exists", return_value=False), patch("os.set_inheritable"), patch("fence.aside") as aside:
-            argv = fence.on_linux({"/run": 7, room: 8}, ["true"], bwrap="/usr/bin/bwrap")
+            argv = fence.on_linux({"/tmp/work": 6, "/run": 7, room: 8}, ["true"], bwrap="/usr/bin/bwrap")
         _, status, ours = aside.call_args[0]
         os.close(status)
         os.close(ours)
         covered = max(at for at, word in enumerate(argv) if word == "/run/user" and argv[at - 1] == "--tmpfs")
         self.assertGreater(covered, argv.index("--bind-fd"))
         self.assertLess(covered, argv.index(room))
+        self.assertEqual(argv.count("/tmp"), 1)
 
     def test_a_folder_to_write_in_does_not_show_a_blocked_socket(self):
         with patch("os.path.exists", return_value=True), patch("os.set_inheritable"), patch("fence.aside") as aside:

@@ -288,20 +288,26 @@ def on_linux(folders, program, local=False, bwrap=None):
         raise
     # Sockets of other programs are mostly in these two.
     places = "/tmp", "/run" if local else "/run/user"
-    hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]
+    empty = [place for place in places if os.path.isdir(place)]
+    hidden = [word for place in empty for word in ("--tmpfs", place)]
     temporary = os.environ.get("TMPDIR", "")  # A program counts on this one being there.
+    temporary_path = Path(os.path.normpath(temporary))
     # Bubblewrap also makes what is missing on the way there. Outside a hidden place, it cannot.
     above = [os.path.normpath(folder) for folder in Path(temporary).parents]
-    hidden += [word for place in (*places, "/dev/shm") if Path(os.path.normpath(temporary)).is_relative_to(place)
-               and all(Path(folder).is_relative_to(place) or os.path.isdir(folder) for folder in above) for word in ("--dir", temporary)]
+    made = [word for place in (*places, "/dev/shm") if temporary_path.is_relative_to(place)
+            and all(Path(folder).is_relative_to(place) or os.path.isdir(folder) for folder in above) for word in ("--dir", temporary)]
+    hidden += made
     binds = ["--unshare-net"] * local
     # By its name, a folder could be another one by the next call of a server.
     # Bubblewrap closes what is open here before the program starts.
     for folder, held in folders.items():
         os.set_inheritable(held, True)
         binds += ("--bind-fd", str(held), folder)
-        if any(place != folder and Path(place).is_relative_to(folder) for place in places):
-            binds += hidden  # It would show them again. A folder inside them comes later.
+        # Binding it would show them again. A folder inside them comes later.
+        inside = [place for place in empty if place != folder and Path(place).is_relative_to(folder)]
+        binds += [word for place in inside for word in ("--tmpfs", place)]
+        if any(temporary_path.is_relative_to(place) for place in inside):
+            binds += made
     for path in BLOCKED_SOCKETS:
         # A folder to write in that holds it would show it again, so then it is covered later.
         shown = any(Path(path).is_relative_to(folder) for folder in folders)
