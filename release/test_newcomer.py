@@ -419,6 +419,13 @@ class IssueTests(unittest.TestCase):
     def test_an_escape_with_an_intermediate_byte_leaves_no_text_behind(self):
         self.assertEqual(newcomer.tail("\x1b(B\x1b[mok", 100), "    ok")
 
+    def test_a_stray_escape_before_a_sequence_leaves_no_text_behind(self):
+        for sequence in ("\x1b[31m", "\x1b]52;c;c2VjcmV0\x07"):
+            with self.subTest(sequence=sequence):
+                self.assertEqual(newcomer.tail("an \x1b" + sequence + "error", 100), "    an error")
+        shown = newcomer.tail("x" * 100 + "\x1b\x1b[31m" + "y" * 97, 100)
+        self.assertEqual(shown, "    " + "x" * 3 + "y" * 97)
+
     def test_an_unfinished_color_escape_leaves_no_text_behind(self):
         for escape in ("\x1b[31", "\x9b31"):
             with self.subTest(escape=escape):
