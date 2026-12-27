@@ -80,17 +80,16 @@ def windows_fetch(timeout):
     pending = background(lambda: fetch(connections, key=key))
     try:
         return pending.result(timeout=timeout)
-    except FutureTimeout:
+    except BaseException as error:
+        # However the wait ends, the thread must not send the key later.
         connections.append(None)  # Stops a thread that has not listed its connection yet.
-        for connection in filter(None, connections):
-            connection.auto_open = 0  # A closed connection would reconnect to send the key.
-            try:
-                connection.close()
-            except (OSError, http.client.HTTPException):
-                pass  # Cleanup must not hide the timeout.
-        raise
-    except BaseException:
-        connections.append(None)  # However the wait ends, the thread must not send the key later.
+        if isinstance(error, FutureTimeout):
+            for connection in filter(None, connections):
+                connection.auto_open = 0  # A closed connection would reconnect to send the key.
+                try:
+                    connection.close()
+                except (OSError, http.client.HTTPException):
+                    pass  # Cleanup must not hide the timeout.
         raise
 
 
