@@ -170,8 +170,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
     }
     const clean = s => (s || '').trim().replace(/\s+/g, ' ');
     const text = el => clean(el.innerText);
-    const rows = [];
-    let accounts = [];
+    const rows = [], accounts = [];
     COLLECT_ROWS
     if (!focused() || !rows.length || rows.length > 32 ||
         rows.some(row => row.some(s => s.length > 256 && Array.from(s).length > 256))) return '';
@@ -183,19 +182,18 @@ _PAGING = r"/^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-
 
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
-    const tables = [];
-    for (const table of document.querySelectorAll('table')) {
-        if (!table.tHead || table.tHead.rows.length !== 1) continue;
-        const headers = Array.from(table.tHead.rows[0].cells);
+    let table;
+    for (const candidate of document.querySelectorAll('table')) {
+        if (!candidate.tHead || candidate.tHead.rows.length !== 1) continue;
+        const headers = Array.from(candidate.tHead.rows[0].cells);
         if (headers.length === expected.length && headers.every((cell, i) =>
             expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                 : text(cell) === expected[i]) && headers.every(plain) && visible(table)) {
-            tables.push(table);
-            if (tables.length > 1) return '';
+                                 : text(cell) === expected[i]) && headers.every(plain) && visible(candidate)) {
+            if (table) return '';
+            table = candidate;
         }
     }
-    if (tables.length !== 1) return '';
-    const table = tables[0];
+    if (!table) return '';
     if (table.tFoot && table.tFoot.rows.length) return '';
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && !/^(?:[2-9]|[12][0-9]|3[0-3])$/.test(total)) return '';
