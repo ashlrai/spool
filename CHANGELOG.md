@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.32 (2026-12-27)
+
+Spool can prepare delivery repair evidence even when the complete Git diff is larger than the command transport can hold. It keeps a bounded selection of complete diffs for changed files named in failed checks, along with labeled file statistics, without relaxing verification.
+
+### Repaired
+
+- Preserve ordinary delivery repair diffs and recover from explicitly oversized output without mistaking unrelated Git errors for truncation.
+- Fit optional job history to enabled routes instead of keeping context for a wider route that has been turned off.
+
 ## v0.1.31 (2026-12-27)
 
 Spool attributes waiting work to responsive agents before ones that do not answer. It preserves queue order when counting what the remaining agents could have done, so reports no longer credit an unavailable place with another agent’s work.
