@@ -2533,6 +2533,20 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(prompts.exists())
         self.assertFalse(image.exists())
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_omlx_does_not_take_a_whole_home_folder_for_a_model(self):
+        base = self.home / ".omlx"
+        (base / "models").mkdir(parents=True)
+        (base / "models/all").symlink_to(self.root, target_is_directory=True)
+        for cache, refused in (({}, []), ({"ssd_cache_dir": str(self.root)}, [str(self.root)])):
+            with self.subTest(cache=cache):
+                folder = self.target()
+                self.file(base / "settings.json", json.dumps({"cache": cache}).encode())
+                report = self.sweep("--free", "all")
+                self.assertEqual(report["models"], [])
+                self.assertEqual(list(report["refused"]), refused)
+                self.assertFalse(folder.exists())
+
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         self.file(self.home / ".omlx/usage.sqlite3", b"")

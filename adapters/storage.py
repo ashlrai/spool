@@ -469,13 +469,13 @@ class Models:
                 self.refused[root] = f"cannot be read ({error.strerror}), check that this model folder is yours and can be read"
                 continue
             for name in names:
-                path = os.path.realpath(os.path.join(root, name)) + os.sep
+                path = os.path.realpath(os.path.join(root, name)).rstrip(os.sep) + os.sep
                 hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
                            if char == os.sep and path[:end + 1] in prefixes), default=None)
                 row = hit[1] if hit else None
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
-                elif path not in ancestors and os.path.isdir(path):
+                elif path not in ancestors and not (self.home + os.sep).startswith(path) and os.path.isdir(path):
                     row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
                     if self.found.get(path[:-1]) is row:
                         prefixes.setdefault(path, (len(self.found), row))
@@ -485,6 +485,10 @@ class Models:
         cache = settings.get("cache", {})
         kept = absolute(cache.get("ssd_cache_dir") if isinstance(cache, dict) else None) or os.path.join(base, "kvcache")
         kept = os.path.realpath(kept)  # The sweep knows it only by its real path.
+        if (self.home + os.sep).startswith(kept.rstrip(os.sep) + os.sep):
+            # As a model it would keep every cache in there from being cleaned.
+            self.refused[kept] = "holds a whole home folder, set a smaller folder as the cache of oMLX instead"
+            return
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 
