@@ -58,11 +58,16 @@ func oneChrome<T>(_ apps: [T]) throws -> T {
     return apps[0]
 }
 var knownPatterns = [String:NSRegularExpression]()
+func cachedRegex(_ pattern: String, cache: inout [String:NSRegularExpression],
+                 compile: (String) throws -> NSRegularExpression = { try NSRegularExpression(pattern:$0) }) throws -> NSRegularExpression {
+    if let cached = cache[pattern] { return cached }
+    let expression = try compile(pattern)
+    cache[pattern] = expression
+    return expression
+}
 func regexMatches(_ value: String, _ pattern: String, cache: inout [String:NSRegularExpression],
                   compile: (String) throws -> NSRegularExpression = { try NSRegularExpression(pattern:$0) }) -> Bool {
-    let cached = cache[pattern]
-    guard let expression = cached ?? (try? compile(pattern)) else { return false }
-    if cached == nil { cache[pattern] = expression }
+    guard let expression = try? cachedRegex(pattern,cache:&cache,compile:compile) else { return false }
     return expression.firstMatch(in:value,range:NSRange(value.startIndex...,in:value)) != nil
 }
 func matches(_ value: String, _ pattern: String) -> Bool { regexMatches(value,pattern,cache:&knownPatterns) }
@@ -300,7 +305,8 @@ struct View {
         }
         if !promo.isEmpty {
             let texts=try inside(try only(promo),grouped).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
-            let re = try NSRegularExpression(pattern:#"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\.\z"#)
+            let promoPattern = #"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\.\z"#
+            let re = try cachedRegex(promoPattern,cache:&knownPatterns)
             for t in texts {
                 if let m=re.firstMatch(in:t,range:NSRange(t.startIndex...,in:t)), let a=Range(m.range(at:1),in:t),let b=Range(m.range(at:2),in:t) {
                     try check(boost.isEmpty)

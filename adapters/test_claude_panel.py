@@ -1557,6 +1557,20 @@ let titledBanner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"2
     node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST."])])
 let extraSections = (0..<12).map { _ in node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Other"]) }
 precondition(rows([week],[titledOffer,titledBanner]+extraSections) == [week])
+var captureCache = [String:NSRegularExpression](), captureCompiles = 0
+let capturePattern = #"^As a holiday gift"#
+for _ in 0..<10 {
+    _ = try cachedRegex(capturePattern,cache:&captureCache) { pattern in
+        captureCompiles += 1
+        return try NSRegularExpression(pattern:pattern)
+    }
+}
+precondition(captureCompiles == 1)
+knownPatterns.removeAll()
+_ = try View()
+let promoPatterns = knownPatterns.count
+_ = try View()
+precondition(promoPatterns == 4 && knownPatterns.count == promoPatterns)
 nameReads = 0
 let sectionView = try View()
 precondition(sectionView.expiration == "Dec 25, 2:59 AM EST" && sectionView.boost == "Jan 3, 4 PM PT" && sectionView.deadline == "Dec 25, 2:59 AM EST" && sectionView.buttons == [sectionReset])
