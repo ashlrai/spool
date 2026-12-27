@@ -657,7 +657,7 @@ pub(crate) enum Positions {
     Packed {
         table: Vec<u8>,
         bits: usize,
-        mask: u16,
+        mask: u128,
     },
 }
 
@@ -666,8 +666,8 @@ impl Positions {
         if distinct == total {
             return Self::Identity;
         }
-        if distinct > 1 && distinct <= 32768 {
-            let bits = distinct.next_power_of_two().trailing_zeros() as usize;
+        if distinct > 1 {
+            let bits = (usize::BITS - (distinct - 1).leading_zeros()) as usize;
             if let Some(packed_bits) = total.checked_mul(bits) {
                 let packed_bytes = packed_bits.div_ceil(8);
                 if packed_bytes < runs.len() * std::mem::size_of::<(usize, usize)>() {
@@ -677,8 +677,13 @@ impl Positions {
                         for i in start..end {
                             let bit = i * bits;
                             let byte = bit / 8;
-                            let value = (id as u32) << (bit % 8);
-                            for (to, from) in table[byte..].iter_mut().zip(value.to_le_bytes()) {
+                            let shift = bit % 8;
+                            let width = (shift + bits).div_ceil(8);
+                            let value = (id as u128) << shift;
+                            for (to, from) in table[byte..byte + width]
+                                .iter_mut()
+                                .zip(value.to_le_bytes())
+                            {
                                 *to |= from;
                             }
                         }
@@ -687,7 +692,7 @@ impl Positions {
                     return Self::Packed {
                         table,
                         bits,
-                        mask: (1u16 << bits) - 1,
+                        mask: (1u128 << bits) - 1,
                     };
                 }
             }
@@ -713,12 +718,13 @@ impl Positions {
             Self::Packed { table, bits, mask } => {
                 let bit = i * bits;
                 let byte = bit / 8;
-                let value = table[byte..]
+                let shift = bit % 8;
+                let width = (shift + bits).div_ceil(8);
+                let value = table[byte..byte + width]
                     .iter()
-                    .take(3)
                     .rev()
-                    .fold(0u32, |value, &next| (value << 8) | u32::from(next));
-                ((value >> (bit % 8)) & u32::from(*mask)) as usize
+                    .fold(0u128, |value, &next| (value << 8) | u128::from(next));
+                ((value >> shift) & *mask) as usize
             }
         }
     }

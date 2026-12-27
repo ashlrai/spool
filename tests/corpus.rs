@@ -146,6 +146,19 @@ fn unique_example_positions_need_no_search() {
 }
 
 #[test]
+fn many_distinct_repeated_example_positions_need_no_search() {
+    let distinct = 65_537;
+    let total = distinct * 2;
+    let runs: Vec<(usize, usize)> = (0..total).map(|i| (i % distinct, i + 1)).collect();
+    let positions = odd::Positions::from_runs(runs, distinct, total);
+    let mut searched = 0;
+    for i in [0, 1, distinct - 1, distinct, distinct + 1, total - 1] {
+        assert_eq!(positions.get_with(i, || searched += 1), i % distinct);
+    }
+    assert_eq!(searched, 0);
+}
+
+#[test]
 fn packed_examples_are_counted_when_fingerprints_collide() {
     let (bytes, ranges, runs) = odd::pack_with(vec![b"a", b"b", b"b"], |_| [0, 0]);
     assert_eq!(runs, 2);
