@@ -557,6 +557,37 @@ fn removing_an_unknown_phone_names_the_command_that_lists_them() {
 }
 
 #[test]
+fn pairing_with_every_place_taken_names_the_commands_that_make_room() {
+    let factory = Factory::new(&[]);
+    factory.join();
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let device = book["devices"][0].clone();
+    let devices = (0..16).map(|n| {
+        let mut device = device.clone();
+        device["id"] = json!(format!("phone-{n}"));
+        device
+    });
+    book["devices"] = devices.collect();
+    fs::write(&path, book.to_string()).unwrap();
+
+    let out = factory
+        .command(&["remote", "pair", "--url", "https://phone.example.test"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("all 16 places are taken"), "{said}");
+    assert!(
+        said.contains("spool remote devices") && said.contains("spool remote revoke ID"),
+        "{said}"
+    );
+    // Doing what it says makes room.
+    factory.json(&["remote", "revoke", "phone-0"]);
+    factory.join();
+}
+
+#[test]
 fn a_future_phone_activity_time_is_repaired() {
     let factory = Factory::new(&[]);
     let token = factory.join();

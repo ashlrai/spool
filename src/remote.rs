@@ -458,7 +458,7 @@ fn invite(state: &Path, host: Option<&String>) -> Result<(String, u64)> {
     edit(state, |book| {
         ensure!(
             book.devices.len() < MAX_DEVICES,
-            "remove a phone or chat before adding another"
+            "all {MAX_DEVICES} places are taken, so remove a phone or chat before adding another. spool remote devices lists them, and spool remote revoke ID removes one"
         );
         if let Some(host) = host {
             book.host = Some(host.clone());
