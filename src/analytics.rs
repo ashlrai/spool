@@ -207,6 +207,7 @@ impl Receipt {
             "running"
                 | "paused"
                 | "uncertain"
+                | "held"
                 | "abandoned"
                 | "verified"
                 | "failed"
