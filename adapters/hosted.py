@@ -377,7 +377,7 @@ def codex_step(path, checked, kept, logs):
         return dict(state="working")
     first = seen is None
     if first:
-        at = seen = 0 if size <= 1 << 16 else size - (1 << 16) + 1
+        at = seen = 0
     fresh = data = b""
     if seen < size:
         key = checked.st_dev, checked.st_ino
@@ -399,20 +399,13 @@ def codex_step(path, checked, kept, logs):
                         codex_write_json(mark, dict(at=size, end=True, seen=size,
                                                     dev=checked.st_dev, ino=checked.st_ino))
                         return dict(state="ended")
-            if first and seen:
-                log.seek(seen - 1)
-                boundary = LINE_ENDS.search(log.read(1))
-                log.seek(seen)
-                fresh = log.read(tail - seen) + sample
-            else:
-                log.seek(seen)
-                fresh = log.read(min(1 << 16, size - seen))
+            most = 1 << 16
+            if first and size > 1 << 16:
+                most -= 1 << 12
+            log.seek(seen)
+            fresh = log.read(min(most, size - seen))
             if b"\n" in fresh or b"\r" in fresh or RARE_ENDS.search(fresh):
                 data = fresh
-                if first and seen and not boundary:
-                    skipped = LINE_ENDS.search(data).end()
-                    data = data[skipped:]
-                    at += skipped
                 if at < seen:
                     log.seek(at)
                     data = log.read(seen - at) + fresh
@@ -430,7 +423,7 @@ def codex_step(path, checked, kept, logs):
                 ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
             at += end
     kept.update(at=at, end=ended, seen=seen + len(fresh), dev=checked.st_dev, ino=checked.st_ino)
-    if fresh and not ended and kept["seen"] < size:
+    if fresh and not ended and kept["seen"] < size and not first:
         return None
     codex_write_json(mark, kept)
     return dict(state="ended" if ended else "working")

@@ -439,6 +439,12 @@ class CodexTests(unittest.TestCase):
                 self.assertTrue(0 < sum(read) <= most, sum(read))
                 self.assertLessEqual(max(read), 1 << 16)
 
+    def test_a_first_look_finds_a_completion_before_a_long_tail(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.completed"}\n' + b"x" * (1 << 17))
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_a_first_look_leaves_what_the_log_gains_meanwhile_for_the_next(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
