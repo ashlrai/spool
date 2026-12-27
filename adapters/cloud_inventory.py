@@ -279,7 +279,7 @@ def usage_pattern(usage, windows):
     tool, *rest = usage.split(" ", 1)
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if windows else "")
     tail = re.escape(" " + rest[0]).replace(r"\ ", r"[ \t]+") if rest else ""
-    return re.compile(r"(?im)^usage:[ \t]*(?:\n[ \t]*)?" + head + tail + r"(?:[ \t]|$)")
+    return re.compile(r"(?im)^usage:[ \t]*(?:\n[ \t]*)?" + head + tail + r"(?:\|[a-z0-9-]+)?(?:[ \t]|$)")
 
 
 def help_fields(text, usage):
@@ -305,11 +305,11 @@ def help_fields(text, usage):
         if section and line and line[0].isspace() and not line[:5].isspace():
             if line != last_line:
                 last_line = line
-                last_match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
+                last_match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*(?:,\s*|\|))*[a-z][a-z0-9-]*)"
                                       r"(?=\t|\s{2,}|\s+[\[<]|\s*$)", line, re.I)
             match = last_match
             if match:
-                commands.update(name.strip().lower() for name in match[1].split(","))
+                commands.update(name.strip().lower() for name in match[1].replace("|", ",").split(","))
     return flags, commands
 
 

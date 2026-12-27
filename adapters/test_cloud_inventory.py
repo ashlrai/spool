@@ -1351,6 +1351,12 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["cloud"])
         self.assertEqual(self.calls, [("--version",), ("--help",)])
 
+    def test_piped_command_aliases_are_commands(self):
+        row = self.inspect("claude", "Commands:\n  agents|ag [options]  Agents\n  remote-control|rc  Remote", {
+            ("agents", "--help"): "Usage: claude agents|ag [options]\n  --json",
+        })
+        self.assertEqual(row["evidence"], ["claude_agents_json", "claude_remote_control"])
+
     def test_short_alias_cannot_advertise_a_flag_on_another_line(self):
         row = self.inspect("claude", "Options:\n  -p,\n--print\n")
         self.assertFalse(row["local"])
