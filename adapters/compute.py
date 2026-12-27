@@ -39,6 +39,7 @@ SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]*[ \t]+(?:-\S+[ \t]+)*(?:\S*/)?)?(o
                     r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
 SERVER_BYTES = re.compile(SERVER.pattern.replace(r"\w", r"\S").encode("ascii"), re.I)
 PS_FIELDS = re.compile(rb"\s*(\S+)\s+(\S+)\s+")
+CPU_TIME = re.compile(rb"(?:([0-9]+)-)?((?:[0-9]+:)*[0-9]+(?:\.[0-9]+)?)")
 
 
 class ExplainedError(ValueError):
@@ -345,22 +346,16 @@ def running():
                     continue
                 try:
                     memory_bytes = int(fields[1].decode("ascii")) * 1024
-                    days, sep, clock = fields[2].rpartition(b"-")
-                    parts = clock.split(b":")
-                    if not all(part.isdigit() for part in parts[:-1]):
-                        raise ValueError
-                    if not re.fullmatch(rb"[0-9]+(?:\.[0-9]+)?", parts[-1]):
-                        raise ValueError
+                    clock = CPU_TIME.fullmatch(fields[2])
+                    if not clock:
+                        continue
                     seconds = 0
-                    for part in parts:
-                        seconds = seconds * 60 + float(part.decode("ascii"))
-                    if sep:
-                        if not days.isdigit():
-                            raise ValueError
-                        seconds += int(days.decode("ascii")) * 86400
+                    for part in clock[2].split(b":"):
+                        seconds = seconds * 60 + float(part)
+                    seconds += int(clock[1] or 0) * 86400
                 except (ValueError, OverflowError):
                     continue
-                if memory_bytes < 0 or not math.isfinite(seconds * 1000) or seconds < 0:
+                if memory_bytes < 0 or not math.isfinite(seconds * 1000):
                     continue
                 yield memory_bytes, seconds, command
     finally:
