@@ -108,7 +108,7 @@ def windows_fetch(timeout):
     except BaseException as error:
         # However the wait ends, the thread must not send the key later.
         connections.append(None)  # Stops a thread that has not listed its connection yet.
-        if isinstance(error, (FutureTimeout, KeyboardInterrupt)):
+        if isinstance(error, (FutureTimeout, KeyboardInterrupt, InterruptedError)):
             for connection in filter(None, connections):
                 connection.auto_open = 0  # A closed connection would reconnect to send the key.
                 close_connection(connection)

@@ -908,6 +908,26 @@ class GlmTests(unittest.TestCase):
                 glm_usage.windows_fetch(10)
         self.connection.close.assert_called_once_with()
 
+    def test_interrupted_wait_closes_a_connected_fetch(self):
+        class Pending:
+            def result(self, timeout):
+                raise InterruptedError(PRIVATE)
+
+        def fetching(connections=None, *, key=None):
+            connections.append(self.connection)
+
+        def start(work):
+            work()
+            return Pending()
+
+        with patch.object(glm_usage, "fetch", fetching), patch.object(
+            glm_usage, "background", start
+        ):
+            with self.assertRaises(InterruptedError):
+                glm_usage.windows_fetch(10)
+        self.assertEqual(self.connection.auto_open, 0)
+        self.connection.close.assert_called_once_with()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
