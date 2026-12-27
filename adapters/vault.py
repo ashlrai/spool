@@ -371,6 +371,11 @@ class Door(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def send_error(self, code, message=None, explain=None):
+        # The standard page is HTML, and names neither the vault nor what to do next.
+        fix = "use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS" if code == 501 else "correct or shorten the request line and headers, then try again"
+        self.say(code, f"the request was not accepted ({message or 'it could not be read'}), so nothing was sent; {fix}")
+
     def parse_request(self):
         # Some clients send letters outside ASCII as they are. Read as text, a byte of à or Å is a space.
         self.raw_requestline = re.sub(rb"[^\x00-\x7f]", lambda c: b"%%%02X" % c[0][0], self.raw_requestline)

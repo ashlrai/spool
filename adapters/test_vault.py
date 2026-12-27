@@ -1686,6 +1686,23 @@ class VaultTests(unittest.TestCase):
                 self.assertNotIn(SECRET, reply.read().decode())
         self.assertFalse(hasattr(self.service, "seen"))
 
+    def test_a_request_the_server_cannot_take_says_what_to_do(self):
+        cases = [
+            (501, "use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS", {"method": "LIST"}),
+            (431, "correct or shorten the request line and headers", {"X_Note": "x" * 70000}),
+        ]
+        for status, fix, asked in cases:
+            with self.subTest(status=status):
+                reply = self.ask(Authorization=TICKET, **asked)
+                text = reply.read().decode()
+                self.assertEqual(reply.status, status)
+                self.assertEqual(reply.headers["Content-Type"], "application/json")
+                error = json.loads(text)["error"]
+                self.assertIn("nothing was sent", error)
+                self.assertIn(fix, error)
+                self.assertFalse(self.mark.exists())
+                self.assertFalse(hasattr(self.service, "seen"))
+
     def test_a_websocket_upgrade_says_how_to_proceed(self):
         reply = self.ask(Upgrade="websocket", Authorization=TICKET)
         error = json.loads(reply.read())["error"]
