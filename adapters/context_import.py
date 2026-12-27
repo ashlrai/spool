@@ -312,7 +312,7 @@ def read_source(args):
                 and "\\" not in member and ":" not in member and member.isprintable(), "invalid_member")
         name = member.split("/")[-1]
     else:
-        require(member is None, "select_one_member")
+        require(member is None, "member_requires_zip_input_or_remove_member")
         name = path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")

@@ -398,10 +398,13 @@ class Import(unittest.TestCase):
                          "member_required_use_member_with_exact_zip_path")
 
     def test_empty_member_flag_is_refused_for_regular_file(self):
-        args = self.args("markdown", self.note, "--member", "")
-        with self.assertRaisesRegex(converter.Refused, "select_one_member"):
-            self.convert(*args)
-        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_member")
+        reason = "member_requires_zip_input_or_remove_member"
+        for member in ("", "note.md"):
+            args = self.args("markdown", self.note, "--member", member)
+            with self.subTest(member=member):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
 
     def test_truncated_archive_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
