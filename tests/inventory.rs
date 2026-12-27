@@ -991,6 +991,25 @@ fn sign_in_scan_classifies_each_selected_worker_once() {
 }
 
 #[test]
+fn a_sign_in_report_too_far_ahead_cannot_supply_an_expiry() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pool = spec::Pool::default();
+    let path = dir.path().join("local");
+    let now = store::now();
+    let end = now + DAY;
+    for (at, expected) in [(now + 300, Some(end)), (now + 301, None)] {
+        let mut report = sign_ins(at);
+        report["providers"]["devin"]["ends_at"] = json!(end);
+        write(&path, report.to_string());
+        assert_eq!(
+            access::ends_at(&pool, dir.path(), "local", "devin"),
+            expected
+        );
+    }
+}
+
+#[test]
 fn an_unfinished_sign_in_scan_does_not_supply_an_expiry() {
     let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
