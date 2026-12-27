@@ -1136,6 +1136,17 @@ test("Claude usage rejects a card containing a progress bar", () => {
   assert.equal(run("claude", [p]), null);
 });
 
+test("a loading Claude card is not masked by a complete card with the same label", () => {
+  for (const [partial, expected] of [[week, null], [daily, [week]]]) {
+    const p = panel([partial.slice(0, 2), week]);
+    const card = p.children[1];
+    const progress = element("div", { role: "progressbar" });
+    progress.parentElement = card;
+    card.children.push(progress);
+    assert.deepEqual(run("claude", [p]), expected);
+  }
+});
+
 test("Claude usage ignores a dialog inside a progress bar", () => {
   const wrapped = element("div", { role: "progressbar" }, [panel()]);
   assert.equal(run("claude", [wrapped]), null);
