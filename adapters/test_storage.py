@@ -854,8 +854,8 @@ class StorageTests(unittest.TestCase):
         self.checks.symlink_to(self.root / "moved", target_is_directory=True)
         report = self.sweep("--free", "all")
         self.assertEqual(report["refused"], {
-            str(self.work / "link"): f"is a link to {elsewhere}", str(self.root / "nothing"): "is not there, create it or list an existing folder instead",
-            "~/away": f"is a link to {elsewhere}", str(self.root): "holds a whole home folder, list a smaller folder instead",
+            str(self.work / "link"): f"is a link to {elsewhere}, list that folder instead", str(self.root / "nothing"): "is not there, create it or list an existing folder instead",
+            "~/away": f"is a link to {elsewhere}, list that folder instead", str(self.root): "holds a whole home folder, list a smaller folder instead",
             str(self.checks): f"is a link to {self.root / 'moved'}, replace it with a real folder and clean again"})
         self.assertIn("replace it with a real folder and clean again", report["refused"][str(self.checks)])
         self.assertEqual(report["kinds"], {})
@@ -871,7 +871,18 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage.os.path, "realpath", wraps=os.path.realpath) as resolved:
             self.assertEqual(list(told.caches(models)), [])
         self.assertEqual(resolved.call_args_list.count(((str(root),), {})), 1)
-        self.assertEqual(told.refused, {str(root): f"is a link to {self.precious.parent}"})
+        self.assertEqual(told.refused, {str(root): f"is a link to {self.precious.parent}, list that folder instead"})
+
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_linked_cache_root_says_to_list_the_folder_it_leads_to(self):
+        self.target("real/target")
+        link = self.work / "link"
+        link.symlink_to(self.work / "real", target_is_directory=True)
+        self.given["CACHES"] = [str(link)]
+        self.assertEqual(self.sweep()["refused"], {
+            str(link): f"is a link to {self.work / 'real'}, list that folder instead"})
+        self.given["CACHES"] = [str(self.work / "real")]
+        self.assertEqual(self.sweep()["kinds"]["caches"]["items"], 1)
 
     def test_a_missing_cache_root_says_how_to_continue(self):
         missing = self.work / "missing"
