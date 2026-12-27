@@ -581,8 +581,9 @@ def main():
     args, unknown = cli.parse_known_args()
     if unknown:
         # After the first unknown option, even a hyphen-prefixed word may be private.
+        first = next((i for i, arg in enumerate(unknown) if arg.startswith("-")), None)
         raise InvalidCommand("unrecognized arguments: " + " ".join(
-            arg.split("=", 1)[0] if i == 0 and arg.startswith("-") else "VALUE"
+            arg.split("=", 1)[0] if i == first else "VALUE"
             for i, arg in enumerate(unknown)
         ))
     if (args.account is not None) != (args.source in ("anthropic", "openai")):

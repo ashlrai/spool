@@ -2206,6 +2206,10 @@ class Dashboard(unittest.TestCase):
             (["--acount", "-private-name"], "unrecognized arguments: --acount VALUE."),
             (["--acount", "--private-name"], "unrecognized arguments: --acount VALUE."),
             (["--acount=private-name"], "unrecognized arguments: --acount."),
+            (
+                ["--account", "Example", "private-name", "--grnt", "-private-name"],
+                "unrecognized arguments: VALUE --grnt VALUE.",
+            ),
             (["--account", "Example", "private-name"], "unrecognized arguments: VALUE."),
         ):
             argv = [
