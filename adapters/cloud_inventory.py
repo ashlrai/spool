@@ -312,7 +312,7 @@ def cached_help_fields(text, usage, windows):
     require(usage_pattern(usage, windows).search(plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)*--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
-    matches = {}
+    seen = set()
     # Only a page naming a table can list commands: do not walk the others.
     named = re.search(r"(?i)(?:commands|sessions):", plain)
     for line in plain.splitlines() if named else ():
@@ -324,11 +324,10 @@ def cached_help_fields(text, usage, windows):
             section = heading.endswith(":") and (
                 heading.rsplit(None, 1)[-1].lower() in ("commands:", "subcommands:")
                 or (usage == "devin" and heading.lower() == "sessions:"))
-        if section and line and line[0].isspace() and not line[:5].isspace():
-            if line not in matches:
-                matches[line] = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*(?:,\s*|\|))*[a-z][a-z0-9-]*)"
-                                         r"(?=\t|\s{2,}|\s+[\[<]|\s*$)", line, re.I)
-            match = matches[line]
+        elif section and not line[:5].isspace() and line not in seen:
+            seen.add(line)
+            match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*(?:,\s*|\|))*[a-z][a-z0-9-]*)"
+                             r"(?=\t|\s{2,}|\s+[\[<]|\s*$)", line, re.I)
             if match:
                 commands.update(name.strip().lower() for name in match[1].replace("|", ",").split(","))
     return frozenset(flags), frozenset(commands)
