@@ -1482,6 +1482,16 @@ class CommandTests(unittest.TestCase):
                 fence.wait_for_the_rest(status, ours)
             read_text.assert_not_called()
 
+    def test_waiting_for_the_last_process_ignores_status_bytes_that_are_not_text(self):
+        with tempfile.TemporaryFile() as source:
+            source.write(b"{}\n" + b" " * 10000 + b"\xff")
+            source.seek(0)
+            status = os.dup(source.fileno())
+            ours = os.open(os.devnull, os.O_WRONLY)
+            with patch("builtins.open", wraps=open) as opened:
+                fence.wait_for_the_rest(status, ours)
+            opened.assert_called_once_with(status, "rb")
+
     def test_waiting_for_the_last_process_ignores_a_child_pid_that_is_not_an_integer(self):
         for broken in b'{"child-pid": "7"}\n', b'{"child-pid": 7.5}\n':
             status, ours = os.pipe()
