@@ -538,8 +538,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
     extra = [name] if name else []
     try:
         url, width = _PROFILES[source]
-        program = _PROGRAMS[source, account is not None]
-        rows = json.loads(_read(browser, program, url, 8192, *extra))
+        rows = json.loads(_read(browser, _PROGRAMS[source, account is not None], url, 8192, *extra))
         require(isinstance(rows, list) and 1 <= len(rows) <= 32)
         for row in rows:
             require(isinstance(row, list) and len(row) == width)
