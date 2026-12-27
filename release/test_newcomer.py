@@ -369,6 +369,13 @@ class IssueTests(unittest.TestCase):
             with self.subTest(escape=escape):
                 self.assertEqual(newcomer.tail("error" + escape, 100), "    error")
 
+    def test_an_unfinished_color_escape_before_more_output_leaves_no_text_behind(self):
+        for escape in ("\x1b[31", "\x9b31"):
+            for after in ("\n", "\r\n", "\x1b[0m\n"):
+                with self.subTest(escape=escape, after=after):
+                    self.assertEqual(newcomer.tail("error" + escape + after + "It took more", 100),
+                                     "    error\n    It took more")
+
     def test_only_what_the_workflow_wrote_is_read_and_each_call_is_made(self):
         calls = []
 
