@@ -801,6 +801,12 @@ class ChatTests(unittest.TestCase):
         m.add_attachment("stop\n", filename="", disposition="inline")
         self.assertEqual(box.parse(bytes(m))["text"], "status")
 
+    def test_html_without_styles_does_not_run_the_hidden_style_regex(self):
+        page = "<span>status</span>" * 100
+        with patch.object(chat.re, "search", wraps=chat.re.search) as searched:
+            self.assertEqual(chat.html_text(page), "status" * 100)
+        self.assertEqual(searched.call_count, 0)
+
     def test_html_mail_does_not_read_hidden_elements(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><div hidden><p>stop</p></div><p>done</p>"

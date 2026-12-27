@@ -597,7 +597,7 @@ def html_text(raw):
             style = " ".join(
                 value or "" for key, value in attrs if key.lower() == "style"
             ).lower()
-            return bool(re.search(
+            return bool(style and re.search(
                 r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)"
                 r"(?:\s*!\s*important)?\s*(?:;|$)", style))
 
