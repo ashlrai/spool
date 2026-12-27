@@ -320,7 +320,9 @@ def tail(log, most):
             # `bare` is how far this line is known to hold no escape.
             line, bare = log.rfind("\n", 0, start) + 1, 0
         while start > bare:
-            esc = max(log.rfind("\x1b", line, start), log.rfind("\x9b", line, start))
+            esc = log.rfind("\x1b", line, start)
+            # Only a later one matters, so the line before `esc` is not searched again.
+            esc = max(esc, log.rfind("\x9b", max(line, esc), start))
             if esc == -1:
                 bare = start
                 break
