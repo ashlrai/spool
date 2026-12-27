@@ -344,14 +344,14 @@ export async function collect(query, options, config) {
     let observed;
     let skipped = 0;
     let complete = false;
+    const missed = () => (!sent ? "Spool sent" : answered ? "it finished" : "it answered");
     const events = (async function* () {
       try {
         yield* stream;
       } catch {
         if (complete) return;
-        const what = answered ? "finished" : "answered";
         throw late(
-          `Claude Code lost the connection before it ${what} /usage. ` + RETRY,
+          `Claude Code lost the connection before ${missed()} /usage. ` + RETRY,
         );
       }
     })();
@@ -438,8 +438,7 @@ export async function collect(query, options, config) {
       complete = true;
       return models ? { ...sample, models: { claude: models } } : sample;
     }
-    const what = answered ? "finished" : "answered";
-    throw late(`Claude Code closed the connection before it ${what} /usage. ` + RETRY);
+    throw late(`Claude Code closed the connection before ${missed()} /usage. ` + RETRY);
   };
   try {
     const timeout = new Promise((_, reject) => {

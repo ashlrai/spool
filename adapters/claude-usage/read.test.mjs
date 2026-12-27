@@ -1707,6 +1707,28 @@ test("a client that closes before answering is late, which is no bad report", as
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("a connection that ends before /usage is sent does not blame a missing answer", async () => {
+  for (const [fails, what] of [[false, "closed"], [true, "lost"]]) {
+    const state = {};
+    const query = () => ({
+      async supportedCommands() { return [builtin]; },
+      async *[Symbol.asyncIterator]() {
+        yield events()[0];
+        if (fails) throw new Error("PRIVATE");
+      },
+      close() { state.closed = true; },
+    });
+    const end = await collect(query, {}, {}).catch((e) => e);
+    assert.equal(end.exitCode, 75);
+    assert.equal(
+      end.message,
+      `Claude Code ${what} the connection before Spool sent /usage. Run ` +
+        "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
+    );
+    assert.deepEqual(state, { closed: true });
+  }
+});
+
 test("a client that closes after answering is late, which is no bad report", async () => {
   const [init, usage] = events();
   const withoutReport = { ...usage };
