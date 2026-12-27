@@ -862,6 +862,22 @@ def collect(disk_only=False):
             optional(machine.close)
 
 
+def open_unfollowed(path, flags):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if nofollow:
+        return os.open(path, flags | nofollow)
+    # Windows has no such flag. It can open a link itself, never what it points to.
+    kernel = c.WinDLL("kernel32")
+    import msvcrt
+    kernel.CreateFileW.restype = c.c_void_p
+    kernel.CreateFileW.argtypes = [c.c_wchar_p, UINT, UINT, c.c_void_p, UINT, UINT, c.c_void_p]
+    # GENERIC_READ, shared with all, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+    handle = kernel.CreateFileW(str(path), 0x80000000, 7, None, 3, 0x00200000, None)
+    if handle == c.c_void_p(-1).value:
+        raise OSError
+    return msvcrt.open_osfhandle(handle, flags)
+
+
 def spool():
     # What Spool's own updater wrote down about the command line here.
     # Open the regular file that was seen, never a symlink put in its place.
@@ -869,13 +885,10 @@ def spool():
     before = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(before.st_mode):
         raise ValueError
-    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-             | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(os.open(path, flags), "rb") as file:
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(open_unfollowed(path, flags), "rb") as file:
         after = os.fstat(file.fileno())
-        # Windows has no O_NOFOLLOW, so look at the path again.
-        now = os.stat(path, follow_symlinks=False)
-        if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after) or not os.path.samestat(now, after):
+        if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after):
             raise ValueError
         raw = file.read(64 * 1024 + 1)
     if len(raw) > 64 * 1024:

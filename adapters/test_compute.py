@@ -1740,7 +1740,7 @@ class ComputeTests(unittest.TestCase):
         record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}}}
         real = os.open
         # Windows has no O_NOFOLLOW.
-        for flag in (contextlib.nullcontext(), patch.object(m.os, "O_NOFOLLOW", 0, create=True)):
+        for flag in (getattr(os, "O_NOFOLLOW", 0), 0):
             with tempfile.TemporaryDirectory() as home:
                 folder = Path(home, ".local/share/spool/updates")
                 folder.mkdir(parents=True)
@@ -1751,15 +1751,31 @@ class ComputeTests(unittest.TestCase):
                 except (NotImplementedError, OSError):
                     self.skipTest("symlinks are unavailable")
 
-                def swap(*args):
+                # Stands for the link itself, as Windows opens it: another file.
+                link = Path(home, "link.json")
+                link.write_text(json.dumps(record))
+                swaps = []
+
+                def swapped(target, mode):
+                    swaps.append(target)
                     os.replace(path, moved)
                     os.symlink(moved, path)
-                    return real(*args)
+                    try:
+                        return real(target, mode)
+                    finally:
+                        os.replace(moved, path)
 
-                with flag, patch.object(m.Path, "home", return_value=Path(home)), \
-                        patch.object(m.os, "open", side_effect=swap):
+                kernel = Mock()
+                kernel.CreateFileW.side_effect = lambda *args: swapped(
+                    link if args[5] & 0x00200000 else path, os.O_RDONLY)
+                msvcrt = Mock(open_osfhandle=lambda handle, _flags: handle)
+                with patch.object(m.os, "O_NOFOLLOW", flag, create=True), \
+                        patch.object(m.c, "WinDLL", return_value=kernel, create=True), \
+                        patch.dict(m.sys.modules, {"msvcrt": msvcrt}), \
+                        patch.object(m.Path, "home", return_value=Path(home)), \
+                        patch.object(m.os, "open", side_effect=swapped):
                     self.assertIsNone(m.optional(m.spool))
-                self.assertTrue(path.is_symlink())
+                self.assertEqual(len(swaps), 1)
 
     def test_an_oversized_spool_update_record_is_left_out(self):
         record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}},
