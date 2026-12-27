@@ -346,10 +346,16 @@ def setup(worker_sha256, expected, payload_hex):
         parent = None
         unsafe = []
         uid = os.geteuid()
+        parents = handles.enter_context(ExitStack())
         try:
             for depth, part in enumerate(("/", *parts[1:-1])):
-                parent = os.open(part, flags, dir_fd=parent)
-                handles.callback(os.close, parent)
+                fd = os.open(part, flags, dir_fd=parent)
+                try:
+                    # The next folder is pinned; earlier handles are no longer needed.
+                    parents.close()
+                finally:
+                    parent = fd
+                    parents.callback(os.close, parent)
                 info = os.fstat(parent)
                 if info.st_uid not in (0, uid) or info.st_mode & 0o022 and not info.st_mode & 0o1000:
                     unsafe.append(f"{'/'.join(parts[:depth + 1]) or '/'} is above HOME and must be owned by you or root, "

@@ -875,6 +875,36 @@ class PeerSetupTests(unittest.TestCase):
         with patch.dict(os.environ, {"HOME": str(place)}):
             self.call("missing")
 
+    def test_a_deep_home_keeps_only_two_directory_handles_open(self):
+        place = self.home
+        for step in range(40):
+            place = place / f"step{step}"
+            place.mkdir(mode=0o700)
+        original_open, original_close = os.open, os.close
+        opened = set()
+        peak = 0
+
+        def count(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal peak
+            fd = original_open(path, flags, mode, dir_fd=dir_fd)
+            opened.add(fd)
+            peak = max(peak, len(opened))
+            return fd
+
+        def close(fd):
+            original_close(fd)
+            opened.remove(fd)
+
+        with patch.dict(os.environ, {"HOME": str(place)}):
+            with patch.object(os, "open", side_effect=count), \
+                    patch.object(os, "close", side_effect=close):
+                self.call("missing")
+            self.assertEqual(opened, set())
+            self.assertEqual(peak, 2)
+            self.assertGreaterEqual(len(place.parts), 10 * peak)
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual((place / "spool-home" / "worker.py").read_bytes(), NEW)
+
     def test_a_deep_home_checks_effective_uid_once_for_all_folders_above_it(self):
         place = self.home
         for step in range(20):
