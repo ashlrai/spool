@@ -38,6 +38,9 @@ HOP = {
 }
 LOCAL = re.compile(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?")
 PARENT = re.compile(r"(?:^|[/<\\])(?:%2e|\.){2}(?=[/\\?#>]|$)", re.I)
+TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
+# Header names joined by ":", which no parsed name holds, so one search checks them all.
+NAMES = rf"{TOKEN}(?::{TOKEN})*"
 
 
 class Refused(Exception):
@@ -434,7 +437,7 @@ class Door(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host", ())
         if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
-        if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in self.headers.defects) or any(not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name) for name in self.headers):
+        if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in self.headers.defects) or not re.fullmatch(NAMES, ":".join(self.headers)):
             raise Refused(400, "header names must only contain valid token characters")
         if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", "".join(self.headers.values())):
             raise Refused(400, "header values must not contain control characters or line breaks")
@@ -594,9 +597,9 @@ class Door(BaseHTTPRequestHandler):
         given = answer.getheaders()
         if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", "".join(value for _, value in given)):
             raise Refused(502, "the service sent a header value with control characters or line breaks")
+        if given and not re.fullmatch(NAMES, ":".join(name for name, _ in given)):
+            raise Refused(502, "the service sent an invalid header name")
         for name, value in given:
-            if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
-                raise Refused(502, "the service sent an invalid header name")
             lower = name.lower()
             if lower in drop:
                 continue

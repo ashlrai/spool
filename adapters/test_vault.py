@@ -1094,6 +1094,16 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.headers["X-Echo-0"], "Bearer [KEY]")
         self.assertEqual(reply.headers["X-Echo-19"], "Bearer [KEY]")
 
+    def test_all_header_names_are_checked_in_one_search_per_side(self):
+        headers = {f"X_Note_{i}": "plain text" for i in range(20)}
+        with patch.object(vault.re, "fullmatch", wraps=vault.re.fullmatch) as match:
+            reply = self.ask(Authorization=TICKET, **headers)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        calls = [call for call in match.call_args_list
+                 if isinstance(call.args[0], str) and "!#$%&" in call.args[0]]
+        self.assertEqual(len(calls), 2)
+
     def test_invalid_request_header_names_go_no_further(self):
         for bad in ("X(Note)", "X/Note", "X=Note", "X Note", "X\tNote"):
             with self.subTest(bad=bad):
