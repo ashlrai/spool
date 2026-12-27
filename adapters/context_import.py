@@ -384,8 +384,10 @@ def section(lines, title):
                     "unsupported_format")
         stripped = line.lstrip(" ")
         # A line left of its list item ends that item and the fence inside it.
-        if fence is not None and stripped and len(line) - len(stripped) < inset:
-            fence = None
+        if fence is not None and inset:
+            wide = line.expandtabs(4)
+            if wide.strip(" ") and len(wide) - len(wide.lstrip(" ")) < inset:
+                fence = None
         marker = None
         if stripped.startswith(("```", "~~~")):
             if len(line) - len(stripped) <= (3 if fence is None else inset + 3):

@@ -489,6 +489,12 @@ class Import(unittest.TestCase):
                     self.assertEqual(self.convert(*args)["memories"][0]["sha256"],
                                      converter.digest(chosen.encode()))
 
+    def test_tab_indented_code_in_a_list_item_stays_inside_its_fence(self):
+        chosen = "# Summary\n" + ANS + "\n- ```make\n  all:\n\t\n\techo ok\n  ```"
+        self.note.write_text(chosen + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        self.assertEqual(self.convert(*args)["memories"][0]["sha256"], converter.digest(chosen.encode()))
+
     def test_underlined_heading_ends_the_selected_section(self):
         chosen = "## Summary\n" + ANS + "\n\n---\n- item\n---"
         args = self.args("markdown", self.note, "--heading", "Summary")
