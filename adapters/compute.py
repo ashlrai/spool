@@ -847,7 +847,7 @@ def collect(disk_only=False):
     elif sys.platform == "win32":
         machine = Windows()
     elif sys.platform.startswith("linux"):
-        machine = Linux()
+        machine = None if disk_only else Linux()
     else:
         if not disk_only:
             # The fixed reply looks like a failed reading, which invites a retry.
