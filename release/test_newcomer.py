@@ -1326,6 +1326,19 @@ class MainTests(unittest.TestCase):
         self.assertEqual(newcomer.visible(text), text)
         self.assertEqual(steps, [])
 
+    def test_one_unusual_character_does_not_make_the_whole_log_be_walked(self):
+        steps = []
+
+        class Counted(str):
+            def __iter__(self):
+                for char in str.__iter__(self):
+                    steps.append(char)
+                    yield char
+
+        plain = "plain output\n" * 1000
+        self.assertEqual(newcomer.visible(Counted(plain + "\u2713\u202e")), plain + "\u2713")
+        self.assertEqual(len(steps), 0)
+
     def test_plain_output_needs_no_escape_or_line_end_scans(self):
         scans = []
         real_escapes = newcomer.ESCAPES

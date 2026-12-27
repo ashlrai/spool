@@ -115,10 +115,9 @@ AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
 
 
 def visible(text):
-    if PLAIN_ASCII.fullmatch(text):
-        return text
     category = cache(unicodedata.category)
-    return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or category(c)[0] != "C")
+    # Only what is not plain is looked at one by one.
+    return re.sub(r"[^\n\t -~]", lambda c: "" if category(c[0])[0] == "C" else c[0], text)
 
 
 # Without escape sequences and control characters, and with plain line ends.
