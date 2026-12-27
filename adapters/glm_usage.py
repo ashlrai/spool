@@ -398,6 +398,8 @@ def observe(argv):
             elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
                 raise ValueError()
             else:
+                if not WINDOWS:
+                    os.set_blocking(sys.stdin.fileno(), True)  # Or a slow writer reads as none.
                 try:
                     raw = background(lambda stream=sys.stdin.buffer: stream.read(MAX_BYTES + 1)).result(timeout=10)
                 except FutureTimeout:

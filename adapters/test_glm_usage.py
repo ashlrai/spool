@@ -1325,6 +1325,26 @@ class GlmTests(unittest.TestCase):
             )
         self.stdin.isatty.assert_not_called()
 
+    @unittest.skipIf(glm_usage.WINDOWS, "The script leaves Windows pipes as they are.")
+    def test_non_blocking_stdin_waits_for_a_slow_writer(self):
+        read_end, write_end = os.pipe()
+        os.set_blocking(read_end, False)
+        self.stdin.fileno.return_value = read_end
+        self.stdin.buffer = open(read_end, "rb")
+        self.addCleanup(self.stdin.buffer.close)
+
+        def write():
+            with open(write_end, "wb") as pipe:
+                pipe.write(json.dumps(envelope(SHORT)).encode())
+
+        writer = threading.Timer(0.2, write)
+        writer.start()
+        self.addCleanup(writer.join)
+        self.assertEqual(
+            glm_usage.observe([])["windows"],
+            {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
         self.invoke(b"", reason="terminal")
