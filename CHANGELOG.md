@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.33 (2026-12-27)
+
+Spool makes the first factory easier to open and recommends only agents that its executable resolver can actually launch.
+
+### Repaired
+
+- Create a factory or open an existing one directly from the welcome screen; keep public contribution distinct from factory setup.
+- Use the same executable resolution for terminal onboarding recommendations and agent launches, including when an agent is not executable or is on an untrusted relative path.
+
 ## v0.1.32 (2026-12-27)
 
 Spool can prepare delivery repair evidence even when the complete Git diff is larger than the command transport can hold. It keeps a bounded selection of complete diffs for changed files named in failed checks, along with labeled file statistics, without relaxing verification.
