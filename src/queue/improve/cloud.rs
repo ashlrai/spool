@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BinaryHeap},
     iter::once,
     path::Path,
     thread::{JoinHandle, spawn},
@@ -25,6 +25,7 @@ use std::{
 /// Some makers answer a start only once the session runs.
 const ERRAND_MS: u64 = 300_000;
 const LOOK: u64 = 300;
+const LOOKS: usize = 16;
 /// Then a session is stopped, and its place is free again in any case.
 const SHIFT: u64 = 6 * 3600;
 /// A worker that could start nothing is left alone for this long.
@@ -51,10 +52,23 @@ pub struct Session {
 }
 
 /// What a worker was told to do for a job.
-pub struct Errand {
+struct Errand {
     number: u64,
     action: &'static str,
     run: JoinHandle<Result<Answer>>,
+}
+
+#[derive(Default)]
+pub struct Errands {
+    control: Option<Errand>,
+    looks: BTreeMap<u64, Errand>,
+}
+
+impl Errands {
+    fn contains(&self, number: u64) -> bool {
+        self.looks.contains_key(&number)
+            || self.control.as_ref().is_some_and(|e| e.number == number)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -152,30 +166,58 @@ impl Session {
     }
 
     /// What there is to do about it.
-    fn due(&self, done: bool) -> Option<&'static str> {
-        let last = done || now() >= self.at + SHIFT;
+    fn due(&self, done: bool, at: u64) -> Option<&'static str> {
+        let last = done || at >= self.at + SHIFT;
         match self.over {
             true => None,
             false if last => Some("stop"),
-            false => (now() >= self.looked + LOOK).then_some("look"),
+            false => (at >= self.looked + LOOK).then_some("look"),
         }
     }
 }
 
-/// One thing at a time: ask about a session, stop it, or start the next one.
+/// Look at sessions together, but change only one at a time.
 pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> Result<()> {
-    if watch.offers.errand.is_some() {
+    let errands = &mut watch.offers.errands;
+    let control = errands.control.is_none();
+    let room = LOOKS - errands.looks.len();
+    if !control && room == 0 {
         return Ok(());
     }
-    let due = |offer: &Offer| offer.session.as_ref()?.due(offer.over.is_some());
-    let mut jobs = p.progress.tracker.offers.jobs.iter();
-    let next = match jobs.find_map(|(n, offer)| Some((*n, due(offer)?))) {
-        None if held => None,
-        None => start(p, watch, hub)?.map(|number| (number, "start")),
-        due => due,
+    let at = now();
+    let mut stop = None;
+    let mut looks = BinaryHeap::new();
+    for (&number, offer) in &p.progress.tracker.offers.jobs {
+        let Some(session) = &offer.session else {
+            continue;
+        };
+        if errands.contains(number) {
+            continue;
+        }
+        match session.due(offer.over.is_some(), at) {
+            Some("stop") if control && stop.is_none() => stop = Some(number),
+            Some("look") if room > 0 => {
+                looks.push((session.looked, number));
+                if looks.len() > room {
+                    looks.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    for (_, number) in looks.into_sorted_vec() {
+        errands.looks.insert(number, send(p, hub, number, "look")?);
+    }
+    if !control {
+        return Ok(());
+    }
+    let next = match stop {
+        Some(number) => Some((number, "stop")),
+        None if !held => start(p, watch, hub)?.map(|number| (number, "start")),
+        None => None,
     };
     if let Some((number, action)) = next {
-        watch.offers.errand = Some(send(p, hub, number, action)?);
+        watch.offers.errands.control = Some(send(p, hub, number, action)?);
     }
     Ok(())
 }
@@ -440,16 +482,31 @@ fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Erran
 }
 
 /// Take in what a worker answered, waiting for it if asked to.
-pub fn hear(p: &mut Round, errand: &mut Option<Errand>, wait: bool, hub: &Hub) -> Result<()> {
-    let over = |errand: &mut Errand| wait || errand.run.is_finished();
-    let Some(Errand {
+pub fn hear(p: &mut Round, errands: &mut Errands, wait: bool, hub: &Hub) -> Result<()> {
+    let ready = |errand: &Errand| wait || errand.run.is_finished();
+    let mut heard = Ok(());
+    if let Some(errand) = errands.control.take_if(|errand| ready(errand)) {
+        heard = receive(p, errand, hub);
+    }
+    let done: Vec<_> = errands
+        .looks
+        .iter()
+        .filter_map(|(&number, errand)| ready(errand).then_some(number))
+        .collect();
+    for number in done {
+        if let Some(errand) = errands.looks.remove(&number) {
+            heard = heard.and(receive(p, errand, hub));
+        }
+    }
+    heard
+}
+
+fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
+    let Errand {
         number,
         action,
         run,
-    }) = errand.take_if(over)
-    else {
-        return Ok(());
-    };
+    } = errand;
     // Without an answer nobody knows what it did.
     let said = run.join().ok().and_then(Result::ok).unwrap_or_default();
     let offers = &mut p.progress.tracker.offers;
