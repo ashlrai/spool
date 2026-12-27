@@ -440,7 +440,7 @@ func allDistinct<Row: Hashable>(_ rows: [Row]) -> Bool { Set(rows).count == rows
 func pagination(_ name: String, cache: inout [String:Bool],
                 normalize: (String) -> String = { text($0).lowercased() },
                 matching: (String, String) -> Bool = matches) -> Bool {
-    cached(name, cache: &cache) { matching(normalize($0),#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|(?:next|previous|prev) [0-9]+ rows?|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev|first|last)$"#) }
+    cached(name, cache: &cache) { matching(normalize($0),#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|(?:next|previous|prev) [0-9]+ (?:rows?|results?)|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev|first|last)$"#) }
 }
 
 func hasControls(_ value: String, cache: inout [String:Bool],
