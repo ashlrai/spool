@@ -736,10 +736,14 @@ def publish(given, every=0, at_once=False):
     found = entry_for(ROOT / CHANGELOG, tag)
     if not (at or release or active) and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The source says what is new before its packages are built.
+        had = version(ROOT)
         text = "" if found else given or entry(tag, before)
         newest = newest_main()
         # Something from the loop or from outside can land while an agent writes.
         if newest != head:
+            # Somebody raised the version meanwhile. The tag chosen before would take that back.
+            if version(ROOT) != had:
+                return publish(given, every, at_once)
             if seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{newest}"):
                 return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
             if not at_once and (why := held(tag, sent := outside(before, newest))):

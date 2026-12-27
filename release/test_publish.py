@@ -528,6 +528,19 @@ class PublishTests(unittest.TestCase):
             self.assertIsNone(self.run_all())
         self.assertFalse([d for d in self.did if "commit" in d or "workflow" in d])
 
+    def test_a_version_raised_while_an_agent_writes_is_not_taken_back(self):
+        last = f"v{self.now}"
+        self.rows, self.tags = [self.draft(last, False)], {last: OLD}
+        self.merges = [NEW, "d" * 40]
+
+        def write(*_):
+            publish.bump(self.root, "9.8.0")
+            return "New."
+        with patch.object(publish, "entry", write):
+            self.run_all()
+        self.assertEqual(self.out, ["v9.8.0"])
+        self.assertEqual(publish.version(self.root), "9.8.0")
+
     def test_the_page_names_who_sent_something_and_not_their_words(self):
         last = f"v{self.now}"
         self.rows, self.tags = [self.draft(last, False)], {last: OLD}
