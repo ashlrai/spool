@@ -308,6 +308,28 @@ class PublishTests(unittest.TestCase):
             self.assertIs(publish.newest_build(tag, NEW), deep)
         self.assertEqual(len(read), 20)
 
+    def test_the_list_of_releases_is_read_only_down_to_the_last_public_one(self):
+        rows = [self.draft(f"v0.1.{number}", False) for number in range(200, 0, -1)]
+        read = []
+
+        def api(route):
+            size = int(re.search(r"per_page=(\d+)", route)[1])
+            found = re.search(r"[?&]page=(\d+)", route)
+            page = int(found[1]) if found else 1
+            batch = rows[(page - 1) * size:page * size]
+            read.extend(batch)
+            return batch
+
+        with patch.object(publish, "api", api):
+            self.assertIs(publish.drafted("v0.1.200"), rows[0])
+            self.assertEqual(len(read), 10)
+            # Withdrawn ones on top do not hide the last public one.
+            for row in rows[:12]:
+                row["prerelease"] = True
+            read.clear()
+            self.assertIs(publish.drafted("v0.1.188"), rows[12])
+            self.assertEqual(len(read), 20)
+
     def test_a_build_begins_before_the_checks_have_ended(self):
         with patch.object(publish, "wait", side_effect=publish.ReleaseError("the packages and the checks ended")) as wait:
             with self.assertRaisesRegex(publish.ReleaseError, "ended"):

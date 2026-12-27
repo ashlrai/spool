@@ -104,7 +104,14 @@ def successor(old):
 
 
 def releases():
-    return api("/releases?per_page=100")
+    """The newest releases, down to a page with a public one. Nothing older matters to a run."""
+    page, found = 1, []
+    while True:
+        rows = api(f"/releases?per_page=10&page={page}")
+        found += rows
+        if len(rows) < 10 or any(not r["draft"] and not r["prerelease"] for r in rows):
+            return found
+        page += 1
 
 
 def drafted(tag):
