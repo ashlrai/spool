@@ -2100,15 +2100,15 @@ impl Engine<'_> {
                         meta.is_dir()
                     };
                     if !intact {
-                    let kind = if meta.file_type().is_symlink() {
-                        "a link"
-                    } else if meta.is_dir() {
-                        "a directory"
-                    } else {
-                        "the wrong file type"
-                    };
-                    bail!("verifier replaced its input with {kind}: {name}");
-                }
+                        let kind = if meta.file_type().is_symlink() {
+                            "a link"
+                        } else if meta.is_dir() {
+                            "a directory"
+                        } else {
+                            "the wrong file type"
+                        };
+                        bail!("verifier replaced its input with {kind}: {name}");
+                    }
                 }
                 let after = fs::read(&path)
                     .with_context(|| format!("cannot read {name} after the check"))?;
