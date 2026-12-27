@@ -349,9 +349,7 @@ def running():
                 fields = PS_FIELDS.match(line)
                 if not fields:
                     continue
-                end = len(line)
-                while end and line[end - 1] in b"\r\n":
-                    end -= 1
+                end = len(line.rstrip(b"\r\n"))
                 match = SERVER_BYTES.match(line, fields.end(), end)
                 if not match:
                     continue
