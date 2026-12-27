@@ -1230,6 +1230,16 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(converted.call_count, 2)
         self.assertFalse(hosted.codex_escaped(b"\\uXXXX" * 200, need))
 
+    def test_codex_checks_alternating_unicode_escapes_once_each(self):
+        noise = b"\\u00e9\\u00e8" * 100
+        need = (b"type", b"turn.completed", b"turn.failed")
+        with patch.object(hosted, "int", wraps=int, create=True) as converted:
+            self.assertFalse(hosted.codex_escaped(noise, need))
+        self.assertEqual(converted.call_count, 2)
+        with patch.object(hosted, "int", wraps=int, create=True) as converted:
+            self.assertTrue(hosted.codex_escaped(noise + b"\\u0074", need))
+        self.assertEqual(converted.call_count, 3)
+
     def test_codex_skips_unrelated_lines_with_unicode_escapes(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

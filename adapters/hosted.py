@@ -136,16 +136,17 @@ def codex_note_thread(path, event):
 
 
 def codex_escaped(line, need):
-    at, previous = 0, None
+    at, seen = 0, set()
     while True:
         at = line.find(b"\\u", at)
         if at < 0:
             return False
         digits = line[at + 2:at + 6]
         at += 2
-        if digits == previous:
+        if digits in seen:
             continue
-        previous = digits
+        if len(seen) < 256:
+            seen.add(digits)
         try:
             escaped = int(digits, 16)
         except ValueError:
