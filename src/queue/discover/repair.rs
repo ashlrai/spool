@@ -625,7 +625,14 @@ impl Options {
                 continue;
             }
             let original = arg.clone();
-            let path = match root.join(arg.as_str()).canonicalize() {
+            let known = pin_paths
+                .get(&original)
+                .or_else(|| resolved_paths.get(&original));
+            let path = match known
+                .cloned()
+                .map(Ok)
+                .unwrap_or_else(|| root.join(arg.as_str()).canonicalize())
+            {
                 Ok(path) => path,
                 Err(e)
                     if matches!(

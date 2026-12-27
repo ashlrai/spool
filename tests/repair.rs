@@ -3438,4 +3438,48 @@ char *realpath(const char *path, char *resolved) {
             .contains("duplicate repair pin")
     );
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+
+    // An argument spelled like a pin or worker file is already resolved.
+    r.write("counted-arg-context.txt", "data\n");
+    r.write("counted-arg-loose.txt", "data\n");
+    let _ = fs::remove_file(&log);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&r.0)
+        .env(preload, &lib)
+        .env("SPOOL_REALPATH_LOG", &log)
+        .args([
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--context",
+            "counted-arg-context.txt",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "counted-arg-file.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Check quota",
+            "--",
+            PYTHON,
+            "check script.py",
+            "counted-arg-file.txt",
+            "counted-arg-context.txt",
+            "counted-arg-loose.txt",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    // One each for the pin, the context file and the loose argument.
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 3);
 }
