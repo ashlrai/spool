@@ -284,6 +284,45 @@ sys.exit(1)
 }
 
 #[test]
+fn torn_repair_pin_is_restored_on_submit_but_a_different_pin_is_refused() {
+    let r = Repo::new();
+    let root_line = "root = pathlib.Path(__file__).parent\n";
+    let broken = "if (root / 'broken').exists():\n    sys.exit(2)\n";
+    let script = r.read("check script.py");
+    r.write(
+        "check script.py",
+        &script.replace(root_line, &format!("{root_line}{broken}")),
+    );
+    let plan = r.repair(&[], 0);
+    let submit = ["--submit", plan["job"].as_str().unwrap()];
+    // This submit saves its pin but queues no job.
+    r.write("broken", "");
+    assert_eq!(r.repair(&submit, 0)["state"], "check_error");
+    fs::remove_file(r.root().join("broken")).unwrap();
+    let mut pins = Vec::new();
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if dir.ends_with("discovery") {
+                pins.push(path);
+            }
+        }
+    }
+    assert_eq!(pins.len(), 1);
+    fs::write(&pins[0], "\"other\"").unwrap();
+    let refused = r.repair(&submit, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("discovery profile changed"), "{error}");
+    fs::write(&pins[0], "").unwrap();
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    let report = r.call(&["work", "--live"], 0);
+    assert_eq!(report["counts"], json!({"verified":1}));
+}
+
+#[test]
 fn pristine_json_verifier_uses_approved_feedback_and_stale_sources_are_held() {
     let r = Repo::new();
     let original = r.root().join("src/quota.py");

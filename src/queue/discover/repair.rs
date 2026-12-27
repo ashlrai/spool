@@ -877,20 +877,24 @@ pub(in crate::queue) fn run(
     } else {
         if !opts.plan {
             let pin_path = q.dir.join("discovery").join(format!("{}.json", opts.id));
-            match pin_path.symlink_metadata() {
-                Ok(meta) => ensure!(
-                    meta.is_file() && read::<String>(&pin_path)? == campaign.pin,
-                    "discovery profile changed"
-                ),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if let Some(parent) = pin_path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    let tmp = pin_path.with_extension(format!("json.{}.tmp", std::process::id()));
-                    std::fs::write(&tmp, serde_json::to_vec(&campaign.pin)?)?;
-                    std::fs::rename(&tmp, &pin_path)?;
+            let saved = match pin_path.symlink_metadata() {
+                Ok(meta) => {
+                    ensure!(meta.is_file(), "discovery profile changed");
+                    // A torn pin funded nothing: this job has no receipt yet.
+                    serde_json::from_slice::<String>(&std::fs::read(&pin_path)?).ok()
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
+            };
+            if let Some(saved) = saved {
+                ensure!(saved == campaign.pin, "discovery profile changed");
+            } else {
+                if let Some(parent) = pin_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let tmp = pin_path.with_extension(format!("json.{}.tmp", std::process::id()));
+                std::fs::write(&tmp, serde_json::to_vec(&campaign.pin)?)?;
+                std::fs::rename(&tmp, &pin_path)?;
             }
         }
         let cancelled = AtomicBool::new(false);
