@@ -1349,7 +1349,7 @@ assert os.environ["PATH"].split(":") == [
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_a_call_that_ended_says_so_and_leaves_nothing_running(self):
         cases = (
-            ('raise SystemExit("PRIVATE_STDERR")', lambda copy, end: copy.expect_stopped(end, "transport")),
+            ('raise SystemExit("PRIVATE_STDERR")', lambda copy, end: copy.expect_stopped(end, "terminal")),
             ('print("PRIVATE prose, not a proposal")', lambda copy, end: copy.expect_no_proposal(end)),
             ('print("{}")', lambda copy, end: copy.expect_no_proposal(end)),
             ('print(\'{"brief":"a","brief":"b","edits":{}}\')', lambda copy, end: copy.expect_no_proposal(end)),
@@ -1377,6 +1377,38 @@ time.sleep(30)
             )
             self.expect_stopped(result, "deadline")
             self.gone("helper")
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_codex_stops_name_the_fixed_stream_or_terminal_stage(self):
+        def stream(*events, code=0):
+            raw = "".join((event if isinstance(event, str) else json.dumps(event)) + "\n"
+                          for event in events)
+            self.fake_cli("codex", "import sys\n" + f"sys.stdout.write({raw!r})\n"
+                          + f"sys.exit({code})")
+            return self.invoke("codex", "--allow-remote")
+
+        began = dict(type="thread.started")
+        answer = dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(ANSWER)))
+        done = dict(type="turn.completed")
+        failed = dict(type="turn.failed", error=dict(message="PRIVATE_MODEL_ERROR"))
+        for stage, events, code in (
+            ("stream_decode", [began, '{"type":"PRIVATE","type":"duplicate"}'], 1),
+            ("event_shape", [began, dict(type="item.completed", item=None)], 1),
+            ("terminal", [began, failed], 1),
+            ("terminal", [began, answer], 0),
+            ("terminal", [began, answer, done], 1),
+            ("terminal", [], 1),
+        ):
+            with self.subTest(stage=stage, code=code, events=events):
+                self.expect_stopped(stream(*events, code=code), stage)
+        self.expect_ok(stream(began, answer, done))
+        self.expect_stopped(stream(began, dict(type="turn.failed", error=dict(kind="authRequired")), code=1),
+                            "signed_out")
+        self.expect_pause(stream(began, dict(type="turn.failed", error=dict(quota=dict(resetsAtMs=1234000))), code=1),
+                          1234)
+        # An unavailable CLI still has not got as far as a terminal receipt.
+        (self.home / "codex").unlink()
+        self.expect_stopped(self.invoke("codex", "--allow-remote"), "transport")
 
     def gone(self, name):
         """The process whose number is in this file has ended."""
@@ -1495,7 +1527,7 @@ time.sleep(60)
         result = subprocess.run(
             [sys.executable, "-c", STAYS, sys.executable, worker.__file__, "codex", "--allow-remote"], env=self.env,
             input=json.dumps(REQUEST).encode(), capture_output=True, timeout=30, start_new_session=True)
-        self.expect_stopped(result, "transport")
+        self.expect_stopped(result, "terminal")
         self.gone("orphan")
 
     @unittest.skipIf(worker.WINDOWS, "a job object ends a worker with its Spool there")
