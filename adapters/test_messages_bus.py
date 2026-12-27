@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 import tracemalloc
@@ -1820,6 +1821,31 @@ class PacketTests(unittest.TestCase):
                 self.fail("engine panic was reported as " + str(reason))
         self.assertEqual((code, result["state"]), (2, "claim_uncertain"))
         self.assertEqual(runner.call_count, 2)
+
+    def test_terminated_submit_still_reports_the_outcome(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "submit",
+               "--expect", "b" * 64, "--confirm", "instinct"]
+        info = SimpleNamespace(st_mode=0o100700, st_uid=0)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, signal.SIG_DFL))
+
+        def terminated(*args, **kwargs):
+            # Raising an unhandled SIGTERM would end the test run itself.
+            if callable(signal.getsignal(signal.SIGTERM)):
+                signal.raise_signal(signal.SIGTERM)
+            return SimpleNamespace(returncode=0)
+
+        stdout = io.StringIO()
+        with patch.object(bus.os, "lstat", return_value=info), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus, "available", return_value=True), \
+                patch.object(bus, "packet", return_value=self.row), \
+                patch.object(bus.subprocess, "run", side_effect=terminated), \
+                redirect_stdout(stdout):
+            self.assertEqual(bus.main(cmd), 2)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual((result["state"], result["shortcut"]), ("submitted", "uncertain"))
+        self.assertIn("Do not submit again", result["next"])
 
     def test_unconfirmed_submit_skips_path_checks(self):
         with tempfile.TemporaryDirectory() as root:

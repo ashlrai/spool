@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -214,6 +215,9 @@ def main(argv=None):
     submit.add_argument("--expect", required=True, help="digest from preview")
     submit.add_argument("--confirm", required=True, help="repeat the exact reviewed local alias")
     args = parser.parse_args(argv)
+    # SIGTERM takes the interrupt path: stop the child and say whether to retry.
+    if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         code, result = bridge(args)
     except Hold as reason:
