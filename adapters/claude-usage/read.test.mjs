@@ -163,6 +163,34 @@ test("without Claude Code or the package it says what to install", (t) => {
   assert.match(why().reason, /in the folder of your pool: npm ci --prefix \.\/claude-usage /);
 });
 
+test("too many open files while loading the reader are late, not a missing package", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-open-files-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root, USER: "someone" };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  for (const code of ["EMFILE", "ENFILE"]) {
+    writeFileSync(
+      join(sdk, "read.mjs"),
+      `throw Object.assign(new Error("PRIVATE"), { code: "${code}" })`,
+    );
+    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 75, end.stdout + end.stderr);
+    assert.match(
+      JSON.parse(end.stdout).reason,
+      /^The system has too many open files to load what reads Claude's usage just now\. Run spool usage --refresh/,
+    );
+    assert.ok(!(end.stdout + end.stderr).includes("PRIVATE"));
+  }
+});
+
 test("a PATH without full folders says how to repair the collector", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-path-help-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

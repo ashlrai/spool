@@ -623,7 +623,13 @@ async function main() {
     }
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME, USERNAME: username });
   }
-  const sdk = await import("@anthropic-ai/claude-agent-sdk").catch(() => {});
+  const sdk = await import("@anthropic-ai/claude-agent-sdk").catch((error) => {
+    if (error?.code === "EMFILE" || error?.code === "ENFILE") {
+      throw late(
+        "The system has too many open files to load what reads Claude's usage just now. " + RETRY,
+      );
+    }
+  });
   if (typeof sdk?.query !== "function") {
     throw told(
       "What reads Claude's usage is not installed. Run this in the folder of your pool: " +
