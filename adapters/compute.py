@@ -897,7 +897,7 @@ def main(argv=()):
     try:
         print(payload)
         sys.stdout.flush()
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, AttributeError) as error:  # A closed descriptor leaves stdout as None.
         denied = "permission to write the output was denied. Choose a writable output destination and try again"
         reason = ("the reader closed the pipe. Try again with a reader that stays open until the report is written"
                   if isinstance(error, BrokenPipeError) else {

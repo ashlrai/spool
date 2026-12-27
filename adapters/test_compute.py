@@ -1802,6 +1802,16 @@ class ComputeTests(unittest.TestCase):
                                          "because the output is not writable. "
                                          "Choose a writable output destination and try again.\n")
 
+    def test_a_missing_standard_output_is_explained_instead_of_crashing(self):
+        err = io.StringIO()
+        with patch.object(m.sys, "stdout", None), \
+                contextlib.redirect_stderr(err), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                         "because the output is not writable. "
+                                         "Choose a writable output destination and try again.\n")
+
     def test_a_closed_pipe_is_explained_instead_of_crashing(self):
         class Closed:
             def write(self, _text):
