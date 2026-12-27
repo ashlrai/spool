@@ -200,6 +200,7 @@ def fetch(connections=None, *, key=None):
 
 @lru_cache(maxsize=32)
 def short_string(text):
+    text.encode("utf-8")  # A lone surrogate raises, so it is never kept.
     return text
 
 
@@ -207,17 +208,19 @@ def unique(pairs):
     obj = {}
     for key, value in pairs:
         try:
-            key.encode("utf-8")
+            if len(key) <= 64:
+                key = short_string(key)
+            else:
+                key.encode("utf-8")
             if type(value) is str:
-                value.encode("utf-8")
+                if len(value) <= 64:
+                    value = short_string(value)
+                else:
+                    value.encode("utf-8")
         except UnicodeEncodeError:
             constant(None)
-        if len(key) <= 64:
-            key = short_string(key)
         if key in obj:
             raise QuotaError("The quota response has duplicate JSON fields. " + RETRY_FETCH)
-        if type(value) is str and len(value) <= 64:
-            value = short_string(value)
         obj[key] = value
     return obj
 

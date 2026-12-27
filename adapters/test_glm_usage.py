@@ -1367,6 +1367,21 @@ class GlmTests(unittest.TestCase):
         kept = [next(iter(row)) for row in rows]
         self.assertEqual(len({id(key) for key in kept}), 1)
 
+    def test_repeated_field_names_are_checked_for_surrogates_once(self):
+        checks = []
+
+        class CountingName(str):
+            def encode(self, *args):
+                checks.append(None)
+                return super().encode(*args)
+
+        glm_usage.short_string.cache_clear()
+        self.addCleanup(glm_usage.short_string.cache_clear)
+        for count in range(100):
+            row = glm_usage.unique([(CountingName("modelCode"), count)])
+            self.assertEqual(row, {"modelCode": count})
+        self.assertEqual(len(checks), 1)
+
     def test_recurring_model_names_survive_larger_usage_details(self):
         glm_usage.short_string.cache_clear()
         self.addCleanup(glm_usage.short_string.cache_clear)
