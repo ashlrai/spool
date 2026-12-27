@@ -369,11 +369,11 @@ def executable(name, path=None):
     if WINDOWS:
         path = next(filter(None, (
             shutil.which(os.path.join(directory, name + ".exe"), path=path)
-            for directory in path.split(os.pathsep) if os.path.isabs(directory)
+            for directory in path.split(os.pathsep) if absolute_entry(directory)
         )), None)
     else:
         path = shutil.which(name, path=path)
-    if path and os.path.isabs(path):
+    if path and absolute_entry(path):
         if WINDOWS:
             path = os.path.realpath(path)
             if not path.lower().endswith(".exe"):

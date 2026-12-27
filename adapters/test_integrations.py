@@ -2133,6 +2133,22 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.executable("codex", directory), approved)
         find.assert_called_once_with(approved, path=directory)
 
+    def test_windows_executable_rejects_path_entries_without_a_drive(self):
+        def legacy_isabs(entry):
+            return ntpath.splitdrive(entry)[1].replace("\\", "/").startswith("/")
+
+        approved = ntpath.join("C:/bin", "codex.exe")
+        fake_os = SimpleNamespace(pathsep=";", path=ntpath)
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.os", fake_os),
+            patch.object(ntpath, "isabs", side_effect=legacy_isabs),
+            patch("integrations.shutil.which", side_effect=lambda name, path=None: name) as find,
+            patch.object(ntpath, "realpath", side_effect=lambda value: value),
+        ):
+            self.assertEqual(scan.executable("codex", "/bin;C:/bin"), approved)
+        find.assert_called_once_with(approved, path="/bin;C:/bin")
+
     def test_windows_only_allows_native_executables(self):
         with (
             patch("integrations.WINDOWS", True),
