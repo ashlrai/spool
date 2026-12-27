@@ -539,7 +539,7 @@ def main(argv):
         reason = "The quota server sent a malformed HTTP response. Try again later."
     except ConnectionRefusedError:
         reason = "The connection to api.z.ai was refused. Check your network and firewall settings, then try again."
-    except ConnectionError:
+    except (ConnectionError, ssl.SSLEOFError):
         reason = "The connection to api.z.ai dropped during the quota check. Try again."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
