@@ -353,7 +353,7 @@ def run(exe, tool, args, folder, deadline):
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
         require(status or code == 0)
-        text = body.decode("utf8")
+        text = body.decode("utf-8-sig")
         if "\x1b" in text:
             text = re.sub(r"\x1b\[[0-9;]*m", "", text)
         text = text.replace("\r\n", "\n").replace("\r", "\n")

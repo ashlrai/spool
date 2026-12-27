@@ -538,6 +538,13 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(access.Unavailable):
             access.classify("codex", 1, "\nNot logged in")
 
+    def test_a_utf8_byte_order_mark_is_not_part_of_a_status(self):
+        fake = Mock(returncode=1, stdout=io.BytesIO(b"\xef\xbb\xbfNot logged in\n"))
+        fake.wait.return_value = 1
+        with patch.object(access.subprocess, "Popen", return_value=fake):
+            self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
+                             (1, "Not logged in"))
+
     @unittest.skipIf(access.WINDOWS, "POSIX process group")
     def test_a_rejected_probe_signals_its_process_group_once(self):
         for code, body in ((1, b"PRIVATE"), (0, b"\xff")):
