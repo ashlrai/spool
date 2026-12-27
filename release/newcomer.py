@@ -150,6 +150,14 @@ def need(*argv, **options):
     return out.strip()
 
 
+def need_twice(*argv):
+    try:
+        return need(*argv)
+    except RuntimeError:
+        # One dropped connection must not count this system as failing.
+        return need(*argv)
+
+
 class Person:
     """Someone at a computer that never had Spool."""
 
@@ -168,12 +176,12 @@ class Person:
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
-            self.container = need("docker", "run", "--detach", "--workdir", "/root", image, "sleep", "2147483647")
+            self.container = need_twice("docker", "run", "--detach", "--workdir", "/root", image, "sleep", "2147483647")
             self.inside, self.python = ["docker", "exec", self.container], "python3"
-            need(*self.inside, *self.shell, PREPARE)
+            need_twice(*self.inside, *self.shell, PREPARE)
         elif app == DEBIAN:
             # Every desktop does this by itself once a day.
-            need("sudo", "apt-get", "update")
+            need_twice("sudo", "apt-get", "update")
 
     def install(self, line, program):
         code, _, log = start(*self.inside, *self.shell, line, **self.at)
@@ -501,11 +509,7 @@ def main(argv):
         return report(options.folder)
     try:
         ask = ("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
-        try:
-            newest = need(*ask)
-        except RuntimeError:
-            # One dropped connection must not count this system as failing.
-            newest = need(*ask)
+        newest = need_twice(*ask)
         if not newest:
             raise RuntimeError("GitHub returned no tag for the latest release. Check that the latest release has a tag, then run try again.")
         failed = attempt(Person(*SYSTEMS[options.system]), newest)

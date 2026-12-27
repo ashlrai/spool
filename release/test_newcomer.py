@@ -1087,6 +1087,15 @@ class MainTests(unittest.TestCase):
             self.assertIsNone(newcomer.main(["try", FEDORA]))
         self.assertEqual(attempt.call_args.args[1], "v9.8.7")
 
+    def test_one_dropped_connection_while_getting_ready_is_tried_again(self):
+        dropped = (1, "", "connection reset\n")
+        replies = [dropped, (0, "box\n", ""), dropped, (0, "", "")]
+        with patch.object(newcomer, "start", side_effect=replies) as start, \
+                patch.object(tempfile, "mkdtemp", return_value="room"):
+            person = newcomer.Person("sh", "alpine:3.22", None)
+        self.assertEqual(person.container, "box")
+        self.assertEqual(start.call_count, 4)
+
     def test_plain_output_is_not_walked_character_by_character(self):
         steps = []
 
