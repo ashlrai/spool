@@ -2190,6 +2190,16 @@ class VisibleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
             visible.read_visible("chrome", URL, LABEL)
 
+    def test_percentage_numbers_are_parsed_once(self):
+        with patch("visible.Fraction", wraps=visible.Fraction) as fraction:
+            for _ in range(20):
+                self.assertEqual(visible._percentage("38% used"), (38, "used"))
+            self.assertEqual(fraction.call_count, 20)
+            self.assertIsNone(visible._percentage("101% used"))
+            self.assertEqual(fraction.call_count, 21)
+            self.assertIsNone(visible._percentage("not a percentage"))
+            self.assertEqual(fraction.call_count, 21)
+
     def test_read_visible_rejects_percentages_above_100(self):
         for value in ("101%", "100.5% used", "999% remaining"):
             self.read.return_value = (value + "\n").encode()

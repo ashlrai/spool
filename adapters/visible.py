@@ -486,7 +486,10 @@ _DOLLARS = r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]
 def _percentage(value):
     """The number and direction of a shown percentage up to 100, or None."""
     match = re.fullmatch(r"((?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,9})?)%(?: (used|remaining))?", value)
-    return (Fraction(match[1]), match[2]) if match and Fraction(match[1]) <= 100 else None
+    if not match:
+        return None
+    percent = Fraction(match[1])
+    return (percent, match[2]) if percent <= 100 else None
 
 
 def read_visible(browser, url, label):
