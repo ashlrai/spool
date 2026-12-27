@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     io::{ErrorKind, Read, Write},
-    net::TcpStream,
+    net::{Shutdown, TcpStream},
     time::{Duration, Instant},
 };
 
@@ -234,6 +234,24 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
     let _ = stream
         .write_all(head.as_bytes())
         .and_then(|()| stream.write_all(body));
+}
+
+/// Answer a request that was not read to its end. Closing with bytes unread
+/// resets the connection, and the phone can lose the reply.
+pub fn refuse(stream: &mut TcpStream, reply: &Reply) {
+    write(stream, reply);
+    let _ = stream.shutdown(Shutdown::Write);
+    let end = Instant::now() + PATIENCE;
+    let mut chunk = [0; 4096];
+    loop {
+        // With no time left, setting the timeout fails and this ends.
+        let left = end.saturating_duration_since(Instant::now());
+        if stream.set_read_timeout(Some(left)).is_err()
+            || !matches!(stream.read(&mut chunk), Ok(1..))
+        {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]

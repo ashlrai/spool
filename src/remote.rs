@@ -713,7 +713,9 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
             let reply = match http::read(&mut stream) {
                 Ok(request) => slot.0.handle(&request),
                 Err(Some(408)) => fail(408, "The request took too long to arrive"),
-                Err(Some(status)) => fail(status, "Request refused"),
+                Err(Some(status)) => {
+                    return http::refuse(&mut stream, &fail(status, "Request refused"));
+                }
                 Err(None) => return,
             };
             http::write(&mut stream, &reply);

@@ -965,6 +965,20 @@ fn a_page_file_that_a_phone_has_already_is_not_sent_again() {
 }
 
 #[test]
+fn a_request_that_is_too_long_still_gets_its_refusal() {
+    let factory = Factory::new(&[]);
+    let body = "a".repeat(1 << 20);
+    let (status, said) = factory.raw(&format!(
+        "POST /api/note HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        factory.port,
+        body.len()
+    ));
+    assert_eq!(status, 413, "{said}");
+    assert!(said.contains("Request refused"), "{said}");
+}
+
+#[test]
 fn a_request_that_stalls_halfway_is_told_so() {
     let factory = Factory::new(&[]);
     // The signal is lost after the first byte of the body.
