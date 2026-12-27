@@ -101,6 +101,7 @@ def forms(secret):
     for ascii_only in (True, False):
         escaped = json.dumps(text, ensure_ascii=ascii_only)[1:-1]
         found.update((escaped.encode(), escaped.replace("/", "\\/").encode()))
+        found.add(re.sub(r"\\u[0-9a-f]{4}", lambda hit: hit[0][:2] + hit[0][2:].upper(), escaped).encode())
         # Go writes these three this way in JSON unless told not to.
         found.add(escaped.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e").encode())
     return [form for form in found if form]
