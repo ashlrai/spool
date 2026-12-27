@@ -192,6 +192,12 @@ for (flags,site,page) in [(["--reload"],"Claude",direct),(["--grok","--reload"],
     precondition(message.contains("finish loading") && message.contains("close other dialogs and extra copies"))
     precondition(message.contains("then try again") && !message.contains("spool browser access"))
 }
+for (flags,hint) in [(["--reload"],"insert `--open` immediately before `--reload`"),(["--behind","--reload"],"replace `--behind` with `--open`"),
+                     (["--grant","openai","--reload"],"insert `--open` immediately before `--reload`")] {
+    let message = panelFailure(flags)
+    precondition(message.contains("another desktop") && message.contains(hint) && message.contains("--open-usage"))
+}
+precondition(!panelFailure(["--open","--reload"]).contains("another desktop"))
 do {
     _ = try PanelAction(["--bad"])
     preconditionFailure("Expected invalid arguments error")

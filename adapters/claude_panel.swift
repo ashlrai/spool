@@ -1199,10 +1199,11 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
         if arguments.first == "--redeem-free" {
             return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
         }
+        let hidden = arguments.contains("--open") ? "" : " If it still fails, the window may be on another desktop, where Spool cannot see it. Move it to this one, or " + (arguments.first == "--behind" ? "replace `--behind` with `--open`" : "insert `--open` immediately before `--reload`") + " (for `spool browser`, add `--open-usage` to the same `--refresh` command)."
         if target.grants {
-            return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again. Two credits that end at the same time cannot be read by this reader. You can read the page once with dashboard.py in Safari and pass its output to `spool observe`; run `python3 -I dashboard.py --help` in the pool's folder for instructions.\n"
+            return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again. Two credits that end at the same time cannot be read by this reader. You can read the page once with dashboard.py in Safari and pass its output to `spool observe`; run `python3 -I dashboard.py --help` in the pool's folder for instructions.\(hidden)\n"
         }
-        return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again.\n"
+        return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again.\(hidden)\n"
     }
 }
 
