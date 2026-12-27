@@ -130,10 +130,8 @@ def codex_write_json(path, data):
             file.write(json.dumps(data))
         temp.replace(path)
     except OSError:
-        try:
-            temp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            temp.unlink()
 
 
 def codex_note_thread(path, event):
