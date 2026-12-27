@@ -34,12 +34,15 @@ COMMANDS = {
     # The first line of its list of models tells it, and asks no model.
     "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
+def local_folders(paths):
+    return tuple(dict.fromkeys(p for p in paths
+                               if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
+
+
 # Nested shells often repeat PATH entries. Every provider would search them again.
-SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
-                             if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
+SEARCH = local_folders(map(Path, os.environ.get("PATH", "").split(os.pathsep)))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
-SEARCH = tuple(dict.fromkeys(p for p in (Path(os.path.realpath(p)) for p in SEARCH)
-                             if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
+SEARCH = local_folders(Path(os.path.realpath(p)) for p in SEARCH)
 PATH_LISTINGS = local()
 
 
@@ -95,9 +98,7 @@ def path_listings():
 
     def entries(parent):
         with lock:
-            if parent not in locks:
-                locks[parent] = Lock()
-            parent_lock = locks[parent]
+            parent_lock = locks.setdefault(parent, Lock())
         with parent_lock:
             if parent not in cache:
                 try:
