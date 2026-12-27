@@ -1916,18 +1916,36 @@ fn reader_thread_local_drop_in_a_process_of_its_own() {
         static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
     }
     let (done, finished) = mpsc::channel();
-    odd::each(vec!["private-thread-local-text".to_string()], move |text| {
-        HELD.with(|held| {
-            let mut held = held.borrow_mut();
-            if held.is_none() {
-                *held = Some(Held {
-                    text: text.to_vec(),
-                    done: done.clone(),
-                });
-            }
-        });
-        true
-    });
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            drop(std::panic::take_hook());
+        }
+    }
+    let guard = Guard;
+    odd::each_with(
+        vec!["private-thread-local-text"],
+        move |text| {
+            HELD.with(|held| {
+                let mut held = held.borrow_mut();
+                if held.is_none() {
+                    *held = Some(Held {
+                        text: text.to_vec(),
+                        done: done.clone(),
+                    });
+                }
+            });
+            true
+        },
+        Duration::from_secs(60),
+        move |text| {
+            use std::{collections::hash_map::DefaultHasher, hash::Hasher};
+            let _ = &guard;
+            let mut hash = DefaultHasher::new();
+            hash.write(text);
+            [hash.finish(), text.len() as u64]
+        },
+    );
     finished.recv_timeout(Duration::from_secs(5)).unwrap();
 }
 

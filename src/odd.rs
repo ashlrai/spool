@@ -593,7 +593,10 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 None
             }
         };
-        // Dropping the panic payload may have replaced the hook too.
+        // Both the panic payload and fingerprint cleanup may replace the hook.
+        hide_reader_panics();
+        let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(fingerprint)));
+        std::mem::forget(cleaned);
         hide_reader_panics();
         FINISH.with(|finish| {
             if let Some(reading) = finish.borrow_mut().as_mut() {
