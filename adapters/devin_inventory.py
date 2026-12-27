@@ -86,13 +86,15 @@ def parse_plan(text):
         sign_in = head.startswith(("signed in", "logged in")) or (
             head.startswith("status:") and ("signed in" in head or "logged in" in head)
         )
-        if sign_in and not SIGN_IN.match(line.casefold()):
-            return "unknown"
-        if not (head.startswith("plan") or (not positive and sign_in)):
+        if sign_in:
+            if not SIGN_IN.match(line.casefold()):
+                return "unknown"
+            positive = True
+            continue
+        if not head.startswith("plan"):
             continue
         match = re.match(
-            r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))|"
-            r"(" + SIGN_IN.pattern + ")",
+            r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))",
             line,
             re.I,
         )
@@ -103,10 +105,8 @@ def parse_plan(text):
             if plan is not None or found not in PLANS:
                 return "unknown"
             plan = found
-        elif match[2]:
-            return "unknown"
         else:
-            positive = True
+            return "unknown"
     if plan is None or not positive:
         return "unknown"
     if re.search(

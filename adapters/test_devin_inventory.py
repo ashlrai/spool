@@ -337,7 +337,7 @@ class DevinCatalogTests(unittest.TestCase):
 
         with patch.object(devin.re, "match", side_effect=match):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
-        self.assertEqual(calls, 2)
+        self.assertEqual(calls, 1)
 
     def test_plan_skips_regex_for_unrelated_status_and_profile_lines(self):
         lines = (
@@ -357,7 +357,7 @@ class DevinCatalogTests(unittest.TestCase):
 
         with patch.object(devin.re, "match", side_effect=match):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
-        self.assertEqual(calls, 2)
+        self.assertEqual(calls, 1)
 
     def test_plan_skips_extra_sign_in_lines_once_signed_in(self):
         lines = (
@@ -376,7 +376,7 @@ class DevinCatalogTests(unittest.TestCase):
 
         with patch.object(devin.re, "match", side_effect=match):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
-        self.assertEqual(calls, 2)
+        self.assertEqual(calls, 1)
 
     def test_plan_stops_scanning_once_status_cannot_succeed(self):
         tail = ["Status: checking"] * 50
