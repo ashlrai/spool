@@ -210,8 +210,14 @@ pub(crate) fn repeat(
         copied();
         return;
     }
-    text.extend_from_within(range);
-    copied();
+    let (start, count) = if range.end == start {
+        // The original is already the first copy.
+        (range.start, count + 1)
+    } else {
+        text.extend_from_within(range);
+        copied();
+        (start, count)
+    };
     let mut copies = 1;
     while copies < count {
         let next = (count - copies).min(copies);

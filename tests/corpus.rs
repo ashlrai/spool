@@ -556,6 +556,16 @@ fn repeating_a_run_of_spaces_takes_one_copy() {
 }
 
 #[test]
+fn repeating_a_suffix_counts_the_original_as_the_first_copy() {
+    let mut text = b"abcdef".to_vec();
+    let mut copies = 0;
+    odd::repeat(&mut text, 4..6, 255, || copies += 1);
+    assert_eq!(copies, 8);
+    assert_eq!(&text[..4], b"abcd");
+    assert_eq!(&text[4..], &b"ef".repeat(256)[..]);
+}
+
+#[test]
 fn repeated_segments_take_fewer_copies() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;
