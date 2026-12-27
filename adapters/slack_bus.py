@@ -6,6 +6,7 @@ entire workspace nor turns service replies into model or command requests.
 """
 import argparse
 from email.utils import format_datetime, parsedate_to_datetime
+import functools
 import hashlib
 import html
 import http.client
@@ -31,15 +32,7 @@ STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 SCOPE = r"[0-9a-f]{64}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 
-_TRUST = trust
-_CONTEXT = None
-
-
-def trust():
-    global _CONTEXT
-    if _CONTEXT is None:
-        _CONTEXT = _TRUST()
-    return _CONTEXT
+trust = functools.lru_cache(maxsize=1)(trust)
 
 
 class Hold(Exception):
