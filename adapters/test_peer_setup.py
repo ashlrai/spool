@@ -765,6 +765,22 @@ class PeerSetupTests(unittest.TestCase):
             self.call("unsafe", "absent", PAYLOAD)
         self.assertEqual(list(place.iterdir()), [])
 
+    def test_an_unsafe_folder_above_home_is_named(self):
+        shared = self.home / "shared"
+        place = shared / "place"
+        place.mkdir(parents=True)
+        place.chmod(0o700)
+        shared.chmod(0o777)
+        stream = io.StringIO()
+        with patch.dict(os.environ, {"HOME": str(place)}):
+            with redirect_stderr(stream):
+                self.call("unsafe")
+            self.assertEqual(stream.getvalue(),
+                             f"{shared} is above HOME and must be owned by you or root, "
+                             "and not writable by group or others unless sticky; fix it, then retry\n")
+            shared.chmod(0o700)
+            self.call("missing")
+
     def test_home_under_a_traverse_only_ancestor_can_be_used(self):
         if os.geteuid() == 0:
             self.skipTest("root bypasses folder permissions")
