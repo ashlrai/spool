@@ -687,6 +687,22 @@ class GlmTests(unittest.TestCase):
         ):
             self.invoke(malformed)
 
+    def test_fetch_checks_body_length_once_per_response(self):
+        class CountingBody(bytes):
+            reads = 0
+
+            def __len__(self):
+                self.reads += 1
+                return super().__len__()
+
+        raw = CountingBody(json.dumps(envelope(SHORT)).encode())
+        self.response.length = bytes.__len__(raw)
+        self.response.read.return_value = raw
+        for _ in range(10):
+            self.assertIs(glm_usage.fetch(), raw)
+        self.assertEqual(raw.reads, 10)
+        self.assertEqual(self.response.read.call_count, 10)
+
     def test_fetch_reads_http_status_once_per_response(self):
         raw = json.dumps(envelope(SHORT)).encode()
 

@@ -182,12 +182,13 @@ def fetch(connections=None, *, key=None):
             if len(error.partial) > MAX_BYTES:
                 raise QuotaError(TOO_LARGE)
             raise QuotaError(CUT_SHORT)
-        if len(raw) > MAX_BYTES:
+        received = len(raw)
+        if received > MAX_BYTES:
             raise QuotaError(TOO_LARGE)
-        if size is not None and len(raw) != size:
+        if size is not None and received != size:
             # A bounded read returns early without an error when the server hangs up.
             raise QuotaError(CUT_SHORT)
-        if not raw:
+        if received == 0:
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
         return raw
