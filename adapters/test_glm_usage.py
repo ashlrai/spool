@@ -1605,6 +1605,22 @@ class GlmTests(unittest.TestCase):
             {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
         )
 
+    @unittest.skipIf(glm_usage.WINDOWS, "The script restores pipe blocking only off Windows.")
+    def test_non_blocking_stdin_keeps_its_mode_after_the_read(self):
+        read_end, write_end = os.pipe()
+        os.set_blocking(read_end, False)
+        self.stdin.fileno.return_value = read_end
+        self.stdin.buffer = open(read_end, "rb")
+        self.addCleanup(self.stdin.buffer.close)
+        with os.fdopen(write_end, "wb") as pipe:
+            pipe.write(json.dumps(envelope(SHORT)).encode())
+
+        self.assertEqual(
+            glm_usage.observe([])["windows"],
+            {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.assertFalse(os.get_blocking(read_end))
+
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
         self.invoke(b"", reason="terminal")

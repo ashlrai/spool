@@ -445,7 +445,9 @@ def observe(argv):
                 raise ValueError()
             else:
                 if not WINDOWS:
-                    os.set_blocking(sys.stdin.fileno(), True)  # Or a slow writer reads as none.
+                    descriptor = sys.stdin.fileno()
+                    blocking = os.get_blocking(descriptor)
+                    os.set_blocking(descriptor, True)  # Or a slow writer reads as none.
                 try:
                     raw = background(lambda stream=sys.stdin.buffer: stream.read(MAX_BYTES + 1)).result(timeout=10)
                 except FutureTimeout:
@@ -453,6 +455,9 @@ def observe(argv):
                     problem = "No quota response arrived on stdin. The read timed out."
                 else:
                     problem = None if raw else "No quota response arrived on stdin."
+                finally:
+                    if not WINDOWS:
+                        os.set_blocking(descriptor, blocking)
         except InterruptedError:
             raise
         except (AttributeError, OSError, ValueError):
