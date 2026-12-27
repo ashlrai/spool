@@ -360,6 +360,27 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
 
+    def test_isolated_python_sdks_ignore_an_inherited_user_base(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = os.path.join(temp, "home")
+            settings = {
+                "HOME": home,
+                "APPDATA": home,
+                "PYTHONUSERBASE": os.path.join(temp, "outside"),
+            }
+            with (
+                patch.dict(os.environ, settings),
+                patch("integrations.site.USER_BASE", None),
+                patch("integrations.site.USER_SITE", None),
+                patch("integrations.sysconfig.get_path", return_value=None),
+                patch("integrations.site.getsitepackages", return_value=[]),
+            ):
+                planted = Path(scan.site.getusersitepackages())
+                (planted / "openai-1.dist-info").mkdir(parents=True)
+                scan.site.USER_BASE = scan.site.USER_SITE = None
+                with patch("integrations.sys.flags", SimpleNamespace(ignore_environment=1)):
+                    self.assertEqual(scan.python_sdks(), scan.sdks(()))
+
     def test_python_sdks_include_secondary_standard_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
