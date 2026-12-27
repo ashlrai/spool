@@ -2105,7 +2105,9 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"Install a native executable or put it first on PATH.", proc.stdout)
             self.assertIn(b"Unsupported evidence means access.py cannot verify that program as installed.", proc.stdout)
             self.assertIn(b"Use a listed program with a compatible CLI or extend access.py before relying on it.", proc.stdout)
-            self.assertIn(b"Otherwise, run the program's own sign-in status command to diagnose it.", proc.stdout)
+            self.assertIn(b"An unknown state means sign-in could not be verified. "
+                          b"Run the program's own sign-in status command to diagnose it.", proc.stdout)
+            self.assertNotIn(b"Otherwise, run the program's own sign-in status command", proc.stdout)
             for tool, args in STATUS.items():
                 self.assertIn((tool + " " + " ".join(args)).encode("ascii"), proc.stdout)
             for name in access.COMMANDS:
