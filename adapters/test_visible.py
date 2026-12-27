@@ -1473,6 +1473,23 @@ if (reads !== 20 || scans !== 0) process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_ordinary_links_cannot_name_the_selected_account(self):
+        harness = r"""
+function project(selected, links) {
+    const control = (value, tagName) => ({value, tagName, getAttribute:()=>null,
+        querySelector:()=>null, closest:()=>null});
+    const controls = [control(selected, 'BUTTON'), ...links.map(v => control(v, 'A'))];
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:()=>controls};
+    const argv = ['safari', 'page', 'Selected Org'], label = argv[2];
+    BODY
+}
+if (project('Another Org', ['Selected Org']) !== '') process.exit(1);
+if (project('Selected Org', ['Selected Org']) !== '[["ok"]]') process.exit(2);
+if (project('Selected Org', Array(65).fill('Other')) !== '[["ok"]]') process.exit(3);
+"""
+        self.node(harness, visible._BUTTONS + '\nconst data = {rows:[["ok"]], accounts};\n' + visible._ROWS)
+
     def test_pagination_link_without_rel_is_not_missed(self):
         harness = r"""
 function project() {
