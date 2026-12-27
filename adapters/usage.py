@@ -184,6 +184,9 @@ def codex_limits(data, limit_id):
         if not key or buckets is None or key not in buckets:
             return default, None
     # Cross-check only a known alias. Never substitute a different bucket.
+    if key not in buckets:
+        raise Reason("The Codex usage report lacks the selected limit bucket. Check --limit-id "
+                     "and that Codex is signed in to the right plan.")
     bucket = buckets[key]
     require_codex_access(bucket)
     require(bucket.get("limitId", key) == key)

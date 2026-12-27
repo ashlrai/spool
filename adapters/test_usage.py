@@ -32,6 +32,8 @@ NO_READING = ("The CLI stopped or sent no usable reading. Check that it is signe
               "to date.")
 NO_GROUP = ("The configured agy group is not in the usage report. Pipe the same "
             "snapshot into usage.py agy --inventory to list the exact group names.")
+NO_BUCKET = ("The Codex usage report lacks the selected limit bucket. Check --limit-id "
+             "and that Codex is signed in to the right plan.")
 TWO_LIMITS = ("Your plan has a second limit. Start over in a new folder with codex-dual in "
               "place of codex.")
 ONE_LIMIT = ("Your plan has only one limit. Start over in a new folder with codex in place "
@@ -1316,7 +1318,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check(
             rpc, *CODEX, "--limit-id", "other", "--map", "secondary=week", short=2000, week=9999
         )
-        self.reject(rpc, *CODEX, "--limit-id", "codex")  # no fallback across buckets
+        self.reject(rpc, *CODEX, "--limit-id", "codex", why=NO_BUCKET)  # no fallback across buckets
         self.reject({"rateLimits": default}, *CODEX, "--limit-id", "other")
         self.reject(dict(rpc, error=PRIVATE), *CODEX)
         other["limitId"] = "wrong"
@@ -1466,6 +1468,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                 self.reject(data, *CODEX_INVENTORY)
         self.check({"rateLimits": {"primary": dict(window, ordinaryUsageAllowed=False)}},
                    *CODEX, short=0)
+
+    def test_missing_codex_bucket_says_what_to_check(self):
+        data = {"rateLimitsByLimitId": {
+            "other": {"primary": {"usedPercent": 0, "resetsAt": RESET}}}}
+        for args in ((*CODEX, "--limit-id", "codex"), CODEX_INVENTORY):
+            with self.subTest(args=args):
+                self.assertEqual(self.reject(data, *args, why=NO_BUCKET), 1)
 
     def test_codex_rejects_invalid_limit_ids(self):
         window = {"usedPercent": 0, "resetsAt": RESET}
