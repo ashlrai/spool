@@ -828,14 +828,16 @@ class Email:
                 needed = [uid for uid in group if uid not in self.waiting]
                 if needed:
                     self.waiting.update(self.fetch(box, needed))
+                    # Count every hole now, or each waits for the one before it.
+                    for uid in needed:
+                        if uid not in self.waiting:
+                            self.misses[uid] = self.misses.get(uid, 0) + 1
                 for uid in group:
                     raw = self.waiting.pop(uid, None)
-                    if raw is None:
-                        # A hole has to be tried again. One that never arrives must
-                        # not hold back every later letter.
-                        self.misses[uid] = self.misses.get(uid, 0) + 1
-                        if self.misses[uid] < self.fetches:
-                            break
+                    # A hole has to be tried again. One that never arrives must
+                    # not hold back every later letter.
+                    if raw is None and self.misses.get(uid, 0) < self.fetches:
+                        break
                     self.misses.pop(uid, None)
                     row = self.parse(raw) if raw is not None else None
                     self.after = uid

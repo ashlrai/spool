@@ -1097,6 +1097,24 @@ class ChatTests(unittest.TestCase):
         self.assertGreaterEqual(box.after, 6)
         self.assertTrue(any(m.get("event") == "cursor" and m["cursor"] == "8:5" for m in rows))
 
+    def test_many_failed_fetches_hold_a_letter_back_no_longer_than_one(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        holes = range(5, 25)
+        mail = self.mailbox(8, 26, {**dict.fromkeys(holes), 25: self.letter(box)})
+        got, polls = [], 0
+        with patch.object(box, "inbox", return_value=mail):
+            while not got and polls < 100:
+                self.assertEqual(box.after, 4)
+                polls += 1
+                got = [m for m in box.read() if "text" in m]
+        self.assertEqual([(m["text"], m["cursor"]) for m in got], [("status", "8:25")])
+        self.assertEqual(polls, chat.Email.fetches)
+        # Each hole still gets every try, and the letter is fetched once.
+        self.assertEqual([mail.fetches.count(uid) for uid in holes],
+                         [chat.Email.fetches] * len(holes))
+        self.assertEqual(mail.fetches.count(25), 1)
+        self.assertEqual(box.misses, {})
+
     def test_waiting_mail_is_fetched_in_one_batch(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         rows = {uid: self.letter(box, Message_ID=f"<m{uid}@mail>")
