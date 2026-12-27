@@ -575,11 +575,9 @@ def main():
         raise InvalidCommand(invalid)
     try:
         zone = ZoneInfo(args.timezone)
-    except OSError as error:
-        if error.errno in (errno.EMFILE, errno.ENFILE):
+    except (OSError, ValueError) as error:
+        if getattr(error, "errno", None) in (errno.EMFILE, errno.ENFILE):
             raise
-        raise TimeZoneUnreadable()
-    except ValueError:
         raise TimeZoneUnreadable()
     except Exception:
         raise InvalidCommand(invalid)
