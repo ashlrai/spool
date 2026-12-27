@@ -34,6 +34,10 @@ class Changed(Exception):
     """The reviewed state no longer holds."""
 
 
+class Unsafe(ValueError):
+    """An unsafe state that the operator can repair."""
+
+
 def require(ok):
     if not ok:
         raise ValueError()
@@ -244,7 +248,9 @@ def works():
                                     return True
             require(time.monotonic() < deadline)
     except FileNotFoundError:
-        raise ValueError()
+        if sys.platform == "linux":
+            raise Unsafe("cannot scan for running workers without /proc; mount /proc, then retry")
+        raise Unsafe("cannot scan for running workers without /bin/ps; restore /bin/ps, then retry")
     return False
 
 
@@ -438,6 +444,10 @@ def main(worker_sha256, expected, payload_hex):
         status, installed, backup = setup(worker_sha256, expected, payload_hex)
     except (Changed, BlockingIOError, FileExistsError, FileNotFoundError):
         status, installed, backup = "changed", None, None
+    except Unsafe as error:
+        status, installed, backup = "unsafe", None, None
+        with suppress(OSError, ValueError):
+            print(str(error), file=sys.stderr)
     except (OSError, ValueError, ImportError, AttributeError, NotImplementedError, subprocess.SubprocessError):
         status, installed, backup = "unsafe", None, None
     print(json.dumps(dict(version=1, status=status, installed_sha256=installed, backup_sha256=backup)))

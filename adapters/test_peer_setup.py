@@ -1,6 +1,6 @@
 """Exercise the embedded installer using only disposable home directories."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
@@ -562,13 +562,18 @@ class PeerSetupTests(unittest.TestCase):
                 self.works()
 
     def test_missing_process_table_is_unsafe_not_changed(self):
-        with patch.object(peer, "works", self.works):
-            with patch.object(peer.sys, "platform", "linux"), \
-                    patch.object(peer.os, "listdir", side_effect=FileNotFoundError):
-                self.call("unsafe", "absent", PAYLOAD)
-            with patch.object(peer.sys, "platform", "darwin"), \
-                    patch.object(peer.subprocess, "run", side_effect=FileNotFoundError):
-                self.call("unsafe", "absent", PAYLOAD)
+        stream = io.StringIO()
+        with redirect_stderr(stream), patch.object(peer, "works", self.works):
+            with patch.object(peer.sys, "platform", "linux"):
+                with patch.object(peer.os, "listdir", side_effect=FileNotFoundError):
+                    self.call("unsafe", "absent", PAYLOAD)
+            with patch.object(peer.sys, "platform", "darwin"):
+                with patch.object(peer.subprocess, "run", side_effect=FileNotFoundError):
+                    self.call("unsafe", "absent", PAYLOAD)
+        self.assertEqual(stream.getvalue().splitlines(), [
+            "cannot scan for running workers without /proc; mount /proc, then retry",
+            "cannot scan for running workers without /bin/ps; restore /bin/ps, then retry",
+        ])
         self.assertFalse(self.folder.exists())
 
     def test_an_unreadable_process_entry_is_unsafe_not_ignored(self):
