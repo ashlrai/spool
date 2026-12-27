@@ -162,6 +162,8 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 })()
 """
 
+_PAGING = r"/^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i"
+
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
     const tables = Array.from(document.querySelectorAll('table')).filter(table => {
@@ -181,8 +183,10 @@ _TABLE = r"""
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,object,embed,[aria-busy="true"],[role="progressbar"]')) return '';
     var accountControls;
     ACCOUNT_CHECK
-    if (accountControls === undefined &&
-        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length) return '';
+    if (accountControls === undefined && (
+        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length ||
+        Array.from(document.querySelectorAll('[role="button"],button')).some(b =>
+            [text(b), clean(b.getAttribute('aria-label'))].some(v => PAGING.test(v))))) return '';
     for (const body of bodies) {
         for (const tr of Array.from(body.rows)) {
             // A partial table cannot prove which grant is first or depleted.
@@ -194,7 +198,7 @@ _TABLE = r"""
         }
     }
     if (total !== null && total !== String(rows.length + 1)) return '';
-"""
+""".replace("PAGING", _PAGING)
 
 _BUTTONS = r"""
     var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]'));
@@ -205,7 +209,7 @@ _BUTTONS = r"""
              /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
         const paging = [name, aria && aria.trim().replace(/\s+/g, ' ')].some(v =>
-            /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
+            PAGING.test(v));
         if (paging) return '';
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && (name.length <= 128 || Array.from(name).length <= 128) &&
@@ -215,7 +219,7 @@ _BUTTONS = r"""
         accounts.push(name);
         if (accounts.length > 64) return '';
     }
-"""
+""".replace("PAGING", _PAGING)
 
 _METERS = r"""
     const labels = ALLOWED_LABELS;

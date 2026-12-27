@@ -1010,6 +1010,31 @@ for (const bad of [
 """
         self.node(harness, body)
 
+    def test_paging_button_rejects_a_table_read_without_an_account(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+function project(value, aria = null) {
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const grantTable = {
+        tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+        tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+            getAttribute:()=>null}]}],
+        closest:()=>null, querySelector:()=>null, getAttribute:()=>null,
+    };
+    const button = {value, getAttribute:()=>aria};
+    const visible = () => true, text = item => item.value, clean = s => (s || '').trim();
+    const rows = [], accounts = [];
+    const document = {querySelectorAll:s => s === "table" ? [grantTable] :
+        s.includes("button") ? [button] : []};
+    return (() => { BODY return "accepted"; })();
+}
+if (project("Buy credits") !== "accepted") process.exit(1);
+if (project("Next page") !== "" || project("Load more") !== "") process.exit(2);
+if (project("", "Next page") !== "") process.exit(3);
+"""
+        self.node(harness, body)
+
     def test_non_matching_tables_skip_visibility_checks(self):
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         body = body.replace("ACCOUNT_CHECK", "")
