@@ -4,6 +4,7 @@ and `report` at the end.
 """
 
 import argparse
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -106,9 +107,8 @@ AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
 def visible(text):
     if PLAIN_ASCII.fullmatch(text):
         return text
-    categories = {}
-    return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or
-                   (categories[c] if c in categories else categories.setdefault(c, unicodedata.category(c)))[0] != "C")
+    category = cache(unicodedata.category)
+    return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or category(c)[0] != "C")
 
 
 # Without escape sequences and control characters, and with plain line ends.
@@ -524,8 +524,7 @@ def main(argv):
     if options.command == "report":
         return report(options.folder)
     try:
-        ask = ("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
-        newest = need_twice(*ask)
+        newest = need_twice("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
         if not newest:
             raise RuntimeError("GitHub returned no tag for the latest release. Check that the latest release has a tag, then run try again.")
         failed = attempt(Person(*SYSTEMS[options.system]), newest)
