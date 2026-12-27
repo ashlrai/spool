@@ -1479,6 +1479,25 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(bus.main(cmd), 2)
             self.assertTrue(stdout.closed)
 
+    def test_rejected_output_write_still_reports_the_outcome(self):
+        class Rejecting(io.StringIO):
+            def write(self, text):
+                raise ValueError("I/O operation on closed file")
+
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        result = {"state": "submitted", "text": "PRIVATE"}
+        with redirect_stdout(Rejecting()), redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(0, result)):
+            try:
+                code = bus.main(cmd)
+            except ValueError:
+                self.fail("rejected output was not reported")
+        self.assertEqual(code, 2)
+        self.assertIn("state: submitted", errors.getvalue())
+        self.assertIn("SPOOL --pool POOL bus status before retrying", errors.getvalue())
+        self.assertNotIn("PRIVATE", errors.getvalue())
+
     def test_closed_error_stream_still_returns_an_exit_status(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]

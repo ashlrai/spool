@@ -262,7 +262,7 @@ def main(argv=None):
         if sys.stdout is None:  # print() silently discards output when started without stdout.
             raise OSError
         print(json.dumps(result), flush=True)
-    except (OSError, KeyboardInterrupt):
+    except (OSError, ValueError, KeyboardInterrupt):
         code = 2
         close(sys.stdout)
         try:
