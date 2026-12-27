@@ -636,6 +636,37 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["gemini"]))
             self.assertEqual(substitute.call_count, 1)
 
+    def test_python_sdks_search_shared_prefixes_once_per_entry(self):
+        searches = []
+
+        class Lower(str):
+            def __contains__(self, needle):
+                searches.append(needle)
+                return super().__contains__(needle)
+
+        class Name(str):
+            def lower(self):
+                return Lower(super().lower())
+
+        rows = [
+            SimpleNamespace(
+                name=Name(f"google-claude-agent-cloud-{i}.dist-info"),
+                is_dir=lambda **kwargs: True,
+            )
+            for i in range(32)
+        ]
+        with (
+            patch("integrations.WINDOWS", False),
+            patch("integrations.sysconfig.get_path", return_value=os.path.abspath("site")),
+            patch("integrations.site.getusersitepackages", return_value=None),
+            patch("integrations.site.getsitepackages", return_value=[]),
+            patch("integrations.os.path.islink", return_value=False),
+            patch("integrations.os.scandir") as entries,
+        ):
+            entries.return_value.__iter__.return_value = iter(rows)
+            self.assertEqual(scan.python_sdks(), scan.sdks(()))
+        self.assertEqual(searches, ["genai"] * 32)
+
     def test_python_sdks_copy_only_prefixes_for_unrelated_distributions(self):
         copied = []
 

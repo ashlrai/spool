@@ -314,7 +314,7 @@ def python_sdks():
 
     prefixes = {name.split("_")[0] for name in PYTHON}
     width = max(map(len, prefixes))
-    words = [name.split("_") for name in PYTHON]
+    extra = {"claude": "sdk", "google": "genai"}
 
     found = set()
 
@@ -328,11 +328,12 @@ def python_sdks():
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
                 head = entry.name[:width].lower()
-                if head.split("-", 1)[0].split("_", 1)[0].split(".", 1)[0] not in prefixes:
+                first = head.split("-", 1)[0].split("_", 1)[0].split(".", 1)[0]
+                if first not in prefixes:
                     continue
                 lower = entry.name.lower()
                 # A shared first word, as in google_cloud_*, is not enough to rewrite a name.
-                if not any(all(word in lower for word in name) for name in words):
+                if first in extra and extra[first] not in lower:
                     continue
                 name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
                 name = "_".join(filter(None, name.replace("-", "_").replace(".", "_").split("_")))
