@@ -168,8 +168,10 @@ test('a mark says what the name beside it names: an account and its limits their
   const marks:[name:RegExp,mark:string][]=[[/^Claude subscription/,'claude-code'],[/^(Opus|Sonnet|Haiku|Fable) \d/,'claude'],
     [/^Claude( weekly| 5 hours|$)/,'claude-code'],[/^Google( weekly| 5 hours|$)/,'antigravity'],
     [/^Codex subscription/,'codex'],[/^GPT-/,'openai'],[/^Antigravity/,'antigravity'],[/^Gemini \d/,'gemini']]
+  // In the loop, a known tool is the named subject even when its model is also named.
+  const loopMarks:[name:RegExp,mark:string][]=[[/^Claude Code(?:[ (,:]|$)/,'claude-code'],[/^Codex(?:[ (,:]|$)/,'codex']]
   await demo(page)
-  const seen=new Set<string>()
+  const seen=new Set<string>(),loopSeen=new Set<string>()
   for(const view of ['Home','Live','Queue','Changes','Everything','Usage','Analytics','Spend','opus','Settings']){
     await page.keyboard.press('Escape')
     await visit(page,view)
@@ -178,16 +180,21 @@ test('a mark says what the name beside it names: an account and its limits their
     const pairs=await page.locator('main img[data-brand],dialog[open] img[data-brand],.leader img[data-brand],.rail img[data-brand]').evaluateAll(all=>all.map(img=>{
       let e:Element|null=img
       while(e&&!e.nextElementSibling?.textContent?.trim())e=e.parentElement?.matches('button,li,td,tr')?null:e.parentElement
-      return [e?.nextElementSibling?.textContent??img.closest('[title]')?.getAttribute('title')??'',(img as HTMLElement).dataset.brand!]
+      return [e?.nextElementSibling?.textContent??img.closest('[title]')?.getAttribute('title')??'',(img as HTMLElement).dataset.brand!,!!img.closest('.loop')] as const
     }))
-    for(const [name,mark] of pairs){
-      const rule=marks.find(([is])=>is.test(name.trim()))
+    for(const [name,mark,loop] of pairs){
+      const toolRule=loop&&loopMarks.find(([is])=>is.test(name.trim()))
+      const rule=toolRule||marks.find(([is])=>is.test(name.trim()))
+      // Do not allow a known loop mark to escape the generic check by losing its label.
+      if(loop&&loopMarks.some(([,expected])=>mark===expected))expect(rule,name.trim()+' in '+view).toBeTruthy()
       if(!rule)continue
+      if(toolRule)loopSeen.add(mark)
       expect(mark,name.trim()+' in '+view).toBe(rule[1])
       seen.add(mark)
     }
   }
   expect([...seen].sort()).toEqual([...new Set(marks.map(([,mark])=>mark))].sort())
+  expect([...loopSeen].sort()).toEqual([...new Set(loopMarks.map(([,mark])=>mark))].sort())
 })
 
 /** Runs in the page, so it can use nothing from outside. */

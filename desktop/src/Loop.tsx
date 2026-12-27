@@ -6,7 +6,7 @@ import type { AtWork, Row } from './inventory'
 import { jobName, pretty, until } from './model'
 import { openTrace, traceSays } from './Trace'
 import type { Account } from './types'
-import { RingThread, useWidth, WorkerMark } from './ui'
+import { RingThread, useWidth } from './ui'
 import type { App } from './useSpool'
 import './loop.css'
 
@@ -52,6 +52,12 @@ function useBeads(all:AtWork){
   return {beads:shown,more:all.length-shown.reduce((n,bead)=>n+bead.jobs.length,0)}
 }
 
+/** Name the tool whose mark is shown; the model and effort remain secondary. */
+function loopName(row:Row){
+  const tool=row.mark==='claude-code'?'Claude Code':row.mark==='codex'?'Codex':row.tool
+  return row.model&&row.model!==tool?tool+' ('+row.model+')':tool
+}
+
 function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number){
   const state=stateOf(account,now)||pretty(account.state).toLowerCase()
   return [account.name,state,...limits.flatMap(l=>{
@@ -67,6 +73,7 @@ function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number
  * along itself, and only while agents work and somebody can see it. */
 export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
+  // The thread shows the tool that does the work, not the model inside it.
   const {beads,more}=useBeads(all), by=useSeats([...beads.map(({key})=>key),...more?['more']:[]])
   const size=19*scale, seats=[...by].join()
   const moving=all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
@@ -122,13 +129,13 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
         const {key}=bead
         const [{row,job},...others]=bead.jobs
         if(others.length){
-          const n=others.length+1,what=[...new Set([row,...others.map(o=>o.row)])].map(r=>r.name).join(', ')+': '+n+' jobs'
+          const n=others.length+1,what=[...new Set(bead.jobs.map(({row})=>loopName(row)))].join(', ')+': '+n+' jobs'
           return <button key={key} className={'bead'+(n>9?' wide':'')} data-seat={by.get(key)} style={n>9?{minWidth:size,height:size}:place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
-            <WorkerMark id={row.worker!} of="model" size={Math.round(size*.46)}/>{n}</button>
+            <Brand id={row.mark} size={Math.round(size*.46)}/>{n}</button>
         }
-        const what=row.name+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
+        const what=loopName(row)+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
         return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. '+traceSays(app,job.run)}
-          onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><WorkerMark id={row.worker!} of="model" size={mark}/></button>})}
+          onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><Brand id={row.mark} size={mark}/></button>})}
       {more>0&&<button className="bead" data-seat={by.get('more')} style={place} title={more+' more in Live'} onClick={()=>app.navigate('live')}>+{more}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}
       {!agents.length&&<button className="bead free" data-seat="0" style={place} aria-hidden="true" tabIndex={-1} onClick={()=>app.open({type:'factory'})}><Plus size={mark}/></button>}
@@ -136,8 +143,8 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(({row,account})=>{
       const left=row.left, limits=account?drawn(account):[], [first,second]=limits
       const remaining=account?first?.percent_left:left?left.share:100, idle=account?resting(account):row.mode!=='ready'&&row.mode!=='busy'
-      const facts=account?accountFacts(account,limits,app.now):[row.name,row.state.toLowerCase(),left&&left.text+(left.share===null?'':' left')].filter(Boolean)
+      const facts=account?accountFacts(account,limits,app.now):[loopName(row),row.state.toLowerCase(),left&&left.text+(left.share===null?'':' left')].filter(Boolean)
       return <li key={row.key}><button className={'ring'+(idle?' resting':'')} title={facts.join('\n')} aria-label={facts.join(', ')} onClick={()=>app.open({type:'agent',id:row.worker!})}>
-        <RingThread left={remaining} second={second?.percent_left}/>{account?<Brand id={account.mark??'local'} size={16}/>:<WorkerMark id={row.worker!} of="model" size={16}/>}</button></li>})}</ul>
+        <RingThread left={remaining} second={second?.percent_left}/><Brand id={account?account.mark??'local':row.mark} size={16}/></button></li>})}</ul>
   </div>
 }
