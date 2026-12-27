@@ -295,7 +295,7 @@ impl Evidence {
         let c = self.claim.as_ref()?;
         let end = c.requested_at.saturating_add(90);
         // A request further ahead than a hold lasts means the clock was set back.
-        // Without a new reading, nothing else would end its hold.
+        // Its hold is over; the next refresh saves that, see `end_far_hold`.
         (group == "claude"
             && end > at
             && c.requested_at <= at.saturating_add(90)
@@ -734,6 +734,27 @@ fn record_missed(state: &Path, at: u64, why: String) -> Result<()> {
     })
 }
 
+/// Ends the hold of a request from a fast clock for good. Left in the future, it
+/// would hold again once that time comes. The claim stays, so its offer stays spent.
+fn end_far_hold(state: &Path, at: u64) -> Result<()> {
+    let far = |requested_at: u64| requested_at > at.saturating_add(90);
+    if !Ledger::load(state)?
+        .claude_offer
+        .and_then(|e| e.claim)
+        .is_some_and(|c| far(c.requested_at))
+    {
+        return Ok(());
+    }
+    change_ledger(state, |ledger| {
+        if let Some(c) = ledger.claude_offer.as_mut().and_then(|e| e.claim.as_mut())
+            && far(c.requested_at)
+        {
+            c.requested_at = at.saturating_sub(90);
+        }
+        Ok(())
+    })
+}
+
 fn receipt(state: &Path, end: u64) -> std::path::PathBuf {
     state.join("offers").join(format!("claude-week-{end}.json"))
 }
@@ -968,6 +989,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         if redeem {
             touch(state)?;
         }
+        // Before the reading, which can fail.
+        end_far_hold(state, now())?;
         let parsed = panel(&options);
         if let Err(error) = &parsed
             && tracks_duet(pool)

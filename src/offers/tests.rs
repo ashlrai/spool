@@ -2065,6 +2065,38 @@ fn a_reset_hold_from_a_fast_clock_ends_without_a_new_reading() {
 }
 
 #[test]
+fn an_ended_far_future_hold_does_not_return_after_a_failed_refresh() {
+    let (p, l) = claimed();
+    let mut offer = l.claude_offer.unwrap();
+    let requested_at = now() + 10_000;
+    offer.claim.as_mut().unwrap().requested_at = requested_at;
+    let dir = tempfile::tempdir().unwrap();
+    store::change(dir.path(), |saved| {
+        saved.claude_offer = Some(offer);
+        Ok(())
+    })
+    .unwrap();
+
+    // Unit tests run without the tools that read the page.
+    let options = Options {
+        refresh: true,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: false,
+        pool_sha256: None,
+        all_in: false,
+    };
+    assert!(run(&p, dir.path(), options).is_err());
+
+    let e = Ledger::load(dir.path()).unwrap().claude_offer.unwrap();
+    for at in [now(), requested_at - 90, requested_at, requested_at + 89] {
+        assert_eq!(e.hold("claude", at), None);
+    }
+    assert!(!e.unspent());
+}
+
+#[test]
 fn a_reset_requested_on_a_fast_clock_does_not_hold_until_that_time_returns() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();
