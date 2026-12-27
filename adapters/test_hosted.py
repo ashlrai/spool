@@ -1973,6 +1973,22 @@ class ServiceTests(unittest.TestCase):
                 self.replies = [lost, (503, {})]
                 self.assertEqual(self.say("grok", "start")["state"], "unclear")
 
+    def test_a_grok_start_without_a_usable_identity_finds_its_session(self):
+        link = "https://cursor.com/agents/bc-synthetic"
+        for body in ({}, dict(agent="odd"), dict(agent={}), dict(agent=dict(id="../odd"))):
+            with self.subTest(body=body):
+                self.asked.clear()
+                self.replies = [(201, body), (200, dict(url=link))]
+                said = self.say("grok", "start")
+                self.assertEqual(said["state"], "started")
+                self.assertEqual(said["id"], self.asked[0][2]["agentId"])
+                self.assertEqual(said["url"], link)
+                self.assertEqual([method for method, _, _ in self.asked], ["POST", "GET"])
+                self.replies = [(201, body), (503, {})]
+                said = self.say("grok", "start")
+                self.assertEqual(said["state"], "unclear")
+                self.assertIn("no usable session identity", said["why"])
+
     def test_only_an_answer_or_no_connection_is_a_clear_no(self):
         # Without a reply nobody is there at all.
         for replies, state in [([], "refused"), ([(403, {})], "refused"), ([(409, {})], "unclear"),
