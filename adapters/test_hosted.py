@@ -1822,7 +1822,11 @@ class ServiceTests(unittest.TestCase):
         for bad in (None, 123):
             with self.subTest(bad):
                 self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status=bad))]
-                self.assertEqual(self.say("grok", "look"), dict(version=1, state="unknown"))
+                said = self.say("grok", "look")
+                self.assertEqual(said["state"], "unknown")
+                self.assertIn(repr(bad), said["why"])
+                self.assertIn("does not recognize", said["why"])
+                self.assertIn(hosted.PAGES["grok"], said["why"])
 
     def test_a_grok_answer_without_a_usable_latest_run_is_explained(self):
         for action, state in (("look", "unknown"), ("stop", "by_hand")):
@@ -1840,17 +1844,29 @@ class ServiceTests(unittest.TestCase):
 
     def test_an_unrecognized_grok_status_is_not_called_ended(self):
         self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="UNRECOGNIZED"))]
-        self.assertEqual(self.say("grok", "look"), dict(version=1, state="unknown"))
+        said = self.say("grok", "look")
+        self.assertEqual(said["state"], "unknown")
+        self.assertIn("'UNRECOGNIZED'", said["why"])
+        self.assertIn("does not recognize", said["why"])
+        self.assertIn(hosted.PAGES["grok"], said["why"])
 
     def test_a_malformed_devin_status_is_not_called_working(self):
         for bad in (None, 123):
             with self.subTest(bad):
                 self.replies = [(200, dict(status=bad))]
-                self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
+                said = self.say(*self.DEVIN, "look")
+                self.assertEqual(said["state"], "unknown")
+                self.assertIn(repr(bad), said["why"])
+                self.assertIn("does not recognize", said["why"])
+                self.assertIn(hosted.PAGES["devin"], said["why"])
 
     def test_an_unrecognized_devin_status_is_not_called_working(self):
         self.replies = [(200, dict(status="UNRECOGNIZED"))]
-        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
+        said = self.say(*self.DEVIN, "look")
+        self.assertEqual(said["state"], "unknown")
+        self.assertIn("'UNRECOGNIZED'", said["why"])
+        self.assertIn("does not recognize", said["why"])
+        self.assertIn(hosted.PAGES["devin"], said["why"])
 
     def test_look_handles_malformed_optional_fields(self):
         self.replies = [(200, dict(status="running", status_detail=123, pull_requests=456))]

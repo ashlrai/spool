@@ -480,10 +480,11 @@ def started(maker, session_id, link=None):
     return dict(state="started", id=session_id, url=url)
 
 
-def status_is_working(now, working, ended):
+def status_is_working(maker, now, working, ended):
     found = now["status"]
     if not isinstance(found, str) or found not in working + ended:
-        raise ValueError("odd status")
+        raise InvalidReply(f"{maker} returned the session status {repr(found)[:80]}, which Spool does not "
+                           f"recognize. Open {PAGES[maker]} to check the session.")
     return found in working
 
 
@@ -511,7 +512,7 @@ def devin_look(args, job):
     now = devin(args, "GET", "/" + identity(job["id"]))
     detail = now.get("status_detail")
     detail = detail if isinstance(detail, str) else ""
-    over = not status_is_working(now, ("new", "claimed", "running", "resuming"), ("exit", "error", "suspended")) or detail == "finished"
+    over = not status_is_working("devin", now, ("new", "claimed", "running", "resuming"), ("exit", "error", "suspended")) or detail == "finished"
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
                 pull_request=pull_request(now.get("pull_requests"), "pr_url", job["remote"]))
 
@@ -562,7 +563,7 @@ def grok_run(job):
 
 def grok_look(args, job):
     now = grok("GET", grok_run(job))
-    works = status_is_working(now, ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"), ("FINISHED", "FAILED"))
+    works = status_is_working("grok", now, ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"), ("FINISHED", "FAILED"))
     git = now.get("git")
     return dict(state="working" if works else "ended",
                 pull_request=pull_request(git.get("branches") if isinstance(git, dict) else None, "prUrl", job["remote"]))
