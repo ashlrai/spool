@@ -1044,6 +1044,11 @@ class Integrations(unittest.TestCase):
             },
         )
 
+    def test_non_string_tool_errors_fail_mcp_rows(self):
+        for error in (False, 1, {}, []):
+            with self.assertRaises(ValueError):
+                scan.mcp(dict(SERVER, toolsError=error))
+
     def test_failed_tool_lookup_does_not_discard_the_mcp_catalog(self):
         row = dict(SERVER, toolsError=PRIVATE)
         del row["tools"]

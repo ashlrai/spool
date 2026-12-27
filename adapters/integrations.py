@@ -242,13 +242,15 @@ def mcp(row):
     key = label(row["name"])
     if key is None:
         return None
-    require(row.get("toolsError") is not None or isinstance(row.get("tools"), dict))
+    tools_error = row.get("toolsError")
+    require(tools_error is None or isinstance(tools_error, str))
+    require(tools_error is not None or isinstance(row.get("tools"), dict))
     state = row.get("runtimeStatus")
     # OAuth or bearer-token presence alone does not attest to a valid login.
     auth = "signed_out" if row.get("authStatus") == "notLoggedIn" else "unknown"
     reachable = {"connected": True, "failed": False}.get(state) if isinstance(state, str) else None
     # The tool list may be cached, including while offline.
-    tools = len(row["tools"]) if row.get("toolsError") is None else None
+    tools = len(row["tools"]) if tools_error is None else None
     return item(
         key,
         enabled=False if state == "disabled" else None,
