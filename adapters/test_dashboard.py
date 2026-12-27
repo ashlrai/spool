@@ -276,6 +276,16 @@ class Dashboard(unittest.TestCase):
                 self.assertEqual(result, NOW + 3600 + minute * 60)
         self.assertEqual(len(calls), 20)
 
+    def test_matching_zone_names_do_not_build_browser_offsets(self):
+        counted = mock.Mock(wraps=D["zone_names"])
+        with mock.patch.dict(D["date_time"].__globals__, {"zone_names": counted}):
+            for day in range(1, 21):
+                self.assertEqual(
+                    D["date_time"](f"Jan {day}, 2030, 12:00 PM EST", ZONE),
+                    int(datetime.datetime(2030, 1, day, 12, tzinfo=ZONE).timestamp()),
+                )
+        self.assertEqual(counted.call_count, 0)
+
     def test_english_labels_do_not_use_locale_dependent_parsing(self):
         class NoLocaleParse(datetime.datetime):
             @classmethod
