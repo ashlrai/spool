@@ -142,13 +142,38 @@ class InventoryTests(unittest.TestCase):
         target.mkdir()
         (self.root / ".claude").rmdir()
         (self.root / ".claude").symlink_to(target, target_is_directory=True)
-        row = self.inspect("claude", "Commands:\n  agents [options]  Agents", {
-            ("agents", "--help"): "Usage: claude agents\n  --json\n"
-                                 "  --setting-sources <list>",
-            ACTIVE: "[]",
-        })
+        with patch.object(cloud, "WINDOWS", False):
+            row = self.inspect("claude", "Commands:\n  agents [options]  Agents", {
+                ("agents", "--help"): "Usage: claude agents\n  --json\n"
+                                     "  --setting-sources <list>",
+                ACTIVE: "[]",
+            })
         self.assertEqual(row["active_local"], 0)
         self.assertIn(ACTIVE, self.calls)
+
+    def test_windows_claude_scan_does_not_follow_a_linked_profile(self):
+        target = self.root / "target-claude"
+        target.mkdir()
+        profile = self.root / ".claude"
+        profile.rmdir()
+        profile.symlink_to(target, target_is_directory=True)
+        followed = []
+        real_stat = Path.stat
+
+        def stat_call(path, **how):
+            if path == profile and how.get("follow_symlinks", True):
+                followed.append(path)
+            return real_stat(path, **how)
+
+        with patch.object(cloud, "WINDOWS", True), patch.object(Path, "stat", stat_call):
+            row = self.inspect("claude", "Commands:\n  agents [options]  Agents", {
+                ("agents", "--help"): "Usage: claude agents\n  --json\n"
+                                     "  --setting-sources <list>",
+                ACTIVE: "[]",
+            })
+        self.assertEqual(followed, [])
+        self.assertIsNone(row["active_local"])
+        self.assertNotIn(ACTIVE, self.calls)
 
     def test_missing_count_protocol_or_profile_never_falls_back_to_history(self):
         top = "Commands:\n  agents [options]"
