@@ -1270,9 +1270,17 @@ impl Server {
     fn improve(&self, paused: bool, device: &Device) -> Result<Value> {
         let id = LOOP.to_owned();
         let (pool, name, action) = if paused {
-            (spec::read(&self.pool)?, "improve-pause", improve::Action::Pause { id })
+            (
+                spec::read(&self.pool)?,
+                "improve-pause",
+                improve::Action::Pause { id },
+            )
         } else {
-            (self.reviewed()?, "improve-continue", improve::Action::Continue { id })
+            (
+                self.reviewed()?,
+                "improve-continue",
+                improve::Action::Continue { id },
+            )
         };
         improve::run(&pool, &self.state, action)?;
         self.log(&device.id, name, None);
