@@ -304,6 +304,7 @@ class Discord:
         token = field(setup, "secret", r"[A-Za-z0-9._-]{40,120}", "bad_secret")
         self.person = field(setup, "person", r"[0-9]{16,20}", "bad_person")
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
+        self.app = self.name = None
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
         cursor = setup.get("cursor")
         try:
@@ -334,14 +335,17 @@ class Discord:
         return text
 
     def open(self):
-        app = self.api("GET", "/applications/@me")
+        # Retried until the person can be reached, so keep what does not change.
+        if self.app is None:
+            self.app = self.api("GET", "/applications/@me")["id"]
         say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
-            dict(client_id=app["id"], scope="bot", permissions=0)))
-        me = self.api("GET", "/users/@me")
+            dict(client_id=self.app, scope="bot", permissions=0)))
+        if self.name is None:
+            self.name = self.api("GET", "/users/@me")["username"]
         self.room = self.channel(
             self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
         )
-        return dict(name=me["username"], link="https://discord.com/channels/@me/" + self.room,
+        return dict(name=self.name, link="https://discord.com/channels/@me/" + self.room,
                     chat=self.room)
 
     def read(self):

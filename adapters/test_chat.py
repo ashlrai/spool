@@ -1720,6 +1720,18 @@ class ChatTests(unittest.TestCase):
                 bot.open()
         self.assertEqual(len(wire.sent), 3)
 
+    def test_discord_asks_who_it_is_once_while_it_cannot_reach_you(self):
+        wire, on = through((200, dict(id="1")), (200, dict(username="spool")),
+                           (403, {}), (403, {}), (200, dict(id="55")))
+        bot = chat.Discord(DISCORD)
+        with on, patch.object(chat, "say"):
+            for _ in range(2):
+                self.trouble("cannot_reach_you", bot.open)
+            self.assertEqual(bot.open()["name"], "spool")
+        self.assertEqual([row[2] for row in wire.sent],
+                         ["/api/v10/applications/@me", "/api/v10/users/@me"]
+                         + ["/api/v10/users/@me/channels"] * 3)
+
     def test_service_json_too_deep_to_parse_is_offline(self):
         _, on = through((200, b"[]"))
         with on, patch.object(chat.json, "loads", side_effect=RecursionError):
