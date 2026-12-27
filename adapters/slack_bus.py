@@ -519,7 +519,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None,
             continue
         current = stamp(ts)
         # A saved cursor from the far future would hide every later reply.
-        check(boundary < current < (int(time.time()) + 86400,))
+        check(boundary < current < divmod(int((time.time() + 86400) * 1000000), 1000000))
         boundary = current
         if row.get("subtype") == "tombstone":
             check(row.get("thread_ts") == thread and _scoped_row(packet, row))

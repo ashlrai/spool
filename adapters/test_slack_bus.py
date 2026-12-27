@@ -901,6 +901,26 @@ class SlackTests(unittest.TestCase):
                     bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
                 self.assertEqual(calls, ["thread"])
 
+    def test_the_one_day_reply_margin_keeps_the_fraction_of_the_clock(self):
+        root, near, far = "1700000000.000001", "1700086400.500000", "1700086400.900001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        rows = [dict(ts=root, text=BODY), dict(ts=near, thread_ts=root, text="answer")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}), \
+                patch.object(bus.time, "time", return_value=1700000000.9):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+            self.assertEqual((result["imported"], result["after"]), (1, near))
+            rows[1]["ts"] = far
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+
     def test_action_replies_do_not_block_later_replies(self):
         root, action, answer = (f"1700000000.00000{n}" for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
