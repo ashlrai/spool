@@ -865,6 +865,15 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(box.parse(self.html(box, page))["text"],
                              "status\n\ndone", style)
 
+    def test_html_mail_does_not_read_collapsed_table_rows(self):
+        box = chat.Email(EMAIL)
+        for style in ("visibility:collapse", "VISIBILITY: collapse !important"):
+            page = ("<table><tr><td>status</td></tr>"
+                    f'<tr style="{style}"><td>stop</td></tr>'
+                    "<tr><td>done</td></tr></table>")
+            self.assertEqual(box.parse(self.html(box, page))["text"],
+                             "status\n\ndone", style)
+
     def test_outlook_copied_thread_is_not_read_as_new_mail(self):
         box = chat.Email(EMAIL)
         page = ("<p>status</p><div id=\"divRplyFwdMsg\"><p>stop</p></div>"
