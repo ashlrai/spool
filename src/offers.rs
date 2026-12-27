@@ -172,8 +172,14 @@ fn touch(state: &Path) -> Result<()> {
             path.display()
         )
     })? {
-        // Well inside the day `by_itself` allows.
-        if marker_age_of(&m).is_some_and(|ago| ago < 36_000) {
+        // `by_itself` counts a day from the last check, so a kept marker gets its time.
+        if marker_age_of(&m).is_some_and(|ago| ago < 36_000)
+            && fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+                .is_ok()
+        {
             return Ok(());
         }
         ensure!(

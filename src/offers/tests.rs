@@ -1157,6 +1157,25 @@ fn touching_a_fresh_reset_marker_reuses_it_until_it_ages() {
 }
 
 #[test]
+fn a_check_that_keeps_the_reset_marker_still_counts_for_a_day() {
+    let d = tempfile::tempdir().unwrap();
+    touch(d.path()).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 3_600);
+    fs::File::options()
+        .write(true)
+        .open(d.path().join(OWN))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    MARKER_WRITES.with(|count| count.set(0));
+    touch(d.path()).unwrap();
+    assert_eq!(MARKER_WRITES.with(|count| count.get()), 0);
+    // Fifteen hours later it is still within a day.
+    assert!(marker_age(d.path()).unwrap() + 15 * 3_600 < 86_400);
+}
+
+#[test]
 fn hourly_checks_rewrite_the_reset_marker_every_ten_hours() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join(OWN);
