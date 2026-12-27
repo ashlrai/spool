@@ -1083,6 +1083,35 @@ fn a_future_reading_says_how_far_ahead_it_is_and_how_to_recover() {
 
 #[cfg(unix)]
 #[test]
+fn a_marker_linked_after_check_does_not_date_its_target() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    touch(d.path()).unwrap();
+    let marker = d.path().join(OWN);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    fs::File::options()
+        .write(true)
+        .open(&marker)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let victim = outside.path().join("victim");
+    let before = fs::metadata(&marker).unwrap().modified().unwrap();
+
+    touch_with(d.path(), |path| {
+        let found = meta(path)?;
+        fs::hard_link(path, &victim)?;
+        Ok(found)
+    })
+    .unwrap();
+
+    assert_eq!(fs::metadata(&victim).unwrap().modified().unwrap(), before);
+    assert!(single_link(&fs::metadata(&marker).unwrap()));
+    assert!(by_itself(d.path()));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_marker_swapped_for_a_link_does_not_date_its_target() {
     let d = tempfile::tempdir().unwrap();
     touch(d.path()).unwrap();
