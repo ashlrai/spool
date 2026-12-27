@@ -6,7 +6,6 @@ use super::{
     ship::Hub, title, unlinked,
 };
 use crate::{
-    cores,
     spec::{Map, Pool, digest},
     store::now,
     topology::Environment,
@@ -181,6 +180,10 @@ impl Offers {
 }
 
 impl Offer {
+    fn hosted(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| !s.over)
+    }
+
     /// Whether somebody may be at it. Their word holds it for a day, and so does
     /// a pull request from a fork after its last commit. Any other one holds it
     /// for a week. None of that goes on forever.
@@ -313,18 +316,27 @@ fn first(question: &str) -> &str {
 }
 
 /// Open the next job if there are too few.
-fn open(p: &mut Round, watch: &issues::Watch, hub: &Hub) -> Result<()> {
+fn open(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<()> {
+    let limit = p.program.offer;
+    if watch.at == 0 || limit == 0 {
+        return Ok(());
+    }
     let offers = &p.progress.tracker.offers;
-    let open: Vec<_> = offers.jobs.values().filter(|o| o.over.is_none()).collect();
-    // While this computer is the bottleneck, there is a job for each place elsewhere.
-    let waits = open.iter().filter(|o| !o.taken()).count();
-    if watch.at == 0
-        || open.len() >= p.program.offer
-            && (open.len() >= MOST || !cores::crowded() || waits >= cloud::free(p)?)
+    let (mut open, mut hosted, mut waiting) = (0, 0, false);
+    for offer in offers.jobs.values().filter(|o| o.over.is_none()) {
+        open += 1;
+        hosted += usize::from(offer.hosted());
+        waiting |= !offer.taken();
+    }
+    if open >= limit
+        && (open - hosted >= limit
+            || waiting
+            || p.program.cloud.is_empty()
+            || !cloud::has_place(p, &mut watch.offers.errands)?)
     {
         return Ok(());
     }
-    let mut offer = match &offers.opening {
+    let mut offer = match &p.progress.tracker.offers.opening {
         // Only a later look at GitHub can tell whether the last try did it.
         Some(offer) if watch.at < offer.at + LISTED => return Ok(()),
         Some(offer) => offer.clone(),
@@ -443,7 +455,7 @@ fn close(p: &mut Round, hub: &Hub) -> Result<()> {
             false => void(p, &offer, kept)?,
         };
         let Some(why) = why else {
-            kept += 1;
+            kept += usize::from(!offer.hosted());
             continue;
         };
         let (number, reason) = (number.to_string(), ["--reason", "not planned"]);

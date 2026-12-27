@@ -7,8 +7,8 @@ use super::{
     ship::Hub,
 };
 use crate::{
-    Permissions, health, pace,
-    spec::{Pool, unlimited},
+    Permissions, health,
+    spec::{Map, Pool, unlimited},
     store::{Ledger, change, now},
     transport,
 };
@@ -60,6 +60,7 @@ struct Errand {
 
 #[derive(Default)]
 pub struct Errands {
+    readiness: Map<health::Observation>,
     control: Option<Errand>,
     looks: BTreeMap<u64, Errand>,
 }
@@ -228,41 +229,57 @@ fn capped(pool: &Pool, id: &str) -> bool {
     !matches!(group.billing.as_str(), "api" | "credit") || group.limit < unlimited()
 }
 
-/// How many sessions could begin now on plans that have something left.
-pub fn free(p: &Round) -> Result<usize> {
-    let resting = &p.progress.tracker.offers.resting;
-    let rests = |id: &&String| resting.get(*id).is_some_and(|(until, _)| now() < *until);
+/// Whether one more offer has a place on a verified hosted worker.
+pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
+    let at = now();
     let ledger = Ledger::load(p.q.state)?;
-    let mut free = BTreeMap::new();
-    for id in p
-        .program
-        .cloud
-        .iter()
-        .filter(|id| !rests(id) && capped(p.pool, id))
-    {
+    for id in &p.program.cloud {
+        let resting = &p.progress.tracker.offers.resting;
+        if resting.get(id).is_some_and(|(until, _)| at < *until) || !capped(p.pool, id) {
+            continue;
+        }
         let units = u64::from(p.pool.resources[id].units);
         if p.affords(units)
             && ledger
                 .clone()
-                .stage_at(p.pool, std::slice::from_ref(id), now())
+                .stage_at(p.pool, std::slice::from_ref(id), at)
                 .is_ok()
         {
-            let slots = pace::writer(p.pool, &ledger, now(), id).free_slots;
-            free.insert(&p.pool.resources[id].group, slots);
+            match ready(p.pool, p.q.state, id, &mut errands.readiness) {
+                Ok(()) => return Ok(true),
+                Err(error) => {
+                    let why = (now() + REST, line(&error.to_string(), 300));
+                    p.progress.tracker.offers.resting.insert(id.clone(), why);
+                }
+            }
         }
     }
-    Ok(free.values().sum::<u64>() as usize)
+    Ok(false)
 }
 
 /// Give the next job that nobody has to a worker with a free place.
 fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u64>> {
+    if p.program.cloud.is_empty() {
+        return Ok(None);
+    }
     let (pool, state) = (p.pool, p.q.state);
     let offers = &p.progress.tracker.offers;
     let free = |offer: &Offer| {
         let known = p.program.area(&offer.area).is_some();
         known && offer.over.is_none() && offer.session.is_none() && !offer.taken()
     };
-    let Some((&number, offer)) = offers.jobs.iter().find(|(_, offer)| free(offer)) else {
+    let mut waiting = offers
+        .jobs
+        .iter()
+        .filter(|(_, offer)| free(offer))
+        .peekable();
+    if waiting.peek().is_none() {
+        return Ok(None);
+    }
+    let ledger = Ledger::load(state)?;
+    let Some((&number, offer)) =
+        waiting.find(|(_, offer)| !ledger.sessions.contains_key(&offer.job))
+    else {
         return Ok(None);
     };
     let job = offer.job.clone();
@@ -286,7 +303,10 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u
             let mut groups = ledger.stage_at(pool, std::slice::from_ref(&id), now())?;
             groups.pop().context("missing group")
         };
-        if !p.affords(units) || stage(&mut Ledger::load(state)?).is_err() {
+        if !p.affords(units) {
+            continue;
+        }
+        if stage(&mut ledger.clone()).is_err() {
             continue;
         }
         // Somebody can have taken it since the issues were last read.
@@ -296,7 +316,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u
             }
             return Ok(None);
         }
-        if let Err(error) = ready(pool, state, &id) {
+        if let Err(error) = ready(pool, state, &id, &mut watch.offers.errands.readiness) {
             let why = (now() + REST, line(&error.to_string(), 300));
             p.progress.tracker.offers.resting.insert(id, why);
             continue;
@@ -307,6 +327,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u
             .filter(|t| needs_remote(&t.provider))
             .and_then(|_| configured_remote(hub));
         let place = change(state, |ledger| {
+            ensure!(!ledger.sessions.contains_key(&job), "job already reserved");
             let place = (stage(ledger)?, now() + SHIFT);
             ledger.sessions.insert(job.clone(), place);
             Ok(())
@@ -333,7 +354,12 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u
 
 /// Whether a session can be started. That its name is in the program is the
 /// operator's permission.
-fn ready(pool: &Pool, state: &Path, id: &String) -> Result<()> {
+fn ready(
+    pool: &Pool,
+    state: &Path,
+    id: &String,
+    checked: &mut Map<health::Observation>,
+) -> Result<()> {
     let billing = pool.groups[&pool.resources[id].group].billing.clone();
     let may = Permissions {
         all_in: false,
@@ -341,11 +367,12 @@ fn ready(pool: &Pool, state: &Path, id: &String) -> Result<()> {
         live: true,
     };
     health::authorize(pool, &may, id)?;
-    health::require(
-        &health::inspect(pool, state, &may, once(id)),
-        &may,
-        once(id),
-    )
+    if health::require(checked, &may, once(id)).is_err() {
+        let seen = health::inspect(pool, state, &may, once(id));
+        health::require(&seen, &may, once(id))?;
+        *checked = seen;
+    }
+    Ok(())
 }
 
 fn needs_remote(maker: &str) -> bool {
