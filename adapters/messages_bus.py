@@ -128,6 +128,12 @@ def bridge(args):
     for path in (args.spool, args.pool):
         check(path.root == "/" and ".." not in path.parts, "invalid_paths")
         try:
+            try:
+                os.readlink(path.parent)
+            except OSError:
+                pass
+            else:
+                raise Hold("invalid_paths")
             info = os.lstat(path)
             regular = stat.S_ISREG(info.st_mode)
             if regular and info.st_uid != 0 and euid is None:

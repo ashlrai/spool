@@ -1295,6 +1295,23 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("remove write permission for the group and others", result["next"])
                 runner.assert_not_called()
 
+    def test_symlinked_parent_is_held_before_the_engine_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "trusted"
+            directory.mkdir()
+            engine = directory / "spool"
+            pool = directory / "pool.json"
+            engine.touch(mode=0o700)
+            pool.touch(mode=0o600)
+            link = Path(root) / "link"
+            link.symlink_to(directory, target_is_directory=True)
+            for spool, source in [(link / "spool", pool), (engine, link / "pool.json")]:
+                self.args.__dict__.update(action="preview", spool=spool, pool=source)
+                with patch.object(bus.subprocess, "run") as runner:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                        bus.bridge(self.args)
+                runner.assert_not_called()
+
     def test_privileged_engine_is_held_before_any_subprocess_runs(self):
         self.args.__dict__.update(action="preview", spool=Path("/trusted/spool"),
                                   pool=Path("/trusted/pool.json"))
