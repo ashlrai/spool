@@ -453,7 +453,7 @@ def serve(folders, room, bwrap=None):
         method, given = frame.get("method"), frame.get("params")
         given = given if isinstance(given, dict) else {}
         if method == "notifications/cancelled" and "id" not in frame and "requestId" in given:
-            for call in by_id.pop(frozen(given["requestId"]), ()):
+            if call := by_id.pop(frozen(given["requestId"]), None):
                 call.request = cancelled
                 call.stop()
         if "id" not in frame:
@@ -485,7 +485,7 @@ def serve(folders, room, bwrap=None):
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))
                     call.key = key
-                    by_id.setdefault(key, set()).add(call)
+                    by_id[key] = call
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
                     text = f"The command did not start: {error}. Wait for running commands to finish or cancel them, then retry."
@@ -524,10 +524,8 @@ def serve(folders, room, bwrap=None):
                     calls.remove(call)
                     watching = None
                     request = call.request
-                    if group := by_id.get(key := call.key):
-                        group.discard(call)
-                        if not group:
-                            del by_id[key]
+                    if by_id.get(call.key) is call:  # Once cancelled, its ID can belong to a newer one.
+                        del by_id[call.key]
                     result = call.result()
                     if request is not cancelled:
                         say(request, result=result)
