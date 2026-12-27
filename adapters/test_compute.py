@@ -2325,6 +2325,12 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_processor(raw), "Example CPU")
         self.assertEqual(scanned, first)
 
+    def test_linux_processor_checks_a_refused_name_once_for_all_cores(self):
+        raw = "model name: unknown\n" * 100 + "hardware: Example board\n"
+        with patch.object(m, "label", wraps=m.label) as checked:
+            self.assertEqual(m.linux_processor(raw), "Example board")
+        self.assertEqual(checked.call_count, 2)
+
     def test_a_placeholder_manufacturer_is_not_part_of_the_model_name(self):
         def read(_path, name):
             return {"SystemProductName": "PRIME B650", "SystemManufacturer": "System manufacturer"}.get(name)

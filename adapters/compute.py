@@ -230,14 +230,19 @@ def text_lines(raw, **kwargs):
 
 
 def linux_processor(raw):
+    refused = set()  # Every core repeats its line.
     for line in text_lines(raw, newline=None):
         separator = line.find(":")
         if separator < 0:
             continue
         if line[:separator].strip().lower() in ("model name", "cpu model", "hardware"):
-            found = label(line[separator + 1:])
+            value = line[separator + 1:]
+            if value in refused:
+                continue
+            found = label(value)
             if found:
                 return found
+            refused.add(value)
     return None
 
 
