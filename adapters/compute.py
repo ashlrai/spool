@@ -40,7 +40,7 @@ SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]*t?[ \t]+(?:(?:(?:-X|-W|--check-has
                     r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
 SERVER_BYTES = re.compile(SERVER.pattern.replace(r"\w", r"\S").encode("ascii"), re.I)
 PS_FIELDS = re.compile(rb"\s*(\S+)\s+(\S+)\s+")
-CPU_TIME = re.compile(rb"(?:([0-9]+)-)?((?:[0-9]+:)*[0-9]+(?:\.[0-9]+)?)")
+CPU_TIME = re.compile(rb"(?:([0-9]+)-)?((?:[0-9]+:){1,2}[0-9]+(?:\.[0-9]+)?)")
 
 
 class ExplainedError(ValueError):
