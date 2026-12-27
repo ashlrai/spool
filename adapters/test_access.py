@@ -1366,6 +1366,20 @@ class Readiness(unittest.TestCase):
         link.symlink_to(other)
         self.assertIsNone(fresh.executable("codex"))
 
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_a_path_link_to_a_name_with_a_separator_does_not_stop_every_probe(self):
+        real, other = self.root / ("one" + os.pathsep + "two"), self.root / "other"
+        link = self.root / "link"
+        real.mkdir()
+        other.mkdir()
+        link.symlink_to(real)
+        spec = importlib.util.spec_from_file_location("separator_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, PATH=os.pathsep.join(map(str, (link, other)))):
+            spec.loader.exec_module(fresh)
+        self.assertEqual(fresh.SEARCH, (other,))
+        self.assertEqual(fresh.environment(self.root, False)["PATH"], str(other))
+
     def test_a_path_link_to_a_unc_share_is_not_searched(self):
         spec = importlib.util.spec_from_file_location("unc_access", access.__file__)
         fresh = importlib.util.module_from_spec(spec)

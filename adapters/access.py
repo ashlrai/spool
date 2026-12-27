@@ -37,7 +37,8 @@ COMMANDS = {
 }
 def local_folders(paths):
     return tuple(dict.fromkeys(p for p in paths
-                               if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
+                               # A link's target can have a name that would split PATH and fail every probe.
+                               if p.is_absolute() and os.pathsep not in str(p) and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 
 
 # Nested shells often repeat PATH entries. Every provider would search them again.
