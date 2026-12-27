@@ -1087,6 +1087,19 @@ class MainTests(unittest.TestCase):
             self.assertIsNone(newcomer.main(["try", FEDORA]))
         self.assertEqual(attempt.call_args.args[1], "v9.8.7")
 
+    def test_plain_output_is_not_walked_character_by_character(self):
+        steps = []
+
+        class Counted(str):
+            def __iter__(self):
+                for char in str.__iter__(self):
+                    steps.append(char)
+                    yield char
+
+        text = Counted("plain output " * 1000)
+        self.assertEqual(newcomer.visible(text), text)
+        self.assertEqual(steps, [])
+
     def test_visible_only_drops_control_characters(self):
         self.assertEqual(newcomer.visible("a\rb"), "ab")
         self.assertEqual(newcomer.visible("\x1b[31mhi"), "[31mhi")

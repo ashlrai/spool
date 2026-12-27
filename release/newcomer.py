@@ -96,12 +96,16 @@ TITLE = "What people install does not work on every system"
 STATE = re.compile(r"^<!-- newcomer (.*) -->\r?$", re.M)
 ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*(?:[@-~]|$)|\x1b[\]PX^_][^\x07\x1b\x9c\n]*(?:\x07|\x9c|\x1b\\)?|\x1b[ -/]*[0-~]|\x1b.")
 
+PLAIN_ASCII = re.compile(r"[\n\t -~]*")
+
 # What is needed of what this workflow wrote, and how many comments an issue has.
 AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
             '{number, body: (.body // ""), comments}')
 
 
 def visible(text):
+    if PLAIN_ASCII.fullmatch(text):
+        return text
     categories = {}
     return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or
                    (categories[c] if c in categories else categories.setdefault(c, unicodedata.category(c)))[0] != "C")
