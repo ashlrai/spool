@@ -538,7 +538,11 @@ func grantRows<Element: Equatable>(
                 try check(field(info,"AXRole") == "AXPopUpButton" && field(info,kAXElementBusyAttribute) == nil
                           && field(info,"AXTitle") == "More info" && field(info,"AXDescription") == "More info")
             }
-            try check(try value(only(leaves)) == headings[index])
+            if index == 0 {
+                try check(leaves.count == 1)
+            } else {
+                try check(try value(only(leaves)) == headings[index])
+            }
         }
         candidates.append((table,rows))
     }

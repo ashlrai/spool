@@ -1018,8 +1018,9 @@ for name in Array(repeating:" Export  CSV ",count:100) + Array(repeating:" Next\
     precondition(found == (name == " Next\npage "))
 }
 precondition(paginationChecks == 2 && normalizations == 2)
-var headerReads = 0, rowCountReads = [String:Int]()
+var headerReads = 0, headerValueReads = 0, rowCountReads = [String:Int]()
 let counted = try grantRows(area,site:site,account:label,field:{ node, key in
+    if node === headers.items[0].items[0] && key == "AXValue" { headerValueReads += 1 }
     if node === table && ["AXRowCount","AXARIARowCount"].contains(key) {
         rowCountReads[key,default:0] += 1
         return String(table.items.count)
@@ -1029,7 +1030,7 @@ let counted = try grantRows(area,site:site,account:label,field:{ node, key in
     if node === headers.items[0] && key == "AXChildren" { headerReads += 1 }
     return node.nodes(key)
 })
-precondition(counted.rows == expected && headerReads == 1)
+precondition(counted.rows == expected && headerReads == 1 && headerValueReads == 1)
 precondition(rowCountReads == ["AXRowCount":1,"AXARIARowCount":1])
 precondition(capture() == expected && capture("Other") == nil)
 do {
