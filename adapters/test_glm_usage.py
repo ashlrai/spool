@@ -363,6 +363,18 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--fetch", reason="timed out")
         self.assertEqual(len(tried), 1)
 
+    def test_refused_connection_names_the_host_and_how_to_recover(self):
+        self.connection.request.side_effect = ConnectionRefusedError(PRIVATE)
+        for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(
+                    envelope(SHORT),
+                    *args,
+                    reason="The connection to api.z.ai was refused. Check your network and firewall settings, then try again.",
+                )
+        self.response.read.assert_not_called()
+        self.assertEqual(self.connection.close.call_count, 3)
+
     def test_dns_failure_names_the_host_and_how_to_recover(self):
         self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
         self.invoke(
