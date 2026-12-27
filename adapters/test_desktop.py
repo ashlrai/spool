@@ -296,6 +296,18 @@ class DesktopTests(unittest.TestCase):
                 "Restore the original file or use an offline mode listed in --help.\n",
             )
 
+    def test_deeply_nested_helper_output_is_named(self):
+        self.read.side_effect = [b"[]", b""]
+        out, err = io.StringIO(), io.StringIO()
+        with patch("desktop.json.loads", side_effect=RecursionError), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. desktop.swift printed JSON nested too deeply. "
+            "Restore the original file or use an offline mode listed in --help.\n",
+        )
+
     def test_non_json_constants_in_helper_output_are_named(self):
         for payload in (b"NaN", b"Infinity", b"-Infinity"):
             with self.subTest(payload=payload):

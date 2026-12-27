@@ -491,6 +491,11 @@ def main(argv):
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             try:
                 rows = read_rows()
+            except RecursionError:
+                raise Failure(
+                    "No display reading. desktop.swift printed JSON nested too deeply. "
+                    "Restore the original file or use an offline mode listed in --help."
+                )
             except (UnicodeDecodeError, json.JSONDecodeError):
                 raise Failure(
                     "No display reading. desktop.swift did not print one UTF-8 JSON document. "
