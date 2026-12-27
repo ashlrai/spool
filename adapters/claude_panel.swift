@@ -7,7 +7,7 @@ import Carbon
 import Foundation
 
 enum PanelError: Error, Equatable {
-    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeCopies, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
+    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeCopies, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants, redeemCharge
     var stopsPolling: Bool {
         self == .chromeNotRunning || self == .chromeCopies || self == .accessibility || self == .automation
     }
@@ -1125,7 +1125,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         // A charge can be named by the dialog, a picture or a group, not only in prose.
         let labels=([modal]+items).flatMap{nameParts($0)}
             .joined(separator:" ").lowercased()
-        try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","paid","purchase","bill","subscribe","add credits","enable","cost","fee","price","dollar","usd"].contains(where:{labels.contains($0)}))
+        try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","paid","purchase","bill","subscribe","add credits","enable","cost","fee","price","dollar","usd"].contains(where:{labels.contains($0)}), .redeemCharge)
         let controls=items.filter{role($0)=="AXButton"}
         var confirmButtons=[AXUIElement]()
         for control in controls {
@@ -1208,6 +1208,8 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
         return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button exactly, including its Unicode form, and that only one matching account button is shown; copy the button text into `browser.json` and try again.\n"
     case .partialGrants:
         return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again.\n"
+    case .redeemCharge:
+        return "Spool stopped before confirming a free weekly reset on \(page) because the confirmation did not look free: it mentioned cost, payment, buying, upgrading or a currency amount. No confirmation was pressed. Inspect the dialog in Chrome; confirm it yourself only if it is the free weekly reset you intended, and otherwise close it. Do not retry while the wording is unchanged.\n"
     case .unavailable:
         if arguments.first == "--redeem-free" {
             return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
@@ -1232,7 +1234,7 @@ func claudeReadExitCode(_ arguments: [String], _ error: Error) -> Int32 {
     case .chromeActive: return 44
     case .pageMissing: return 45
     case .unavailable, .chromeCopies: return 46
-    case .arguments, .accountInput, .accountMismatch, .partialGrants: return 1
+    case .arguments, .accountInput, .accountMismatch, .partialGrants, .redeemCharge: return 1
     }
 }
 

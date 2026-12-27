@@ -1299,6 +1299,7 @@ var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads 
 var onPress: (() -> Void)? = nil
 var moveConfirm = false
 var renameConfirm = false
+var lastRedeemError: PanelError? = nil
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0, urlReads = 0
@@ -1638,7 +1639,16 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     valueReads = [:]
     subroleReads = [:]
     nameReads = 0
-    let done = (try? redeem(view,deadline:deadline,remaining:0)) != nil
+    var done = false
+    do {
+        try redeem(view,deadline:deadline,remaining:0)
+        done = true
+        lastRedeemError = nil
+    } catch let error as PanelError {
+        lastRedeemError = error
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
     precondition(pressed == (done ? [reset,confirm] : [reset]))
     precondition(!done || parentReads.values.reduce(0,+) > 0)
     precondition(valueReads.values.allSatisfy { $0 <= 1 })
@@ -1684,6 +1694,8 @@ precondition(valueReads[privateText] == nil)
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
+precondition(lastRedeemError != nil && String(describing:lastRedeemError!) == "redeemCharge")
+precondition(panelFailure(["--redeem-free","15","5"], lastRedeemError!).contains("No confirmation was pressed"))
 for wording in ["This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars","Total USD5.00","You will be billed for this reset","This is a paid reset"] {
     precondition(!confirms([node("AXStaticText",["AXValue":wording])]))
 }
