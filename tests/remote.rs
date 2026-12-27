@@ -1288,7 +1288,13 @@ esac
     fs::write(root.join("statuses"), "").unwrap();
     let off = factory.json(&["remote", "connect", "--off"]);
     assert_eq!((&off["connected"], asked().as_str()), (&json!(false), ""));
-    assert_eq!(fs::read_to_string(root.join("statuses")).unwrap().lines().count(), 1);
+    assert_eq!(
+        fs::read_to_string(root.join("statuses"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 
     set("{}");
     fs::write(root.join("unapproved"), "").unwrap();
