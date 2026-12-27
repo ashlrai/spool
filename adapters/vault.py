@@ -61,7 +61,10 @@ def trust():
         and not context.cert_store_stats()["x509_ca"]
         and not ssl.get_default_verify_paths().capath
     ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
+        try:
+            context.load_verify_locations("/etc/ssl/cert.pem")
+        except OSError:
+            raise Refused(500, "the root certificates in /etc/ssl/cert.pem could not be read, so nothing was sent; restore that file or install certificates for this Python, then try again") from None
     return context
 
 

@@ -1613,6 +1613,24 @@ class VaultTests(unittest.TestCase):
         # An earlier test may have loaded them already.
         self.assertLessEqual(load.call_count, 1)
 
+    def test_missing_root_certificates_are_not_called_a_network_failure(self):
+        context = MagicMock()
+        context.cert_store_stats.return_value = {"x509_ca": 0}
+        context.load_verify_locations.side_effect = FileNotFoundError
+        vault.trust.cache_clear()
+        self.addCleanup(vault.trust.cache_clear)
+        with patch.object(vault.ssl, "SSLContext", return_value=context), \
+             patch.object(vault.ssl, "get_default_verify_paths", return_value=MagicMock(capath=None)), \
+             patch.object(vault.sys, "platform", "darwin"):
+            reply = self.ask("/api.other.dev/v1/x", Authorization="spool-other")
+            error = json.loads(reply.read())["error"]
+            self.assertEqual(reply.status, 500)
+            self.assertIn("/etc/ssl/cert.pem could not be read, so nothing was sent", error)
+            self.assertNotIn("check the network", error)
+            # The failure is not kept, so a restored file works without a restart.
+            context.load_verify_locations.side_effect = None
+            self.assertIs(vault.trust(), context)
+
     def test_each_percent_encoding_is_built_once_per_key(self):
         class Secret(bytes):
             passes = 0
