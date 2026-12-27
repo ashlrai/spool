@@ -1101,6 +1101,28 @@ class MainTests(unittest.TestCase):
         self.assertEqual(person.container, "box")
         self.assertEqual(start.call_count, 4)
 
+    def test_a_timed_out_container_start_does_not_start_a_second_one(self):
+        containers = []
+
+        def start(*argv, **options):
+            if argv[:2] == ("docker", "run"):
+                name = argv[argv.index("--name") + 1] if "--name" in argv else str(len(containers))
+                if name in containers:
+                    return 1, "", "The container name is already in use.\n"
+                containers.append(name)
+                if len(containers) == 1:
+                    return 1, "", f"It took more than {newcomer.SECONDS} seconds.\n"
+                return 0, name + "\n", ""
+            if argv[:2] == ("docker", "start"):
+                return 0, argv[2] + "\n", ""
+            return 0, "", ""
+
+        with patch.object(newcomer, "start", start), \
+                patch.object(tempfile, "mkdtemp", return_value="room"):
+            person = newcomer.Person("sh", "alpine:3.22", None)
+        self.assertEqual(person.container, containers[0])
+        self.assertEqual(len(containers), 1)
+
     def test_plain_output_is_not_walked_character_by_character(self):
         steps = []
 

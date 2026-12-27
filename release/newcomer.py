@@ -176,7 +176,13 @@ class Person:
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
-            self.container = need_twice("docker", "run", "--detach", "--workdir", "/root", image, "sleep", "2147483647")
+            name = f"spool-newcomer-{os.urandom(8).hex()}"
+            run = ("docker", "run", "--detach", "--name", name, "--workdir", "/root", image, "sleep", "2147483647")
+            try:
+                self.container = need_twice(*run)
+            except RuntimeError:
+                # A timed-out start may have made the container without saying so.
+                self.container = need("docker", "start", name)
             self.inside, self.python = ["docker", "exec", self.container], "python3"
             need_twice(*self.inside, *self.shell, PREPARE)
         elif app == DEBIAN:
