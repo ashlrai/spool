@@ -1551,6 +1551,17 @@ class DevinCommandTests(unittest.TestCase):
                 [["--help"], ["auth", "status", "--process-model", "in-process"]],
             )
 
+    def test_hyphenated_signed_in_failure_never_fetches_the_model_catalog(self):
+        for failure in ("Signed-in: failed", "Logged-in failed"):
+            self.account = f"Signed in\nPlan: Max\n{failure}"
+            self.args.clear()
+            with self.subTest(failure=failure), self.assertRaises(ValueError):
+                devin.permit(HIGH)
+            self.assertEqual(
+                self.args,
+                [["--help"], ["auth", "status", "--process-model", "in-process"]],
+            )
+
     def test_whitespace_sign_in_failure_never_fetches_the_model_catalog(self):
         for failure in ("Sign in: failed", "Log in failed", "Sign\tin: unsuccessful", "Log\nin: failure"):
             self.account = f"Signed in\nPlan: Max\n{failure}"
