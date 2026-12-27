@@ -310,7 +310,7 @@ def cached_help_fields(text, usage, windows):
         plain = plain.replace("\r\n", "\n")
     require(not re.search(r"[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]", plain))
     require(usage_pattern(usage, windows).search(plain))
-    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
+    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)*--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     matches = {}
     # Only a page naming a table can list commands: do not walk the others.

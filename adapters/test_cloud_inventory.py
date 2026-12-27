@@ -1461,6 +1461,11 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["local"])
         self.assertEqual(row["evidence"], [])
 
+    def test_multiple_short_aliases_preserve_the_long_flag(self):
+        row = self.inspect("claude", "Options:\n  -p, -P, --print  Print response\n")
+        self.assertTrue(row["local"])
+        self.assertEqual(row["evidence"], ["claude_print"])
+
     def test_long_flags_with_trailing_short_aliases_are_parsed(self):
         flags, _ = cloud.help_fields(
             "Usage: claude [OPTIONS]\nOptions:\n  --print, -p  Print response\n  --cloud, -c  Cloud\n",
