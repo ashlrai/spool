@@ -305,16 +305,24 @@ export async function collect(query, options, config) {
     listed = true;
     check(Array.isArray(commands));
     let usage;
+    const checked = new Set();
+    const matchesUsage = (value) => {
+      check(typeof value === "string");
+      if (checked.has(value)) return false;
+      if (namesUsage(value)) return true;
+      checked.add(value);
+      return false;
+    };
     for (const item of commands) {
       check(Object.hasOwn(item, "name"));
       const name = item.name;
       const list = item.aliases;
       check(list === undefined || Array.isArray(list));
-      if (namesUsage(name)) {
+      if (matchesUsage(name)) {
         check(!usage && name === "usage" && Object.hasOwn(item, "builtin") && item.builtin === true);
         usage = true;
       }
-      for (const alias of list ?? []) check(!namesUsage(alias));
+      for (const alias of list ?? []) check(!matchesUsage(alias));
     }
     if (!usage) {
       throw told("Claude Code did not list its built-in /usage command. Run claude update, then run spool usage --refresh.");

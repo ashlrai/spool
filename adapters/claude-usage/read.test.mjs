@@ -1140,6 +1140,26 @@ test("unsupported, custom and shadowed names close input without submitting a pr
   }
 });
 
+test("match repeated command aliases only once", async () => {
+  const commands = [builtin, ...Array.from({ length: 100 }, (_, i) => ({
+    name: `cmd-${i}`, aliases: ["other"],
+  }))];
+  const original = RegExp.prototype.exec;
+  let matches = 0;
+  RegExp.prototype.exec = function (text) {
+    if (text === "other" && this.source.includes("[Uu]")) matches++;
+    return original.call(this, text);
+  };
+  let sample;
+  try {
+    sample = await collect(mock(commands, events(), {}), {}, {});
+  } finally {
+    RegExp.prototype.exec = original;
+  }
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(matches, 1);
+});
+
 test("compare command names without rewriting them", async () => {
   const commands = [
     builtin,
