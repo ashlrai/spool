@@ -1984,6 +1984,17 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_json_integer_limit_does_not_depend_on_runtime_limits(self):
+        if hasattr(sys, "set_int_max_str_digits"):
+            digits = sys.get_int_max_str_digits()
+            sys.set_int_max_str_digits(10000)
+            self.addCleanup(sys.set_int_max_str_digits, digits)
+        exported = self.chat.read_bytes()
+        self.chat.write_bytes(exported[:2] + b"\"padding\":" + b"9" * 5000 + b"," + exported[2:])
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+            self.convert(*args)
+
     def test_malformed_chatgpt_conversation_reports_refused_reason(self):
         args = self.args("chatgpt", self.chat, *SCOPE)
         for mutate, reason in (

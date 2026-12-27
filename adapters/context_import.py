@@ -25,6 +25,7 @@ PROJECT = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "GROK.md", "SPOOL.md", "CONTRI
 ARCHIVE_LIMIT = 32 * 1024 * 1024
 JSON_LIMIT = 16 * 1024 * 1024
 JSON_DEPTH = 128
+JSON_INTEGER_DIGITS = 4300
 TEXT_LIMIT = 256 * 1024
 NOTE_LIMIT = 4096
 TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -100,9 +101,14 @@ def decode(raw):
         require(math.isfinite(number))
         return number
 
+    def integer(value):
+        require(len(value.lstrip("-")) <= JSON_INTEGER_DIGITS)
+        return int(value)
+
     try:
         return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique,
-                          parse_float=finite, parse_constant=lambda _: require(False))
+                          parse_float=finite, parse_int=integer,
+                          parse_constant=lambda _: require(False))
     except (UnicodeDecodeError, ValueError):
         raise Refused("unsupported_format")
 
