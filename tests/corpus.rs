@@ -2570,6 +2570,52 @@ fn odd_each_fingerprints_each_example_once() {
 }
 
 #[test]
+fn colliding_valid_examples_are_all_checked_by_the_reader() {
+    use std::{collections::hash_map::DefaultHasher, hash::Hasher, time::Duration};
+    let collide = |text: &[u8]| {
+        if text == b"a" || text == b"b" {
+            [0, 0]
+        } else {
+            let mut hash = DefaultHasher::new();
+            hash.write(text);
+            [hash.finish(), text.len() as u64]
+        }
+    };
+    let failed = std::panic::catch_unwind(|| {
+        odd::each_with(
+            vec![b"a", b"b"],
+            |text| text != b"b",
+            Duration::from_secs(60),
+            collide,
+        );
+    });
+    let error = failed.expect_err("a colliding refused example was skipped");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(error.contains("input 2 (1 bytes)"), "{error}");
+    assert!(error.contains("example 2 in the supplied list"), "{error}");
+
+    let failed = std::panic::catch_unwind(|| {
+        odd::each_with(
+            vec![b"a", b"b"],
+            |text| {
+                assert!(text == b"a" || text == b"b", "broke");
+                true
+            },
+            Duration::from_secs(60),
+            collide,
+        );
+    });
+    let error = failed.expect_err("a panicking reader was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(error.contains("input 3 ("), "{error}");
+    assert!(error.contains("odd text 1 ("), "{error}");
+    assert!(
+        error.contains("save what the reader gets on call 3)"),
+        "{error}"
+    );
+}
+
+#[test]
 fn odd_each_drops_examples_after_copying_them() {
     use std::sync::{
         Arc,

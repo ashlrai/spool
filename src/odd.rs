@@ -499,19 +499,19 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 .map(|(range, ..)| &bytes[range.clone()])
                 .collect();
             let mut known = HashMap::with_capacity(distinct.saturating_add(MANY));
-            let mut give = |text: &[u8], key: [u64; 2]| {
-                let input = known.len() + 1;
-                unseen(&mut known, key, |_| {
-                    *now.lock().unwrap() = (input, text.len(), false);
-                    hide_reader_panics();
-                    read(text)
-                })
+            let mut inputs = 0usize;
+            let mut call = |text: &[u8]| {
+                inputs += 1;
+                *now.lock().unwrap() = (inputs, text.len(), false);
+                hide_reader_panics();
+                read(text)
             };
             for (&text, &(_, position, key)) in examples.iter().zip(&unique) {
                 reading_example.store(position, Ordering::Release);
-                if stopped.load(Ordering::Acquire) || give(text, key) == Some(false) {
+                if stopped.load(Ordering::Acquire) || !call(text) {
                     return Err(position);
                 }
+                known.insert(key, ());
             }
             reading_example.store(0, Ordering::Release);
             drop(unique);
@@ -521,7 +521,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             Ok(std::iter::from_fn(|| {
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     odd.fill_with(total, pick, &mut text);
-                    give(&text, fingerprint(&text))
+                    unseen(&mut known, fingerprint(&text), |_| call(&text))
                 })
             })
             .flatten()
