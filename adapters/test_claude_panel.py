@@ -1288,6 +1288,9 @@ precondition(grantError() == .unavailable)
 table.fields["AXRowCount"] = nil
 table.items = [headers]+Array(repeating:active,count:33)
 precondition(grantError() == .partialGrants)
+let tooManyRows = panelFailure(flags+["--reload"], grantError()!)
+precondition(tooManyRows.contains("more than 32 rows") && tooManyRows.contains("Safari"))
+precondition(tooManyRows.contains("dashboard.py --help") && tooManyRows.contains("spool observe"))
 table.items = [headers]
 table.fields["AXRowCount"] = "14"
 precondition(grantError() == .partialGrants)

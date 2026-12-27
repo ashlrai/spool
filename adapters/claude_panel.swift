@@ -1210,7 +1210,7 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .accountMismatch:
         return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button exactly, including its Unicode form, and that only one matching account button is shown; copy the button text into `browser.json` and try again.\n"
     case .partialGrants:
-        return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again.\n"
+        return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again. If there are more than 32 rows, read the page once in Safari with dashboard.py and pass its output to `spool observe`. Run `python3 -I dashboard.py --help` in the pool's folder for instructions.\n"
     case .redeemCharge:
         return "Spool stopped before confirming a free weekly reset on \(page) because the confirmation did not look free: it mentioned cost, payment, buying, upgrading or a currency amount. No confirmation was pressed. Inspect the dialog in Chrome; confirm it yourself only if it is the free weekly reset you intended, and otherwise close it. Do not retry while the wording is unchanged.\n"
     case .tooManyWindows:
