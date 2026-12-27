@@ -424,6 +424,7 @@ def main(argv):
                     outcome = []
                     stopped = threading.Event()
                     is_stopped = stopped.is_set
+                    monotonic = time.monotonic
 
                     def read_stdin():
                         try:
@@ -438,20 +439,21 @@ def main(argv):
                                     extend(chunk)
                                     size = len(raw)
                                 if not chunk or size > MAX_BYTES:
-                                    outcome.append(None)
+                                    outcome.append((monotonic(), None))
                                     break
                         except BaseException as exc:
-                            outcome.append(exc)
+                            outcome.append((monotonic(), exc))
 
                     reader = threading.Thread(target=read_stdin, daemon=True)
                     reader.start()
+                    deadline = monotonic() + 15
                     try:
                         reader.join(15)
                     finally:
                         stopped.set()
                     # A stopped reader also exits, so only its own record shows complete input.
-                    timed_out = not outcome
-                    if not timed_out and outcome[0] is not None:
+                    timed_out = not outcome or outcome[0][0] > deadline
+                    if not timed_out and outcome[0][1] is not None:
                         raise OSError("Standard input could not be read") from None
                 except (AttributeError, OSError, ValueError, RuntimeError):
                     raise Failure(

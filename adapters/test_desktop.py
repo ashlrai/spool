@@ -1822,6 +1822,76 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertIn("did not finish within 15 seconds", err.getvalue())
 
+    def test_stdin_completed_after_timeout_is_not_accepted(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        threads = []
+        reader_threads = set()
+        test_case = self
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        real_join = threading.Thread.join
+        real_monotonic = time.monotonic
+
+        class OpenInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((payload, None))
+
+            def read(self, _limit):
+                reader_threads.add(threading.get_ident())
+                chunk = next(self.chunks)
+                if chunk is None:
+                    entered.set()
+                    release.wait()
+                    return b""
+                return chunk
+
+        def join(reader, _timeout):
+            threads.append(reader)
+            test_case.assertTrue(entered.wait(2))
+
+        patched_events = []
+
+        class StoppedEvent(threading.Event):
+            def __init__(self):
+                super().__init__()
+                patched_events.append(self)
+
+            def set(self):
+                if self is patched_events[0]:
+                    release.set()
+                    real_join(threads[0], 2)
+                    test_case.assertFalse(threads[0].is_alive())
+                super().set()
+
+        def monotonic():
+            offset = 16.0 if threading.get_ident() in reader_threads else 0.0
+            return real_monotonic() + offset
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", OpenInput()),
+            patch("threading.Thread.join", join),
+            patch("threading.Event", StoppedEvent),
+            patch("desktop.time.time", return_value=NOW),
+            patch("desktop.time.monotonic", monotonic),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input did not finish within 15 seconds. "
+            "Close it after the included balance shown in --demo.\n",
+        )
+
     def test_stdin_chunk_completed_after_stop_is_not_accepted(self):
         import threading
 
