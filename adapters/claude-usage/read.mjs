@@ -31,6 +31,9 @@ function check(value) {
 
 const empty = (v) => v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length;
 const none = (v) => Array.isArray(v) && !v.length;
+// Unlike an assignment, this never runs an inherited setter.
+const put = (object, key, value) =>
+  Object.defineProperty(object, key, { value, enumerable: true, configurable: true, writable: true });
 
 function remainingBps(percent) {
   check(Number.isFinite(percent) && percent >= 0 && percent <= 100);
@@ -113,9 +116,7 @@ export function observation(report, options, now) {
       throw new Error("Unmapped usage window");
     }
     check(!Object.hasOwn(windows, id));
-    Object.defineProperty(windows, id, {
-      value: reading(row, now), enumerable: true, configurable: true, writable: true,
-    });
+    put(windows, id, reading(row, now));
   }
   check(Object.hasOwn(windows, "claude-week"));
   const why = [];
@@ -192,23 +193,15 @@ function inventory(rows) {
       groups.set(id, group);
     }
     seen.set(key, id);
-    Object.defineProperty(group.entries, key, {
-      value: { model: id, place: group.place, efforts: efforts(row) },
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    put(group.entries, key, { model: id, place: group.place, efforts: efforts(row) });
     group.present |= key === "default" ? 2 : key === id ? 4 : 1;
   }
   check(groups.size > 0);
   const models = {};
-  const own = (key, value) => Object.defineProperty(models, key, {
-    value, enumerable: true, configurable: true, writable: true,
-  });
   for (const [id, { entries, family, present }] of groups) {
-    if (present & 1) own(family, entries[family]);
-    if (present & 2) own("default", entries.default);
-    if (present & 4) own(id, entries[id]);
+    if (present & 1) put(models, family, entries[family]);
+    if (present & 2) put(models, "default", entries.default);
+    if (present & 4) put(models, id, entries[id]);
   }
   return models;
 }
