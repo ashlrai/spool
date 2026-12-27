@@ -170,6 +170,8 @@ def fetch(connections=None, *, key=None):
         response = connection.getresponse()
         status = response.status
         refuse(status)
+        if status == 404:
+            raise QuotaError("The quota endpoint was not found. Check Z.ai's quota API documentation before retrying.")
         if status != 200:
             raise QuotaError(NO_READING)
         size = response.length

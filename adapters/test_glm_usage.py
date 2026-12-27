@@ -314,6 +314,18 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_missing_http_endpoint_names_the_problem_without_reading_the_body(self):
+        self.response.status = 404
+        for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(
+                    envelope(SHORT),
+                    *args,
+                    reason="The quota endpoint was not found. Check Z.ai's quota API documentation before retrying.",
+                )
+        self.response.read.assert_not_called()
+        self.assertEqual(self.connection.close.call_count, 3)
+
     def test_http_timeout_status_says_to_retry_without_reading_the_body(self):
         for status in (408, 504):
             with self.subTest(status=status):
