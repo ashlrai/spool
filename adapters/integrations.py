@@ -247,7 +247,9 @@ def codex_plugins(result):
         require(total <= MAX_ROWS)
     def project(row):
         require(isinstance(row["name"], str))
-        require(row["installed"] is True or label(row["name"]) is None)
+        if row["installed"] is not True:
+            require(label(row["name"]) is None)
+            return None
         return plugin(row["name"], row)
 
     if len(markets) <= 1:

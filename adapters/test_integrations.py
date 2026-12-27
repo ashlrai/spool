@@ -1185,6 +1185,21 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result, {"state": "ok", "items": [], "other": scan.MAX_ROWS})
         self.assertLess(multi_peak, scan.MAX_ROWS * 2)
 
+    def test_uninstalled_codex_plugin_names_are_resolved_once(self):
+        rows = [dict(name=PRIVATE, installed=False) for _ in range(32)]
+        rows.append(CODEX_PLUGIN)
+        with patch("integrations.label", wraps=scan.label) as resolve:
+            result = scan.codex_plugins({"marketplaces": [{"plugins": rows}]})
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 32},
+        )
+        self.assertEqual(resolve.call_count, len(rows))
+        with self.assertRaises(ValueError):
+            scan.codex_plugins(
+                {"marketplaces": [{"plugins": [dict(CODEX_PLUGIN, installed=False)]}]}
+            )
+
     def test_unknown_uninstalled_codex_plugins_do_not_discard_the_catalog(self):
         rows = [CODEX_PLUGIN, dict(CODEX_PLUGIN, name=PRIVATE, installed=False)]
         self.assertEqual(
