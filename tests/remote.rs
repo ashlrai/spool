@@ -724,6 +724,27 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
 }
 
 #[test]
+fn a_proxy_that_rewrites_the_host_reaches_nothing_and_uses_up_no_code() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let code = factory.pair_code();
+    let host = format!("127.0.0.1:{}", factory.port);
+    for proxy in ["Via: 1.1 proxy.example", "X-Real-IP: 203.0.113.9"] {
+        let headers = format!("Host: {host}\r\nOrigin: http://{host}\r\n{proxy}\r\n");
+        let (status, said) = factory.send("/api/state", &token, None, &headers);
+        assert_eq!(status, 403, "{proxy}: {said}");
+        for _ in 0..5 {
+            let guess = json!({"code":"2222-2222","name":"Phone"});
+            let (status, _) = factory.send("/api/pair", "", Some(guess), &headers);
+            assert_eq!(status, 403, "{proxy}");
+        }
+    }
+    // The guesses never reached the open code.
+    let body = json!({"code":code,"name":"Phone"});
+    assert_eq!(factory.post("/api/pair", "", body).0, 200);
+}
+
+#[test]
 fn a_query_cannot_hide_a_forwarded_header() {
     let factory = Factory::new(&[]);
     let token = factory.join();
