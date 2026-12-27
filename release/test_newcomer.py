@@ -1052,6 +1052,10 @@ class MainTests(unittest.TestCase):
         self.assertIn(f"It took more than {newcomer.SECONDS} seconds.", log)
         self.assertIn("Check the command and output above for the cause of the delay, then run try again.", log)
 
+    def test_visible_only_drops_control_characters(self):
+        self.assertEqual(newcomer.visible("a\rb"), "ab")
+        self.assertEqual(newcomer.visible("\x1b[31mhi"), "[31mhi")
+
     def test_repeated_unicode_characters_need_one_category_lookup_each(self):
         text = "é界\u202e" * 1000
         with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:

@@ -100,17 +100,20 @@ AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
             '{number, body: (.body // ""), comments}')
 
 
-# Without escape sequences and control characters, and with plain line ends.
 def visible(text):
-    text = ESCAPES.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     categories = {}
     return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or
                    (categories[c] if c in categories else categories.setdefault(c, unicodedata.category(c)))[0] != "C")
 
 
+# Without escape sequences and control characters, and with plain line ends.
+def plain(text):
+    return visible(ESCAPES.sub("", text).replace("\r\n", "\n").replace("\r", "\n"))
+
+
 # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
 def inert(text):
-    return visible(text).replace("::", ":\u200b:").replace("##[", "##\u200b[")
+    return plain(text).replace("::", ":\u200b:").replace("##[", "##\u200b[")
 
 
 def start(*argv, **options):
@@ -290,7 +293,7 @@ def tail(log, most):
             if not match or match.end() <= start:
                 break
             start = esc
-        part = visible(log[start:end]).strip()
+        part = plain(log[start:end]).strip()
         # Only 20 lines are shown. With one more, the first of them is whole.
         if len(part) >= most or not start or part.count("\n") >= 20:
             break
