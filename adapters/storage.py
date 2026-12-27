@@ -429,8 +429,8 @@ class Models:
 
     def hugging_face(self, base):
         cache = absolute(os.environ.get("XDG_CACHE_HOME"))
-        base = os.environ.get("HF_HOME") or (os.path.join(cache, "huggingface") if cache else base)
-        for item in folders(os.path.realpath(os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub"))):
+        base = absolute(os.environ.get("HF_HOME")) or (os.path.join(cache, "huggingface") if cache else base)
+        for item in folders(os.path.realpath(absolute(os.environ.get("HF_HUB_CACHE")) or os.path.join(base, "hub"))):
             if item.name.startswith("models--"):
                 self.add(item.path, item.name[8:].replace("--", "/"), "Hugging Face", weigh(item.path))
 

@@ -2275,6 +2275,16 @@ class StorageTests(unittest.TestCase):
         os.chdir(self.root)
         self.assertNotIn("another-job", self.models())
 
+    def test_a_relative_hugging_face_folder_does_not_reach_the_working_directory(self):
+        self.file(self.root / "cache/huggingface/hub/models--org--name/snapshots/1/model.safetensors")
+        self.file(self.root / "job/models--org--decoy/snapshots/1/model.safetensors")
+        self.file(self.root / "job/hub/models--org--other/snapshots/1/model.safetensors")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        for name in ("HF_HUB_CACHE", "HF_HOME"):
+            with self.subTest(name=name), patch.dict(os.environ, {name: "job"}):
+                self.assertEqual(list(self.models()), ["org/name"])
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
