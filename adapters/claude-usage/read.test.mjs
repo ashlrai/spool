@@ -1643,6 +1643,21 @@ test("null cache token counts are not evidence of zero usage", async () => {
   }
 });
 
+test("a changing cache token count cannot hide model use", async () => {
+  for (const field of ["cache_creation_input_tokens", "cache_read_input_tokens"]) {
+    const data = events();
+    let reads = 0;
+    Object.defineProperty(data[2].usage, field, {
+      get() { return ++reads === 1 ? 1 : 0; },
+    });
+    await assert.rejects(
+      collect(mock([builtin], data, {}), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.equal(reads, 1);
+  }
+});
+
 test("read the usage of a result only once", async () => {
   const data = events();
   const counted = {

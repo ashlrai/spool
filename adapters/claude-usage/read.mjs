@@ -429,11 +429,12 @@ export async function collect(query, options, config) {
           event.duration_api_ms === 0,
       );
       const tokens = event.usage;
+      const { cache_creation_input_tokens = 0, cache_read_input_tokens = 0 } = tokens;
       check(
         tokens?.input_tokens === 0 &&
           tokens?.output_tokens === 0 &&
-          (tokens?.cache_creation_input_tokens === undefined || tokens.cache_creation_input_tokens === 0) &&
-          (tokens?.cache_read_input_tokens === undefined || tokens.cache_read_input_tokens === 0) &&
+          cache_creation_input_tokens === 0 &&
+          cache_read_input_tokens === 0 &&
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
