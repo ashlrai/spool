@@ -308,7 +308,7 @@ def told(path):
     try:
         with real(path) as file:
             data = json.load(file)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 

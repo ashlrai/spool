@@ -2152,6 +2152,15 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
                 self.assertEqual(report["refused"], {})
 
+    def test_deeply_nested_settings_hide_no_lm_studio_models(self):
+        self.file(self.home / ".lmstudio/settings.json", b"[[]]")
+        self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
+        # How deep is too deep differs between versions of Python.
+        with patch.object(storage.json, "load", side_effect=RecursionError):
+            report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
+        self.assertEqual(report["refused"], {})
+
     def test_malformed_settings_are_treated_as_empty(self):
         self.file(self.home / ".lmstudio/settings.json", b"not json")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
