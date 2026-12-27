@@ -2626,6 +2626,31 @@ fn a_reader_that_takes_only_empty_odd_text_is_refused() {
 }
 
 #[test]
+fn a_fingerprint_reads_the_text_only_once() {
+    use std::hash::Hasher;
+    struct Counted(usize);
+    impl Hasher for Counted {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0 += bytes.len();
+        }
+        fn finish(&self) -> u64 {
+            self.0 as u64
+        }
+    }
+    let text = vec![b'x'; 4096];
+    let mut hash = Counted(0);
+    let [first, second] = odd::fingerprint_with(&text, &mut hash);
+    assert_ne!(first, second);
+    // The text once, its length and one more number.
+    assert!(
+        hash.0 >= text.len() && hash.0 <= text.len() + 16,
+        "hashed {} bytes for a text of {}",
+        hash.0,
+        text.len()
+    );
+}
+
+#[test]
 fn odd_text_is_hashed_once_when_first_seen() {
     use std::{
         collections::HashMap,

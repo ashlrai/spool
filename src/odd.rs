@@ -387,13 +387,16 @@ pub(crate) fn unseen<T: Eq + std::hash::Hash>(
 }
 
 fn fingerprint(text: &[u8]) -> [u64; 2] {
-    let mut second = DefaultHasher::new();
-    second.write_u64(0x9e37_79b9_7f4a_7c15);
-    [DefaultHasher::new(), second].map(|mut hash| {
-        hash.write_usize(text.len());
-        hash.write(text);
-        hash.finish()
-    })
+    fingerprint_with(text, DefaultHasher::new())
+}
+
+/// Reads the text once. One more number then gives the second half.
+pub(crate) fn fingerprint_with(text: &[u8], mut hash: impl Hasher) -> [u64; 2] {
+    hash.write_usize(text.len());
+    hash.write(text);
+    let first = hash.finish();
+    hash.write_u64(0x9e37_79b9_7f4a_7c15);
+    [first, hash.finish()]
 }
 
 /// Readers have run. Threads they start can outlive them and have no flag of their own.
