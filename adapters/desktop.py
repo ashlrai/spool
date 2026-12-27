@@ -435,7 +435,7 @@ def main(argv):
                     )
                 try:
                     data = json.loads(
-                        raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant
+                        raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=reject_constant
                     )
                 except RecursionError:
                     raise Failure(

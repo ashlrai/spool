@@ -1200,6 +1200,12 @@ class IncludedTests(unittest.TestCase):
                     error="No reading. The input is not one UTF-8 JSON document. Compare it with --demo.",
                 )
 
+    def test_stdin_byte_order_mark_is_accepted(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        result = self.read(b"\xef\xbb\xbf" + json.dumps(obj).encode(), "max", valid=True)
+        self.assertEqual(result["windows"], {"devin-max-week": week})
+
     def test_deeply_nested_stdin_is_named(self):
         out, err = io.StringIO(), io.StringIO()
         with (
