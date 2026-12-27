@@ -279,10 +279,11 @@ def unique(pairs):
     obj = {}
     size = 0
     setdefault = obj.setdefault
+    length = len
     for key, value in pairs:
         size += 1
         setdefault(key, value)
-        if len(obj) != size:
+        if length(obj) != size:
             raise Failure(
                 "No reading. The input contains a duplicate key. "
                 "Remove it and send the included balance shown in --demo."
