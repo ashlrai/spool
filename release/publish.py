@@ -334,6 +334,8 @@ def outside(before, head):
     Without an answer from GitHub nothing goes out, because nobody could say whether something has to wait."""
     if not before:
         return []
+    require(re.fullmatch(r"[a-f0-9]{7,40}|v\d+\.\d+\.\d+", before), f"Unexpected revision: {before}.")
+    require(re.fullmatch(r"[a-f0-9]{7,40}|v\d+\.\d+\.\d+", head), f"Unexpected revision: {head}.")
     inside = set(run("git", "log", "--format=%H", f"{before}..{head}").split())
     if not inside:
         return []

@@ -418,6 +418,13 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(read.call_count, 0)
         run.assert_called_once_with("git", "log", "--format=%H", f"v0.1.0..{NEW}")
 
+    def test_a_malformed_revision_in_outside_cannot_reach_git_as_an_option(self):
+        for before, head in (("--output=/tmp/outside", NEW), ("v0.1.0", "--output=/tmp/outside")):
+            with self.subTest(before=before, head=head):
+                with patch.object(publish, "run", side_effect=AssertionError("ran git")):
+                    with self.assertRaisesRegex(publish.ReleaseError, "Unexpected revision"):
+                        publish.outside(before, head)
+
     def test_without_an_answer_about_strangers_nothing_goes_out(self):
         last = f"v{self.now}"
         self.rows, self.tags = [self.draft(last, False)], {last: OLD}
