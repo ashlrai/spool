@@ -38,6 +38,7 @@ IDENTITIES = {
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
 NAMES = frozenset((*IDENTITIES, "freefall", "noca", "chatgpt"))  # All that executable() is asked for.
+FAILURES = (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError)
 
 
 def local_path(path):
@@ -210,9 +211,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
         profile = profile.resolve()
         require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
-    argv = [str(exe), *args]
-    if MAC and profile is not None:
         require(sandbox_exec(Path.is_file))
+    argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
         rule = "(version 1) (allow default) (deny network*)"
         options = []
@@ -364,7 +364,7 @@ def inspect(tool, exe, folder, deadline):
         flags, commands = help_for()
     except (Invalid, UnicodeError):
         return {**empty("unrecognized"), "cli_version": version}
-    except (OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+    except FAILURES:
         return {**empty("failed"), "cli_version": version}
 
     answered = set()
@@ -378,7 +378,7 @@ def inspect(tool, exe, folder, deadline):
                 return result
         except UnicodeError:
             raise Invalid()
-        except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+        except (Invalid, *FAILURES):
             pass
         return set(), set()
 
@@ -414,7 +414,7 @@ def inspect(tool, exe, folder, deadline):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile, text=False)
                     active = active_count(body)
-            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
+            except (Invalid, KeyError, *FAILURES):
                 pass
     elif tool == "devin":
         local = record("print" in flags, "devin_print")
@@ -446,7 +446,7 @@ def probe(tool, deadline):
                 pass  # A CLI's leftover child must not lose the result.
     except (Invalid, UnicodeError):
         return empty("unrecognized")
-    except (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError):
+    except FAILURES:
         return empty("failed")
 
 
@@ -490,8 +490,7 @@ def write_report(data):
                 sys.exit("cloud inventory could not write its report because the output file handle is stale; reopen the output destination and run it again")
             elif error.errno == errno.EFBIG:
                 sys.exit("cloud inventory could not write its report; choose an output destination with a higher file size limit and run it again")
-            else:
-                sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
+            sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
         # Windows can report a closed pipe as an invalid argument on flush.
         timed_out = isinstance(error, TimeoutError)
         unreachable = getattr(error, "errno", -1) in [
