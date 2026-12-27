@@ -165,14 +165,14 @@ function readDashboard(source, account, labels, offers) {
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
-        if (!p || p === panel || counts.get(p) !== bar ||
-            deep.some(m => m !== bar && p.contains(m)) || under.has(p)) break;
+        if (!p || p === panel || counts.get(p) !== bar || under.has(p)) break;
         if (!rendered(p)) continue;
         const lines = (p.innerText ?? "").split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
         const resets = lines.filter(line => /^Resets\b/.test(line));
         if (!keys.some(k => labels.includes(k))) continue;
+        // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
+        if (deep.some(m => m !== bar && p.contains(m))) break;
         if (keys.length !== 1 || resets.length > 1 || found.has(keys[0])) return null;
         pending = !resets.length;
         if (pending) continue;
