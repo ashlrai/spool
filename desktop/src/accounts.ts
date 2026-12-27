@@ -91,10 +91,16 @@ export function mateSeen(a:Account,now:number){
   const at=a.teammate?.seen_at
   return typeof at==='number'&&Number.isFinite(at)&&at>0&&at<=now?at:null
 }
-/** How a persistent agent is, by the last thing it left, not a live model call. */
+/** Only the bounded owner-local receipt may supply current reported activity. */
+export function mateActive(a:Account,now:number){
+  const r=a.teammate?.activity
+  return !!r&&r.source==='owner_local'&&Number.isSafeInteger(r.at)&&Number.isSafeInteger(r.until)&&r.at>0&&r.at<=now&&r.until===r.at+120&&now<r.until
+}
+/** How a persistent agent is, by its activity report or what it last left; not a live model call. */
 export function mood(a:Account,now?:number){
   const mate=a.teammate;if(!mate)return
   if(a.fix==='refresh')return 'not looked for yet'
+  if(mateActive(a,now??Math.floor(Date.now()/1000)))return 'working (owner-local activity report; provider session unverified)'
   if(mate.state==='working'){
     const at=mate.seen_at
     if(typeof at!=='number'||!Number.isFinite(at)||at<=0||mate.failed||!mate.open.length||
@@ -104,6 +110,7 @@ export function mood(a:Account,now?:number){
 }
 /** The explicit distinction from the separately measured subscription. */
 export function mateWork(a:Account,now:number){
+  if(mateActive(a,now))return 'Owner-local activity report (provider session unverified), expires in '+roughly(a.teammate!.activity!.until-now)+'. Live session, model and entitlement unconfirmed'
   if(a.teammate?.state!=='working')return ''
   const at=mateSeen(a,now)
   return (at===null?'Last observation unavailable':'Last seen '+roughly(now-at)+' ago')+'. Live session, model and entitlement unconfirmed'
@@ -165,7 +172,7 @@ export function glance(a:Account,now:number,used:boolean,busy:number,allowance?:
   const l=tightest(a),works=busy?busy+' busy':'',help=lacks(a)
   if(a.teammate||allowance?.number&&!l){
     const report=mood(a,now)
-    const word=help?.[0]??(a.teammate?.state==='unseen'?'Not seen':report==='reported work'?'Reported':report==='work unconfirmed'?'Unconfirmed':report?.replace(/^./,c=>c.toUpperCase()))
+    const word=help?.[0]??(mateActive(a,now)?'Working':a.teammate?.state==='unseen'?'Not seen':report==='reported work'?'Reported':report==='work unconfirmed'?'Unconfirmed':report?.replace(/^./,c=>c.toUpperCase()))
     const number=l?share(l,used)||reading(l,now,used).word:allowance?.number
     return number?{known:word,number}:{word}
   }
@@ -194,6 +201,8 @@ export function gist(rows:Account[],now:number,used:boolean):{a:Account;says:str
 }
 /** Whether nothing can be had from it now. */
 export const resting=(a:Account)=>a.teammate?a.teammate.state==='unseen':['used_up','blocked','paused','ended','signed_out','too_new','offline'].includes(a.state)
+/** Presence changes appearance, never resource eligibility. */
+export const appearanceResting=(a:Account,now:number)=>resting(a)&&!mateActive(a,now)
 /** "54% left", or the word for why there is no number. */
 export const said=(l:Limit,used:boolean,compact=false)=>{
   const word=inWords(l)

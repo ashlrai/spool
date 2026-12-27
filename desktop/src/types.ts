@@ -132,7 +132,9 @@ export type Snapshot = {
 }
 /** An agent with a computer of its own. Its state comes only from what it left, and `seen` says what that was. */
 export type Teammate = {kind:string;state:'working'|'waits'|'idle'|'unseen';seen_at?:number;seen?:string;url?:string
-  asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string}
+  asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string
+  /** Owner-local, display-only status; never evidence of a provider session or a queue job. */
+  activity?:{source:'owner_local';at:number;until:number}}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
   devices:{id:string;name:string;login:string|null;chat:boolean;paired_at:number;seen_at:number}[]}

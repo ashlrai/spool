@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef } from 'react'
 import { Plus } from 'lucide-react'
-import { drawn, reading, resting, share, stateOf } from './accounts'
+import { drawn, reading, appearanceResting, share, stateOf } from './accounts'
 import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
 import { jobName, pretty, until } from './model'
@@ -43,13 +43,15 @@ function useSeats(keys:string[]){
 }
 /** A bead for each job at work. More than there are seats would be too small to tell apart, so then all
  * with the same mark are one, with their number. It stays so until there are clearly fewer again. */
-function useBeads(all:AtWork){
+function useBeads(all:AtWork,local:number){
   const many=useRef(false), jobs=new Map<string,AtWork>()
-  many.current=all.length>(many.current?SEATS-4:SEATS)
+  many.current=all.length+local>(many.current?SEATS-4:SEATS)
   for(const work of all){const key=many.current?work.row.mark:work.key;jobs.set(key,[...jobs.get(key)??[],work])}
   const beads=[...jobs].map(([key,jobs])=>({key,jobs}))
-  const shown=beads.slice(0,beads.length>SEATS?SEATS-1:SEATS)
-  return {beads:shown,more:all.length-shown.reduce((n,bead)=>n+bead.jobs.length,0)}
+  const seats=beads.length+local>SEATS?SEATS-1:SEATS
+  // Reserve space for the distinct local reports, but never hide every observed job.
+  const places=Math.min(local,seats-Number(beads.length>0)),shown=beads.slice(0,seats-places)
+  return {beads:shown,places,more:all.length-shown.reduce((n,bead)=>n+bead.jobs.length,0)}
 }
 
 /** Name the tool whose mark is shown; the model and effort remain secondary. */
@@ -71,12 +73,13 @@ function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number
 
 /** Who works now, as beads on the thread, and beside it who could. The thread moves only
  * along itself, and only while agents work and somebody can see it. */
-export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
+export function Loop({app,agents,all,local}:{app:App;agents:Row[];all:AtWork;local:Account[]}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
   // The thread shows the tool that does the work, not the model inside it.
-  const {beads,more}=useBeads(all), by=useSeats([...beads.map(({key})=>key),...more?['more']:[]])
+  const {beads,more,places}=useBeads(all,local.length),reports=local.slice(0,places),hidden=local.length-reports.length
+  const by=useSeats([...beads.map(({key})=>key),...reports.map(a=>'mate:'+a.id),...(more||hidden?['more']:[])])
   const size=19*scale, seats=[...by].join()
-  const moving=all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
+  const moving=local.length>0||all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
   const gone=useRef(0)
   useLayoutEffect(()=>{
     const loop=ref.current!, still=matchMedia('(prefers-reduced-motion:reduce)')
@@ -136,13 +139,16 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
         const what=loopName(row)+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
         return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. '+traceSays(app,job.run)}
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><Brand id={row.mark} size={mark}/></button>})}
-      {more>0&&<button className="bead" data-seat={by.get('more')} style={place} title={more+' more in Live'} onClick={()=>app.navigate('live')}>+{more}</button>}
+      {reports.map(a=>{const what=a.name+', working (owner-local activity report; provider session unverified)'
+        return <button key={'mate:'+a.id} className="bead localActivity" data-seat={by.get('mate:'+a.id)} style={place} title={what} aria-label={what+'. Show resource pool'} onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={mark}/></button>})}
+      {more+hidden>0&&<button className="bead" data-seat={by.get('more')} style={place} title={hidden?[more&&more+' more jobs in Live',hidden+' more owner-local reports'].filter(Boolean).join('; '):more+' more in Live'} onClick={()=>app.navigate(hidden?'usage':'live')}>+{more+hidden}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}
-      {!agents.length&&<button className="bead free" data-seat="0" style={place} aria-hidden="true" tabIndex={-1} onClick={()=>app.open({type:'factory'})}><Plus size={mark}/></button>}
+      {!agents.length&&!local.length&&<button className="bead free" data-seat="0" style={place} aria-hidden="true" tabIndex={-1} onClick={()=>app.open({type:'factory'})}><Plus size={mark}/></button>}
     </div>
+    {!!local.length&&<p className="caption localActivityLegend">Dashed marks: owner-local activity reports, not observed jobs.</p>}
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(({row,account})=>{
       const left=row.left, limits=account?drawn(account):[], [first,second]=limits
-      const remaining=account?first?.percent_left:left?left.share:100, idle=account?resting(account):row.mode!=='ready'&&row.mode!=='busy'
+      const remaining=account?first?.percent_left:left?left.share:100, idle=account?appearanceResting(account,app.now):row.mode!=='ready'&&row.mode!=='busy'
       const facts=account?accountFacts(account,limits,app.now):[loopName(row),row.state.toLowerCase(),left&&left.text+(left.share===null?'':' left')].filter(Boolean)
       return <li key={row.key}><button className={'ring'+(idle?' resting':'')} title={facts.join('\n')} aria-label={facts.join(', ')} onClick={()=>app.open({type:'agent',id:row.worker!})}>
         <RingThread left={remaining} second={second?.percent_left}/><Brand id={account?account.mark??'local':row.mark} size={16}/></button></li>})}</ul>

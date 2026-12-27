@@ -1,8 +1,9 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
+import { appearanceResting, glance, mateWork, mood, resting } from '../src/accounts'
 import { demo, stuck } from './demo'
 import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
-import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
+import type { Account, Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
 // A worker can load this file minutes before a test starts. For exact ages
@@ -175,6 +176,55 @@ test('reported persistent work stays in evidence, not the live work loop',async(
     await expect(bead.locator('img')).toHaveAttribute('data-brand',id)
   }
   await expect(evidence).toContainText('Claude Duet')
+})
+
+test('only fresh owner-local activity reports move persistent marks, separately from jobs',async({page})=>{
+  await page.clock.install({time:now*1000})
+  const report={source:'owner_local' as const,at:now-5,until:now+115}
+  const mate=(id:string,name:string,mark:string,activity?:NonNullable<Account['teammate']>['activity']):Account=>({id,name,kind:'Persistent agent',mark,state:'no_limit',groups:[],workers:[],limits:[],teammate:{kind:mark,state:'unseen',open:[],activity}})
+  const {snapshot}=await boot(page,s=>{
+    s.workers={};s.windows={};s.queue.jobs=[];s.queue.consumer_active=false;s.queue.counts={}
+    s.accounts=[mate('dot','OpenAI Dot','chatgpt-dot',report),mate('instinct','Instinct','instinct',report),
+      mate('expired','Expired','grok',{...report,at:now-120,until:now}),mate('future','Future','grok',{...report,at:now+3600,until:now+3720}),
+      mate('bad','Bad TTL','grok',{...report,until:now+500}),mate('duet','Claude Duet','claude-duet')]
+    s.accounts[5].teammate={kind:'claude-duet',state:'working',seen_at:now-10,open:[{number:1,title:'Historical evidence',url:'https://github.com/example/repo/pull/1'}]}
+  })
+  const account=snapshot.accounts![0]
+  expect(resting(account)).toBe(true) // no new capacity or eligibility
+  expect(appearanceResting(account,now)).toBe(false)
+  expect(glance({...account,fix:'sign_in'},now,false,0)).toEqual({word:'Sign in'})
+  expect(mood({...account,fix:'refresh'},now)).toBe('not looked for yet')
+  expect(mateWork({...account,fix:'refresh'},now)).toContain('Owner-local activity report (provider session unverified)')
+  await expect(page.getByRole('heading',{name:'Local activity',level:1})).toBeVisible()
+  await expect(beads(page)).toHaveCount(2)
+  for(const [name,mark] of [['OpenAI Dot','chatgpt-dot'],['Instinct','instinct']]){
+    const bead=beads(page).and(page.getByRole('button',{name:name+', working (owner-local activity report; provider session unverified). Show resource pool',exact:true}))
+    await expect(bead.locator('img')).toHaveAttribute('data-brand',mark)
+    await expect(bead).toHaveClass(/localActivity/)
+  }
+  const dot=page.locator('[data-account="dot"]')
+  await expect(dot).toContainText('Working')
+  await expect(dot).toHaveAccessibleName(/owner-local activity report; provider session unverified/)
+  await dot.hover()
+  await expect(page.getByRole('tooltip')).toContainText('owner-local activity report; provider session unverified')
+  await expect(page.locator('[data-account="duet"]')).toContainText('Reported')
+  await expect(page.getByText('Dashed marks: owner-local activity reports, not observed jobs.')).toBeVisible()
+  await expect(page.getByRole('region',{name:'Persistent agent evidence'})).toContainText('Claude Duet')
+  snapshot.accounts![5].teammate!.state='idle'
+  snapshot.queue.jobs=[{...job('blocked-route','dot',false),status:'blocked',reason:'no_eligible_route',writer:null} as Job];snapshot.queue.counts={blocked:1}
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{name:'1 job waiting',level:1})).toBeVisible()
+  await expect(page.locator('.bead.localActivity')).toHaveCount(2)
+  snapshot.workers.dot=agent('dot',{provider:'chatgpt-dot'})
+  snapshot.accounts![0].workers=['dot']
+  snapshot.queue.jobs=[job('actual-dot','dot')];snapshot.queue.consumer_active=true
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{name:'1 work entry',level:1})).toBeVisible()
+  await expect(beads(page)).toHaveCount(2)
+  await expect(page.locator('.bead.localActivity')).toHaveCount(1)
+  await page.clock.fastForward(140000)
+  await expect(page.locator('.bead.localActivity')).toHaveCount(0)
+  await expect(dot).not.toContainText('Working')
 })
 
 test('every bead stays on the thread, on top of it, all the way round',async({page})=>{
