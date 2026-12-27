@@ -289,7 +289,11 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
 }
 
 export function WorkControls({app}:{app:App}){
-  const [jobs,setJobs]=useState(3), [time,setTime]=useState('0'), keep=time==='keep'
+  const jobKey='queueJobs:'+app.session?.token
+  const [jobs,setJobs]=useState<number|null>(()=>{
+    try{const saved=Number(localStorage.getItem(jobKey));return Number.isInteger(saved)&&saved>=1&&saved<=16?saved:null}catch{return null}
+  })
+  const [time,setTime]=useState('0'), keep=time==='keep'
   const s=app.snapshot!, q=s.queue, busy=app.working||running(s)
   if(busy)return <Modal app={app} title="Stop the queue">
     <div className="body">
@@ -304,7 +308,9 @@ export function WorkControls({app}:{app:App}){
     <div className="modalActions"><button className="btn primary" onClick={()=>app.control('resume')}>Allow new work</button></div>
   </Modal>
   return <Modal app={app} title="Run queue">
-    <form onSubmit={e=>{e.preventDefault();void app.work(jobs,keep?0:Number(time),keep)}}>
+    <form onSubmit={e=>{e.preventDefault()
+      try{if(jobs===null)localStorage.removeItem(jobKey);else localStorage.setItem(jobKey,String(jobs))}catch{/* A remembered preference is optional. */}
+      void app.work(jobs,keep?0:Number(time),keep)}}>
       <div className="body">
         <p>Agents take the jobs that wait, and go on with those that stopped in the middle. Each change counts only once it passes the check of its job.</p>
         <Detail label="Waiting">{count(waitingJobs(s),'job')}{q.ready_plans>0&&' and '+count(q.ready_plans,'plan')}</Detail>
@@ -313,7 +319,9 @@ export function WorkControls({app}:{app:App}){
           <option value={0}>Until no job can start</option><option value={900}>For 15 minutes</option><option value={3600}>For 1 hour</option>
           <option value={14400}>For 4 hours</option><option value={28800}>For 8 hours</option><option value={86400}>For 24 hours</option>
           <option value="keep">Until I stop it</option></select></label>
-          <label className="field">Jobs at a time<input type="number" required min={1} max={16} value={jobs} onChange={e=>setJobs(Number(e.target.value))}/></label></div>
+          <label className="field">Jobs at a time<select value={jobs??'auto'} onChange={e=>setJobs(e.target.value==='auto'?null:Number(e.target.value))}>
+          <option value="auto">Automatic</option>{Array.from({length:16},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></label></div>
+        {jobs===null&&<p>Spool uses the pool’s available slots and capacity checks. It does not start jobs that exceed their limits.</p>}
         {keep&&<p>The queue goes on while Spool is closed, and after a restart once you sign in. All that time this computer stays awake.</p>}
         <p>{s.all_in?'This can use up allowances of your accounts. ':''}No job gets more than its own budget.</p>
       </div>

@@ -305,7 +305,7 @@ export type Operation =
   | {op:'improve'}
   | {op:'improveIdea';area:string;text:string}
   | {op:'improveHold';paused:boolean}
-  | {op:'work';jobs:number;seconds:number;keep?:boolean}
+  | {op:'work';jobs?:number;seconds:number;keep?:boolean}
   | {op:'note';id:string;text:string}
   | {op:'revise';id:string;newId:string;text:string}
   | {op:'trace';run:string}

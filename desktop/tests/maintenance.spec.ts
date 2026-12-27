@@ -856,6 +856,50 @@ test('an unreadable first ledger has no cached work status',async({page,fixture}
   await expect(page.locator('.systemState')).toHaveCount(0)
 })
 
+test('queue parallelism defaults to automatic and keeps a selected numerical limit',async({page,fixture})=>{
+  await page.goto('/')
+  await visit(page,'Work queue')
+  await button(page,'Run queue').click()
+  const jobs=page.getByRole('dialog',{name:'Run queue'}).getByLabel('Jobs at a time')
+  await expect(jobs).toHaveValue('auto')
+  await jobs.selectOption('8')
+  await button(page,'Start queue').click()
+  await expect.poll(()=>fixture.calls.filter(c=>c.op==='work')).toEqual([{op:'work',jobs:8,seconds:0,keep:false}])
+  fixture.snapshot.queue.consumer_active=false
+  await page.reload()
+  await visit(page,'Work queue')
+  await button(page,'Run queue').click()
+  await expect(jobs).toHaveValue('8')
+  await jobs.selectOption('auto')
+  await button(page,'Start queue').click()
+  await expect.poll(()=>fixture.calls.filter(c=>c.op==='work')).toEqual([{op:'work',jobs:8,seconds:0,keep:false},{op:'work',seconds:0,keep:false}])
+})
+
+test('denied parallelism preference storage never prevents either way of starting the queue',async({page,fixture})=>{
+  await page.addInitScript(()=>{
+    const {getItem,setItem,removeItem}=Storage.prototype
+    const deny=(key:string)=>{if(key.startsWith('queueJobs:'))throw new DOMException('Storage denied','SecurityError')}
+    Storage.prototype.getItem=function(key){deny(key);return getItem.call(this,key)}
+    Storage.prototype.setItem=function(key,value){deny(key);setItem.call(this,key,value)}
+    Storage.prototype.removeItem=function(key){deny(key);removeItem.call(this,key)}
+  })
+  await page.goto('/')
+  await visit(page,'Work queue')
+  await button(page,'Run queue').click()
+  const jobs=page.getByRole('dialog',{name:'Run queue'}).getByLabel('Jobs at a time')
+  await expect(jobs).toHaveValue('auto')
+  await jobs.selectOption('8')
+  await button(page,'Start queue').click()
+  await expect.poll(()=>fixture.calls.filter(c=>c.op==='work')).toEqual([{op:'work',jobs:8,seconds:0,keep:false}])
+  fixture.snapshot.queue.consumer_active=false
+  await page.reload()
+  await visit(page,'Work queue')
+  await button(page,'Run queue').click()
+  await expect(jobs).toHaveValue('auto')
+  await button(page,'Start queue').click()
+  await expect.poll(()=>fixture.calls.filter(c=>c.op==='work')).toEqual([{op:'work',jobs:8,seconds:0,keep:false},{op:'work',seconds:0,keep:false}])
+})
+
 test('the queue can go on until somebody stops it',async({page,fixture})=>{
   const {queue}=fixture.snapshot,sheet=page.getByRole('dialog')
   await page.goto('/')
@@ -867,7 +911,7 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
   await shot(page,'queue-for-good')
   await button(page,'Start queue').click()
   await expect(page.locator('.systemState')).toHaveText('Listening')
-  expect(fixture.calls.filter(c=>c.op==='work')).toEqual([{op:'work',jobs:3,seconds:0,keep:true}])
+  expect(fixture.calls.filter(c=>c.op==='work')).toEqual([{op:'work',seconds:0,keep:true}])
   // Between two shifts nothing runs, but the next one is about to begin.
   queue.consumer_active=false
   queue.units=1

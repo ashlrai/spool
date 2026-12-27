@@ -89,6 +89,22 @@ pub struct Bridge {
 fn path_str(path: &Path) -> Result<&str> {
     path.to_str().context("Expected a UTF-8 path")
 }
+/// Automatic parallelism leaves the flag absent: the engine reads pool capacity.
+fn queue_work_args<'a>(jobs: Option<&'a str>, duration: &'a str, allowed: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["queue", "work"];
+    if let Some(count) = jobs {
+        args.extend(["--jobs", count]);
+    }
+    args.extend([
+        "--for-seconds",
+        duration,
+        "--live",
+        "--learn",
+        "--allowed-pool",
+        allowed,
+    ]);
+    args
+}
 fn stamp() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
 }
@@ -1391,24 +1407,13 @@ impl Bridge {
                     .try_lock()
                     .map_err(|_| anyhow::anyhow!("Queue is already running"))?;
                 ensure!(
-                    (1..=16).contains(&jobs) && seconds <= 86_400,
+                    jobs.is_none_or(|n| (1..=16).contains(&n)) && seconds <= 86_400,
                     "Invalid parallelism or duration"
                 );
-                let count = jobs.to_string();
+                let count = jobs.map(|n| n.to_string());
                 let duration = seconds.to_string();
                 let allowed = self.access(&ws.file);
-                let mut args = vec![
-                    "queue",
-                    "work",
-                    "--jobs",
-                    &count,
-                    "--for-seconds",
-                    &duration,
-                    "--live",
-                    "--learn",
-                    "--allowed-pool",
-                    path_str(&allowed)?,
-                ];
+                let mut args = queue_work_args(count.as_deref(), &duration, path_str(&allowed)?);
                 ws.flags(&mut args);
                 if keep {
                     args.splice(..0, ["service", "start"]);
