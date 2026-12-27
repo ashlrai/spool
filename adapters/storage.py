@@ -829,9 +829,9 @@ class Storage:
                 if not os.path.lexists(name):
                     patiently(os.rename, aside, name)
                 return 0
-            if row.build and os.path.lexists(name + ".json"):
-                os.unlink(name + ".json")
             try:
+                if row.build and os.path.lexists(name + ".json"):
+                    os.unlink(name + ".json")
                 clear(aside)
             except OSError as error:
                 self.refuse(row.path,

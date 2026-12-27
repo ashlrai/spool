@@ -1725,6 +1725,29 @@ class StorageTests(unittest.TestCase):
             str(folder): f"was not removed in full (Input/output error), what is left is in {aside}, "
                          "check that it can be removed and clean again"})
 
+    def test_a_build_list_that_cannot_be_removed_reports_the_remaining_build(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        build = self.cache(self.root / "clones/app") / "built/unit/0"
+        told, row = self.seen(build, "checks", build=True)
+        unlink = os.unlink
+
+        def denied(path, *args, **more):
+            if path == "0.json":
+                raise PermissionError(13, "Permission denied")
+            return unlink(path, *args, **more)
+
+        with patch.object(storage.os, "unlink", denied):
+            self.assertEqual(told.remove(row), 0)
+        aside, = build.parent.glob(".spool-removing-*")
+        self.assertFalse(told.complete)
+        self.assertEqual(told.refused, {
+            str(build): f"was not removed in full (Permission denied), what is left is in {aside}, "
+                        "check that it can be removed and clean again"})
+        self.assertTrue((aside / "target/debug/spool").exists())
+        self.assertTrue(build.with_suffix(".json").exists())
+        self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
+        self.assertFalse(aside.exists())
+
     def test_a_disk_error_marks_a_measurement_incomplete(self):
         folder = self.target()
         told = storage.Storage(60)
