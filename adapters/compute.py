@@ -427,11 +427,10 @@ def linux_counters(raw, names, unit, size):
                 start += 1
             if not line.startswith(names, start):
                 continue
-            parts = line.split(None, 1)
+            parts = line.split(None, len(unit) + 2)
             if len(parts) < 2 or parts[0] not in names:
                 continue
-            parts = [parts[0], *parts[1].split(None, len(unit) + 1)]
-            if len(parts) > 1 and parts[1].isdigit() and parts[2:] == unit:
+            if parts[1].isdigit() and parts[2:] == unit:
                 value = optional(int, parts[1])
                 if value is None:
                     continue
