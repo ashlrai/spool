@@ -2054,6 +2054,28 @@ fn a_clock_rollback_keeps_an_unresolved_reset_hold() {
 }
 
 #[test]
+fn a_reset_requested_on_a_fast_clock_does_not_hold_until_that_time_returns() {
+    let (p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    let ahead = l.claude_offer.as_mut().unwrap();
+    ahead.observed_at = 10_000;
+    ahead.claim.as_mut().unwrap().requested_at = 10_000;
+
+    view.observed_at = 140;
+    let e = decide(&p, &mut l, &view, 140, true).unwrap();
+    assert_eq!(e.state(140), "submitted");
+    assert!(!e.unspent());
+    assert_eq!(e.hold("claude", 140), Some(230));
+    l.claude_offer = Some(e);
+
+    // A later reading does not extend it.
+    view.observed_at = 150;
+    let e = decide(&p, &mut l, &view, 150, true).unwrap();
+    assert_eq!(e.hold("claude", 150), Some(230));
+    assert_eq!(e.hold("claude", 230), None);
+}
+
+#[test]
 fn reserve_waits_for_an_active_reset_hold_to_end() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();

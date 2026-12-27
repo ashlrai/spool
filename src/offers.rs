@@ -469,6 +469,10 @@ fn decide(
         reset_at == p.reset_at && bps == u64::from(p.remaining_bps)
     });
     let mut claim = saved.and_then(|e| e.claim.clone());
+    if let Some(c) = claim.as_mut() {
+        // The clock was set back since. Its hold must not last until that time returns.
+        c.requested_at = c.requested_at.min(at);
+    }
     // A claim made under another pool still spends its offer, but can never
     // restore a balance in this one.
     if old.is_none()
