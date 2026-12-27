@@ -1221,6 +1221,23 @@ fn an_incomplete_duet_reading_does_not_discard_a_valid_claude_reading() {
 }
 
 #[test]
+fn a_marker_filled_after_check_is_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    touch(d.path()).unwrap();
+    let marker = d.path().join(OWN);
+
+    touch_with(d.path(), |path| {
+        let found = meta(path)?;
+        fs::write(path, "unrelated")?;
+        Ok(found)
+    })
+    .unwrap();
+
+    assert!(fs::read(&marker).unwrap().is_empty());
+    assert!(by_itself(d.path()));
+}
+
+#[test]
 fn a_nonempty_file_is_not_evidence_of_a_reset_check() {
     let d = tempfile::tempdir().unwrap();
     let marker = d.path().join(OWN);

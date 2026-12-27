@@ -201,6 +201,7 @@ fn touch_with(
                     let opened = f.metadata()?;
                     let current = path.symlink_metadata()?;
                     if current.file_type().is_file()
+                        && current.len() == 0
                         && single_link(&current)
                         && same_file(&m, &current)
                         && same_file(&opened, &current)
