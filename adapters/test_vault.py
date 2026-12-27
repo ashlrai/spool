@@ -230,6 +230,12 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/spaced-links":
+            self.send_response(200)
+            self.send_header("Link", '< /api.other.dev/v1/x>; rel="next", <\t/x>; rel="last"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/to-door":
             self.send_response(307)
             self.send_header("Location", self.server.location)
@@ -1453,6 +1459,13 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(
             reply.headers["Link"],
             f'<{here}/next?path=/../example>; rel="next", <{here}/last# /../example>; title="/../example"')
+
+    def test_a_page_link_after_a_space_cannot_reach_another_service(self):
+        reply = self.ask(f"/{self.host}/spaced-links", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b""))
+        here = f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}"
+        self.assertEqual(
+            reply.headers["Link"], f'<{here}/api.other.dev/v1/x>; rel="next", <{here}/x>; rel="last"')
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]

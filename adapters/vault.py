@@ -650,7 +650,7 @@ class Door(BaseHTTPRequestHandler):
                     # Many also read "\" as "/", and "http:" without two slashes as a path on the door.
                     own = re.compile(rf"\\(?![/\\])|http:(?![/\\]{{2}})|(?:http:)?[/\\]{{2,}}[^/\\?#]*:0*{door.rpartition(':')[2]}(?=[/\\?#]|$)", re.I)
                     escaped = re.escape(host)
-                    there = re.compile(rf"(^|<)(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped}(?::(?:80|443))?)(?=[/?#>]|$)|(?=/(?!/)))", re.I)
+                    there = re.compile(rf"(^|<)[ \t]*(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped}(?::(?:80|443))?)(?=[/?#>]|$)|(?=/(?!/)))", re.I)
                 if any(own.match(target.replace("\t", "").strip()) for target in targets):
                     raise Refused(502, "the service sent a link to the door itself, which could reach another service behind it; configure the service to send plain paths")
                 value = there.sub(rf"\g<1>{here}", value)
