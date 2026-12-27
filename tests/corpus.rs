@@ -499,6 +499,16 @@ fn punctuation_after_a_contraction_keeps_the_quoted_field_whole() {
 }
 
 #[test]
+fn several_contractions_keep_the_quoted_field_whole() {
+    let text = b"'we don't say it isn't so'";
+    assert_eq!(odd::word(text, 2), 0..text.len());
+    assert_eq!(odd::word(text, 12), 0..text.len());
+    let text = b"'a\ndon't b' c";
+    assert_eq!(odd::word(text, 1), 0..11);
+    assert_eq!(odd::word(text, 12), 12..13);
+}
+
+#[test]
 fn unfinished_quoted_text_is_one_word() {
     let text = br#"xx "a b"#;
     assert_eq!(odd::word(text, 4), 3..7);
