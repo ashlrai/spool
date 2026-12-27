@@ -827,9 +827,10 @@ fn pack_until<S: AsRef<[u8]>>(
             break;
         }
         prepared.fetch_add(1, Ordering::Release);
+        let same = |id: usize| &bytes[unique[id].0.clone()] == text;
         // Keep every position for seeded picks. Consecutive copies need no hash.
         if let Some((last_id, end)) = runs.last_mut()
-            && &bytes[unique[*last_id].0.clone()] == text
+            && same(*last_id)
         {
             *end = position;
             continue;
@@ -844,25 +845,20 @@ fn pack_until<S: AsRef<[u8]>>(
             text.len(),
         );
         if let Some(&id) = addresses.get(&address)
-            && &bytes[unique[id].0.clone()] == text
+            && same(id)
         {
             runs.push((id, position));
             continue;
         }
         let key = fingerprint(text);
-        if let Some(&id) = packed.get(&key) {
-            if let Some(id) = (&bytes[unique[id].0.clone()] == text)
-                .then_some(id)
-                .or_else(|| {
-                    unique
-                        .iter()
-                        .position(|(range, ..)| &bytes[range.clone()] == text)
-                })
-            {
-                addresses.insert(address, id);
-                runs.push((id, position));
-                continue;
-            }
+        if let Some(&id) = packed.get(&key)
+            && let Some(id) = std::iter::once(id)
+                .chain(0..unique.len())
+                .find(|&id| same(id))
+        {
+            addresses.insert(address, id);
+            runs.push((id, position));
+            continue;
         }
         let id = unique.len();
         packed.insert(key, id);
