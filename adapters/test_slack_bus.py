@@ -463,10 +463,12 @@ class SlackTests(unittest.TestCase):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
                       text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
         thread = [dict(ts=f"1700000000.{n:06d}", thread_ts=root, subtype="tombstone")
-                  for n in range(2, 602)]
-        thread.append(dict(ts="1700000000.000602", thread_ts=root, text="answer"))
+                  for n in range(2, 6002)]
+        thread.append(dict(ts="1700000000.006002", thread_ts=root, text="answer"))
+        actions = []
 
         def call(action, msg, digest=None, data=None):
+            actions.append(action)
             if action == "thread":
                 return packet
             return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
@@ -480,7 +482,8 @@ class SlackTests(unittest.TestCase):
                 patch.object(bus, "api", side_effect=service) as api:
             result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual((result["imported"], result["after"]), (1, thread[-1]["ts"]))
-        self.assertEqual(api.call_count, 4)
+        self.assertEqual(api.call_count, 31)
+        self.assertEqual(actions, ["thread", "receive-page"])
 
     def test_a_long_page_that_is_too_large_is_read_again_at_the_ordinary_size(self):
         root, deleted, answer = (f"1700000000.00000{n}" for n in "123")

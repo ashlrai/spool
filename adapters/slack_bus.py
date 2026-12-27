@@ -433,8 +433,8 @@ def stamp(value):
     return tuple(map(int, value.split(".")))
 
 
-def receive(local, token, msg, after=None, replay=False, skip=None):
-    packet = local.call("thread", msg)
+def receive(local, token, msg, after=None, replay=False, skip=None, packet=None):
+    packet = packet or local.call("thread", msg)
     root = packet.get("external_id")
     thread = packet.get("thread")
     if thread is None:
@@ -529,7 +529,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
                 or (len(rows) >= 15 and "has_more" not in data and "next_cursor" not in metadata))
     # A page of only deleted replies has nothing to save as a cursor, so read past it now.
     if more and not receipts and rows and rows[-1].get("subtype") == "tombstone" and rows[-1].get("ts") != thread:
-        return receive(local, token, msg, after if replay else None, replay, rows[-1]["ts"])
+        return receive(local, token, msg, after if replay else None, replay, rows[-1]["ts"], packet)
     # Never advertise a next page that would just request this page again.
     check(len(receipts) <= 15 and (not more or receipts))
     # One engine transaction also checks the previous private cursor. A lost
