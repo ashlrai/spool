@@ -611,7 +611,7 @@ def main(argv):
                 pass
             raise
     except OSError as error:
-        return f"Cannot write result.json: {error}. Fix the filesystem error, then run try again from a writable directory."
+        return inert(f"Cannot write result.json: {error}. Fix the filesystem error, then run try again from a writable directory.")
     return "It fails: " + ", ".join(failed) if failed else None
 
 

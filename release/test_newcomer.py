@@ -1551,6 +1551,19 @@ class MainTests(unittest.TestCase):
         self.assertEqual(argv[3], os.path.abspath("--help"))
         self.assertIn("--deny-self-hosted-runners", argv)
 
+    def test_result_write_errors_cannot_control_the_run_log(self):
+        text = "\x1b]52;c;c2VjcmV0\x07\n::error::bad\nx ##[add-mask]secret"
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person"), patch.object(newcomer, "attempt", return_value={}), \
+                patch.object(tempfile, "mkstemp", side_effect=OSError(text)):
+            message = newcomer.main(["try", FEDORA])
+        self.assertIn("Cannot write result.json", message)
+        self.assertIn(":\u200b:error:\u200b:bad", message)
+        self.assertIn("##\u200b[add-mask]secret", message)
+        self.assertIn("then run try again from a writable directory", message)
+        for control in ("::", "##[", "\x1b", "\x07", "c2VjcmV0"):
+            self.assertNotIn(control, message)
+
     def test_try_explains_when_result_json_cannot_be_written(self):
         with patch.object(newcomer, "need", return_value="v9.8.7"), \
                 patch.object(newcomer, "Person"), patch.object(newcomer, "attempt", return_value={}), \
