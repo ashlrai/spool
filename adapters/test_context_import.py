@@ -457,6 +457,15 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
         self.assertFalse(self.output.exists())
 
+    def test_raw_html_block_cannot_hide_the_next_section(self):
+        self.note.write_text("# Summary\n" + ANS + "\n<script>\n```\n</script>\n"
+                             "# Other\nPRIVATE_OTHER\n", encoding="utf-8")
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        self.assertFalse(self.output.exists())
+
     def test_nonbreaking_space_does_not_close_a_code_fence(self):
         chosen = "# Summary\n" + ANS
         self.note.write_text("```\n```\u00a0\n# Summary\nPRIVATE_CODE\n```\n" + chosen
