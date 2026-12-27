@@ -2656,6 +2656,20 @@ class DevinCommandTests(unittest.TestCase):
         ):
             devin.inventory()
 
+    def test_unexpected_inventory_failure_says_how_to_retry(self):
+        with (
+            patch.object(sys, "argv", [devin.__file__]),
+            patch("subprocess.run", side_effect=RuntimeError(PRIVATE)),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(devin.__file__, run_name="__main__")
+        self.assertEqual(
+            stopped.exception.code,
+            "Devin inventory failed unexpectedly; "
+            "run python3 -I -S devin_inventory.py again",
+        )
+        self.assertNotIn(PRIVATE, str(stopped.exception.code))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -461,4 +461,7 @@ if __name__ == "__main__":
     except (MissingCLI, MissingEnvironment, UnusableCatalog, FailedCommand) as err:
         sys.exit(str(err))
     except Exception:
-        sys.exit("Devin inventory unavailable")
+        sys.exit(
+            "Devin inventory failed unexpectedly; "
+            "run python3 -I -S devin_inventory.py again"
+        )
