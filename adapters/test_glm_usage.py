@@ -1631,6 +1631,17 @@ class GlmTests(unittest.TestCase):
             other.buffer.read.assert_not_called()
         self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
 
+    @unittest.skipIf(glm_usage.WINDOWS, "Windows already reads the descriptor once.")
+    def test_stdin_descriptor_is_read_once_per_check(self):
+        self.stdin.fileno.reset_mock()
+        for _ in range(10):
+            self.invoke(
+                envelope(SHORT),
+                expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+            )
+        self.assertEqual(self.stdin.fileno.call_count, 10)
+        self.assertEqual(self.stdin.buffer.read.call_count, 10)
+
     def test_piped_input_is_not_asked_whether_it_is_a_terminal(self):
         read_end, write_end = os.pipe()
         self.addCleanup(os.close, read_end)

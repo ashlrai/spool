@@ -434,7 +434,8 @@ def observe(argv):
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:
-            mode = os.fstat(sys.stdin.fileno()).st_mode
+            descriptor = sys.stdin.fileno()
+            mode = os.fstat(descriptor).st_mode
             if stat.S_ISCHR(mode) and sys.stdin.isatty():  # A pipe is never a terminal.
                 problem = "Standard input is a terminal, not a quota response."
             elif stat.S_ISREG(mode):
@@ -443,7 +444,6 @@ def observe(argv):
                 raise ValueError()
             else:
                 if not WINDOWS:
-                    descriptor = sys.stdin.fileno()
                     blocking = os.get_blocking(descriptor)
                     os.set_blocking(descriptor, True)  # Or a slow writer reads as none.
                 try:
