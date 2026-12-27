@@ -388,6 +388,25 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(len(decodes), 1)
         self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
 
+    def test_running_never_decodes_or_passes_on_model_server_arguments(self):
+        decodes = []
+
+        class Line(bytes):
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return Line(part) if isinstance(key, slice) else part
+
+            def decode(self, *args):
+                decodes.append(bytes(self))
+                return super().decode(*args)
+
+        line = Line(b"1024 0:01.00 omlx-server --api-key private\n")
+        output = contextlib.nullcontext(Mock(stdout=iter([line]), returncode=0))
+        with patch.object(m.subprocess, "Popen", return_value=output):
+            rows = list(m.running())
+        self.assertEqual(decodes, [b"omlx-server "])
+        self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
+
     def test_a_model_server_line_is_decoded_only_from_where_its_command_starts(self):
         decoded = []
 
@@ -410,8 +429,8 @@ class ComputeTests(unittest.TestCase):
                 b"  2048 1-02:03:04 ollama serve\n     0 00:00:00 \n")
         with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             rows = list(m.running())
-        self.assertEqual(rows, [(m.GIB, 5412.42, "omlx-server  -a b"),
-                                (2 * 1024**2, 93784, "ollama serve")])
+        self.assertEqual(rows, [(m.GIB, 5412.42, "omlx-server"),
+                                (2 * 1024**2, 93784, "ollama")])
 
     def test_malformed_program_rows_are_skipped_without_hiding_the_rest(self):
         text = (b"bad 0:01.00 omlx-server\n"

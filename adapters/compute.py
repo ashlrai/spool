@@ -337,9 +337,10 @@ def running():
                 end = len(line)
                 while end and line[end - 1] in b"\r\n":
                     end -= 1
-                if not SERVER_BYTES.match(line, fields.end(), end):
+                match = SERVER_BYTES.match(line, fields.end(), end)
+                if not match:
                     continue
-                command = line[fields.end():end].decode("utf-8", "replace")
+                command = line[fields.end():match.end()].decode("utf-8", "replace").rstrip(" ")
                 if not SERVER.match(command):
                     continue
                 try:
