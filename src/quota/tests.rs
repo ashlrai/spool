@@ -358,7 +358,7 @@ fn unbound_observed_window_marks_display_only_without_repurposing_effective_bala
     assert_eq!(u.remaining(&bound, "week", 110)?, 0);
     assert!(u.report(&bound, 110)["week"]["display_only"].is_null());
 
-    // Unbind window (free preview workers have no window); fresh provider reading says 80% left.
+    // Unbind window (workers with no metered window have no window); fresh provider reading says 80% left.
     assert!(u.charge(&unbound, "free_w", 111).is_ok());
     u.observe(&unbound, "week", 8_000, 700_000, 120, 120)?;
     let fresh = &u.report(&unbound, 120)["week"];
