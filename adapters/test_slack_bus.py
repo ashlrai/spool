@@ -1391,6 +1391,15 @@ class SlackTests(unittest.TestCase):
                 bus.api(TOKEN, "conversations.info", {"channel": ROUTE["target"]})
         self.assertEqual(held.exception.details, {"next": "join_channel"})
 
+    def test_a_private_channel_hidden_from_the_app_says_to_join_it(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":false,"error":"channel_not_found"}'
+            with self.assertRaisesRegex(bus.Hold, "channel_not_found") as held:
+                bus.api(TOKEN, "conversations.info", {"channel": ROUTE["target"]})
+        self.assertEqual(held.exception.details, {"next": "join_channel"})
+
     def test_archived_channel_errors_hold_as_channel_not_approved(self):
         with patch.object(bus.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value

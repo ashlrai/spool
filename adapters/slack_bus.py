@@ -158,12 +158,12 @@ def api(token, method, params):
                         and token not in needed):
                     details["needed_scope"] = needed
                 raise Hold(code, **details)
-            if code == "not_in_channel":
+            # Slack hides a private channel from an app that has not joined it.
+            if code in ("not_in_channel", "channel_not_found"):
                 raise Hold(code, next="join_channel")
             if code == "is_archived":
                 raise Hold("channel_not_approved")
-            raise Hold(code if code in ("channel_not_found",
-                                        "service_unavailable") else "service_declined")
+            raise Hold(code if code == "service_unavailable" else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
         if getattr(response, "will_close", False) is True:
