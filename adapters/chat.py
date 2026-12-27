@@ -853,12 +853,6 @@ class Email:
             cut = text.find("\n", start)
             if cut < 0:
                 cut = end
-            base = lead if not kept else start
-            if cut - base > left and not text.startswith(("On ", "-", "________"), lead):
-                piece = text[base:base + left]
-                if "\r" not in piece:
-                    kept.append(piece)
-                    break
             stop = cut
             if stop > start and text[stop - 1] == "\r":
                 stop -= 1
