@@ -298,10 +298,11 @@ def codex_start(args, job):
                 got = True
                 lines, pending = codex_lines(pending, chunk)
                 signed_out, last = codex_heard(lines, signed_out, last)
-                for event in codex_events(lines, "thread.started"):
+                starts = [line for line in lines if b"thread.started" in line
+                          or codex_escaped(line, (b"type", b"thread.started"))]
+                for event in codex_events(starts, "thread.started"):
                     errors.close()
                     return started("codex", codex_note_thread(path, event))
-                starts = (line for line in lines if b"thread.started" in line)
                 begun = begun or any(THREAD_STARTS.search(line) for line in starts)
                 if not chunk:
                     break

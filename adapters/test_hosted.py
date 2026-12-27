@@ -935,6 +935,40 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
         self.assertEqual(len(searches), 1)
 
+    def test_codex_start_looks_for_a_thread_once_in_each_unrelated_line(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        noise = b'{"type": "item.completed"}\n'
+        scans, real = [], hosted.codex_lines
+
+        class Line(bytes):
+            def __contains__(self, needle):
+                if needle == b"thread.started":
+                    scans.append(bytes(self))
+                return super().__contains__(needle)
+
+        def counted(pending, chunk):
+            lines, pending = real(pending, chunk)
+            return [Line(line) for line in lines], pending
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(noise * 64)
+            stdout.flush()
+            return FakeRun()
+
+        def wait(_):
+            with path.open("ab") as log:
+                log.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(hosted, "codex_lines", counted):
+            self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
+        self.assertEqual(scans.count(noise), 64)
+
     def test_codex_start_copies_no_log_bytes_without_a_rare_line_end(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
