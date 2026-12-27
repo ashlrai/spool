@@ -18,7 +18,7 @@ function event() {
 
 function area(data) {
   return {
-    get: async key => ({ [key]: data[key] }),
+    get: async keys => Object.fromEntries([keys].flat().map(key => [key, data[key]])),
     set: async values => Object.assign(data, structuredClone(values)),
     remove: async keys => { for (const key of [keys].flat()) delete data[key]; },
   };
@@ -1172,6 +1172,25 @@ test("losing site access during a read stops retries and names the cause", async
   await w.tick();
   assert.deepEqual(w.sent[1].payload.rows, rows);
   assert.match(w.titles.at(-1), /claude: accepted/);
+});
+
+test("a paused source reads session storage once per alarm", async () => {
+  for (const [change, msg] of [
+    [{ incognito: true }, /claude: paused\. Chrome opened an incognito tab\./],
+    [{ url: "https://claude.ai/login" }, /claude: paused\. The dashboard tab was used or changed\./],
+  ]) {
+    const w = worker({ open: tab => Object.assign(tab, change) });
+    await w.click();
+    let reads = 0;
+    const { get } = w.chrome.storage.session;
+    w.chrome.storage.session.get = async keys => { reads++; return get(keys); };
+    for (let i = 0; i < 3; i++) {
+      await w.tick();
+      assert.match(w.titles.at(-1), msg);
+    }
+    assert.equal(reads, 3);
+    assert.equal(w.opened.length, 1);
+  }
 });
 
 test("incognito pause keeps its guidance across alarms, restarts, and host errors", async () => {

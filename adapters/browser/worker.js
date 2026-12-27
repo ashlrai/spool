@@ -218,9 +218,8 @@ async function sample(profile, ticket) {
   // Session storage ends with Chrome, so quitting during a read pauses nothing.
   const key = marker(profile.source);
   const inc = incognitoMarker(profile.source);
-  if ((await chrome.storage.session.get(key))[key]) {
-    return (await chrome.storage.session.get(inc))[inc] ? pausedIncognito : paused;
-  }
+  const stored = await chrome.storage.session.get([key, inc]);
+  if (stored[key]) return stored[inc] ? pausedIncognito : paused;
   if (generation !== ticket) return "off";
   await chrome.storage.session.set({ [key]: true });
   const lease = {};
