@@ -229,7 +229,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
         with child.stdout as stream:
             return stream.read(limit + 1)
 
-    started = False
+    started = killed = False
     try:
         task = background(read)
         started = True
@@ -255,6 +255,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
                         child.kill()
                 else:
                     os.killpg(child.pid, signal.SIGKILL)
+                    killed = True
             except (OSError, subprocess.TimeoutExpired):
                 pass
             try:
@@ -265,7 +266,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
             child.stdout.close()
         raise
     finally:
-        if not WINDOWS:
+        if not (WINDOWS or killed):
             # A CLI that already exited can leave a helper in its group.
             try:
                 os.killpg(child.pid, signal.SIGKILL)

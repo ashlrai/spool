@@ -1781,6 +1781,19 @@ class InventoryTests(unittest.TestCase):
         child.wait.assert_called_once_with(timeout=0.3)
         child.stdout.close.assert_called_once_with()
 
+    def test_timed_out_cli_group_is_signalled_once(self):
+        child = Mock(returncode=None, pid=42)
+        task = Mock()
+        task.result.side_effect = FutureTimeout()
+        with patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", False), \
+                patch.object(os, "killpg", create=True) as kill, \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True), \
+                patch.object(subprocess, "Popen", return_value=child), \
+                patch.object(cloud, "background", return_value=task):
+            with self.assertRaises(FutureTimeout):
+                cloud.run(self.root / "codex", ["--help"], self.root, time.monotonic() + 5)
+        kill.assert_called_once_with(42, 9)
+
     def test_active_session_json_is_counted_without_encoding_it_again(self):
         body = json.dumps([AGENT]).encode("utf-8")
         seen = []
