@@ -2296,6 +2296,18 @@ class Integrations(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_windows_explicit_path_checks_duplicate_folders_once(self):
+        directory = os.path.abspath("approved-bin")
+        repeated = os.pathsep.join([directory] * 32)
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.shutil.which", return_value=None) as find,
+        ):
+            self.assertIsNone(scan.executable("codex", repeated))
+        find.assert_called_once_with(
+            os.path.join(directory, "codex.exe"), path=repeated
+        )
+
     def test_windows_lookup_cannot_select_a_current_directory_executable(self):
         directory = os.path.abspath("approved-bin")
         approved = os.path.join(directory, "codex.exe")

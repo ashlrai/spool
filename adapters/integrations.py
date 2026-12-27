@@ -389,7 +389,7 @@ def executable(name, path=None):
     if WINDOWS:
         path = next(filter(None, (
             shutil.which(os.path.join(directory, name + ".exe"), path=path)
-            for directory in path.split(os.pathsep) if absolute_entry(directory)
+            for directory in dict.fromkeys(path.split(os.pathsep)) if absolute_entry(directory)
         )), None)
     else:
         path = shutil.which(name, path=path)
