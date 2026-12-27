@@ -564,7 +564,10 @@ pub fn run(action: Action, state: &Path, pool: &Path) -> Result<Value> {
             edit(state, |book| {
                 let before = book.devices.len();
                 book.devices.retain(|d| !all && id.as_ref() != Some(&d.id));
-                ensure!(all || book.devices.len() < before, "no phone has that ID");
+                ensure!(
+                    all || book.devices.len() < before,
+                    "no phone has that ID. spool remote devices lists every phone and chat"
+                );
                 if all {
                     // An unused code would let the next phone in.
                     book.pairing = None;

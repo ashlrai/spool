@@ -528,6 +528,23 @@ fn a_closed_page_hears_once_that_something_waits_and_only_after_the_person_said_
 }
 
 #[test]
+fn removing_an_unknown_phone_names_the_command_that_lists_them() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let out = factory
+        .command(&["remote", "revoke", "Test phone"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("no phone has that ID") && said.contains("spool remote devices"),
+        "{said}"
+    );
+    assert_eq!(factory.get("/api/state", &token).0, 200);
+}
+
+#[test]
 fn a_code_works_once_and_dies_after_five_guesses() {
     let factory = Factory::new(&[]);
     let join = |code: &str| {
