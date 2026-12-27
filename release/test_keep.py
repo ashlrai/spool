@@ -417,7 +417,7 @@ class KeepTests(unittest.TestCase):
             row = self.row(report, tool)
             self.assertEqual(tool.read_bytes(), old)
             self.assertEqual((row.get("state"), row.get("reason"), row.get("tries")),
-                             ("ready", "factory_registry_unreadable", 0))
+                             ("waiting", "factory_registry_unreadable", 0))
             self.assertEqual(report["next_at"], self.now + 300)
             self.now += 300
 
@@ -482,6 +482,42 @@ class KeepTests(unittest.TestCase):
             self.assertEqual(tool.read_bytes(), old)
         self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
 
+    def test_an_unreadable_registry_waits_for_its_next_check_not_a_queue_pause(self):
+        tool = self.tool()
+        self.factory("here")
+        hidden = self.factory("hidden")
+        self.github.publish("v1.1.0")
+        record = self.home / ".config/spool/factories/hidden.json"
+        valid = record.read_bytes()
+        old = tool.read_bytes()
+        with updater.exclusive(hidden / "software.lock"):
+            record.write_bytes(b"{")
+            report = self.keep("due")
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"], row["tries"]),
+                             ("waiting", "factory_registry_unreadable", 0))
+            slot = row["slot"]
+            self.assertEqual(report["next_at"], self.now + 300)
+            self.assertEqual(tool.read_bytes(), old)
+            # A shift or app finishing early cannot make an unknown registry readable.
+            for when in ("pause", "finish", "due"):
+                self.assertEqual(self.keep(when)["status"], "not_due")
+            self.now += 300
+            report = self.keep("due")
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"], row["tries"], row["slot"]),
+                             ("waiting", "factory_registry_unreadable", 0, slot))
+            self.assertEqual(report["next_at"], self.now + 300)
+            self.assertEqual(tool.read_bytes(), old)
+            record.write_bytes(valid)
+            self.now += 300
+            row = self.row(self.keep("due"), tool)
+            # Once the registry can be read, a real live lease may need its normal pause.
+            self.assertEqual((row["state"], row["reason"], row["tries"], row["slot"]),
+                             ("ready", "at_work", 0, slot))
+            self.assertEqual(tool.read_bytes(), old)
+        self.assertEqual(self.row(self.keep("pause"), tool)["version"], "1.1.0")
+
     def test_registry_directory_aliases_that_appear_during_scan_hold_the_exchange(self):
         tool = self.tool()
         self.factory("here")
@@ -511,7 +547,7 @@ class KeepTests(unittest.TestCase):
             self.assertGreaterEqual(seen, 2)
             self.assertEqual(tool.read_bytes(), old)
             self.assertEqual((row.get("state"), row.get("reason"), row.get("tries")),
-                             ("ready", "factory_registry_unreadable", 0))
+                             ("waiting", "factory_registry_unreadable", 0))
             self.now += 300
         self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
 

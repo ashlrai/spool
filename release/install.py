@@ -1794,7 +1794,10 @@ class Keeper:
             runs = kind == "cli" and self.target in WIN_CPU and isinstance(error, PermissionError)
             if runs or reason == "desktop_running":
                 return ready
-            if reason in ("at_work", "factory_registry_unreadable"):
+            if reason == "factory_registry_unreadable":
+                # A pause cannot repair an unreadable registry. Try again when due.
+                return {**ready, "state": "waiting", "reason": reason}
+            if reason == "at_work":
                 return {**ready, "reason": reason}
             return {**tried, "state": "failed" if tried["tries"] >= 2 else "waiting", "reason": reason}
         self.save(updated={"from": row["version"], "to": number, "at": now})
