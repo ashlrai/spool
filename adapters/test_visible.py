@@ -171,14 +171,17 @@ if (hits !== 1) process.exit(2);
     def test_inert_text_is_ignored_during_visible_reads(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
-function capture(inert, busy = false, embedded = false) {
+function capture(inert, busy = "", embedded = false) {
     let next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
-    const parent = {parentElement:root, closest:s =>
-        (inert && s.includes("[inert]")) || (busy && s.includes('[aria-busy="true"]')) ||
-        (embedded && s.split(",").includes(embedded)) ? {} : null};
+    const parent = {parentElement:root, closest:s => {
+        const busySelector = /\[aria-busy="true"( i)?\]/.exec(s);
+        return (inert && s.includes("[inert]")) ||
+            (busy && busySelector && (busySelector[1] || busy === "true")) ||
+            (embedded && s.split(",").includes(embedded)) ? {} : null;
+    }};
     const nodes = [{data:"Promotional credits: $5", length:23, parentElement:parent}];
     const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
     const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
@@ -191,7 +194,8 @@ function capture(inert, busy = false, embedded = false) {
 }
 if (capture(false) !== '[["Promotional credits","$5"]]') process.exit(1);
 if (capture(true) !== "[]") process.exit(2);
-if (capture(false, true) !== "[]") process.exit(3);
+if (capture(false, "true") !== "[]") process.exit(3);
+if (capture(false, "TRUE") !== "[]") process.exit(5);
 for (const tag of ["iframe", "object", "embed"])
     if (capture(false, false, tag) !== "[]") process.exit(4);
 """
@@ -1457,7 +1461,7 @@ function project() {
     const visible = () => { checks++; return true; };
     const text = b => b.value, accounts = [];
     // Loading account text cannot prove which account is selected.
-    const buttons = [button("Selected Org"), button("Loading Org", '[aria-busy="true"]')];
+    const buttons = [button("Selected Org"), button("Loading Org", 'aria-busy')];
     for (let i = 0; i < 10; i++) {
         buttons.push(button("Action " + i, "table"));
         buttons.push(button("Submit " + i, "form"));

@@ -79,7 +79,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     const excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true" i]'));
         return excluded.get(el);
     };
     let count = 0, node;
@@ -197,8 +197,8 @@ _TABLE = r"""
     if (total !== null && !/^(?:[2-9]|[12][0-9]|3[0-3])$/.test(total)) return '';
     const bodies = Array.from(table.tBodies);
     if (bodies.reduce((count, body) => count + body.rows.length, 0) > 32) return '';
-    if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,object,embed,[aria-busy="true"],[role="progressbar"]')) return '';
+    if (table.closest('form,[aria-busy="true" i]') ||
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,object,embed,[aria-busy="true" i],[role="progressbar"]')) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined && (
@@ -231,7 +231,7 @@ _BUTTONS = r"""
         if (paging) return '';
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && (name.length <= 128 || Array.from(name).length <= 128) &&
-            !b.closest('form,table,[aria-busy="true"],[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
+            !b.closest('form,table,[aria-busy="true" i],[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
             !b.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable]');
         if (!candidate || !visible(b)) continue;
         accounts.push(name);
@@ -246,7 +246,7 @@ _METERS = r"""
             .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
-    if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"],form div[role="meter"]')) return '';
+    if (dialog.closest('form,[aria-busy="true" i]') || dialog.querySelector('[aria-busy="true" i],form div[role="meter"]')) return '';
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
         if (meter.closest('[role="dialog"]') !== dialog) continue;
         if (!visible(meter)) return '';
