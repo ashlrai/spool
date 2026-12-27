@@ -378,7 +378,9 @@ class Mission:
                     stamp(self.missing)
                 except PermissionError:
                     raise
-                except (OSError, ValueError, RuntimeError):
+                except ValueError:
+                    raise
+                except (OSError, RuntimeError):
                     seen["missing", self.missing] = True
                     self.unstable_reason = "input_missing"
                     return None

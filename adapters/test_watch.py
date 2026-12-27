@@ -1407,6 +1407,15 @@ class WatchTests(unittest.TestCase):
             self.source.parent.chmod(0o700)
         self.assertEqual(mission.unstable_reason, "input_unreadable")
 
+    def test_missing_source_replaced_by_symlink_is_unstable(self):
+        self.source.unlink()
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(mission.unstable_reason, "input_missing")
+        self.source.symlink_to(self.guard)
+        self.assertIsNone(mission.sample({}))
+        self.assertEqual(mission.unstable_reason, "input_unstable")
+        self.assertFalse(self.calls.exists())
+
     def test_missing_source_does_not_restat_the_others_every_tick(self):
         other = self.source.parent / "b"
         other.write_text("ok")
