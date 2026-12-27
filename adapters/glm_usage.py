@@ -499,6 +499,7 @@ def observe(argv):
             raise QuotaError(
                 "A selected period or future reset is missing. " + LOOK
                 + (" An unused period has no reset yet: use the plan once, then try again." if "unused" in refused.values() else "")
+                + (" A used period has no reset time: check its reset in Z.ai, then try again with --fetch." if "reset_missing" in refused.values() else "")
                 + (" A reset time has already passed: pipe in a fresh quota response or try again with --fetch." if "reset_elapsed" in refused.values() else "")
                 + (" A reset time is invalid for its quota period: pipe in a fresh quota response or try again with --fetch." if "reset_invalid" in refused.values() else "")
                 + found

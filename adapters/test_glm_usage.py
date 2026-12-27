@@ -200,6 +200,18 @@ class GlmTests(unittest.TestCase):
                 self.assertEqual(glm_usage.main(list(MAPS)), 1)
                 self.assertNotIn("use the plan once", out.getvalue())
 
+    def test_refused_map_with_a_missing_reset_explains_how_to_recover(self):
+        missing = dict(SHORT)
+        del missing["nextResetTime"]
+        for row in (missing, dict(SHORT, nextResetTime=None)):
+            for args in (MAPS, ("--fetch",) + MAPS):
+                with self.subTest(row=row, args=args):
+                    self.invoke(
+                        envelope(row, WEEK),
+                        *args,
+                        reason="A used period has no reset time: check its reset in Z.ai, then try again with --fetch.",
+                    )
+
     def test_refused_map_with_an_elapsed_reset_says_to_use_a_fresh_response(self):
         stale = dict(SHORT, nextResetTime=NOW * 1000)
         self.invoke(
