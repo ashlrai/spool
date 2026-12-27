@@ -98,6 +98,8 @@ func windowList<Element>(_ windows: [Element]?) throws -> [Element] {
 }
 func findAreas<Element>(_ windows: [Element], role: (Element) -> String,
                         permitted: (Element) -> Bool, children: (Element) throws -> [Element]) throws -> [Element] {
+    // A role that failed to read in an earlier search must not hide the page now.
+    clearSnapshot()
     var todo = windows, matches = [Element]()
     for visited in 0..<3000 {
         guard let n = todo.popLast() else { return matches }

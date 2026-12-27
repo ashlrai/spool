@@ -2022,6 +2022,14 @@ precondition((try? accountReading(.grok,"Example Plan")) != nil)
 fields[shellWindow]!["AXRole"] = "AXStaticText"
 precondition((try? accountReading(.grok,"Example Plan")) == nil)
 windowRoot = nil
+// A role that could not be read once is read again by the next search.
+let lateWindow = node("",[:],[page])
+func lateSearch() -> [AXUIElement]? {
+    try? findAreas([lateWindow],role:role,permitted:{ permitted($0,site:.grok) },children:children)
+}
+precondition(lateSearch() == [])
+fields[lateWindow]!["AXRole"] = "AXWindow"
+precondition(lateSearch() == [page])
 _ = rows([week,credit,unused])
 let hiddenGroup = node("AXGroup")
 let visibleItems = try children(page)
