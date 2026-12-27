@@ -1070,6 +1070,31 @@ fn an_out_of_order_reading_explains_what_happened_and_what_to_do() {
 }
 
 #[test]
+fn an_interrupted_reservation_does_not_start_its_hold_over() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let ready = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let mut first = ready.clone();
+    assert_eq!(
+        reserve(&l, d.path(), &view, &mut first, 131).unwrap(),
+        Some(1200)
+    );
+
+    // The receipt was saved, but the ledger was not.
+    for (at, hold) in [(200, Some(221)), (231, None)] {
+        let mut again = ready.clone();
+        assert_eq!(again.state(at), "ready");
+        assert_eq!(reserve(&l, d.path(), &view, &mut again, at).unwrap(), None);
+        assert_eq!(again.state(at), "review");
+        assert!(!again.unspent());
+        assert_eq!(again.hold("claude", at), hold);
+    }
+}
+
+#[test]
 fn repeated_reservations_do_not_scan_receipts_again() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());

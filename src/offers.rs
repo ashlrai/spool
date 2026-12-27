@@ -937,6 +937,12 @@ fn reserve_with(
     if let Some(m) = &old {
         check_file(&path, m, "offer receipt path")?;
         claim.status = "review".into();
+        // Nothing is requested now, so only what is left of the first hold counts.
+        if let Ok(bytes) = fs::read(&path)
+            && let Ok(first) = serde_json::from_slice::<Claim>(&bytes)
+        {
+            claim.requested_at = first.requested_at.min(at);
+        }
     } else {
         save(&path, &claim).with_context(|| {
             format!(
