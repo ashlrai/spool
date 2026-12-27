@@ -94,12 +94,10 @@ def contained(parent, name, kind, cache):
     if cache.get(key) == resolved:
         return candidate, resolved
     # FAT mounts also open these by short name or with trailing dots, and resolve() keeps that spelling.
-    if any(part.translate(IGNORABLE).rstrip(". ").casefold() in (".git", "git~1") for path in (candidate, resolved) for part in path.parts):
-        raise Refused("invalid", "mission",
-                      action="use a mission and its inputs outside .git, then restart watch")
-    if any(part.translate(IGNORABLE).rstrip(". ").casefold() in (".spool", "spool~1") for path in (candidate, resolved) for part in path.parts):
-        raise Refused("invalid", "mission",
-                      action="use a mission and its inputs outside .spool, then restart watch")
+    for folder, short in ((".git", "git~1"), (".spool", "spool~1")):
+        if any(part.translate(IGNORABLE).rstrip(". ").casefold() in (folder, short) for path in (candidate, resolved) for part in path.parts):
+            raise Refused("invalid", "mission",
+                          action=f"use a mission and its inputs outside {folder}, then restart watch")
     cache[key] = resolved
     return candidate, resolved
 
