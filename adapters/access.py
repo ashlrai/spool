@@ -361,7 +361,7 @@ def classify(tool, code, text):
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with (?=[^\r\n]*\S[ \t]*\.\r?$)[^\r\n]{1,512})\.\r?$"
                 r"|(?m:^(You are (?:not authenticated|using XAI_API_KEY|logged in with)[^\r\n]*)\r?$)"
                 r"|(?i:\b(?:error|failed|denied|unauthorized|forbidden|unavailable|timeout|timed out|expired|revoked|locked"
-                r"|invalid|unauthenticated|unable|could not)\b)", text):
+                r"|invalid|unauthenticated|unable|could not|offline)\b)", text):
             require(not found.group(2))
             if found.group(1):
                 require(not said)
