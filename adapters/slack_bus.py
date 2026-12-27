@@ -494,7 +494,8 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
     senders = {}
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
-        if row.get("ts") == thread:
+        ts = row.get("ts")
+        if ts == thread:
             # Another author may delete the message that started the thread. It is never imported.
             if index == 0 and thread != root and row.get("subtype") == "tombstone" and _scoped_row(packet, row):
                 continue
@@ -509,7 +510,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
                   and row.get("thread_ts") in (None, thread)
                   and _scoped_row(packet, row))
             continue
-        current = stamp(row.get("ts"))
+        current = stamp(ts)
         check(current > boundary)
         boundary = current
         if row.get("subtype") == "tombstone":

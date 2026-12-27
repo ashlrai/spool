@@ -616,6 +616,32 @@ class SlackTests(unittest.TestCase):
             self.assertEqual(bus.proof(packet, row, True, {USER: key})["sender_sha256"], key)
         self.assertEqual(len(reads), 15)
 
+    def test_reply_pages_do_not_repeat_timestamp_reads(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                if key == "ts":
+                    reads.append(key)
+                return super().get(key, default)
+
+        root, after = "1700000000.000001", "1700000000.000002"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=after, expect="2" * 64)
+        rows = [Row(ts=f"1700000000.0000{n:02d}", thread_ts=root, text="answer")
+                for n in range(3, 18)]
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER):
+            with patch.object(bus, "api", return_value={"messages": rows}):
+                result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(result["imported"], 15)
+        self.assertEqual(len(reads), 30)
+
     def test_repeated_reply_senders_are_keyed_once_per_page(self):
         root = "1700000000.000001"
         first, second, third = (f"1700000000.00000{n}" for n in "234")
