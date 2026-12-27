@@ -721,19 +721,18 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     Ok(Value::Null)
 }
 
-fn fail(status: u16, message: &str) -> Reply {
+fn json_reply(status: u16, body: Vec<u8>) -> Reply {
     Reply {
         status,
         kind: "application/json",
-        body: json!({"error":message}).to_string().into_bytes().into(),
+        body: body.into(),
     }
 }
+fn fail(status: u16, message: &str) -> Reply {
+    json_reply(status, json!({"error":message}).to_string().into_bytes())
+}
 fn good(value: &Value) -> Reply {
-    Reply {
-        status: 200,
-        kind: "application/json",
-        body: value.to_string().into_bytes().into(),
-    }
+    json_reply(200, value.to_string().into_bytes())
 }
 
 #[derive(Deserialize)]
@@ -822,14 +821,10 @@ impl Server {
         let _ = self.seen(&device);
         let result = match (request.post, request.path.as_str()) {
             (false, "/api/state") => {
-                return self.snapshot().map_or_else(
-                    |err| fail(503, &short(&err)),
-                    |body| Reply {
-                        status: 200,
-                        kind: "application/json",
-                        body: body.into(),
-                    },
-                );
+                return match self.snapshot() {
+                    Ok(body) => json_reply(200, body),
+                    Err(err) => fail(503, &short(&err)),
+                };
             }
             (false, "/api/leader") => self.leader(),
             (false, "/api/tell") => self.told(&device),
