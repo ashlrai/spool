@@ -1178,6 +1178,9 @@ func grantError(_ name: String = label) -> PanelError? {
         preconditionFailure("Unexpected error")
     }
 }
+button.fields["AXTitle"] = "Filters"
+precondition(grantError("Filters") == .partialGrants)
+button.fields["AXTitle"] = label
 main.items.append(Node("AXPopUpButton",[],"Filters"))
 precondition(grantError() == .partialGrants)
 precondition(grantError("Other") == .accountMismatch)
