@@ -1054,6 +1054,15 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.Path, "open", return_value=io.BytesIO(b"\xff\n")):
             self.assertIsNone(m.optional(lambda: m.linux_stalls(m.proc("pressure/memory"))))
 
+    def test_linux_stalls_keeps_the_strongest_observed_some_average(self):
+        def stalls():
+            yield "some avg10=2.50\n"
+            yield "some avg10=0.00\n"
+            raise OSError("later counter read failed")
+
+        self.assertEqual(m.linux_stalls("some avg10=2.50\nsome avg10=0.00\n"), "elevated")
+        self.assertEqual(m.linux_stalls(stalls()), "elevated")
+
     def test_linux_critical_memory_skips_the_pressure_read(self):
         host = m.Linux.__new__(m.Linux)
         raw = "MemTotal: 100 kB\nMemAvailable: 1 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"

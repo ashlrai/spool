@@ -449,7 +449,7 @@ def linux_stalls(raw):
                 percentage = optional(float, parts[1][6:])
                 if percentage is not None and 0 <= percentage <= 100:
                     if parts[0] == "some":
-                        some = percentage
+                        some = max(some, percentage)
                     if parts[0] == "full" and percentage >= 1:
                         return "critical"
     except (OSError, ValueError):
