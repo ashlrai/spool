@@ -1862,6 +1862,21 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(D["TimeZoneUnreadable"]):
             D["main"]()
 
+    def test_file_limits_during_the_utc_lookup_are_not_unreadable_data(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        for code in (D["errno"].EMFILE, D["errno"].ENFILE):
+            limited = mock.Mock(side_effect=[KeyError("No time zone found"), OSError(code, "limit")])
+            with self.subTest(code=code), \
+                    mock.patch.dict(D["main"].__globals__, {"ZoneInfo": limited}), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(OSError) as raised:
+                D["main"]()
+            self.assertEqual(raised.exception.errno, code)
+            self.assertEqual(limited.call_args_list[-1], mock.call("UTC"))
+
     def test_corrupt_time_zone_data_is_not_an_invalid_command(self):
         argv = [
             "dashboard.py", "claude", "--browser", "safari",
