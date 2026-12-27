@@ -511,8 +511,8 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None,
                   and not row.get("files") and not row.get("attachments")))
                   and row.get("type") in (None, "message")
                   and (row.get("subtype") in (None, "bot_message")
-                       # Another author may start a thread with a file. It is never imported.
-                       or thread != root and row.get("subtype") == "file_share")
+                       # Another author may start a thread with any kind of message. It is never imported.
+                       or thread != root)
                   and (row.get("hidden") is None or row.get("hidden") is False)
                   and row.get("thread_ts") in (None, thread)
                   and _scoped_row(packet, row))

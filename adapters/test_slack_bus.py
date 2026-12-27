@@ -412,6 +412,30 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_a_thread_started_by_any_kind_of_message_still_delivers_its_replies(self):
+        parent, posted, answer = ("1700000000.00000" + n for n in "123")
+
+        for subtype in ("me_message", "channel_join", "channel_topic"):
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted, thread=parent,
+                          text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+
+            def call(action, msg, digest=None, data=None, packet=packet):
+                if action == "thread":
+                    return packet
+                return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+            rows = [dict(ts=parent, thread_ts=parent, text=BODY, subtype=subtype),
+                    dict(ts=answer, thread_ts=parent, text="answer")]
+            local = SimpleNamespace(call=call)
+            with self.subTest(subtype=subtype), patch.object(bus, "connected", return_value=USER), \
+                    patch.object(bus, "api", return_value={"messages": rows}):
+                result = bus.receive(local, TOKEN, "issue")
+                self.assertEqual((result["imported"], result["after"]), (1, answer))
+                # Our own post is always an ordinary message.
+                packet.update(external_id=parent, thread=None)
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.receive(local, TOKEN, "issue")
+
     def test_a_deleted_thread_starter_from_another_author_still_delivers_replies(self):
         parent, posted, answer = ("1700000000.00000" + n for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted, thread=parent,
