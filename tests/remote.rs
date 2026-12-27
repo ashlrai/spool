@@ -1544,6 +1544,37 @@ fn the_server_ends_with_its_parent_and_there_is_only_one() {
     assert_eq!(factory.json(&["remote", "devices"])["serving"], false);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn disconnecting_needs_a_readable_status_after_the_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let script = r#"#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+  "status --json") echo '{"Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "serve status --json")
+    if [ -e changed ]; then
+      echo '{'
+    else
+      echo '{"Web":{"studio.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8470"}}}}}'
+    fi;;
+  *off) touch changed;;
+esac
+"#;
+    let tool = factory.root().join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = factory
+        .command(&["remote", "connect", "--off"])
+        .output()
+        .unwrap();
+    assert!(factory.root().join("changed").exists());
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Could not check whether Tailscale kept the change"), "{said}");
+}
+
 #[cfg(unix)]
 #[test]
 fn connecting_uses_the_private_network_and_never_replaces_anything() {

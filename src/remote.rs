@@ -448,7 +448,9 @@ fn connect(off: bool, port: u16) -> Result<Value> {
     let connected = if approve.is_some() || (off && !mine) || (!off && mine) {
         mine
     } else {
-        front(&host).is_some_and(|f| f.leads_to(port))
+        front(&host)
+            .context("Could not check whether Tailscale kept the change")?
+            .leads_to(port)
     };
     ensure!(
         connected != off || approve.is_some(),
