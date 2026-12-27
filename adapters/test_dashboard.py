@@ -925,6 +925,19 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result, (500, NOW + 43200))
         self.assertEqual(balances, [200])
 
+    def test_shared_grant_scopes_are_sorted_once_for_identities(self):
+        rows = [
+            ["Promo", "$0 of $40", "API, Batch API", f"Jan {day}, 2030", "Dec 1, 2029"]
+            for day in range(2, 22)
+        ] + [["Promo", "$40 of $40", "API, Batch API", "Jan 25, 2030", "Dec 1, 2029"]]
+        counted = mock.Mock(wraps=sorted)
+        evidence = {"scope_sha256": "x"}
+        with mock.patch.dict(D["grants"].__globals__, {"sorted": counted}):
+            D["grants"]("anthropic", rows, ZONE, NOW, "Promo", evidence=evidence)
+        self.assertEqual(len(evidence["depleted"]), 20)
+        # One sort for the shared scopes and one for the depleted identities.
+        self.assertEqual(counted.call_count, 2)
+
     def test_grant_table_rows_are_scanned_once_each(self):
         scans = 0
 

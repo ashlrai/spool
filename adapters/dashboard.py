@@ -356,7 +356,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     def grant_scopes(text):
         parts = [part.strip() for part in text.split(",")]
         require(all(parts) and len(set(parts)) == len(parts))
-        return parts
+        return tuple(parts)
 
     cell_text = cache(require_text)
 
@@ -387,7 +387,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 matched = True
                 continue
             require(state == "Active")
-            scopes = ["API"]
+            scopes = ("API",)
         matched = True
         start = when(received)
         end = when(expires)
@@ -413,9 +413,11 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     if bps == 0 and (evidence is not None or len(issued) != 1):
         raise GrantTooSmall()
     if evidence is not None:
+        ordered = cache(sorted)
+
         def identity(end):
             _, start, total, scopes = issued[end]
-            return fingerprint(["row-v1", evidence["scope_sha256"], start, end, total, sorted(scopes)])
+            return fingerprint(["row-v1", evidence["scope_sha256"], start, end, total, ordered(scopes)])
 
         evidence["row_sha256"] = identity(first)
         evidence["depleted"] = sorted(identity(end) for end in issued if end < first and not issued[end][0])
