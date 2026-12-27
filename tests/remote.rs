@@ -2101,7 +2101,9 @@ fn a_write_only_log_still_records_a_phone_action() {
     let body = json!({"action":"pause","id":null}).to_string();
     let host = format!("127.0.0.1:{}", factory.port);
     let mut stream = TcpStream::connect(("127.0.0.1", factory.port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     write!(stream, "POST /api/queue HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     let mut reply = String::new();
     stream.read_to_string(&mut reply).unwrap();
