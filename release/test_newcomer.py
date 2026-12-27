@@ -805,6 +805,22 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, 1)
         self.assertEqual(sent, [])
 
+    def test_page_names_are_only_made_until_the_newest_state(self):
+        marker = "<!-- newcomer {} -->"
+        issue = {"number": 3, "body": "<!-- newcomer old -->", "comments": 100000}
+        generated = []
+
+        def counted(*args):
+            for page in range(*args):
+                generated.append(page)
+                yield page
+
+        with patch.object(newcomer, "range", counted, create=True), \
+                patch.object(newcomer, "written", return_value=[{"body": marker}]) as written:
+            self.assertEqual(newcomer.thread(issue), [marker])
+        written.assert_called_once_with("issues/3/comments?page=1000&")
+        self.assertEqual(generated, [1000])
+
     def test_a_thread_keeps_only_its_newest_state(self):
         marker = "<!-- newcomer {} -->"
         body = "<!-- newcomer old -->\n" + "x" * 20000

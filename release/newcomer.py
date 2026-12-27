@@ -461,7 +461,7 @@ def thread(row):
     if total is not None and (type(total) is not int or total < 0):
         raise ValueError("GitHub returned an invalid comment count")
     # Without a count, all pages are read at once.
-    pages = [""] if total is None else [f"page={page}&" for page in range((total + 99) // 100, 0, -1)]
+    pages = [""] if total is None else (f"page={page}&" for page in range((total + 99) // 100, 0, -1))
     for page in pages:
         # As in `threads`, a state further down may be text copied from outside.
         for comment in reversed(written(f"issues/{number}/comments?{page}")): 
