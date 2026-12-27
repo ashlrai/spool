@@ -544,6 +544,8 @@ if __name__ == "__main__":
                  "Install its CLI or add it to PATH, then run access.py again. "
                  "On Windows, .cmd and .bat shims are not used. "
                  "Install a native executable or put it first on PATH. "
+                 "A signed_out state means the program reported no sign-in. "
+                 "Run the program's sign-in command, then run access.py again. "
                  "An unknown state means sign-in could not be verified. "
                  "Unsupported evidence means access.py cannot verify that program as installed. "
                  "Use a listed program with a compatible CLI or extend access.py "
