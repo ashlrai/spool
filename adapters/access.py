@@ -260,7 +260,7 @@ def run(exe, tool, args, folder, deadline):
             rule += " (deny network*)"
         profile = Path(env["HOME"]) if status and "HOME" in env else Path.home()
         require(profile.is_absolute())
-        os_profile = Path(posix_home() or profile)
+        os_profile = Path(getattr(PATH_LISTINGS, "home", posix_home)() or profile)
         require(os_profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
         argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile),
@@ -514,18 +514,20 @@ def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
     entries = path_listings(names)
-    user = cached(posix_user)
+    user, home = cached(posix_user), cached(posix_home)
     stopped, launches = Event(), set()
 
     def probe(name):
         PATH_LISTINGS.report = stopped, launches
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
+        PATH_LISTINGS.home = home
         try:
             return inspect(name, end)
         finally:
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
+            del PATH_LISTINGS.home
             del PATH_LISTINGS.report
 
     providers = {}
