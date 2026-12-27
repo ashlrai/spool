@@ -594,7 +594,7 @@ enum Positions {
 
 impl Positions {
     fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
-        if distinct > 1 && distinct <= 512 {
+        if distinct > 1 && distinct <= 32768 {
             let bits = distinct.next_power_of_two().trailing_zeros() as usize;
             if let Some(packed_bits) = total.checked_mul(bits) {
                 let packed_bytes = packed_bits.div_ceil(8);
@@ -605,10 +605,13 @@ impl Positions {
                         for i in start..end {
                             let bit = i * bits;
                             let byte = bit / 8;
-                            let value = (id as u16) << (bit % 8);
+                            let value = (id as u32) << (bit % 8);
                             table[byte] |= value as u8;
                             if let Some(next) = table.get_mut(byte + 1) {
                                 *next |= (value >> 8) as u8;
+                            }
+                            if let Some(next) = table.get_mut(byte + 2) {
+                                *next |= (value >> 16) as u8;
                             }
                         }
                         start = end;
@@ -633,9 +636,10 @@ impl Positions {
             Self::Packed { table, bits, mask } => {
                 let bit = i * bits;
                 let byte = bit / 8;
-                let value = u16::from(table[byte])
-                    | (u16::from(table.get(byte + 1).copied().unwrap_or(0)) << 8);
-                ((value >> (bit % 8)) & mask) as usize
+                let value = u32::from(table[byte])
+                    | (u32::from(table.get(byte + 1).copied().unwrap_or(0)) << 8)
+                    | (u32::from(table.get(byte + 2).copied().unwrap_or(0)) << 16);
+                ((value >> (bit % 8)) & u32::from(*mask)) as usize
             }
         }
     }
