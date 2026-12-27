@@ -2156,6 +2156,8 @@ class VisibleTests(unittest.TestCase):
         try:
             with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
                 visible.capture_dashboard("safari", "claude")
+            # Popen must not close the pipe under the reader that is still using it.
+            self.assertIsNone(self.child.stdout)
         finally:
             release.set()
             self.assertTrue(finished.wait(1))

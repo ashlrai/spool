@@ -381,7 +381,6 @@ def _read(browser, script, url, limit, *extra):
             # A producer past the bound is terminated by the same deadline as a hung one.
             data = bytearray()
             errors = []
-            stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
 
             def stop():
@@ -390,9 +389,9 @@ def _read(browser, script, url, limit, *extra):
                 except ProcessLookupError:
                     pass
 
-            def drain():
+            def drain(pipe):
                 try:
-                    while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
+                    while len(data) <= utf8_limit and (chunk := os.read(pipe.fileno(), utf8_limit + 1 - len(data))):
                         data.extend(chunk)
                         if len(data) > utf8_limit:
                             stop()
@@ -401,16 +400,25 @@ def _read(browser, script, url, limit, *extra):
                     stop()
 
             deadline = time.monotonic() + 5
-            reader = threading.Thread(target=drain, daemon=True)
+            reader = threading.Thread(target=drain, args=(process.stdout,), daemon=True)
             reader.start()
+
+            def leave_pipe():
+                # Closing a pipe still being read would let another file take its number.
+                if reader.is_alive():
+                    process.stdout = None
+
             try:
                 status = process.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 stop()
+                reader.join(0.1)
+                leave_pipe()
                 raise
             reader.join(max(0, deadline - time.monotonic()))
             if reader.is_alive():
                 stop()
+                leave_pipe()
                 raise subprocess.TimeoutExpired(argv, 5)
             if errors:
                 raise errors[0]
