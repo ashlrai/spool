@@ -388,7 +388,8 @@ def running():
 
 
 def proc(name):
-    file = (Path("/proc") / name).open("rb")
+    # /proc asks for blocks of 1 KiB. The counters of many cores would take a call for each.
+    file = (Path("/proc") / name).open("rb", buffering=64 * 1024)
 
     def lines():
         read = 0

@@ -1192,6 +1192,27 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_cpu(m.proc("stat")), (6, 4))
         self.assertEqual(read, [b"cpu 1 2 3 4\n"])
 
+    def test_proc_reads_the_counters_of_many_cores_in_one_call(self):
+        reads = []
+        data = io.BytesIO(b"".join(b"cpu%d " % n + b"1000000 " * 10 + b"\n" for n in range(256)))
+
+        class Raw(io.RawIOBase):
+            def readable(self):
+                return True
+
+            def readinto(self, buffer):
+                part = data.read(len(buffer))
+                buffer[:len(part)] = part
+                reads.append(len(part))
+                return len(part)
+
+        def opened(_path, _mode, buffering=1024):  # The block size that /proc reports.
+            return io.BufferedReader(Raw(), buffering)
+
+        with patch.object(m.Path, "open", opened):
+            self.assertEqual(m.linux_cpu(m.proc("stat"), {255}), (6_000_000, 2_000_000))
+        self.assertEqual(len(reads), 1)
+
     def test_linux_uses_only_aggregate_interfaces_and_page_equivalent_io(self):
         files = {
             "stat": "cpu 10 0 0 20\ncpu0 8 0 0 9\ncpu1 2 0 0 11\n",
