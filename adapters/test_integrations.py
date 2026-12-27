@@ -1185,6 +1185,13 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result, {"state": "ok", "items": [], "other": scan.MAX_ROWS})
         self.assertLess(multi_peak, scan.MAX_ROWS * 2)
 
+    def test_unknown_uninstalled_codex_plugins_do_not_discard_the_catalog(self):
+        rows = [CODEX_PLUGIN, dict(CODEX_PLUGIN, name=PRIVATE, installed=False)]
+        self.assertEqual(
+            scan.codex_plugins({"marketplaces": [{"plugins": rows}]}),
+            {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 1},
+        )
+
     def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
         for raw in [
             b'[{"id":"github","id":"canva"}]',
