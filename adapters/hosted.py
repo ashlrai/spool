@@ -382,10 +382,12 @@ def codex_step(path, checked, kept, logs):
         key = checked.st_dev, checked.st_ino
         with contextlib.nullcontext(logs.get(key) or logs.setdefault(key, codex_read(path, checked))) as log:
             # A turn mostly ends in the last lines, so a long piece is tried from there first.
-            if first and seen or not kept and size - seen > 1 << 16:
-                tail = size - (1 << 12)
-                log.seek(tail)
-                sample = log.read(1 << 12)
+            # Its line can be long or have more after it, so a very long piece is tried from further back, too.
+            for tail, least in ((1 << 12, 1 << 16), (1 << 16, 1 << 20)):
+                if kept or size - seen <= least or first and tail > 1 << 12:
+                    break
+                log.seek(size - tail)
+                sample = log.read(tail)
                 possible = TURN_ENDS.search(sample) or codex_escaped(
                     sample, (b"type", b"turn.completed", b"turn.failed"))
                 if possible:

@@ -462,7 +462,7 @@ class CodexTests(unittest.TestCase):
             return file
 
         # An end that is not in the tail is still found, piece by piece.
-        for more, most in ((b"", 1 << 12), (b"y\n" * 4096, 5 << 20)):
+        for more, most in ((b"", 1 << 12), (b"y\n" * (1 << 16), 5 << 20)):
             with self.subTest(most=most):
                 path.write_bytes(b'{"type":"turn.started"}\n')
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
@@ -472,6 +472,37 @@ class CodexTests(unittest.TestCase):
                 with patch.object(Path, "open", opened):
                     self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
                 self.assertTrue(0 < sum(read) <= most, sum(read))
+                self.assertLessEqual(max(read), 1 << 16)
+
+    def test_a_later_look_finds_an_end_shortly_before_the_tail_without_reading_the_whole_log(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        read, real = [], Path.open
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        for ending in (b'{"type":"turn.failed","error":"' + b"y" * 8192 + b'"}\n',
+                       b'{"type":"turn.completed"}\n' + b"y\n" * 4096):
+            with self.subTest(ending=ending[:24]):
+                path.write_bytes(b'{"type":"turn.started"}\n')
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+                with path.open("ab") as log:
+                    log.write((b"x" * 1022 + b"\n") * 4096 + ending)
+                read.clear()
+                with patch.object(Path, "open", opened):
+                    self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+                self.assertTrue(0 < sum(read) <= (1 << 16) + (1 << 12), sum(read))
                 self.assertLessEqual(max(read), 1 << 16)
 
     def test_a_first_look_finds_a_completion_before_a_long_tail(self):
