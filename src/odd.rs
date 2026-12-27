@@ -791,6 +791,10 @@ pub(crate) enum Positions {
 
 impl Positions {
     pub(crate) fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
+        assert!(
+            !runs.is_empty(),
+            "no example runs were given; pass at least one example run"
+        );
         if distinct > 1 {
             // The list may end partway through the last run.
             let width = runs[0].1;
