@@ -1080,6 +1080,15 @@ class SlackTests(unittest.TestCase):
                 bus.api(TOKEN, "conversations.info", {"channel": ROUTE["target"]})
         self.assertEqual(held.exception.details, {"next": "join_channel"})
 
+    def test_an_approved_channel_not_yet_joined_says_to_join_it(self):
+        channel = dict(id=ROUTE["target"], is_member=False, is_archived=False, is_ext_shared=False)
+        for extra, details in (({}, {"next": "join_channel"}), ({"is_ext_shared": True}, {})):
+            with self.subTest(extra=extra), patch.object(bus, "identity", return_value=USER), \
+                    patch.object(bus, "api", return_value={"channel": dict(channel, **extra)}):
+                with self.assertRaisesRegex(bus.Hold, "channel_not_approved") as held:
+                    bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"])
+            self.assertEqual(held.exception.details, details)
+
     def test_missing_scopes_name_the_credential_and_next_step(self):
         with patch.object(bus.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value

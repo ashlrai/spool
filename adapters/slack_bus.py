@@ -200,7 +200,7 @@ def connected(token, workspace, target, labels=None, *, posting=False):
     user = identity(token, workspace, labels)
     response = api(token, "conversations.info", {"channel": target})
     info = response.get("channel")
-    check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
+    check(isinstance(info, dict) and info.get("id") == target
           and info.get("is_archived") is False and info.get("is_ext_shared") is False
           and all(info.get(key) in (None, workspace)
                   for key in ("context_team_id", "conversation_host_id"))
@@ -210,6 +210,9 @@ def connected(token, workspace, target, labels=None, *, posting=False):
           and all(info.get(key) in (None, []) for key in ("pending_shared", "pending_connected_team_ids",
                               "connected_team_ids", "connected_limited_team_ids",
                               "shared_team_ids", "internal_team_ids")), "channel_not_approved")
+    # Checked last, so we only advise joining when that is all it takes.
+    if info.get("is_member") is not True:
+        raise Hold("channel_not_approved", next="join_channel")
     _label(labels, "channel_name", info.get("name"))
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
