@@ -614,6 +614,10 @@ def scan(cli, binary, keys, deadline, path=None):
         places = [None, *fallbacks]
         if any(not absolute_entry(temp) and os.path.isdir(temp) for temp in temps):
             places = fallbacks
+        # With no usable temp directory, Python's default is the current one.
+        with suppress(OSError):
+            if tempfile.gettempdir() == os.path.abspath("."):
+                places = fallbacks
         for place in places:
             with suppress(OSError):
                 scratch = tempfile.TemporaryDirectory(prefix="spool-integrations-", dir=place)

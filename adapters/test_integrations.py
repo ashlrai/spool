@@ -2183,6 +2183,27 @@ class Integrations(unittest.TestCase):
                 os.chdir(old_cwd)
         self.assertEqual(Path(cli.call_args[0][1]).parent, home)
 
+    def test_default_temp_in_the_project_keeps_cli_scratch_out_of_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            home, project = root / "home", root / "project"
+            home.mkdir()
+            project.mkdir()
+            old_cwd = os.getcwd()
+            os.chdir(project)
+            try:
+                settings = {"HOME": str(home), "TMPDIR": "", "TEMP": "", "TMP": ""}
+                with (
+                    patch.dict(os.environ, settings),
+                    # Python settles on this when no usual temp directory is usable.
+                    patch("integrations.tempfile.tempdir", os.getcwd()),
+                    patch("integrations.run_cli", return_value=b"unsupported") as cli,
+                ):
+                    scan.scan("codex", "/binary", ["codex_plugins"], 1)
+            finally:
+                os.chdir(old_cwd)
+        self.assertEqual(Path(cli.call_args[0][1]).parent, home)
+
     def test_unwritable_home_does_not_stop_a_scan_with_a_relative_temp_setting(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
