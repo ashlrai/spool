@@ -1686,6 +1686,24 @@ class StorageTests(unittest.TestCase):
         own = [path for (path,), _ in read.call_args_list if path.startswith("/proc/42/")]
         self.assertEqual(own, ["/proc/42/cwd"])
 
+    def test_a_file_that_many_programs_have_open_is_kept_once(self):
+        def listed():
+            yield str(os.getpid()), storage.key(os.stat("."))
+            for pid in range(1000):
+                for n in range(20):
+                    yield f"other-{pid}", (1, n)
+
+        with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", False), \
+                patch.object(storage, "open_on_linux", listed):
+            tracemalloc.start()
+            try:
+                found = self.opened()
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        self.assertEqual(found, {(1, n) for n in range(20)})
+        self.assertLess(peak, 100_000)
+
     def test_a_failed_lsof_with_a_partial_list_is_treated_as_unknown(self):
         disk, inode = storage.key(os.stat("."))
         output = f"p{os.getpid()}\nD{disk:x}\ni{inode}\n".encode()

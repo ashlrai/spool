@@ -189,12 +189,17 @@ def opened():
     if WINDOWS:
         return set()  # It refuses to move a folder that is in use.
     try:
-        own = str(os.getpid()), key(os.stat("."))
-        listed = set(open_on_mac() if MAC else open_on_linux())
+        own, here, others, seen = str(os.getpid()), key(os.stat(".")), set(), False
+        # Many programs have the same files open, so each is kept once.
+        for pid, item in open_on_mac() if MAC else open_on_linux():
+            if pid != own:
+                others.add(item)
+            elif item == here:
+                seen = True
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     # A list that lacks this program itself cannot be trusted.
-    return {item for pid, item in listed if pid != own[0]} if own in listed else None
+    return others if seen else None
 
 
 def open_on_mac():
