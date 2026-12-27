@@ -51,8 +51,20 @@ TOO_LARGE = "The quota response is too large. " + RETRY_FETCH
 PLAN_KEY_GUIDANCE = "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
+def isolated_trust(load=trust):
+    saved = {
+        name: os.environ.pop(name)
+        for name in ("SSL_CERT_FILE", "SSL_CERT_DIR")
+        if name in os.environ
+    }
+    try:
+        return load()
+    finally:
+        os.environ.update(saved)
+
+
 # Every fetch of this process shares one context.
-trust = lru_cache(maxsize=None)(trust)
+trust = lru_cache(maxsize=None)(isolated_trust)
 
 
 class QuotaError(ValueError):

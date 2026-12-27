@@ -606,6 +606,26 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(response.reads, 10)
         self.assertEqual(self.connection.request.call_count, 10)
 
+    def test_fetch_ignores_certificate_locations_from_the_environment(self):
+        seen = {}
+
+        def certs():
+            for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+                if name in glm_usage.os.environ:
+                    seen[name] = glm_usage.os.environ[name]
+
+        glm_usage.os.environ["SSL_CERT_FILE"] = PRIVATE
+        glm_usage.os.environ["SSL_CERT_DIR"] = PRIVATE
+        self.tls.return_value.load_default_certs.side_effect = certs
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.assertEqual(seen, {})
+        self.assertEqual(glm_usage.os.environ["SSL_CERT_FILE"], PRIVATE)
+        self.assertEqual(glm_usage.os.environ["SSL_CERT_DIR"], PRIVATE)
+
     def test_fetch_reuses_the_tls_context_across_calls(self):
         expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
         for _ in range(2):
