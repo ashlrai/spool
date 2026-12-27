@@ -376,14 +376,15 @@ impl Drop for Reading {
 }
 
 // The panic hook runs before catch_unwind and may print the reader's input.
-fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
+fn hide_reader_panics() {
     thread_local! {
         static READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
     static PREVIOUS: std::sync::OnceLock<Hook> = std::sync::OnceLock::new();
-    let previous = PREVIOUS.get_or_init(std::panic::take_hook);
-    // Set it for every reader. Others may have replaced it since the last one.
-    std::panic::set_hook(Box::new(move |info| {
+    let _ = PREVIOUS.get_or_init(std::panic::take_hook);
+    // Set it for every input. The reader or others may have replaced it since the last one.
+    // It captures nothing, so this allocates nothing.
+    std::panic::set_hook(Box::new(|info| {
         if READER.try_with(|reader| reader.get()).unwrap_or(false) {
             return;
         }
@@ -395,18 +396,12 @@ fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
             eprintln!(
                 "a thread panicked; its message is hidden because it may contain reader input; fix the reader and run again; if a test that uses no reader failed, run it alone to see its message"
             );
-        } else {
+        } else if let Some(previous) = PREVIOUS.get() {
             previous(info);
         }
     }));
     READER.with(|reader| reader.set(true));
     READING.store(1, Ordering::Release);
-    FINISH.with(|finish| {
-        *finish.borrow_mut() = Some(Reading {
-            done,
-            outcome: None,
-        });
-    });
 }
 
 /// Give a reader a lot of odd text. It says whether it took each one. The one
@@ -457,7 +452,13 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let panicked = Arc::new(AtomicBool::new(false));
     let reader_panicked = panicked.clone();
     std::thread::spawn(move || {
-        hide_reader_panics(done);
+        hide_reader_panics();
+        FINISH.with(|finish| {
+            *finish.borrow_mut() = Some(Reading {
+                done,
+                outcome: None,
+            });
+        });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (bytes, unique, runs) = pack(valid, &stopped, &preparing, &reading_example);
             if stopped.load(Ordering::Acquire) {
@@ -476,6 +477,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 let input = known.len() + 1;
                 unseen(&mut known, fingerprint(text), |_| {
                     *now.lock().unwrap() = (input, text.len(), false);
+                    hide_reader_panics();
                     read(text)
                 })
             };
@@ -505,6 +507,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         reader_panicked.store(result.is_err(), Ordering::Release);
         now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            hide_reader_panics();
             drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || drop(read),
             )));
