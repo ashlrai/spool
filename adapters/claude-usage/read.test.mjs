@@ -486,7 +486,7 @@ test("pass the private temporary folder to Claude Code in its environment", (t) 
   }
 });
 
-test("a full disk is late and says to free some space", (t) => {
+for (const code of ["ENOSPC", "EDQUOT"]) test(`a full disk is late and says to free some space: ${code}`, (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-full-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
@@ -501,7 +501,7 @@ test("a full disk is late and says to free some space", (t) => {
   const preload =
     "import fs from'node:fs';" +
     "import{syncBuiltinESMExports}from'node:module';" +
-    "fs.mkdtempSync=()=>{throw Object.assign(new Error('PRIVATE'),{code:'ENOSPC'})};" +
+    `fs.mkdtempSync=()=>{throw Object.assign(new Error('PRIVATE'),{code:'${code}'})};` +
     "syncBuiltinESMExports()";
   const end = spawnSync(
     process.execPath,

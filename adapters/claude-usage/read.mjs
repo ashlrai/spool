@@ -621,8 +621,8 @@ async function main() {
     cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "spool-claude-"));
     Object.assign(env, windows ? { TEMP: cwd, TMP: cwd } : { TMPDIR: cwd });
   } catch (error) {
-    // A full disk says nothing about the last reading, and another folder may not help.
-    if (error.code === "ENOSPC") {
+    // A full disk or quota says nothing about the last reading, and another folder may not help.
+    if (error.code === "ENOSPC" || error.code === "EDQUOT") {
       throw late("The disk with the temporary folder for Claude Code is full. Free some space on it. " + RETRY);
     }
     const name = windows ? "TEMP or TMP" : "TMPDIR";
