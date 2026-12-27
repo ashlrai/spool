@@ -1435,6 +1435,17 @@ class DevinCommandTests(unittest.TestCase):
                 [["--help"], ["auth", "status", "--process-model", "in-process"]],
             )
 
+    def test_unauthorized_status_never_fetches_the_model_catalog(self):
+        for status in ("Unauthorized", "401 Unauthorized"):
+            self.account = f"Signed in\nPlan: Max\n{status}"
+            self.args.clear()
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                devin.permit(HIGH)
+            self.assertEqual(
+                self.args,
+                [["--help"], ["auth", "status", "--process-model", "in-process"]],
+            )
+
     def test_unsuccessful_authentication_never_fetches_the_model_catalog(self):
         for failure in ("Authentication: unsuccessful", "Login: unsuccessful"):
             self.account = f"Signed in\nPlan: Max\n{failure}"
