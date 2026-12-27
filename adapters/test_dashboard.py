@@ -1407,6 +1407,8 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(SystemExit) as raised:
             run(path, run_name="__main__")
         self.assertIn("no meter labeled 'This week' is visible", raised.exception.code)
+        self.assertIn("refresh it and let it finish loading", raised.exception.code)
+        self.assertIn("Then run again", raised.exception.code)
         self.assertNotIn("Check the focused page", raised.exception.code)
 
     def test_command_names_every_missing_meter_after_one_capture(self):
