@@ -674,10 +674,15 @@ def answer(args):
         return said if args.action == "look" else dict(state="stopped")
     except (Refused, InvalidReply) as no:
         return dict(state=fallback, why=str(no))
-    except Exception:
+    except Exception as failed:
         if args.action == "stop":
             return dict(state=fallback, why=f"Spool could not confirm that the {args.maker} session stopped. "
                                            f"Open {PAGES[args.maker]} to stop it.")
+        if isinstance(failed, OSError):
+            what = str(failed).rstrip(".")
+            what = f"The service answered with status {what}" if what.isdigit() else what
+            return dict(state=fallback, why=f"Spool could not look at the {args.maker} session. {what}. "
+                                           f"Look again, or open {PAGES[args.maker]} to check it.")
         return dict(state=fallback)
 
 

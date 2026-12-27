@@ -2034,6 +2034,13 @@ class ServiceTests(unittest.TestCase):
                     self.assertIn(why, said["why"])
                     self.assertIn(hosted.DEVIN, said["why"])
 
+    def test_a_failed_look_says_why_and_where_to_check(self):
+        self.replies = [(500, {})]
+        said = self.say(*self.DEVIN, "look")
+        self.assertEqual(said["state"], "unknown")
+        self.assertIn("answered with status 500", said.get("why", ""))
+        self.assertIn(hosted.PAGES["devin"], said["why"])
+
     def test_stop_accepts_a_whitespace_only_reply(self):
         self.replies = [(204, b" \n")]
         self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="stopped"))
