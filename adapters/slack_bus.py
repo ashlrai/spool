@@ -492,14 +492,13 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
             continue
         current = stamp(row.get("ts"))
         check(current > boundary)
+        boundary = current
         if row.get("subtype") == "tombstone":
             check(row.get("thread_ts") == thread and _scoped_row(packet, row))
-            boundary = current
             continue
         item = proof(packet, row, True, senders, parent=parent, current=current)
         # Anyone can paste our token into the thread. Other jobs read local mail.
         item["text"] = item["text"].replace(token, "[redacted]")
-        boundary = current
         receipts.append(item)
     metadata = data.get("response_metadata", {})
     check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)
