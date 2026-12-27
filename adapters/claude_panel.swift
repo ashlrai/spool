@@ -98,25 +98,30 @@ func windowList<Element>(_ windows: [Element]?) throws -> [Element] {
     try check(windows.count <= 32)
     return windows
 }
+func findAreas<Element>(_ windows: [Element], role: (Element) -> String,
+                        permitted: (Element) -> Bool, children: (Element) throws -> [Element]) throws -> [Element] {
+    var todo = windows, matches = [Element]()
+    for _ in 0..<3000 {
+        guard let n = todo.popLast() else { return matches }
+        switch role(n) {
+        case "AXWebArea":
+            if permitted(n) { matches.append(n) }
+        case "AXWindow", "AXGroup", "AXSplitGroup", "AXScrollArea", "AXTabGroup":
+            todo.append(contentsOf: try children(n))
+        default: break
+        }
+    }
+    try check(todo.isEmpty)
+    return matches
+}
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     try check(AXIsProcessTrusted(), .accessibility)
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier:"com.google.Chrome")
     let app = try oneChrome(apps)
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.45)
-    var todo = try windowList(attr(root, "AXWindows") as? [AXUIElement])
-    var matches = [AXUIElement]()
-    for _ in 0..<3000 {
-        guard let n = todo.popLast() else { return matches }
-        switch role(n) {
-        case "AXWebArea":
-            if permitted(n,site:site) { matches.append(n) }
-        case "AXWindow", "AXGroup", "AXSplitGroup", "AXScrollArea", "AXTabGroup":
-            todo.append(contentsOf: try children(n))
-        default: break
-        }
-    }
-    throw PanelError.unavailable
+    let windows = try windowList(attr(root, "AXWindows") as? [AXUIElement])
+    return try findAreas(windows,role:role,permitted:{ permitted($0,site:site) },children:children)
 }
 func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: Bool = false) throws -> [AXUIElement] {
     var todo = try children(root)

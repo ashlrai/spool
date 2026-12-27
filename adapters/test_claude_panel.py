@@ -216,6 +216,13 @@ precondition((try? oneChrome([7])) == 7)
 precondition((try? windowList(Optional<[Int]>.none)) == nil)
 precondition((try? windowList([Int]())) == [])
 precondition((try? windowList(Array(repeating: 1, count: 33))) == nil)
+// A completed search at the node limit is valid; one more node is not.
+func areaSearch(_ count: Int) throws -> [Int] {
+    try findAreas(Array(0..<count),role:{ $0 == 0 ? "AXWebArea" : "AXStaticText" },
+                  permitted:{ _ in true },children:{ _ in [] })
+}
+precondition((try? areaSearch(3000)) == [0])
+precondition((try? areaSearch(3001)) == nil)
 do {
     _ = try oneChrome([7,8])
     preconditionFailure("Expected a second Chrome to be refused")
