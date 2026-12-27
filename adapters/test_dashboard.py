@@ -1279,6 +1279,28 @@ class Dashboard(unittest.TestCase):
         self.assertIn("unshared expiration time", raised.exception.code)
         self.assertNotIn("Check the focused page", raised.exception.code)
 
+    def test_command_explains_identical_grant_rows(self):
+        argv = [
+            "dashboard.py", "openai", "--browser", "safari", "--account", "Example",
+            "--timezone", "America/New_York", "--map", "credit=grant",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for row in (
+            ["Dec 1, 2029", "Active", "$20.00 / $100.00", "Jan 5, 2030"],
+            ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"],
+        ):
+            visible = {"capture_dashboard": lambda *args, row=row: [row, list(row)]}
+            with self.subTest(row=row), \
+                    mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn("two or more grants are identical", raised.exception.code)
+            self.assertIn("If they are still shown, select an account or grant", raised.exception.code)
+            self.assertNotIn("do not match the provider's format", raised.exception.code)
+
     def test_command_says_when_its_own_options_are_wrong(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))

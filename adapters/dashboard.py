@@ -331,7 +331,7 @@ class NoEligibleGrant(ValueError):
 
 
 class AmbiguousGrant(ValueError):
-    """Two current grants share an expiry, so their credit cannot be told apart."""
+    """Grants are identical or share a current expiry, so their credit cannot be told apart."""
 
 
 class GrantTooSmall(ValueError):
@@ -374,7 +374,8 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         for cell in row:
             require(isinstance(cell, str))
             cell_text(cell, 256)
-        require(row not in seen)
+        if row in seen:
+            raise AmbiguousGrant()
         seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
@@ -748,8 +749,10 @@ if __name__ == "__main__":
                     "The grant table was read, but {0}, then run again."
                 ),
                 AmbiguousGrant: (
-                    "The grant table was read, but two or more current grants share an expiration time, "
-                    "so their credit cannot be told apart. Select an account or grant with an unshared "
+                    "The grant table was read, but two or more grants are identical or current grants "
+                    "share an expiration time, "
+                    "so their credit cannot be told apart. Refresh the page and run again. "
+                    "If they are still shown, select an account or grant with an unshared "
                     "expiration time, then run again."
                 ),
                 GrantTooSmall: (
