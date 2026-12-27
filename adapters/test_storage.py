@@ -2350,6 +2350,13 @@ class StorageTests(unittest.TestCase):
             server.return_value.getresponse.return_value.read = io.BytesIO(body).read
             self.assertEqual(self.ask(11435, "ps"), [])
 
+    def test_an_oversized_ollama_answer_is_not_parsed(self):
+        with patch.object(storage.http.client, "HTTPConnection") as server, \
+                patch.object(storage.json, "loads") as loads:
+            server.return_value.getresponse.return_value.read.return_value = b" " * (16 * storage.MB + 1)
+            self.assertEqual(self.ask(11435, "ps"), [])
+        loads.assert_not_called()
+
     def test_a_list_of_models_followed_by_too_much_is_no_answer(self):
         body = b'{"models": [{"name": "m", "size": 1}]}' + b" " * 16 * storage.MB
         with patch.object(storage.http.client, "HTTPConnection") as server:

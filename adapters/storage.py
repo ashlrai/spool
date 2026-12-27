@@ -324,8 +324,10 @@ def ask(port, what):
         conn.request("GET", "/api/" + what)
         # Another user can take the port while Ollama is down, and send without end.
         answer = conn.getresponse().read(16 * MB + 1)
+        if len(answer) > 16 * MB:
+            return []
         models = json.loads(answer)["models"]
-        if len(answer) > 16 * MB or not isinstance(models, list):
+        if not isinstance(models, list):
             return []
         return [model for model in models if isinstance(model, dict) and isinstance(model.get("name"), str)
                 and type(model.get("size")) is int and model["size"] >= 0]
