@@ -61,7 +61,9 @@ def search_entries(entries):
 def folder_entries(folder, windows):
     try:
         found = (name.casefold() if windows else name for name in os.listdir(folder))
-        return frozenset(name for name in found if name.partition(".")[0].casefold() in NAMES)
+        return frozenset(name for name in found
+                         if (name.partition(".")[0] if windows
+                             else name.partition(".")[0].casefold()) in NAMES)
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return frozenset()
     except OSError:

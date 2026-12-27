@@ -1669,6 +1669,25 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(cloud.executable("codex"), path)
         self.assertEqual(cloud.folder_entries(folder, False), {"codex"})
 
+    def test_windows_path_folder_listings_fold_each_name_once(self):
+        folds = []
+
+        class Name(str):
+            def casefold(self):
+                folds.append(str(self))
+                return self
+
+            def partition(self, separator):
+                head, marker, tail = super().partition(separator)
+                return Name(head), marker, tail
+
+        entries = [Name("other"), Name("codex.exe")]
+        cloud.folder_entries.cache_clear()
+        self.addCleanup(cloud.folder_entries.cache_clear)
+        with patch.object(os, "listdir", return_value=entries):
+            self.assertEqual(cloud.folder_entries(self.root, True), {"codex.exe"})
+        self.assertEqual(folds, ["other", "codex.exe"])
+
 
 if __name__ == "__main__":
     unittest.main()
