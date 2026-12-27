@@ -989,6 +989,27 @@ class Import(unittest.TestCase):
                 self.convert(*self.args("markdown", self.note))
         self.assertEqual(matches, 1)
 
+    def test_high_entropy_scan_stops_after_sixteen_distinct_characters(self):
+        class Text(str):
+            steps = 0
+
+            def __iter__(self):
+                for c in str.__iter__(self):
+                    Text.steps += 1
+                    yield c
+
+        token = Text("abcdefghijklmnop" + "qrstuvwxyz0123456789" * 20)
+
+        class Match:
+            def __getitem__(self, key):
+                return token
+
+        with mock.patch.object(converter.re, "finditer", return_value=iter([Match()])):
+            with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                converter.safe_text("plain note")
+        self.assertEqual(Text.steps, 16)
+        self.assertGreaterEqual(len(token), Text.steps * 10)
+
     def test_long_tokens_skip_python_digit_checks(self):
         checks = 0
 
