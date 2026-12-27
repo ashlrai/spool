@@ -273,6 +273,7 @@ def archive_member(stream, name, limit):
     # follow a link or interpret member names as local paths.
     # Cap directory entries before constructing Python ZipInfo objects.
     expected = archive_entries(stream)
+    require(expected is None or expected <= 4096, "archive_size")
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")

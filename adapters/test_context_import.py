@@ -335,6 +335,15 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "^archive_size$"):
             converter.archive_entries(io.BytesIO(archive([(f"{i}.md", "") for i in range(4097)])))
 
+    def test_oversized_claimed_archive_count_is_refused_before_opening(self):
+        raw = archive([("summary.md", ANS)])
+        end = raw.rfind(b"PK\x05\x06")
+        raw = raw[:end + 8] + struct.pack("<HH", 4097, 4097) + raw[end + 12:]
+        with mock.patch.object(converter.zipfile, "ZipFile") as opened:
+            with self.assertRaisesRegex(converter.Refused, "^archive_size$"):
+                converter.archive_member(io.BytesIO(raw), "summary.md", converter.TEXT_LIMIT)
+        opened.assert_not_called()
+
     def test_ambiguous_archive_member_stops_after_two_filename_reads(self):
         class Entry:
             reads = 0
