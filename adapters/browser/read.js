@@ -207,7 +207,7 @@ function readDashboard(source, account, labels, offers) {
     const wanted = typeof account === "string" ? clean(account) : "";
     if (!valid(wanted) || wanted.length > 128) return null;
     const button = 'button,[role="button"]';
-    const control = table ? button + ',a[href],[role="link"]' : button;
+    const control = table ? button + ',a,[role="link"]' : button;
     const paging = '[aria-label*="pagination" i],a[rel]';
     const controls = new Set(document.querySelectorAll(table ? control + "," + paging : control));
     const inTable = new Set();

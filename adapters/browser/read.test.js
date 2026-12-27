@@ -337,6 +337,15 @@ test("grant cells cannot carry text from embedded controls", () => {
   }
 });
 
+test("grant cells cannot carry text from a plain link", () => {
+  const t = table([["Sample grant private note", ...promo.slice(1)]], true);
+  const name = t.tBodies[0].rows[0].cells[0];
+  const link = element("a", {}, [], "private note");
+  link.parentElement = name;
+  name.children.push(link);
+  assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
+});
+
 test("reject grant names supplied by a custom text box", () => {
   const t = table([["private note", ...promo.slice(1)]], true);
   const name = t.tBodies[0].rows[0].cells[0];
