@@ -638,6 +638,23 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
 }
 
 #[test]
+fn a_phone_address_with_an_invalid_port_is_refused() {
+    let factory = Factory::new(&[]);
+    for url in [
+        "https://phone.example.test:abc",
+        "https://phone.example.test:0",
+        "https://phone.example.test:65536",
+        "https://phone.example.test:80:90",
+    ] {
+        let out = factory.command(&["remote", "pair", "--url", url]).output().unwrap();
+        assert!(!out.status.success(), "{url}");
+    }
+    assert_eq!(factory.json(&["remote", "devices"])["pairing_expires_at"], Value::Null);
+    let pair = factory.json(&["remote", "pair", "--url", "https://phone.example.test:8443"]);
+    assert_eq!(pair["address"], "https://phone.example.test:8443");
+}
+
+#[test]
 fn the_usual_https_port_is_the_same_as_no_port() {
     let factory = Factory::new(&[]);
     let token = factory.join();

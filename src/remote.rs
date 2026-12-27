@@ -234,7 +234,12 @@ fn outside(url: &str) -> Result<String> {
         .unwrap_or(host.as_str())
         .to_owned();
     ensure!(
-        !host.is_empty()
+        host.split_once(':').is_none_or(|(_, port)| {
+            !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|port| port != 0)
+        })
+            && !host.is_empty()
             && host.len() <= 253
             && host.contains('.')
             && host
