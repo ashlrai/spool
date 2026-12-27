@@ -384,6 +384,41 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(normalize.call_count, 2)
         self.assertGreaterEqual(len(args), 10 * normalize.call_count)
 
+    def test_process_scans_do_not_copy_arguments_without_the_worker_name(self):
+        copied = []
+        original = peer.re.finditer
+
+        class Match:
+            def __init__(self, match):
+                self.match = match
+
+            def group(self):
+                value = self.match.group()
+                copied.append(value)
+                return value
+
+        def scan(pattern, data):
+            return (Match(match) for match in original(pattern, data))
+
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        args = [b"python"] + [b"other.py"] * 19
+        output = subprocess.CompletedProcess([], 0, b" ".join(args) + b"\n")
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        with patch.object(peer.re, "finditer", side_effect=scan):
+            with patch.object(peer.sys, "platform", "linux"), \
+                    patch.object(peer.os, "listdir", return_value=["123"]), \
+                    patch.object(peer.os, "fstat", return_value=info), \
+                    patch("builtins.open", return_value=Cmdline(b"\0".join(args))):
+                self.assertFalse(self.works())
+            with patch.object(peer.sys, "platform", "darwin"), \
+                    patch.object(peer.subprocess, "run", return_value=output):
+                self.assertFalse(self.works())
+        self.assertEqual(copied, [])
+        self.assertGreaterEqual(len(args), 10 * max(1, len(copied)))
+
     def test_linux_process_scan_copies_only_arguments_before_a_match(self):
         copied = []
         original = peer.re.finditer

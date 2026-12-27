@@ -204,9 +204,10 @@ def works():
         if sys.platform != "linux":
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
                                   capture_output=True, env={}, timeout=20, check=True).stdout
-            for arg in re.finditer(rb"\S+", args):
-                if matches(arg.group()):
-                    return True
+            if basename in args:
+                for arg in re.finditer(rb"\S+", args):
+                    if matches(arg.group()):
+                        return True
             return False
         # A small Linux has no ps.
         uid = os.geteuid()
@@ -229,9 +230,10 @@ def works():
                         cmdline = called.read(LIMIT + 1)
                         require(len(cmdline) <= LIMIT)
                         require(os.fstat(called.fileno()).st_uid == owner)
-                        for arg in re.finditer(b"[^\0]+", cmdline):
-                            if matches(arg.group()):
-                                return True
+                        if basename in cmdline:
+                            for arg in re.finditer(b"[^\0]+", cmdline):
+                                if matches(arg.group()):
+                                    return True
             require(time.monotonic() < deadline)
     except FileNotFoundError:
         raise ValueError()
