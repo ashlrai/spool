@@ -494,7 +494,12 @@ def main(argv):
     if options.command == "report":
         return report(options.folder)
     try:
-        newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+        ask = ("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+        try:
+            newest = need(*ask)
+        except RuntimeError:
+            # One dropped connection must not count this system as failing.
+            newest = need(*ask)
         if not newest:
             raise RuntimeError("GitHub returned no tag for the latest release. Check that the latest release has a tag, then run try again.")
         failed = attempt(Person(*SYSTEMS[options.system]), newest)

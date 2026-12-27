@@ -1052,6 +1052,18 @@ class MainTests(unittest.TestCase):
         self.assertIn(f"It took more than {newcomer.SECONDS} seconds.", log)
         self.assertIn("Check the command and output above for the cause of the delay, then run try again.", log)
 
+    def test_one_failed_release_lookup_is_tried_again(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(room.name)
+        replies = [(1, "", "connection reset\n"), (0, "v9.8.7\n", "")]
+        with patch.object(newcomer, "start", side_effect=replies), patch.object(newcomer, "Person"), \
+                patch.object(newcomer, "attempt", return_value={}) as attempt:
+            self.assertIsNone(newcomer.main(["try", FEDORA]))
+        self.assertEqual(attempt.call_args.args[1], "v9.8.7")
+
     def test_visible_only_drops_control_characters(self):
         self.assertEqual(newcomer.visible("a\rb"), "ab")
         self.assertEqual(newcomer.visible("\x1b[31mhi"), "[31mhi")
