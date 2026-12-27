@@ -185,7 +185,6 @@ def publish(folder, name, payload, previous, guard):
             if retries == 9:
                 raise
     cleanup = None
-    cleanup_data = payload
     try:
         with os.fdopen(fd, "wb") as output:
             try:
@@ -195,9 +194,8 @@ def publish(folder, name, payload, previous, guard):
                 os.fsync(fd)
             finally:
                 info = os.fstat(fd)
-                cleanup = stamp(info)
+                cleanup = staged = stamp(info), payload
             require(stat.S_IMODE(info.st_mode) == 0o600)
-            staged = cleanup, payload
             unchanged(read(folder, stage) == staged)
 
         guard()
@@ -227,14 +225,12 @@ def publish(folder, name, payload, previous, guard):
                         os.fsync(folder)
             raise
         if swap:
-            cleanup = previous[0]
-            cleanup_data = previous[1]
+            cleanup = previous
         return staged
     finally:
         # A later writer can replace or edit either name. Keep its bytes.
         with suppress(Changed, OSError, ValueError):
-            item = lookup(folder, stage)
-            if item and stamp(item) == cleanup and read(folder, stage) == (cleanup, cleanup_data):
+            if cleanup and read(folder, stage) == cleanup:
                 os.unlink(stage, dir_fd=folder)
 
 
