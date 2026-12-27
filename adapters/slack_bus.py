@@ -456,22 +456,34 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
         args.update(oldest=after, inclusive="false")
     if skip is not None:
         boundary = stamp(skip)
-        args.update(oldest=skip, inclusive="false")
+        args.update(oldest=skip, inclusive="false", limit=200)
     if skip is None:
         connected(token, packet["workspace"], packet["target"])
     try:
         data = api(token, "conversations.replies", args)
     except Hold as err:
         wait = err.details.get("retry_after_seconds")
+        if str(err) == "invalid_receipt" and args["limit"] > 15:
+            # A long page can outgrow the body limit, so read an ordinary one.
+            args["limit"] = 15
         # The position past deleted replies lives only in this run, so wait here to keep it.
-        if skip is None or wait is None or wait > 60:
+        elif skip is None or wait is None or wait > 60:
             raise
-        time.sleep(wait)
+        else:
+            time.sleep(wait)
         data = api(token, "conversations.replies", args)
     rows = data.get("messages")
     # Slack leaves out what is not after `oldest`, and that can be the parent too.
-    check(isinstance(rows, list) and len(rows) <= 16
+    check(isinstance(rows, list) and len(rows) <= args["limit"] + 1
           and ("oldest" in args or rows and isinstance(rows[0], dict) and rows[0].get("ts") == thread))
+    if skip is not None:
+        # Keep only the page of 15 that holds the first reply not deleted.
+        head = int(bool(rows) and isinstance(rows[0], dict) and rows[0].get("ts") == thread)
+        live = next((n for n, row in enumerate(rows[head:])
+                     if not isinstance(row, dict) or row.get("subtype") != "tombstone"), len(rows))
+        end = head + (live // 15 + 1) * 15
+        if len(rows) > end:
+            rows, data["has_more"] = rows[:end], True
     receipts = []
     senders = {}
     for index, row in enumerate(rows):
