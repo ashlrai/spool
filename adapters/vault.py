@@ -707,14 +707,13 @@ class Door(BaseHTTPRequestHandler):
 
 
 def quiet(*conns):
-    """Whether idle connections are all still open, with nothing left over to read."""
+    """The idle connections that are still open, with nothing left over to read."""
     try:
-        socks = [conn.sock for conn in conns]
-        return all(sock is not None for sock in socks) and not (
-            select.select(socks, [], [], 0)[0] or any(getattr(sock, "pending", lambda: 0)() for sock in socks)
-        )
+        ready = set(select.select([conn.sock for conn in conns], [], [], 0)[0])
+        return [conn for conn in conns if conn.sock not in ready and not getattr(conn.sock, "pending", lambda: 0)()]
     except (OSError, TypeError, ValueError):
-        return False
+        # One bad connection fails the call for all, so ask about each alone.
+        return [conn for conn in conns if len(conns) > 1 and quiet(conn)]
 
 
 # HTTPServer would first look this computer's name up, for seconds on some Macs.
@@ -749,12 +748,13 @@ class Server(socketserver.ThreadingTCPServer):
         # The server loop calls this, even when no file is left to accept a program with.
         # The longest idle come first, and a service hangs up on those first.
         with self.pool_lock:
-            # Each request used to ask the system once per host. Look closer only when one is not quiet.
-            first = [idle[0] for idle in self.pool.values() if idle]
-            if first and not quiet(*first):
-                for idle in self.pool.values():
-                    while idle and not quiet(idle[0]):
-                        idle.pop(0).close()
+            # One hang-up used to ask the system once per host. Look again only where one was closed.
+            idles = self.pool.values()
+            while first := {idle[0]: idle for idle in idles if idle}:
+                still = set(quiet(*first))
+                idles = [idle for conn, idle in first.items() if conn not in still]
+                for idle in idles:
+                    idle.pop(0).close()
 
     def give_back(self, host, conn):
         if conn.sock is not None:

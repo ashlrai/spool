@@ -2118,6 +2118,22 @@ class VaultTests(unittest.TestCase):
         door.service_actions()
         self.assertEqual([i for i, conn in enumerate(conns) if conn.close.called], [7])
 
+    def test_one_closed_connection_does_not_check_every_host_again(self):
+        door = vault.serve([])
+        self.addCleanup(door.server_close)
+        pairs = [socket.socketpair() for _ in range(20)]
+        for left, right in pairs:
+            self.addCleanup(left.close)
+            self.addCleanup(right.close)
+        conns = [MagicMock(sock=left) for left, _ in pairs]
+        for i, conn in enumerate(conns):
+            door.give_back(f"api{i}.other.dev", conn)
+        pairs[7][1].close()
+        with patch.object(vault.select, "select", wraps=vault.select.select) as look:
+            door.service_actions()
+        self.assertEqual(look.call_count, 1)
+        self.assertEqual([i for i, conn in enumerate(conns) if conn.close.called], [7])
+
     def test_a_stale_pooled_connection_is_replaced_with_a_fresh_one(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
