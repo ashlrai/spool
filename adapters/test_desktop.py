@@ -1430,6 +1430,10 @@ class IncludedTests(unittest.TestCase):
                 copies.append(len(self))
                 return super().strip()
 
+            def removeprefix(self, prefix):
+                copies.append(len(self))
+                return super().removeprefix(prefix)
+
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
         payload = json.dumps(obj).encode()
