@@ -642,6 +642,47 @@ class Readiness(unittest.TestCase):
         self.assertEqual(report["providers"], {"codex": IN})
         self.assertEqual(inspect.call_count, 1)
 
+    def test_an_interrupted_report_ends_the_probes_it_started(self):
+        reading, release = threading.Event(), threading.Event()
+
+        class Silent(io.BytesIO):
+            def read1(self, size=-1):
+                reading.set()
+                release.wait(2)
+                return b""
+
+        fake = Mock(pid=4321, returncode=None, stdout=Silent())
+        fake.poll.return_value = None
+        real, probes = access.background, []
+
+        def interrupt(timeout):
+            reading.wait(2)
+            raise KeyboardInterrupt()
+
+        def background(fn, *args):
+            future = real(fn, *args)
+            if args != ("codex",):
+                return future
+            probes.append(future)
+            return Mock(result=interrupt)
+
+        def inspect(tool, deadline):
+            return access.run(self.root, tool, ("login", "status"), self.root, deadline)
+
+        with patch.object(access, "background", side_effect=background), \
+                patch.object(access, "inspect", side_effect=inspect), \
+                patch.object(access.subprocess, "Popen", return_value=fake):
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    access.observe(["codex"])
+                if access.WINDOWS:
+                    fake.kill.assert_called_once_with()
+                else:
+                    self.killpg.assert_called_once_with(4321, access.signal.SIGKILL)
+            finally:
+                release.set()
+                concurrent.futures.wait(probes, 2)
+
     def test_thread_limit_only_hides_the_provider_that_could_not_start(self):
         real, threads = access.Thread, []
 

@@ -45,6 +45,7 @@ SEARCH = local_folders(map(Path, os.environ.get("PATH", "").split(os.pathsep)))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
 SEARCH = local_folders(Path(os.path.realpath(p)) for p in SEARCH)
 PATH_LISTINGS = local()
+RUNNING = set()
 
 
 class Unavailable(Exception):
@@ -274,6 +275,7 @@ def run(exe, tool, args, folder, deadline):
                              stderr=subprocess.STDOUT if status or tool == "agy" else subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
                              creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+    RUNNING.add(child)
     limit = 96 * 1024 if not status or tool == "grok" else 16 * 1024
 
     def read(pieces, lock):
@@ -353,6 +355,8 @@ def run(exe, tool, args, folder, deadline):
             with suppress(OSError):
                 child.stdout.close()
         raise
+    finally:
+        RUNNING.discard(child)
 
 
 def unique(pairs):
@@ -514,11 +518,18 @@ def observe(names=COMMANDS):
 
     probes = {name: background(probe, name) for name in names}
     providers = {}
-    for name, probe in probes.items():
-        try:
-            providers[name] = probe.result(timeout=max(0, end + 0.5 - time.monotonic()))
-        except Exception:
-            providers[name] = result()
+    try:
+        for name, probe in probes.items():
+            try:
+                providers[name] = probe.result(timeout=max(0, end + 0.5 - time.monotonic()))
+            except Exception:
+                providers[name] = result()
+    except KeyboardInterrupt:
+        # Ctrl-C does not reach a probe's own session, and no deadline outlives this process.
+        for child in tuple(RUNNING):
+            with suppress(OSError):
+                child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
+        raise
     return {"version": 1, "observed_at": int(time.time()), "platform": PLATFORM, "providers": providers}
 
 
