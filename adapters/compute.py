@@ -313,11 +313,14 @@ def pressure(memory, cpu, load, threads):
 def model_servers(programs):
     # Only names from the list above leave this computer, never a command. One
     # that holds little is not worth a word.
-    found = {}
+    found, names = {}, {}
     for memory, seconds, command in programs:
-        match = SERVER.match(command)
-        if match:
-            row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
+        if command not in names:
+            match = SERVER.match(command)
+            names[command] = SERVERS[match[match.lastindex].lower()] if match else None
+        name = names[command]
+        if name:
+            row = found.setdefault(name, [0, 0])
             row[0] += memory
             row[1] += seconds * 1000
     return [dict(name=name, memory_bytes=memory, cpu_ms=round(ms))
@@ -329,6 +332,7 @@ def running():
     # Without -ww, macOS cuts long lines when there is no terminal.
     command = ["ps", "-A", "-ww", "-o", "rss=", "-o", "time=", "-o", "args="]
     # Every command line of the computer can be long. Never hold them all.
+    known = {}  # Workers of one server repeat its command.
     timer = None
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -349,8 +353,12 @@ def running():
                 match = SERVER_BYTES.match(line, fields.end(), end)
                 if not match:
                     continue
-                command = line[fields.end():match.end()].decode("utf-8", "replace").rstrip(" ")
-                if not SERVER.match(command):
+                raw = line[fields.end():match.end()]
+                if raw not in known:
+                    command = raw.decode("utf-8", "replace").rstrip(" ")
+                    known[raw] = command if SERVER.match(command) else None
+                command = known[raw]
+                if not command:
                     continue
                 try:
                     # BusyBox ps shortens large sizes, as in 1.5g.

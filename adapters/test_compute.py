@@ -389,6 +389,16 @@ class ComputeTests(unittest.TestCase):
         server = dict(name="Ollama", memory_bytes=20 * (m.GIB // 10), cpu_ms=8)
         self.assertEqual(m.model_servers(rows), [server])
 
+    def test_a_repeated_model_server_command_is_checked_once_for_all_workers(self):
+        text = b"1048576 0:01.00 vllm serve a\n" * 100 + b"2097152 0:02.00 ollama serve\n"
+        checks = Mock(wraps=m.SERVER)
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "SERVER", checks):
+            rows = m.model_servers(m.running())
+        self.assertEqual(rows, [dict(name="Ollama", memory_bytes=2 * m.GIB, cpu_ms=2000),
+                                dict(name="vLLM", memory_bytes=100 * m.GIB, cpu_ms=100_000)])
+        self.assertEqual(checks.match.call_count, 4)
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"
