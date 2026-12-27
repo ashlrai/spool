@@ -467,8 +467,12 @@ if __name__ == "__main__":
     if sys.argv[1:]:
         sys.exit("Devin inventory takes no arguments; run python3 -I -S devin_inventory.py")
     try:
-        print(json.dumps(inventory()[0], separators=(",", ":")))
-        sys.stdout.flush()
+        report = inventory()[0]
+        try:
+            print(json.dumps(report, separators=(",", ":")))
+            sys.stdout.flush()
+        except ValueError:
+            raise OSError from None
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit(TIMEOUT_MESSAGE)
     except KeyboardInterrupt:

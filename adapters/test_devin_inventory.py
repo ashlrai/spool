@@ -2814,6 +2814,21 @@ class DevinCommandTests(unittest.TestCase):
         ):
             devin.inventory()
 
+    def test_closed_report_stream_explains_how_to_recover(self):
+        output = tempfile.TemporaryFile(mode="w+")
+        output.close()
+        with (
+            patch.object(sys, "argv", [devin.__file__]),
+            patch.object(sys, "stdout", output),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(devin.__file__, run_name="__main__")
+        self.assertEqual(
+            stopped.exception.code,
+            "Devin inventory could not write its report; "
+            "check the output destination and try again",
+        )
+
     def test_interrupted_report_write_is_reported_apart_from_other_failures(self):
         class Output:
             def write(self, data):
