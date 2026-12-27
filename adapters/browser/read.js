@@ -370,8 +370,7 @@ function readDashboard(source, account, labels, offers) {
         const cells = [...tr.cells];
         const index = tr.getAttribute("aria-rowindex");
         if (index !== null && index !== String(rows.length + 2)) return null;
-        if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
-            !cells.every(grantCell)) return null;
+        if (!rendered(tr) || cells.length !== headers.length || !cells.every(grantCell)) return null;
         const row = cells.map(text);
         // innerText keeps transparent and aria-hidden text, so check unseen controls too.
         if (cells.some((cell, i) => (controls.get(cell) || [])
@@ -390,7 +389,7 @@ function readDashboard(source, account, labels, offers) {
           // Keep complete rows for native calendar and scope checks. Multiple
           // tranches may share a label, but identical deadlines are ambiguous.
           const key = JSON.stringify([openai ? "credit" : row[0], row[3]]);
-          if (!date.test(row[3]) || !date.test(openai ? row[0] : row[4]) || deadlines.has(key)) return null;
+          if (!date.test(row[3]) || (!openai && !date.test(row[4])) || deadlines.has(key)) return null;
           deadlines.add(key);
           if (left) positive = true;
         }
