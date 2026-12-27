@@ -549,8 +549,10 @@ def serve(folders, room, bwrap=None):
                         written.append(PARSE_ERROR)
                         rest.clear()
                         rest_size, overlong = 0, True
+                    elif len(said) < 512 and rest and type(last := rest[-1]) is bytearray and len(last) < 1024:
+                        last += said  # As in Call.read, a piece for every short read would take far more room.
                     else:
-                        rest.append(said)
+                        rest.append(bytearray(said) if len(said) < 512 else said)
                     continue
                 first, *lines, tail = parts
                 if rest:

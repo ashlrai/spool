@@ -1038,6 +1038,34 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {}})
 
+    def test_an_input_line_sent_a_byte_at_a_time_is_kept_in_few_pieces(self):
+        held, most = 0, 0
+
+        class Piece(bytes):
+            def __del__(self):
+                nonlocal held
+                held -= 1
+
+        request = "x" * 10000
+        line = json.dumps(dict(id=request, method="ping")).encode() + b"\n"
+        places = iter(range(len(line)))
+
+        def read_stdin(fd, size):
+            nonlocal held, most
+            at = next(places, None)
+            if at is None:
+                return b""
+            piece = Piece(line[at:at + 1])
+            held += 1
+            most = max(most, held)
+            return piece
+
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", read_stdin), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": request, "result": {}})
+        self.assertLess(most, 80)
+
     def test_cancelling_with_true_does_not_stop_call_one(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         cancel = dict(method="notifications/cancelled", params=dict(requestId=True))
