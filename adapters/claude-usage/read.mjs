@@ -491,7 +491,9 @@ export function executable(directories, windows, found = {}) {
       }
       accessSync(path, constants.X_OK);
       if (statSync(path).isFile()) return path;
-    } catch {
+    } catch (error) {
+      // Only a candidate that exists can later explain why it did not run.
+      if (error.code !== "ENOENT") (found.refused ??= []).push(candidate);
       // Continue to the next directory.
     }
   }
@@ -558,9 +560,9 @@ async function main() {
           "and include PATH in env for this collector in pool.json.",
       );
     }
-    const denied = !windows && directories.some((dir) => {
+    const denied = !windows && found.refused?.some((candidate) => {
       try {
-        return statSync(join(dir, "claude")).isFile();
+        return statSync(candidate).isFile();
       } catch {
         return false;
       }
