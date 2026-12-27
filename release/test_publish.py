@@ -1150,6 +1150,15 @@ class PublishTests(unittest.TestCase):
             for name in (publish.app_name(new, target), publish.names(new, target)[0]):
                 self.assertIn(f"](https://github.com/ashlrai/spool/releases/download/{new}/{name})", self.page)
 
+    def test_words_in_the_notes_cannot_switch_off_the_checks(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        marks = ("skip ci", "CI Skip", "no ci", "skip actions", "actions skip")
+        self.run_all(given=" ".join(f"[{mark}]" for mark in marks))
+        made = next(d for d in self.did if d.startswith("git commit"))
+        for mark in marks:
+            self.assertNotIn(f"[{mark}]", made)
+            self.assertIn(f"({mark})", made)
+
     def test_an_entry_by_hand_and_own_words_need_no_agent(self):
         tag, path = f"v{publish.successor(self.now)}", self.root / publish.CHANGELOG
         original = path.read_text(encoding="utf-8")

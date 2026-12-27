@@ -738,7 +738,9 @@ def publish(given, every=0, at_once=False):
             if not at_once and (why := held(tag, sent := outside(before, newest))):
                 return say(why)
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
-        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
+        # GitHub runs no checks for a message with such a mark, and these words can come from anybody.
+        said = re.sub(r"\[(skip ci|ci skip|no ci|skip actions|actions skip)\]", r"(\1)", text, flags=re.I)
+        head = commit(f"Spool {tag}\n\n{said}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release and not active:
         run("git", "fetch", "--quiet", "origin", "main", timeout=300)
