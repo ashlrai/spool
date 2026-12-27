@@ -581,9 +581,7 @@ def html_text(raw):
         def handle_endtag(self, tag):
             if tag in self.void:
                 return
-            if self.hidden and self.hidden[-1] == tag:
-                self.unhide()
-            elif tag in self.hiding:
+            if tag in self.hiding:
                 # Mail often leaves inner tags open. The outer one ends them.
                 while self.unhide() != tag:
                     pass
