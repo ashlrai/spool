@@ -2843,7 +2843,6 @@ class IncludedTests(unittest.TestCase):
 
     def test_reset_since_reading_is_named(self):
         message = "No reading. A limit reset after it was read. Read the balance again."
-        general = "No reading. Check the plan and fresh included limits against --demo."
 
         def reading(reset):
             week = dict(remaining_bps=0, reset_at=reset)
@@ -2865,11 +2864,16 @@ class IncludedTests(unittest.TestCase):
             version=1, plan="pro", observed_at=NOW - 10, included=dict(daily=day, weekly=week)
         )
         self.read(pro, "pro", error=message)
-        for bad_week in (
-            dict(week, extra=0),
-            None,
-        ):
-            self.read(dict(pro, included=dict(daily=day, weekly=bad_week)), "pro", error=general)
+        for bad_week in (dict(week, extra=0), {"remaining_bps": 0}, None):
+            with self.subTest(weekly=bad_week):
+                self.read(
+                    dict(pro, included=dict(daily=day, weekly=bad_week)),
+                    "pro",
+                    error=(
+                        "No reading. The weekly limit must be an object with exactly "
+                        "remaining_bps and reset_at. Use the input format shown in --demo."
+                    ),
+                )
 
     def test_offline_modes_never_load_panel_arithmetic(self):
         script = (

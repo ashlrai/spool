@@ -369,7 +369,11 @@ def normalize(data, plan, now):
     ended = False
     for period, name in periods.items():
         row = included[period]
-        require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
+        if not isinstance(row, dict) or row.keys() != {"remaining_bps", "reset_at"}:
+            raise Failure(
+                f"No reading. The {period} limit must be an object with exactly "
+                "remaining_bps and reset_at. Use the input format shown in --demo."
+            )
         remaining, reset = row["remaining_bps"], row["reset_at"]
         if type(remaining) is not int or not 0 <= remaining <= 10_000:
             raise Failure(
