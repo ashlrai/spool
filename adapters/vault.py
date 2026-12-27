@@ -693,6 +693,16 @@ class Door(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_CONNECT = forward
 
 
+def quiet(conn):
+    """Whether an idle connection is still open, with nothing left over to read."""
+    try:
+        return conn.sock is not None and not (
+            select.select([conn.sock], [], [], 0)[0] or getattr(conn.sock, "pending", lambda: 0)()
+        )
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 # HTTPServer would first look this computer's name up, for seconds on some Macs.
 class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
@@ -716,15 +726,18 @@ class Server(socketserver.ThreadingTCPServer):
             idle = self.pool.get(host)
             while idle:
                 conn = idle.pop()
-                if conn.sock is not None:
-                    try:
-                        ready = select.select([conn.sock], [], [], 0)[0] or getattr(conn.sock, "pending", lambda: 0)()
-                    except (OSError, TypeError, ValueError):
-                        ready = True
-                    if not ready:
-                        return conn
+                if quiet(conn):
+                    return conn
                 conn.close()
         return connect(host)
+
+    def service_actions(self):
+        # The server loop calls this, even when no file is left to accept a program with.
+        # The longest idle come first, and a service hangs up on those first.
+        with self.pool_lock:
+            for idle in self.pool.values():
+                while idle and not quiet(idle[0]):
+                    idle.pop(0).close()
 
     def give_back(self, host, conn):
         if conn.sock is not None:

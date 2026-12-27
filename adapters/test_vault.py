@@ -2025,6 +2025,21 @@ class VaultTests(unittest.TestCase):
                 self.door.borrow(self.host)
         self.assertEqual(connect.call_count, 0)
 
+    def test_connections_the_service_closed_are_not_kept(self):
+        pairs = [socket.socketpair() for _ in range(21)]
+        for left, right in pairs:
+            self.addCleanup(left.close)
+            self.addCleanup(right.close)
+        *dead, live = [MagicMock(sock=left) for left, _ in pairs]
+        for conn in (*dead, live):
+            self.door.give_back(self.host, conn)
+        for _, right in pairs[:-1]:
+            right.close()
+        self.door.service_actions()
+        self.assertEqual(sum(not conn.close.called for conn in dead), 0)
+        self.assertFalse(live.close.called)
+        self.assertIs(self.door.borrow(self.host), live)
+
     def test_a_stale_pooled_connection_is_replaced_with_a_fresh_one(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
