@@ -442,7 +442,7 @@ func pagination(_ name: String, cache: inout [String:Bool],
                 normalize: (String) -> String = { text($0).lowercased() },
                 matching: (String, String) -> Bool = matches) -> Bool {
     if let known = cache[name] { return known }
-    let found = matching(normalize(name),#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev|first|last)$"#)
+    let found = matching(normalize(name),#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|(?:next|previous|prev) [0-9]+ rows?|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev|first|last)$"#)
     cache[name] = found
     return found
 }
