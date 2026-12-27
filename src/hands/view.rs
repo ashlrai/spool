@@ -221,10 +221,11 @@ impl Part {
         }
     }
 
-    /// The text inside, without what belongs to a control of its own.
+    /// The text inside, without what belongs to a control of its own. What a
+    /// field holds is never part of a name, because names are written down.
     fn texts(kids: &[Part], to: &mut Vec<String>) {
         for kid in kids {
-            if kid.foreign || kid.usable() {
+            if kid.foreign || kid.usable() || kid.takes_text() {
                 continue;
             }
             if kid.role == "StaticText" {

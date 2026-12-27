@@ -1880,6 +1880,52 @@ fn a_password_field_does_not_lend_its_context_menu_to_a_row() {
 }
 
 #[test]
+fn what_a_disabled_field_holds_is_not_copied_into_the_label_of_its_row() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    // A web page puts what a field holds into a text inside it.
+    let field = view::Part {
+        role: "TextField".into(),
+        value: Some("typed draft".into()),
+        disabled: true,
+        kids: vec![text("typed draft")],
+        ..Default::default()
+    };
+    let row = view::Part {
+        role: "Row".into(),
+        selectable: true,
+        kids: vec![text("Account"), field],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![row],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let row = view
+        .lines
+        .iter()
+        .find(|l| l.part.role == "Row")
+        .expect("row");
+    // The record of each action keeps this label.
+    assert_eq!(row.part.label(80), "row \"Account\"");
+    let shown = view.show(None);
+    assert!(
+        shown.contains("field = \"typed draft\" disabled"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn a_fields_reference_does_not_depend_on_what_it_holds() {
     let field = |value: &str| view::Part {
         role: "TextField".into(),
