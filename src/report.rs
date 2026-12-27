@@ -187,8 +187,14 @@ pub fn table(report: &Value) -> String {
         let error = row["error"].as_str();
         let expired = row["expired"] == true;
         let valid = error.is_none() && !expired;
+        let display_only = row["display_only"] == true;
         let bps = row["observed_remaining_bps"].as_u64();
         let units = row["remaining"].as_u64().unwrap();
+        let units_text = if display_only {
+            "-".into()
+        } else {
+            units.to_string()
+        };
         let (used, left) = match bps {
             Some(bps) if valid => (percent(10000 - bps), percent(bps)),
             _ => ("-".into(), "-".into()),
@@ -218,6 +224,11 @@ pub fn table(report: &Value) -> String {
                 doubted_observe = true;
             }
             "reading it once more".to_owned()
+        } else if display_only {
+            match row["observed_at"].as_u64() {
+                Some(at) => format!("observed only, {}", age(now.saturating_sub(at))),
+                None => "observed only".to_owned(),
+            }
         } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {
@@ -236,7 +247,7 @@ pub fn table(report: &Value) -> String {
         }
         write!(
             text,
-            "\n{id:width$}  {used:>8}  {left:>8}  {units:>10}  {event:>10}  {status}"
+            "\n{id:width$}  {used:>8}  {left:>8}  {units_text:>10}  {event:>10}  {status}"
         )
         .unwrap();
     }
@@ -519,6 +530,43 @@ mod tests {
         assert_eq!(
             lines[3],
             ["stale", "-", "-", "0", "-", "stale", "observation"]
+        );
+    }
+
+    #[test]
+    fn display_only_rows_label_observed_only_and_preserve_errors() {
+        let output = table(&json!({"as_of":200,"windows":{
+            "bound":{"remaining":0,"observed_remaining_bps":8000,"observed_at":193,"reset_at":90000},
+            "fresh":{"remaining":0,"observed_remaining_bps":8000,"observed_at":193,"reset_at":90000,"display_only":true},
+            "stale":{"remaining":0,"observed_remaining_bps":8000,"observed_at":100,"error":"stale observation for stale","reset_at":90000,"display_only":true},
+            "ended":{"remaining":0,"observed_remaining_bps":8000,"observed_at":100,"expired":true,"error":"stale observation for ended","reset_at":150,"display_only":true},
+            "unread":{"remaining":0,"error":"missing observation for unread","display_only":true},
+        }}));
+        let lines: Vec<_> = output
+            .lines()
+            .skip(1)
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            lines[0],
+            [
+                "bound", "20.00%", "80.00%", "0", "1d", "0h", "no", "units", "until", "reset"
+            ]
+        );
+        assert_eq!(
+            lines[1],
+            [
+                "fresh", "20.00%", "80.00%", "-", "1d", "0h", "observed", "only,", "7s", "ago"
+            ]
+        );
+        assert_eq!(lines[2], ["ended", "-", "-", "-", "-", "ended"]);
+        assert_eq!(
+            lines[3],
+            ["stale", "-", "-", "-", "-", "stale", "observation"]
+        );
+        assert_eq!(
+            lines[4],
+            ["unread", "-", "-", "-", "-", "missing", "observation"]
         );
     }
 }

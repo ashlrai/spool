@@ -735,6 +735,12 @@ impl Usage {
                     row["error"] = json!(e.to_string());
                 }
             }
+            if matches!(window, Window::Observed { .. })
+                && usage.credit(id).is_none()
+                && users(pool, id).next().is_none()
+            {
+                row["display_only"] = json!(true);
+            }
             report.insert(id.clone(), row);
         }
         Value::Object(report)

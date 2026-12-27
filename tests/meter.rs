@@ -1356,3 +1356,48 @@ fn usage_table_joins_refresh_and_observe_for_mixed_doubted_windows() {
         "{stdout}"
     );
 }
+
+#[test]
+fn usage_table_labels_unbound_observed_window_as_observed_only() {
+    let mut f = Fixture::new();
+    let root = f.dir.path();
+    let end = now() + 5 * 86_400;
+    let mut sample = f.sample.clone();
+    sample["observed_at"] = json!(now());
+    sample["windows"]["account"] = json!({"remaining_bps": 8_000, "reset_at": end});
+    fs::write(root.join("sample"), sample.to_string()).unwrap();
+    f.cli(&["usage", "--refresh"], "", 0);
+
+    // Simulate historical local exhaustion on the window (limit = 11), then unbind it from its group.
+    let file = root.join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    ledger["usage"]["account"]["used"] = json!(11);
+    fs::write(&file, ledger.to_string()).unwrap();
+    f.pool["groups"]["plan"]["windows"] = json!([]);
+
+    // Read-only JSON CLI preserves effective used/remaining and marks display_only.
+    let json_report = f.usage();
+    let row = &json_report["windows"]["account"];
+    assert_eq!(row["display_only"], true);
+    assert_eq!(row["used"], 11);
+    assert_eq!(row["remaining"], 0);
+    assert_eq!(row["observed_remaining_bps"], 8_000);
+
+    // Read-only table CLI renders observed-only status and "-" units instead of "no units until reset".
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["usage", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with("account "))
+        .expect("account row");
+    assert!(line.contains("20.00%"), "{line}");
+    assert!(line.contains("80.00%"), "{line}");
+    assert!(line.contains("observed only,"), "{line}");
+    assert!(!line.contains("no units until reset"), "{line}");
+}
