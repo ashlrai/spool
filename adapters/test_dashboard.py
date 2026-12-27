@@ -51,6 +51,23 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(D["MeterMissing"]):
             D["normalize"]("claude", Rows(), ZONE, NOW, ["This week=main"])
 
+    def test_equal_immutable_rows_reuse_validation_across_objects(self):
+        rows = [
+            tuple(["Unused", "0% used", "Resets Thursday 6:00 PM"])
+            for _ in range(20)
+        ]
+        self.assertEqual(len({id(row) for row in rows}), 20)
+        rows.append(
+            ("This week", "0% used", "Resets Thursday 6:00 PM")
+        )
+        checked = mock.Mock(wraps=D["meter_row"])
+        with mock.patch.dict(D["normalize"].__globals__, {"meter_row": checked}):
+            result = D["normalize"](
+                "claude", rows, ZONE, NOW, ["This week=main"]
+            )
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        self.assertEqual(checked.call_count, 2)
+
     def test_cached_tuple_rows_are_not_freed_while_reading(self):
         freed = []
         early = []
