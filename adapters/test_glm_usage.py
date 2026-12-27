@@ -1644,6 +1644,21 @@ class GlmTests(unittest.TestCase):
                     glm_usage.limits(bad)
                 self.invoke(bad)
 
+    def test_escaped_lone_surrogates_in_json_fields_are_rejected(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        for bad in (
+            raw.replace(PRIVATE.encode(), b"\\ud800"),
+            raw.replace(PRIVATE.encode(), b"\\udfff"),
+            raw.replace(b'"msg"', b'"\\ud800"'),
+        ):
+            for args in ((), ("--summary",), ("--fetch",) + MAPS):
+                with self.subTest(bad=bad, args=args):
+                    self.invoke(bad, *args, reason="not valid JSON")
+        self.invoke(
+            raw.replace(PRIVATE.encode(), b"\\ud83d\\ude00"),
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))
         child = subprocess.run(

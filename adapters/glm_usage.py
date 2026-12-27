@@ -206,6 +206,12 @@ def short_string(text):
 def unique(pairs):
     obj = {}
     for key, value in pairs:
+        try:
+            key.encode("utf-8")
+            if type(value) is str:
+                value.encode("utf-8")
+        except UnicodeEncodeError:
+            constant(None)
         if len(key) <= 64:
             key = short_string(key)
         if key in obj:
