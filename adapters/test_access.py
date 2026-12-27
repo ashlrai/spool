@@ -1005,6 +1005,25 @@ class Readiness(unittest.TestCase):
             access.observe(["codex"])
         self.assertEqual(kept, [1])
 
+    def test_a_report_casefolds_only_names_of_a_searched_length(self):
+        folded = []
+
+        class Entry(str):
+            def casefold(self):
+                folded.append(self)
+                return super().casefold()
+
+        names = [Entry(f"path-entry-{i}") for i in range(40)] + [Entry("Codex")]
+
+        def fake_inspect(tool, deadline):
+            access.PATH_LISTINGS.current(self.root)
+            return IN
+
+        with patch.object(access.os, "listdir", return_value=names), \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            access.observe(["codex"])
+        self.assertEqual(folded, ["Codex"])
+
     def test_observe_scans_path_folders_once_for_all_providers(self):
         folders = [self.root / f"folder{i}" for i in range(10)]
         for folder in folders:
