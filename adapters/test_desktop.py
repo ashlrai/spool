@@ -611,6 +611,18 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.assertTrue(self.read.called)
 
+    def test_reader_timeout_names_offline_modes(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. The macOS reader timed out. "
+            "Try again or use an offline mode listed in --help.\n",
+        )
+
     def test_developer_tools_launch_errors_preserve_missing_binary_advice(self):
         self.child.wait.return_value = 1
         for failure, expected in (

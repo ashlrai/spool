@@ -66,7 +66,8 @@ def error_map():
             mapping[process.CalledProcessError] = TOOLS_ERROR
             # The tools check or Swift helper never finished, so the panel may be fine.
             mapping[process.TimeoutExpired] = (
-                "No display reading. The macOS reader timed out. Try again."
+                "No display reading. The macOS reader timed out. "
+                "Try again or use an offline mode listed in --help."
             )
         ERROR_MAPS[process] = mapping
     return mapping
