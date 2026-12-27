@@ -178,7 +178,7 @@ def system_directory():
     # Windows itself says where it is installed; SystemRoot can be forged.
     try:
         import ctypes
-    except ImportError:  # An application control policy can block its library.
+    except (ImportError, OSError):  # An application control policy can block its library.
         return Path(r"C:\Windows\System32")
     buffer = ctypes.create_unicode_buffer(260)
     if hasattr(ctypes, "windll"):

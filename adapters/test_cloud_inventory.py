@@ -1,6 +1,7 @@
 """Offline probes for version-gated, non-interactive CLI capability discovery."""
 
 from concurrent.futures import TimeoutError as FutureTimeout
+import builtins
 import errno
 import io
 import json
@@ -2036,6 +2037,17 @@ class InventoryTests(unittest.TestCase):
         child.kill.assert_called_once_with()
         child.wait.assert_called_once_with(timeout=0.3)
         child.stdout.close.assert_called_once_with()
+
+    def test_unreadable_ctypes_library_uses_the_default_system_directory(self):
+        real_import = builtins.__import__
+
+        def blocked(name, *args):
+            if name == "ctypes":
+                raise OSError("PRIVATE_blocked")
+            return real_import(name, *args)
+
+        with patch("builtins.__import__", side_effect=blocked):
+            self.assertEqual(cloud.system_directory(), Path(r"C:\Windows\System32"))
 
     def test_windows_timeout_without_ctypes_still_stops_the_cli(self):
         child = Mock(returncode=None, pid=42)
