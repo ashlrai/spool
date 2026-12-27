@@ -473,7 +473,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         REPORTING.with(|reporting| reporting.set(before));
         std::panic::resume_unwind(error);
     }
-    let given = Arc::new(Mutex::new((0usize, 0usize, false)));
+    // The last input, its size and, once reading ended, what went wrong or nothing.
+    let given = Arc::new(Mutex::new((0usize, 0usize, None::<&str>)));
     let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();
     let now = given.clone();
@@ -484,10 +485,6 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
     let reading_example = example.clone();
     let prepared = Arc::new(AtomicUsize::new(0));
     let preparing = prepared.clone();
-    let refused = Arc::new(AtomicBool::new(false));
-    let reader_refused = refused.clone();
-    let panicked = Arc::new(AtomicBool::new(false));
-    let reader_panicked = panicked.clone();
     std::thread::spawn(move || {
         hide_reader_panics();
         FINISH.with(|finish| {
@@ -514,7 +511,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             let mut inputs = 0usize;
             let mut call = |text: &[u8]| {
                 inputs += 1;
-                *now.lock().unwrap() = (inputs, text.len(), false);
+                *now.lock().unwrap() = (inputs, text.len(), None);
                 hide_reader_panics();
                 read(text)
             };
@@ -541,9 +538,17 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             .filter(|&took| took)
             .count())
         }));
-        reader_refused.store(matches!(&result, Ok(Err(_))), Ordering::Release);
-        reader_panicked.store(result.is_err(), Ordering::Release);
-        now.lock().unwrap().2 = true;
+        let reason = match &result {
+            Ok(Ok(_)) => "",
+            Ok(Err(_)) => {
+                "; an example is no longer valid; broaden the reader or correct the example"
+            }
+            Err(_) if now.lock().unwrap().0 == 0 => {
+                "; panic while preparing examples; check how each example supplies its bytes and run again"
+            }
+            Err(_) => "; the reader panicked; fix the reader and run again",
+        };
+        now.lock().unwrap().2 = Some(reason);
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             hide_reader_panics();
             let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
@@ -589,7 +594,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         }
         name
     };
-    let mut progress = (0, 0, false);
+    let mut progress = (0, 0, None);
     let mut preparation = 0;
     let mut idle = Instant::now();
     let took = loop {
@@ -613,18 +618,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                     } else {
                         format!("{patience:?}")
                     };
-                    if now.2 {
-                        let reason = if refused.load(Ordering::Acquire) {
-                            "; an example is no longer valid; broaden the reader or correct the example"
-                        } else if panicked.load(Ordering::Acquire) {
-                            if now.0 == 0 {
-                                "; panic while preparing examples; check how each example supplies its bytes and run again"
-                            } else {
-                                "; the reader panicked; fix the reader and run again"
-                            }
-                        } else {
-                            ""
-                        };
+                    if let Some(reason) = now.2 {
                         panic!(
                             "reader did not finish cleaning up within {limit} after {}; make reader cleanup return{reason}",
                             if reason.is_empty() {
