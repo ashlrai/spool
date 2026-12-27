@@ -433,12 +433,12 @@ def thread(row):
     if total is None:
         said = [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
         # As in `threads`, a state further down may be text copied from outside.
-        told = latest([said[0], *filter(STATE.match, said[1:])])
+        told = latest([said[0], *(match.group(0) for text in said[1:] if (match := STATE.match(text)))])
         return [f"<!-- newcomer {told} -->"] if told is not None else said
     for page in range((total + 99) // 100, 0, -1):
         for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
-            if STATE.match(comment["body"]) and (told := latest([comment["body"]])) is not None:
-                return [f"<!-- newcomer {told} -->"]
+            if match := STATE.match(comment["body"]):
+                return [match.group(0)]
     return [row["body"]]
 
 

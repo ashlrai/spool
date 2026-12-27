@@ -789,8 +789,8 @@ class IssueTests(unittest.TestCase):
         issue = {"number": 3, "body": body, "comments": 1}
         with patch.object(newcomer, "written", return_value=[{"body": comment}]):
             said = newcomer.thread(issue)
-        self.assertEqual(said, [marker])
-        self.assertEqual(newcomer.latest(said), "{}")
+        self.assertEqual(said, ["<!-- newcomer old -->"])
+        self.assertEqual(newcomer.latest(said), "old")
         self.assertLessEqual(10 * sum(map(len, said)), len(body) + len(comment))
 
     def test_a_thread_without_a_comment_count_keeps_only_its_newest_state(self):
@@ -815,6 +815,15 @@ class IssueTests(unittest.TestCase):
             issue = {"number": 3, "body": marker, "comments": count}
             with self.subTest(count=count), patch.object(newcomer, "written", return_value=[copied]):
                 self.assertEqual(newcomer.thread(issue), [marker])
+
+    def test_a_later_copied_state_in_a_comment_does_not_count(self):
+        marker = '<!-- newcomer {"real": []} -->'
+        copied = '<!-- newcomer {"copied": []} -->'
+        comment = {"body": marker + "\r\nA release failed:\n" + copied}
+        for count in (1, None):
+            issue = {"number": 3, "body": "<!-- newcomer {} -->", "comments": count}
+            with self.subTest(count=count), patch.object(newcomer, "written", return_value=[comment]):
+                self.assertEqual(newcomer.latest(newcomer.thread(issue)), '{"real": []}')
 
     def test_a_completion_comment_is_not_posted_twice(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
