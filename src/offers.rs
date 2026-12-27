@@ -513,16 +513,7 @@ fn decide(
         && meter::collected_by(pool, "claude", WEEK)
     {
         Some(
-            old.filter(|e| {
-                e.fresh(at)
-                    && e.matched
-                    && e.source == "macos"
-                    && e.reset_at == p.reset_at
-                    && e.weekly_expires_at == p.weekly_expires_at
-                    && e.boost_until == p.boost_until
-                    && e.holiday_weekly == p.holiday_weekly
-                    && e.remaining_bps == p.remaining_bps
-            })
+            old.filter(|e| e.fresh(at) && e.matched && same_panel(e, key, p, native))
             .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
             .filter(|&t| t <= p.observed_at && p.due(t))
             .unwrap_or(p.observed_at),
@@ -735,9 +726,9 @@ fn same_missed(prev: Option<&Missed>, at: u64, why: &str) -> bool {
     prev.is_some_and(|m| m.why == why && at.checked_sub(m.at).is_some_and(|ago| ago < VALID))
 }
 
+/// Whether both say the same, whenever each was read.
 fn same_panel(e: &Evidence, key: &str, p: &Panel, native: bool) -> bool {
     e.pool_sha256 == key
-        && e.observed_at == p.observed_at
         && e.remaining_bps == p.remaining_bps
         && e.reset_at == p.reset_at
         && e.weekly_expires_at == p.weekly_expires_at
@@ -1090,39 +1081,37 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             let mut ledger = Ledger::load(state)?;
             let at = now();
             check_reading(ledger.claude_offer.as_ref(), &p, at)?;
-            if let Some(prev) = ledger.claude_offer.as_ref()
-                && !options.refresh
-                && same_panel(prev, &key, &p, false)
-                && recorded(pool, &ledger, prev, &p, at)
-            {
-                saved = Some(prev.clone());
-            } else if let Some(prev) = ledger.claude_offer.as_ref()
-                && same_panel(prev, &key, &p, options.refresh)
-                && !prev.duet
-                && (!duet
-                    || same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, at, true))
-                    || (!prev.matched
-                        && same_missed(
-                            ledger.claude_page.as_ref(),
-                            at,
-                            unread(&p, prev, at, false),
-                        )))
-            {
-                let prev = prev.clone();
-                let (observed, current) =
-                    decide(pool, &key, &mut ledger, &p, at, options.refresh, duet)?;
-                if !observed.duet
-                    // A rejected reading can still contribute to the usage history.
-                    && ledger.heard.is_empty()
-                    && observed == prev
+            let prev = ledger.claude_offer.clone().filter(|e| {
+                e.observed_at == p.observed_at && same_panel(e, &key, &p, options.refresh)
+            });
+            if let Some(prev) = prev {
+                if !options.refresh && recorded(pool, &ledger, &prev, &p, at) {
+                    saved = Some(prev);
+                } else if !prev.duet
                     && (!duet
-                        || same_missed(
-                            ledger.claude_page.as_ref(),
-                            at,
-                            unread(&p, &observed, at, updated || current),
-                        ))
+                        || [true, false].into_iter().any(|current| {
+                            same_missed(
+                                ledger.claude_page.as_ref(),
+                                at,
+                                unread(&p, &prev, at, current),
+                            )
+                        }))
                 {
-                    saved = Some(observed);
+                    let (observed, current) =
+                        decide(pool, &key, &mut ledger, &p, at, options.refresh, duet)?;
+                    if !observed.duet
+                        // A rejected reading can still contribute to the usage history.
+                        && ledger.heard.is_empty()
+                        && observed == prev
+                        && (!duet
+                            || same_missed(
+                                ledger.claude_page.as_ref(),
+                                at,
+                                unread(&p, &observed, at, updated || current),
+                            ))
+                    {
+                        saved = Some(observed);
+                    }
                 }
             }
         }
