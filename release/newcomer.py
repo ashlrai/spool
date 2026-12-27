@@ -449,6 +449,8 @@ def threads(rows, failing):
         match = STATE.search(row["body"])
         if not match:
             continue
+        if type(row.get("number")) is not int or row["number"] < 1:
+            raise ValueError("GitHub returned an invalid issue number")
         yield row["number"], thread(row) if first or not failing else [match.group(0)]
         first = False
 

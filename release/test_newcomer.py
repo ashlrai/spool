@@ -939,6 +939,19 @@ class IssueTests(unittest.TestCase):
             self.assertIn("without a text body", message)
             self.assertIn("then run report again with the same result directory", message)
 
+    def test_report_explains_when_github_returns_an_invalid_issue_number(self):
+        for number in (None, 0, -1, True, "3"):
+            row = {"body": "<!-- newcomer {} -->", "comments": 0}
+            if number is not None:
+                row["number"] = number
+            with self.subTest(number=number), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    patch.object(newcomer, "github", return_value=json.dumps(row) + "\n") as github:
+                message = newcomer.main(["report", room])
+            self.assertIn("GitHub returned an invalid issue number", message)
+            self.assertIn("then run report again with the same result directory", message)
+            self.assertEqual(github.call_count, 1)
+
     def test_report_explains_when_github_returns_an_invalid_comment_count(self):
         for count in ("1", -1, True, []):
             row = {"number": 3, "body": "<!-- newcomer {} -->", "comments": count}
