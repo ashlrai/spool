@@ -418,7 +418,8 @@ def observe(argv):
             raise QuotaError(problem + suffix)
     now = int(time.time())
     try:
-        windows = readings(limits(raw), now, summary=args.summary)
+        rows = limits(raw)
+        windows = readings(rows, now, summary=args.summary)
     except KeyError:
         raise QuotaError(MISSING_FIELD)
     sample = {"version": 1, "observed_at": now}
@@ -430,7 +431,7 @@ def observe(argv):
         refused = [p for p, target in mappings.items() if selected[target].get("reset_at") is None]
         if refused:
             # Say what --summary would, so nobody has to fetch again to learn it.
-            states = readings(limits(raw), now, summary=True)
+            states = readings(rows, now, summary=True)
             found = " This reading: " + ", ".join(p + " " + states[p]["state"] for p in refused) + "."
             if any(window.get("state") == "disabled" for window in selected.values()):
                 raise QuotaError("A quota period is disabled. " + LOOK + found)
