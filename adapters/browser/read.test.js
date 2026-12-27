@@ -1282,6 +1282,25 @@ test("Claude usage caches dialog and unsafe ancestry inside the dialog instead o
   assert.deepEqual(run("claude", [element("div", { role: "dialog" }, [panel([week])])]), [week]);
 });
 
+test("offer capture checks reset buttons in one containment pass", () => {
+  const p = panel([week]);
+  const controls = [button("Reset for free"),
+    ...Array.from({ length: 20 }, (_, i) => button("Details " + i))];
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    controls, "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  reset.parentElement = p;
+  p.children.push(reset);
+  let checks = 0;
+  const contains = reset.contains;
+  reset.contains = function (node) {
+    checks++;
+    return contains.call(this, node);
+  };
+  const result = run("claude", [p], { offers: true });
+  assert.equal(result.offer.weekly_reset, "Dec 25, 2:59 AM EST");
+  assert.equal(checks, controls.length);
+});
+
 test("non-HTML controls and headings without innerText do not break reads", () => {
   const svg = (tag, attrs) => {
     const node = element(tag, attrs);

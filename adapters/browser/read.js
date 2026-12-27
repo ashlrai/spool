@@ -85,10 +85,11 @@ function readDashboard(source, account, labels, offers) {
     }
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
-      const controls = [];
+      const controls = [], buttons = [];
       for (const b of nodes) {
-        if (b.matches("button") && item[0].contains(b) &&
-            !inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
+        if (!b.matches("button") || !item[0].contains(b)) continue;
+        buttons.push(b);
+        if (!inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
             (text(b) === "Reset for free" ||
              (!text(b) && b.getAttribute("aria-label") === "Reset for free Weekly reset"))) {
           if (controls.push(b) > 1) break;
@@ -96,8 +97,8 @@ function readDashboard(source, account, labels, offers) {
       }
       const matches = controls.length === 1 ? item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
         /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s)) : [];
-      if (controls.length === 1 && matches.length === 1 && !nodes.some(b =>
-        b.matches("button") && item[0].contains(b) && text(b).includes(matches[0]))) {
+      if (controls.length === 1 && matches.length === 1 &&
+          !buttons.some(b => text(b).includes(matches[0]))) {
         weekly_reset = matches[0].slice(8);
       }
     }
