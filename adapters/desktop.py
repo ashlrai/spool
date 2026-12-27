@@ -419,7 +419,7 @@ def main(argv):
                     finally:
                         stopped.set()
                     # A stopped reader also exits, so only its own record shows complete input.
-                    timed_out = reader.is_alive() or not outcome
+                    timed_out = not outcome
                     if not timed_out and outcome[0] is not None:
                         raise OSError("Standard input could not be read") from None
                 except (AttributeError, OSError, ValueError, RuntimeError):

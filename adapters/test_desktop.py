@@ -1553,6 +1553,22 @@ class IncludedTests(unittest.TestCase):
                 "Close it after the included balance shown in --demo.\n",
             )
 
+    def test_completed_stdin_is_accepted_before_reader_thread_exits(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(payload))),
+            patch("desktop.time.time", return_value=NOW),
+            patch("threading.Thread.is_alive", return_value=True),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+
     def test_interrupted_stdin_reader_does_not_keep_draining(self):
         import threading
 
