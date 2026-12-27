@@ -1445,6 +1445,13 @@ class SlackTests(unittest.TestCase):
         proven = dict(row, bot_profile={"team_id": ROUTE["workspace"]})
         self.assertEqual(bus.proof(packet, proven, True)["text"], "answer")
 
+    def test_malformed_reply_senders_hold_as_invalid_receipt(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        base = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text="answer")
+        for user in ("", "bot", "U123", "@U0000000000", "u0000000000", 0, [], {}):
+            with self.subTest(user=user), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.proof(packet, dict(base, user=user), True)
+
     def test_hidden_replies_never_enter_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text="answer")

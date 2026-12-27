@@ -350,6 +350,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
             "external_id": stamp, "thread": thread, "text": message}
     user = row.get("user")
     if user is not None:
+        check(_matches(r"[UW][A-Z0-9]{7,23}", user))
         key = senders.get(user) if senders is not None and isinstance(user, str) else None
         if key is None:
             key = sender_key(packet, user)
