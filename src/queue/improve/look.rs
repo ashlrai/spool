@@ -1,6 +1,8 @@
 //! A change lands on its own proof. Then a judge on another account reads what
 //! landed, many changes in one call, and names only what is really wrong. Each
 //! fault is the next idea of its area. What nobody can repair is taken back.
+pub(in crate::queue::improve) mod pack;
+
 use super::*;
 use crate::rests::UNREAD_MS;
 
@@ -140,42 +142,25 @@ pub fn ask(p: &mut Round) -> Result<bool> {
             pile.sort_by_key(|index| p.progress.log[*index].angle != TENFOLD);
             // One that no judge can answer about keeps few others back.
             pile.truncate(if again { MANY / 4 } else { MANY });
-            send(p, &pile, judges)?;
-            moved = true;
+            if send(p, &pile, judges)? {
+                moved = true;
+            }
         }
     }
     Ok(moved)
 }
 
 /// One call that reads these changes, or as many of them as each judge has
-/// room for.
-fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<()> {
-    let limits = judges.iter().map(|id| p.pool.resources[id].input_limit());
-    // The words around them need some too, and more when an answer is sent back.
-    let room = limits.min().unwrap_or(0) / 4 * 3;
-    let job = p.id("judge", "landed");
-    let (mut files, mut full) = (Map::new(), 0);
-    for &index in pile {
-        let change = &p.progress.log[index];
-        let mut texts = vec![(change.file(), shown(&p.tree, change, "-U25")?)];
-        if change.issue.is_some() || change.repairs.is_some() {
-            let asked: Mission = read(&p.q.path(&change.job).join("mission.json"))?;
-            texts.push((change.file().replace(".diff", ".request.txt"), asked.goal));
-        }
-        // As it is sent. Quoted, a text can be twice as long.
-        let size = |texts: &[(String, String)]| json!(texts).to_string().len();
-        if files.is_empty() && size(&texts) > room {
-            texts[0].1 = shown(&p.tree, change, "-U3")?;
-            let most = room / 2 / texts.len();
-            texts.iter_mut().for_each(|(_, text)| cut(text, most));
-        }
-        let more = size(&texts);
-        if files.is_empty() || full + more <= room {
-            full += more;
-            files.extend(texts);
-            p.progress.log[index].judge = Some(job.clone());
-        }
-    }
+/// room for, sized against the full serialized request envelope.
+fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
+    let Some(limit) = judges
+        .iter()
+        .map(|id| p.pool.resources[id].input_limit())
+        .min()
+        .filter(|&n| n > 0)
+    else {
+        return Ok(false);
+    };
     let goal = format!(
         "{}Each .diff file is a change that has landed in this project, with its own words first. Its own tests pass. You wrote none of them. Read all of them and look for what is really wrong.\n\n\
          A fault is an input, a state or an order of events with which the code now breaks a promise: what its comments, documentation, messages or tests say, or what it rightly did before. It is also a fault when a test can no longer fail or no longer runs, when a change that was only meant to say the same in less code behaves differently, also in its errors, limits or order, and when a change leaves out something that its .request.txt asks for.\n\n\
@@ -184,7 +169,86 @@ fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<()> {
          Replace {FAULTS} with one JSON object: {{\"read\":{{\"NAME.diff\":\"one exact line from this file, of at least 8 characters\"}},\"faults\":[{{\"change\":\"NAME.diff\",\"input\":\"the input, state or order of events\",\"wrong\":\"what the code does then, and what it should do\"}}]}}. Put every .diff file in read.",
         p.about(),
     );
-    p.question(job, "review", goal, files, (FAULTS, FORM), judges)
+    let writable = [FAULTS.to_owned()];
+    let feedback = pack::baseline_feedback(FORM);
+    let timeout_ms = p.program.timeout_ms;
+    let job = p.id("judge", "landed");
+    let mut files = Map::from([(FAULTS.to_owned(), "{\"status\":\"pending\"}\n".to_owned())]);
+    let base = pack::request_bytes(&goal, &files, &writable, &feedback, timeout_ms)?;
+    if base > limit {
+        return Ok(false);
+    }
+    // Leave a quarter of the window for retry feedback when the envelope fits.
+    let room = (limit / 4 * 3).max(base).min(limit);
+    let mut count = 0usize;
+    for &index in pile {
+        let change = &p.progress.log[index];
+        let diff_name = change.file();
+        let req_name = (change.issue.is_some() || change.repairs.is_some())
+            .then(|| diff_name.replace(".diff", ".request.txt"));
+        let mut diff_text = shown(&p.tree, change, "-U25")?;
+        let mut req_text = match &req_name {
+            Some(_) => Some(read::<Mission>(&p.q.path(&change.job).join("mission.json"))?.goal),
+            None => None,
+        };
+        files.insert(diff_name.clone(), diff_text.clone());
+        if let (Some(name), Some(text)) = (&req_name, &req_text) {
+            files.insert(name.clone(), text.clone());
+        }
+        let bytes = pack::request_bytes(&goal, &files, &writable, &feedback, timeout_ms)?;
+        if bytes <= room {
+            count += 1;
+            p.progress.log[index].judge = Some(job.clone());
+            continue;
+        }
+        files.remove(&diff_name);
+        if let Some(name) = &req_name {
+            files.remove(name);
+        }
+        if count == 0 {
+            diff_text = shown(&p.tree, change, "-U3")?;
+            let cap = if pile.len() > 1 {
+                base + room.saturating_sub(base) / 2
+            } else {
+                room
+            };
+            let mut fit = |target| {
+                pack::fit_texts(
+                    target,
+                    &mut diff_text,
+                    req_text.as_mut(),
+                    "\n[The rest is left out here.]",
+                    |a, b| {
+                        files.insert(diff_name.clone(), a.to_owned());
+                        if let (Some(name), Some(text)) = (&req_name, b) {
+                            files.insert(name.clone(), text.to_owned());
+                        }
+                        pack::request_bytes(&goal, &files, &writable, &feedback, timeout_ms)
+                    },
+                )
+            };
+            let fitted = fit(cap)? || (cap < limit && fit(limit)?);
+            files.remove(&diff_name);
+            if let Some(name) = &req_name {
+                files.remove(name);
+            }
+            if !fitted {
+                continue;
+            }
+            files.insert(diff_name, diff_text);
+            if let (Some(name), Some(text)) = (req_name, req_text) {
+                files.insert(name, text);
+            }
+            count += 1;
+            p.progress.log[index].judge = Some(job.clone());
+        }
+    }
+    if count == 0 {
+        return Ok(false);
+    }
+    files.remove(FAULTS);
+    p.question(job, "review", goal, files, (FAULTS, FORM), judges)?;
+    Ok(true)
 }
 
 /// A landed change as another worker sees it: what it says about itself and
