@@ -256,8 +256,7 @@ def find_bubblewrap(folders):
         if place in seen:
             continue
         seen.add(place)
-        resolved = Path(place)
-        if inside(resolved):
+        if inside(Path(place)):
             continue
         found = shutil.which("bwrap", path=place)
         if found:
