@@ -227,11 +227,12 @@ def open_on_linux():
                     names = chain(names, [f"/proc/{pid}/exe"], (file.path for file in files))
                 except OSError:
                     continue  # Another user's, or it just ended.
-            for name in names:
-                try:
-                    yield pid, key(os.stat(name))
-                except OSError:
-                    pass
+            with contextlib.suppress(OSError):
+                for name in names:
+                    try:
+                        yield pid, key(os.stat(name))
+                    except OSError:
+                        pass
 
 
 def hold(path, base=None):

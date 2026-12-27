@@ -1600,6 +1600,27 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(list(storage.open_on_linux()), [("42", (1, 2))])
         self.assertEqual(scanned.call_count, 0)
 
+    def test_a_linux_scan_continues_after_descriptor_reading_fails(self):
+        info = storage.argparse.Namespace(st_dev=1, st_ino=2)
+        closed = []
+
+        def entries(path):
+            def reading():
+                try:
+                    yield storage.argparse.Namespace(path=f"{path}/0")
+                    raise OSError(2, "process ended")
+                finally:
+                    closed.append(path)
+            return contextlib.closing(reading())
+
+        with patch.object(storage.os, "getpid", return_value=42), \
+                patch.object(storage.os, "listdir", return_value=["43", "42"]), \
+                patch.object(storage.os, "scandir", entries), \
+                patch.object(storage.os, "stat", return_value=info):
+            self.assertEqual(list(storage.open_on_linux()),
+                             [("43", (1, 2))] * 3 + [("42", (1, 2))])
+        self.assertEqual(closed, ["/proc/43/fd"])
+
     def test_a_linux_scan_keeps_one_pending_descriptor_name(self):
         pending, peak, checked = 0, 0, 0
         info = storage.argparse.Namespace(st_dev=1, st_ino=2)
