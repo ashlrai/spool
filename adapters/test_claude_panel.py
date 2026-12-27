@@ -668,6 +668,7 @@ do {
     precondition(error == .accountInput)
     let message = panelFailure(["--grok","--reload"], error)
     precondition(message.contains("128 UTF-8 bytes") && message.contains("repeated spaces"))
+    precondition(message.contains("2048 bytes") && message.contains("whitespace outside the account name"))
 }
 precondition(account(#" { "account" : "Demo \"α\"" } "#) == "Demo \"α\"")
 for invalid in [
