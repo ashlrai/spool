@@ -1212,6 +1212,25 @@ class CodexTests(unittest.TestCase):
         self.assertTrue(files[0].closed)
         self.assertEqual(other.read_text(), "keep this private")
 
+    def test_codex_start_does_not_read_a_log_swapped_after_it_was_created(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stdout.flush()
+            path.unlink()
+            path.write_bytes(b'{"type": "thread.started", "thread_id": "other-thread"}\n')
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                self.assertRaises(OSError):
+            hosted.codex_start(args, self.job)
+
     def test_codex_rejects_a_job_id_that_escapes_its_folder(self):
         (self.root / "cloud").mkdir()
         (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')

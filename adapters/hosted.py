@@ -239,6 +239,7 @@ def codex_start(args, job):
         raise Refused(f"The Codex job log could not be created: {failed.strerror or failed}. "
                       "Check that Spool can write to the log folder.") from None
     with log:
+        created = os.fstat(log.fileno())
         try:
             codex_mark(path).unlink(missing_ok=True)
             codex_thread(path).unlink(missing_ok=True)
@@ -264,7 +265,10 @@ def codex_start(args, job):
         raise Refused(f"`codex` could not be started: {run.strerror or run}.") from None
     end = time.monotonic() + args.seconds
     over, pending, signed_out, last, delay = False, bytearray(), False, "nothing", 0.2
-    with codex_read(path) as log:
+    checked = codex_stat(path)
+    if (checked.st_dev, checked.st_ino) != (created.st_dev, created.st_ino):
+        raise OSError("The file changed while the session started.")
+    with codex_read(path, checked) as log:
         while True:
             over, got = run.poll() is not None, False
             while True:
