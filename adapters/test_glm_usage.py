@@ -200,6 +200,14 @@ class GlmTests(unittest.TestCase):
                 self.assertEqual(glm_usage.main(list(MAPS)), 1)
                 self.assertNotIn("use the plan once", out.getvalue())
 
+    def test_refused_map_with_an_elapsed_reset_says_to_use_a_fresh_response(self):
+        stale = dict(SHORT, nextResetTime=NOW * 1000)
+        self.invoke(
+            envelope(stale, WEEK),
+            *MAPS,
+            reason="A reset time has already passed: pipe in a fresh quota response or try again with --fetch.",
+        )
+
     def test_disabled_unselected_period_does_not_block_a_selected_window(self):
         self.invoke(
             envelope(dict(SHORT, disabled=True), WEEK),

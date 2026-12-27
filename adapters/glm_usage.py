@@ -482,9 +482,11 @@ def observe(argv):
             if any(window.get("state") == "disabled" for window in selected.values()):
                 raise QuotaError("A quota period is disabled. " + LOOK + found)
             unused = any(states[p]["state"] == "unused" for p in refused)
+            elapsed = any(states[p]["state"] == "reset_elapsed" for p in refused)
             raise QuotaError(
                 "A selected period or future reset is missing. " + LOOK
                 + (" An unused period has no reset yet: use the plan once, then try again." if unused else "")
+                + (" A reset time has already passed: pipe in a fresh quota response or try again with --fetch." if elapsed else "")
                 + found
             )
         return dict(sample, windows=selected)
