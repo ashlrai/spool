@@ -479,6 +479,7 @@ class Door(BaseHTTPRequestHandler):
                     raise
                 upstream.close()
                 upstream = connect(host)
+                reused = False
                 upstream.connect()
                 send_head(upstream)
             for key in {k["mark"]: k for k in used}.values():
@@ -506,7 +507,17 @@ class Door(BaseHTTPRequestHandler):
                 send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
                 send(b"0\r\n\r\n")
-            answer = upstream.getresponse()
+            try:
+                answer = upstream.getresponse()
+            except (ConnectionError, ssl.SSLEOFError):
+                # An idle connection can close just as it is used again. A read is safe to repeat.
+                if not reused or self.command not in ("GET", "HEAD", "OPTIONS") or chunked or any(map(int, lengths)):
+                    raise
+                upstream.close()
+                upstream = connect(host)
+                upstream.connect()
+                send_head(upstream)
+                answer = upstream.getresponse()
             # A service may quote any key it knows, not only the one it was sent.
             try:
                 self.back(answer, host, pairs)
