@@ -2054,6 +2054,17 @@ fn a_clock_rollback_keeps_an_unresolved_reset_hold() {
 }
 
 #[test]
+fn a_reset_hold_from_a_fast_clock_ends_without_a_new_reading() {
+    let (_, l) = claimed();
+    let mut e = l.claude_offer.unwrap();
+    e.claim.as_mut().unwrap().requested_at = 10_000;
+    assert_eq!(e.hold("claude", 140), None);
+    assert_eq!(e.hold("claude", 9_909), None);
+    assert_eq!(e.hold("claude", 9_910), Some(10_090));
+    assert!(!e.unspent());
+}
+
+#[test]
 fn a_reset_requested_on_a_fast_clock_does_not_hold_until_that_time_returns() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();

@@ -294,7 +294,13 @@ impl Evidence {
     pub(crate) fn hold(&self, group: &str, at: u64) -> Option<u64> {
         let c = self.claim.as_ref()?;
         let end = c.requested_at.saturating_add(90);
-        (group == "claude" && end > at && c.status != "observed").then_some(end)
+        // A request further ahead than a hold lasts means the clock was set back.
+        // Without a new reading, nothing else would end its hold.
+        (group == "claude"
+            && end > at
+            && c.requested_at <= at.saturating_add(90)
+            && c.status != "observed")
+            .then_some(end)
     }
     pub(crate) fn deadline(&self, pool: &Pool, id: &str, at: u64) -> Option<u64> {
         if !matches!(id, "claude-week" | "claude-short" | "fable")
