@@ -741,6 +741,12 @@ class ChatTests(unittest.TestCase):
         page = "<p>status</p><div hidden><p>stop</p></div><p>done</p>"
         self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone")
 
+    def test_outlook_copied_thread_is_not_read_as_new_mail(self):
+        box = chat.Email(EMAIL)
+        page = ("<p>status</p><div id=\"divRplyFwdMsg\"><p>stop</p></div>"
+                "<p>done</p>")
+        self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone")
+
     def test_nested_hidden_html_does_not_search_each_stack(self):
         class Counted(list):
             searched = 0

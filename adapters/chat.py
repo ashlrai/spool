@@ -547,8 +547,9 @@ def html_text(raw):
             blob = " ".join(
                 value or "" for key, value in attrs if key.lower() in ("class", "id")
             ).lower()
-            # Gmail marks the copied thread this way instead of a blockquote.
-            return "gmail_quote" in blob or "gmail_attr" in blob
+            # Mail apps mark the copied thread this way instead of a blockquote.
+            return ("gmail_quote" in blob or "gmail_attr" in blob
+                    or "divrplyfwdmsg" in blob)
 
     parser = Plain()
     for start in range(0, len(raw), 4096):
