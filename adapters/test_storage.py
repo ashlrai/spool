@@ -587,6 +587,22 @@ class StorageTests(unittest.TestCase):
             os.link(folder / "debug/deps/libapp.rlib", folder / "debug/libapp.rlib")
         self.assertEqual(self.sweep()["kinds"], once)
 
+    def test_a_cache_scan_does_not_look_for_virtual_environments_twice(self):
+        folder = self.target()
+        models = storage.argparse.Namespace(found={})
+        lexists = os.path.lexists
+        checked = []
+
+        def counting(path):
+            if str(path).endswith("pyvenv.cfg"):
+                checked.append(str(path))
+            return lexists(path)
+
+        with self.later(24), patch.object(storage.os.path, "lexists", counting):
+            rows = list(storage.Storage(60).caches(models))
+        self.assertEqual([row.path for row in rows], [str(folder)])
+        self.assertEqual(checked, [])
+
     def test_a_cache_root_listed_twice_is_not_scanned_twice(self):
         folder = self.target()
         self.given["CACHES"] = [str(self.work), str(self.work)]

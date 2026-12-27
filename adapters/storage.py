@@ -140,9 +140,13 @@ def noted(path):
     return start(os.path.join(path, "lock"), len(NOTE)) == NOTE
 
 
+def signed(path):
+    return start(os.path.join(path, TAG), len(SIGNATURE)) == SIGNATURE
+
+
 def tagged(path):
     # Some tools tag a virtual environment as well.
-    return not os.path.lexists(os.path.join(path, "pyvenv.cfg")) and start(os.path.join(path, TAG), len(SIGNATURE)) == SIGNATURE
+    return not os.path.lexists(os.path.join(path, "pyvenv.cfg")) and signed(path)
 
 
 def gone(path, name):
@@ -697,7 +701,7 @@ class Storage:
                     holds_model = at < len(model_trees) and model_trees[at].startswith(marker + os.sep)
                     if marker in model_paths or holds_model:
                         continue
-                if marker not in roots and (half or TAG in names and tagged(path)):
+                if marker not in roots and (half or TAG in names and signed(path)):
                     row = self.look(Row("caches", path, None if half else tagged, 0 if half else 3 * HOUR, dead=half))
                     if row and (half or row.bytes >= 10 * MB):
                         row.within = inside
