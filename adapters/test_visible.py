@@ -1587,6 +1587,21 @@ for (const tag of ["form", "iframe", "object", "embed"])
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_account_buttons_with_aria_hidden_contents_are_ignored(self):
+        harness = r"""
+function project(hidden) {
+    const button = {value:"Selected Org", getAttribute:()=>null, closest:()=>null,
+        querySelector:s => hidden && s.includes('[aria-hidden="true" i]') ? {} : null};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [button]};
+    const argv = ['safari', 'page', 'Selected Org'], label = argv[2];
+    BODY
+}
+if (project(false) !== '[["ok"]]') process.exit(1);
+if (project(true) !== '') process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS + '\nconst data = {rows:[["ok"]], accounts};\n' + visible._ROWS)
+
     def test_account_buttons_with_loading_contents_are_ignored(self):
         harness = r"""
 function project(busy) {
