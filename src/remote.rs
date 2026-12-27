@@ -245,6 +245,7 @@ fn outside(url: &str) -> Result<String> {
             && host.len() <= 253
             && host.contains('.')
             && host.split(':').next().is_some_and(|name| {
+                let name = name.strip_suffix('.').unwrap_or(name);
                 name.split('.').all(|label| {
                     !label.is_empty()
                         && label.len() <= 63
