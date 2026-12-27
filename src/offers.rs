@@ -831,21 +831,25 @@ fn prune(dir: &Path, at: u64) {
     }
 }
 
-fn create_state(state: &Path) -> Result<()> {
-    if let Some(m) = meta(state).with_context(|| {
+/// What is at the state path, if anything. A link there is refused.
+fn state_meta(state: &Path) -> Result<Option<fs::Metadata>> {
+    let found = meta(state).with_context(|| {
         format!(
             "could not check state directory {}; check the state path and retry",
             state.display()
         )
-    })? {
-        ensure!(
-            !m.file_type().is_symlink(),
-            "state path {} is a symbolic link; remove or replace it and retry",
-            state.display()
-        );
-        if m.is_dir() {
-            return Ok(());
-        }
+    })?;
+    ensure!(
+        !found.as_ref().is_some_and(|m| m.file_type().is_symlink()),
+        "state path {} is a symbolic link; remove or replace it and retry",
+        state.display()
+    );
+    Ok(found)
+}
+
+fn create_state(state: &Path) -> Result<()> {
+    if state_meta(state)?.is_some_and(|m| m.is_dir()) {
+        return Ok(());
     }
     fs::create_dir_all(state).with_context(|| {
         format!(
@@ -895,18 +899,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     );
     if !options.refresh
         && !options.capture
-        && let Some(m) = meta(state).with_context(|| {
-            format!(
-                "could not check state directory {}; check the state path and retry",
-                state.display()
-            )
-        })?
+        && let Some(m) = state_meta(state)?
     {
-        ensure!(
-            !m.file_type().is_symlink(),
-            "state path {} is a symbolic link; remove or replace it and retry",
-            state.display()
-        );
         ensure!(
             m.is_dir(),
             "state path {} is not a directory; remove or replace it and retry",
