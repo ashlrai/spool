@@ -533,8 +533,7 @@ def main(argv):
                         "observed_at": observed,
                         "windows": list(PLANS[plan].values()),
                     }
-                    cached = (observed, json.dumps(result, separators=(",", ":")))
-                    UNAVAILABLE_JSON[plan] = cached
+                    cached = UNAVAILABLE_JSON[plan] = (observed, json.dumps(result, separators=(",", ":")))
                 output = cached[1]
         elif output is None:
             message = (
