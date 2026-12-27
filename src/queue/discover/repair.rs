@@ -813,6 +813,12 @@ pub(in crate::queue) fn run(
                 0
             };
             report["state"] = json!(state);
+            report["job"] = json!(job);
+            report["next"] = json!(if state == "paused" {
+                "resume the queue, then retry --submit with this job"
+            } else {
+                "wait for the consumer to stop, then retry --submit with this job"
+            });
             report["granted_units"] = json!(granted);
             return Ok(report);
         }

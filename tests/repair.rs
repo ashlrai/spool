@@ -1879,6 +1879,8 @@ fn paused_repair_submit_reads_no_other_jobs_and_runs_no_checks() {
     let checks = r.read("count").lines().count();
     let paused = r.repair(&["--family", "alternate", "--submit", other], 0);
     assert_eq!(paused["state"], "paused");
+    assert_eq!(paused["job"], other);
+    assert!(paused["next"].as_str().unwrap().contains("resume the queue, then retry --submit"));
     assert_eq!(paused["granted_units"], 0);
     assert_eq!(r.read("count").lines().count(), checks);
 }
