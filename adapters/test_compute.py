@@ -2232,6 +2232,21 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["memory_pressure"], "elevated")
         self.assertEqual(row["pressure"], "elevated")
 
+    def test_a_linked_hardware_label_never_reads_another_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            target = base / "private.txt"
+            target.write_text("internal-inventory-42\n")
+            path = base / "product_name"
+            try:
+                os.symlink(target, path)
+            except (NotImplementedError, OSError):
+                self.skipTest("symlinks are unavailable")
+            self.assertIsNone(m.read_label(path))
+            path.unlink()
+            path.write_text("ThinkPad T14 Gen 5\n")
+            self.assertEqual(m.read_label(path), "ThinkPad T14 Gen 5")
+
     def test_linux_identity_skips_the_vendor_read_without_a_model(self):
         with tempfile.TemporaryDirectory() as root:
             base = Path(root)

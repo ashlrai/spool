@@ -222,7 +222,15 @@ def named(model, chip):
 
 
 def read_label(path):
-    return label(optional(Path(path).read_text, "utf-8", "replace"))
+    def read():
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(open_unfollowed(path, flags), "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return None
+            raw = file.read(4097)
+        return raw.decode("utf-8", "replace") if len(raw) <= 4096 else None
+
+    return label(optional(read))
 
 
 def text_lines(raw, **kwargs):
