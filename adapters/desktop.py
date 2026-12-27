@@ -334,6 +334,7 @@ def normalize(data, plan, now):
 
 DEMOS = {}
 DEMO_JSON = {}
+UNAVAILABLE_JSON = {}
 
 
 def demo(plan):
@@ -455,11 +456,17 @@ def main(argv):
                     )
                 result = normalize(data, plan, time.time())
             else:
-                result = {
-                    "version": 1,
-                    "observed_at": int(time.time()),
-                    "windows": list(PLANS[plan].values()),
-                }
+                observed = int(time.time())
+                cached = UNAVAILABLE_JSON.get(plan)
+                if cached is None or cached[0] != observed:
+                    result = {
+                        "version": 1,
+                        "observed_at": observed,
+                        "windows": list(PLANS[plan].values()),
+                    }
+                    cached = (observed, json.dumps(result, separators=(",", ":")))
+                    UNAVAILABLE_JSON[plan] = cached
+                output = cached[1]
         else:
             message = (
                 "No display reading. This computer is not macOS. "

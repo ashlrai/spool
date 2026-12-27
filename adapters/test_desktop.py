@@ -1911,6 +1911,39 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(json.loads(outputs[0]), desktop.demo("pro"))
         self.assertEqual(len(calls), 1)
 
+    def test_same_second_unavailable_reports_reuse_serialized_json(self):
+        calls = []
+        real_dumps = desktop.json.dumps
+
+        def note(*args, **kwargs):
+            calls.append(args[0])
+            return real_dumps(*args, **kwargs)
+
+        same = []
+        with (
+            patch.object(desktop, "UNAVAILABLE_JSON", {}, create=True),
+            patch("desktop.time.time", return_value=NOW) as clock,
+            patch("desktop.json.dumps", side_effect=note),
+        ):
+            for _ in range(10):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin", "--plan", "max", "--unavailable"]), 0)
+                self.assertEqual(err.getvalue(), "")
+                same.append(out.getvalue())
+            clock.return_value = NOW + 1
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin", "--plan", "max", "--unavailable"]), 0)
+            self.assertEqual(err.getvalue(), "")
+        self.assertEqual(len(set(same)), 1)
+        self.assertEqual(
+            json.loads(same[0]),
+            {"version": 1, "observed_at": NOW, "windows": ["devin-max-week"]},
+        )
+        self.assertEqual(json.loads(out.getvalue())["observed_at"], NOW + 1)
+        self.assertEqual(len(calls), 2)
+
     def test_closed_stdout_pipe_exits_with_named_failure(self):
         read_end, write_end = os.pipe()
         os.close(read_end)
