@@ -1051,7 +1051,6 @@ def deliver(link, row, ended):
             if not row.get("typing"):
                 say(event="trouble", state="unexpected_reply")
             return None
-    return None
 
 
 def serve(setup):
