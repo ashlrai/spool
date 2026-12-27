@@ -428,12 +428,19 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
     patience: Duration,
 ) {
-    assert!(
-        !valid.is_empty(),
-        "no valid examples were given; pass at least one valid example"
-    );
     // Stays set, so what the caller checks afterwards can still say why it failed.
-    REPORTING.with(|reporting| reporting.set(true));
+    let before = REPORTING.with(|reporting| reporting.replace(true));
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(
+            !valid.is_empty(),
+            "no valid examples were given; pass at least one valid example"
+        );
+    }));
+    if let Err(error) = checked {
+        // No reader ran, so later panics here are no easier to trust than before.
+        REPORTING.with(|reporting| reporting.set(before));
+        std::panic::resume_unwind(error);
+    }
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();

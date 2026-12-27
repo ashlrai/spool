@@ -2128,6 +2128,10 @@ fn empty_examples_do_not_expose_later_panics() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        log.contains("no valid examples were given; pass at least one valid example"),
+        "{log}"
+    );
     assert!(!log.contains("private-after-empty-text"), "{log}");
     assert!(log.contains("its message is hidden"), "{log}");
 }
