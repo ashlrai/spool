@@ -678,6 +678,12 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(len(tiers), 200)
         self.assertEqual(len({id(tier) for tier in tiers}), 2)
 
+    def test_project_reuses_cost_tier_constants_without_interning_each_model(self):
+        models = [model(f"glm-{i}", ("Free", "Low cost")[i % 2]) for i in range(200)]
+        with patch.object(devin.sys, "intern", wraps=sys.intern) as intern:
+            devin.project(payload(family("glm", *models)), "max")
+        self.assertEqual(intern.call_count, 0)
+
     def test_project_never_interns_unrecognized_cost_tier_text(self):
         raw = payload(family("swe", model(HIGH, PRIVATE), model(MAX, [PRIVATE])))
         with patch.object(devin.sys, "intern", wraps=sys.intern) as intern:

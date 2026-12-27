@@ -40,6 +40,7 @@ SIGN_IN = re.compile(
     r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in(?:[ \t]+as[ \t]+[^ \t]|[ \t]*$)"
 )
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
+TIER_TEXT = {cost: sys.intern(cost) for cost in PRICE}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
 SWE = re.compile(r"swe-([0-9]{1,3})(?:-([0-9]{1,3}))?((?:-flash)?(?:-(?:low|medium|high|xhigh|max))?)")
@@ -142,7 +143,7 @@ def project(raw, plan):
         # Any other text is dropped here, so it never enters the process-wide intern table.
         if "cost_tier" in kept:
             cost = kept["cost_tier"]
-            kept["cost_tier"] = sys.intern(cost) if isinstance(cost, str) and cost in PRICE else None
+            kept["cost_tier"] = TIER_TEXT.get(cost) if isinstance(cost, str) else None
         return kept
 
     families = field(
