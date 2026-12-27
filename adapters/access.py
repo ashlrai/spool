@@ -203,9 +203,15 @@ def executable(name):
                 # A local folder can hold a link to a program on another computer's share.
                 require(not WINDOWS or not os.path.realpath(candidate).startswith("\\\\"))
                 return candidate
-            elif listed is not None and not os.access(parent, os.X_OK):
-                # Its name is listed, but without search permission isfile hides the error.
-                unreadable = True
+            elif listed is not None:
+                # Its name is listed, but isfile hides that its folder or a link's target denies the check.
+                unreadable = unreadable or not os.access(parent, os.X_OK)
+                try:
+                    os.stat(candidate)
+                except PermissionError:
+                    unreadable = True
+                except OSError:
+                    pass
         if WINDOWS and any((listed is None or folded_script in listed)
                            and os.path.isfile(parent / script) for script, folded_script in scripts):
             raise ScriptShim()

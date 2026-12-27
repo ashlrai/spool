@@ -1112,6 +1112,31 @@ class Readiness(unittest.TestCase):
                     patch.object(access.PATH_LISTINGS, "current", access.path_listings(), create=True):
                 self.assertEqual(access.executable("codex"), exe)
 
+    def test_a_listed_link_to_a_target_that_denies_checks_is_unknown(self):
+        exe = self.stub("codex")
+        folder = self.root / "links"
+        folder.mkdir()
+        link = folder / exe.name
+        link.touch()
+        is_file, real = os.path.isfile, os.stat
+        # Mocked, because root can search every folder.
+        for error, expected in ((PermissionError(13, "Permission denied"), UNKNOWN),
+                                (FileNotFoundError(2, "No such file or directory"), MISSING)):
+            def stat(path, *args, **kwargs):
+                if path == link:
+                    raise error
+                return real(path, *args, **kwargs)
+
+            with self.subTest(expected=expected), \
+                    patch.object(os.path, "isfile", side_effect=lambda path: path != link and is_file(path)), \
+                    patch.object(os, "stat", side_effect=stat):
+                with patch.object(access, "SEARCH", (folder,)), patch.object(access, "run") as run:
+                    self.assertEqual(access.observe(["codex"])["providers"], {"codex": expected})
+                    run.assert_not_called()
+                with patch.object(access, "SEARCH", (folder, self.root)), \
+                        patch.object(access.PATH_LISTINGS, "current", access.path_listings(), create=True):
+                    self.assertEqual(access.executable("codex"), exe)
+
     def test_unreadable_path_listing_is_attempted_once(self):
         entries = access.path_listings()
         with patch.object(access.os, "listdir", side_effect=PermissionError) as listdir:
