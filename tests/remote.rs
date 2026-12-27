@@ -1407,6 +1407,18 @@ fn looking_at_the_leader_while_it_answers_starts_no_process() {
 }
 
 #[test]
+fn a_phone_hears_how_to_enable_remote_shifts() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let (status, said) = factory.post("/api/start", &token, json!({"hours":0}));
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(
+        said["error"],
+        "Starting work from away is turned off on your computer. Restart spool remote serve with --start there"
+    );
+}
+
+#[test]
 fn a_shift_that_is_too_long_is_refused_with_the_longest_one_allowed() {
     let factory = Factory::new(&["--start", "--max-hours", "2"]);
     let token = factory.join();

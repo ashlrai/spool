@@ -1336,7 +1336,7 @@ impl Server {
     fn start(&self, hours: u8, device: &Device) -> Result<Value> {
         ensure!(
             self.options.start,
-            "Starting work from away is turned off on your computer"
+            "Starting work from away is turned off on your computer. Restart spool remote serve with --start there"
         );
         ensure!(
             hours <= self.options.max_hours,
