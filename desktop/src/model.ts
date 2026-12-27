@@ -344,10 +344,29 @@ export function stateForMore(s:Snapshot,w:Worker){
   if(w.target&&!targetReady(s,w))return w.target.kind==='hosted_session'?'Not checked':'Unverified'
   return 'Ready'
 }
-/** When a limited worker can go on, if anything says so. */
+/** The latest known deadline of the worker's blocking limits, not a promise of fresh usage. */
 export function limitedUntil(s:Snapshot,w:Worker){
-  const id=/window (\S+)$/.exec(blockedBy(s,w))?.[1]
-  return s.groups[w.group]?.paused_until??(id?s.windows[id]?.reset_at:null)??null
+  const why=blockedBy(s,w),id=/^quota exhausted in window (\S+)$/.exec(why)?.[1],paused=/^group .* paused until /.test(why)
+  if(!id&&!paused)return null
+  const now=s.as_of,group=s.groups[w.group],future=(at:number|null|undefined):at is number=>typeof at==='number'&&Number.isSafeInteger(at)&&at>now
+  let until=future(group?.paused_until)?group.paused_until:null,ends=group?.expires_at??Infinity
+  if(paused&&until===null||group&&group.limit-group.used<w.units)return null
+  // The worker's windows already contain its account and own limits. Never use another model's windows.
+  for(const key of new Set([...w.windows,...id?[id]:[]])){
+    const r=s.windows[key]
+    if(!r||r.expired||r.doubt)return null
+    ends=Math.min(ends,r.expires_at??Infinity)
+    const seen=r.kind!=='observed'||typeof r.observed_at==='number'&&r.observed_at>0&&r.observed_at<=now
+    const current=seen&&readingValid(r,now)&&r.used!=null&&Number.isSafeInteger(r.remaining)&&r.remaining>=0
+    // A previously read zero stays used up until its recorded reset, even if the reading is old.
+    const oldEmpty=seen&&r.kind==='observed'&&r.observed_remaining_bps===0&&(!r.error||/^(stale observation|collector unavailable)/.test(r.error))
+    if(!current&&!oldEmpty)return null
+    if(current&&r.remaining>=w.units){if(key===id)return null;continue}
+    // Expiry is not a refill, and a rolling window's first release may not fund a larger call.
+    if(!future(r.reset_at)||r.limit<w.units||r.kind==='expires'||'credit' in r||r.kind==='rolling'&&w.units-r.remaining>1)return null
+    until=Math.max(until??0,r.reset_at)
+  }
+  return until!==null&&until<ends?until:null
 }
 /** What the state of an agent, a key or a computer comes down to, best first. */
 export const modes={working:'Working',ready:'Ready',busy:'Busy',unread:'Not checked',limited:'Limited',signin:'Needs sign-in',look:'Needs a look',idle:'Not in use',off:'Off'} as const

@@ -31,10 +31,10 @@ export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'|'
 }
 
 /** A pause can outlast a reset. Its deadline need not be the one beside the balance. */
-function stateNote(r:Row,now:number,paused:boolean){
+function stateNote(r:Row,now:number,paused:boolean,pausedUntil:number|null|undefined){
   if(r.mode!=='limited')return r.why
   if(r.until&&r.until<=now)return 'Check status'
-  if(paused)return r.until?'Paused until '+moment(r.until):r.why
+  if(paused)return r.until?(r.until===pausedUntil?'Paused until ':'Until ')+moment(r.until):r.why
   if(r.until&&r.until!==r.left?.at)return 'Until '+moment(r.until)
   return r.left?.share===0?undefined:r.why
 }
@@ -45,7 +45,7 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
   const open=()=>id?app.open({type:'agent',id,report}):r.node&&report?app.open({type:'node',id:r.node.id,report}):app.setQuery('"'+r.name+'"')
   const low=left?.share!=null&&left.share<=10,now=Math.max(app.now,s.as_of)
   const state=w?.off&&mode==='off'?'Switched off':r.state
-  const note=w?.off?'No new jobs':stateNote(r,now,!!w?.blocked?.startsWith('group '))
+  const note=w?.off?'No new jobs':stateNote(r,now,!!w?.blocked?.startsWith('group '),w?s.groups[w.group]?.paused_until:undefined)
   const when=left&&(left.old??(left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,now):left.title))
   const balance=(text:string)=>left?.old?'Was '+text:text+' left'
   const tip=left&&[left.title,left.exact&&balance(left.exact),left.age,left.at&&absolute(left.at)].filter(Boolean).join('\n')
