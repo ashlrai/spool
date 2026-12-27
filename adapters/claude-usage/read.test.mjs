@@ -804,6 +804,19 @@ test("send only the negotiated built-in command and retain just mapped limits", 
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("a temporary process limit says to retry starting Claude Code", async () => {
+  const query = () => {
+    throw Object.assign(new Error("spawn PRIVATE"), { code: "EAGAIN" });
+  };
+  const end = await collect(query, {}, {}).catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.equal(
+    end.message,
+    "The system could not start another process for Claude Code just now. Run " +
+      "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
+  );
+});
+
 test("a claude that cannot start says to install it again", async () => {
   const query = () => {
     throw Object.assign(new Error("spawn PRIVATE"), { code: "ENOEXEC" });

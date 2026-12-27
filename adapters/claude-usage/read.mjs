@@ -282,7 +282,10 @@ export async function collect(query, options, config) {
         extraArgs: { "safe-mode": null, restricted: null, "no-chrome": null },
       },
     });
-  } catch {
+  } catch (error) {
+    if (error?.code === "EAGAIN") {
+      throw late("The system could not start another process for Claude Code just now. " + RETRY);
+    }
     // The system can refuse the file at once, before there is a stream.
     throw told(
       "Could not start claude. Its file may be incomplete or made for another kind of computer. " +
