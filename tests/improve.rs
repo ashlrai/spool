@@ -2673,6 +2673,259 @@ fn four_go_out(culprit: &str, log: &str) -> Factory {
 }
 
 #[cfg(unix)]
+fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Factory {
+    let f = due_hosted_offers(active, 0);
+    let root = f.root();
+    f.program(json!({
+        "issues":"agent ready","ship":{"every_minutes":0},"budget":if setting == "budget" {0} else {2000},
+        "offer":1,"cloud":["cloud","peer"],
+        "areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]},
+                 {"id":"other","files":["whole.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]}]
+    }));
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    f.remember(|old| {
+        for job in old["tracker"]["offers"]["jobs"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            job["area"] = json!("occupied");
+            job["session"]["looked"] = job["at"].clone();
+        }
+        if setting == "resting" {
+            old["tracker"]["offers"]["resting"] =
+                json!({"cloud":[at + 3600,"resting"],"peer":[at + 3600,"resting"]});
+        }
+    });
+    let pool = root.join("pool.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    saved["groups"]["cloud"]["slots"] = json!(slots);
+    saved["groups"]["cloud"]["limit"] = json!(limit);
+    saved["resources"]["cloud"]["disabled"] = json!(setting == "disabled");
+    saved["resources"]["peer"] = saved["resources"]["cloud"].clone();
+    fs::write(pool, saved.to_string()).unwrap();
+    let mut sessions = serde_json::Map::new();
+    for n in 1..=active {
+        sessions.insert(format!("offer-{n}"), json!(["cloud", at + 3600]));
+    }
+    let spent = sessions.len();
+    let off = if setting == "off" {
+        json!(["cloud", "peer"])
+    } else {
+        json!([])
+    };
+    fs::write(
+        root.join(".spool/capacity.json"),
+        json!({"spent":{"cloud":spent},"pending":{},"sessions":sessions,"off":off}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("hosted-fixture.py"),
+        r#"
+import json, sys
+from pathlib import Path
+if sys.argv[-1] == "--probe":
+    root = Path(__file__).parent
+    with (root / "hosted-probes").open("a") as log:
+        print("probe", file=log)
+    if (root / "probe-fails").exists():
+        sys.exit(1)
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready",
+        billing_class="credit", target=dict(kind="hosted_session", provider="devin"))))
+else:
+    job = json.load(sys.stdin)
+    assert sys.argv[-1] == "start" and job["remote"] == "https://github.com/acme/app.git"
+    with Path(__file__).with_name("hosted-starts").open("a") as log:
+        print(job["job"], file=log)
+    print(json.dumps(dict(version=1, state="started", id="synthetic-session")))
+"#,
+    )
+    .unwrap();
+    if setting == "unverified" {
+        fs::write(root.join("probe-fails"), "").unwrap();
+    }
+    let gh = root.join("bin/gh");
+    let script = fs::read_to_string(&gh).unwrap();
+    fs::write(
+        gh,
+        script.replace(
+            "verb = argv[1]",
+            r#"verb = argv[1]
+if argv[:2] == ["issue", "create"]:
+    rows = json.loads(issues.read_text())
+    number = rows[-1]["number"] + 1
+    rows.append(dict(rows[0], number=number, bodyText=sys.stdin.read()))
+    issues.write_text(json.dumps(rows))
+    print(f"https://github.com/acme/app/issues/{number}")
+    sys.exit(0)
+if argv[:2] == ["issue", "comment"]:
+    sys.exit(0)"#,
+        ),
+    )
+    .unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_admission_replenishes_one_offer_at_large_and_nearly_full_fleets() {
+    for slots in [100, 1000] {
+        for active in [33, slots - 1] {
+            let capacity = if active == 33 { active + slots } else { slots };
+            let f = hosted_admission(active, capacity, 2000, "");
+            f.hosted_pass();
+            assert_eq!(f.called("\"issue\", \"create\""), 1, "{active}/{capacity}");
+            let ledger: Value =
+                serde_json::from_slice(&fs::read(f.root().join(".spool/capacity.json")).unwrap())
+                    .unwrap();
+            let sessions = ledger["sessions"].as_object().unwrap();
+            assert_eq!(sessions.len(), active as usize + 1);
+            assert_eq!(ledger["spent"]["cloud"], active + 1);
+            let starts = fs::read_to_string(f.root().join("hosted-starts")).unwrap();
+            assert_eq!(starts.lines().count(), 1);
+            assert_eq!(sessions[starts.trim()][0], "cloud");
+            assert_eq!(
+                fs::read_to_string(f.root().join("hosted-probes"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1
+            );
+            println!(
+                "{active} active, {capacity} slots: 1 offer, 1 start, {} reserved",
+                sessions.len()
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_admission_obeys_shared_quota_and_rejects_unavailable_workers() {
+    let shared = hosted_admission(49, 100, 50, "");
+    shared.hosted_pass();
+    shared.hosted_pass();
+    assert_eq!(shared.called("\"issue\", \"create\""), 1);
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(shared.root().join(".spool/capacity.json")).unwrap())
+            .unwrap();
+    assert_eq!(ledger["spent"]["cloud"], 50);
+    assert_eq!(ledger["sessions"].as_object().unwrap().len(), 50);
+    assert_eq!(
+        fs::read_to_string(shared.root().join("hosted-starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    println!("shared limit 50: 1 offer, 1 start, 50 reserved");
+
+    for (slots, limit, setting) in [
+        (33, 100, "full"),
+        (100, 0, "zero entitlement"),
+        (100, 100, "off"),
+        (100, 100, "disabled"),
+        (100, 100, "unverified"),
+        (100, 100, "resting"),
+        (100, 100, "budget"),
+    ] {
+        let f = hosted_admission(33, slots, limit, setting);
+        f.hosted_pass();
+        assert_eq!(f.called("\"issue\", \"create\""), 0, "{setting}");
+        assert!(!f.root().join("hosted-starts").exists(), "{setting}");
+        println!("{setting}: 0 offers, 0 starts");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_admission_does_not_replace_an_existing_reservation() {
+    let f = hosted_admission(33, 100, 100, "");
+    let job = "already-reserved";
+    f.remember(|old| {
+        let mut offer = old["tracker"]["offers"]["jobs"]["1"].clone();
+        offer["job"] = json!(job);
+        offer["area"] = json!("mean");
+        offer["session"] = Value::Null;
+        old["tracker"]["offers"]["jobs"]["1"] = offer;
+    });
+    let capacity = f.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&capacity).unwrap()).unwrap();
+    ledger["sessions"][job] = ledger["sessions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("offer-1")
+        .unwrap();
+    fs::write(&capacity, ledger.to_string()).unwrap();
+    f.hosted_pass();
+    let after: Value = serde_json::from_slice(&fs::read(capacity).unwrap()).unwrap();
+    assert_eq!(after["spent"], ledger["spent"]);
+    assert_eq!(after["sessions"], ledger["sessions"]);
+    assert_eq!(f.called("\"issue\", \"create\""), 0);
+    assert!(!f.root().join("hosted-starts").exists());
+    println!("1 waiting and already reserved: 0 new offers, 0 starts, 33 unchanged reservations");
+
+    let program = f.root().join("improve.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&program).unwrap()).unwrap();
+    settings["offer"] = json!(2);
+    fs::write(program, settings.to_string()).unwrap();
+    f.issues(
+        &(1..=34)
+            .map(|number| issue(number, "Hosted work", &[]))
+            .collect::<Vec<_>>(),
+    );
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        let mut offer = jobs["1"].clone();
+        offer["job"] = json!("next-unreserved");
+        offer["area"] = json!("other");
+        jobs["34"] = offer;
+    });
+    f.hosted_pass();
+    assert_eq!(f.called("\"issue\", \"create\""), 0);
+    assert_eq!(
+        fs::read_to_string(f.root().join("hosted-starts")).unwrap(),
+        "next-unreserved\n"
+    );
+    let mut after: Value =
+        serde_json::from_slice(&fs::read(f.root().join(".spool/capacity.json")).unwrap()).unwrap();
+    let next = after["sessions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("next-unreserved")
+        .unwrap();
+    assert_eq!(next[0], "cloud");
+    assert_eq!(after["sessions"], ledger["sessions"]);
+    assert_eq!(
+        after["spent"]["cloud"],
+        ledger["spent"]["cloud"].as_u64().unwrap() + 1
+    );
+    println!("2 waiting, first already reserved: later job starts with one additional charge");
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_admission_rests_failed_probes_between_ticks() {
+    let f = hosted_admission(33, 100, 100, "unverified");
+    let probes = || fs::read_to_string(f.root().join("hosted-probes")).unwrap();
+    f.hosted_pass();
+    assert_eq!(probes(), "probe\nprobe\n");
+    f.remember(|old| {
+        let rests = &old["tracker"]["offers"]["resting"];
+        for id in ["cloud", "peer"] {
+            assert!(
+                rests[id][0].as_u64().unwrap() > std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()
+            );
+        }
+    });
+    f.hosted_pass();
+    assert_eq!(probes(), "probe\nprobe\n");
+    assert_eq!(f.called("\"issue\", \"create\""), 0);
+    assert!(!f.root().join("hosted-starts").exists());
+    println!("2 failed workers: one probe each on first tick, no probes on second tick");
+}
+
+#[cfg(unix)]
 impl Factory {
     /// As if the request had been sent so many seconds earlier.
     fn age(&self, seconds: u64) {
