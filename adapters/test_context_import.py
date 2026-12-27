@@ -2231,6 +2231,16 @@ class Import(unittest.TestCase):
                 converter.write_packet(self.output, converter.encode({"version": 1}))
         self.assertFalse(self.output.exists())
 
+    def test_folder_that_cannot_be_entered_says_to_check_permissions(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        with mock.patch.object(Path, "resolve", side_effect=PermissionError(errno.EACCES, "denied")):
+            with self.assertRaisesRegex(converter.Refused, "^source_not_readable_check_permissions$"):
+                self.convert(*args)
+            with self.assertRaisesRegex(converter.Refused, "^output_not_writable_check_permissions$"):
+                converter.write_packet(self.output, converter.encode({"version": 1}))
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_source_disappearing_before_inspection_reports_source_changed(self):
         args = self.args("markdown", self.note)
         real = converter.resolve_exact
