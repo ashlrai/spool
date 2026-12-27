@@ -151,6 +151,8 @@ fn marker_age_of(marker: &fs::Metadata) -> Option<u64> {
 }
 
 fn marker_age(state: &Path) -> Option<u64> {
+    // Checks refuse a linked state directory, so a marker behind one is not theirs.
+    meta(state).ok()??.is_dir().then_some(())?;
     marker_age_of(&meta(&state.join(OWN)).ok()??)
 }
 

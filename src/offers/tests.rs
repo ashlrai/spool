@@ -1087,6 +1087,18 @@ fn a_reset_marker_link_is_not_evidence_of_a_check() {
 
 #[cfg(unix)]
 #[test]
+fn a_marker_behind_a_linked_state_directory_is_not_evidence_of_a_check() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    touch(outside.path()).unwrap();
+    assert!(by_itself(outside.path()));
+    let state = d.path().join("state");
+    std::os::unix::fs::symlink(outside.path(), &state).unwrap();
+    assert!(!by_itself(&state));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_hard_link_to_another_file_is_not_evidence_of_a_reset_check() {
     let d = tempfile::tempdir().unwrap();
     let victim = d.path().join("victim");
