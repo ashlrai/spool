@@ -4,6 +4,7 @@ import { arranged } from './accounts'
 import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, textSizes, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
 import { Sides } from './LeaderPlace'
 import { LeaderProfile } from './LeaderProfile'
+import { ReportedFacts } from './ReportedFacts'
 import { views } from './model'
 import { Slide } from './motion'
 import type { Page } from './types'
@@ -99,6 +100,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
       </section>
       <Arrange<Place> title="Places in the sidebar" items={layout.nav.order} hidden={layout.nav.hidden} names={places} fixed="home" onChange={nav=>change({nav})}/>
       <PoolSettings app={app} state={state}/>
+      <ReportedFacts app={app}/>
       <Arrange<Panel> title="Panels on Home" items={layout.overview.order} hidden={layout.overview.hidden} names={panelNames} onChange={overview=>change({overview})}/>
       {layout.nav.order.filter(id=>pagesOf[id].length>1).map(id=>
         <Arrange<Page> key={id} title={'Tabs in '+places[id]} items={layout.tabs.order.filter(p=>pagesOf[id].includes(p))} hidden={layout.tabs.hidden} names={views}

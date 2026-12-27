@@ -822,6 +822,7 @@ pub struct Request<'a> {
     pub role: &'a str,
     pub goal: &'a str,
     pub files: &'a Map<String>,
+    #[serde(serialize_with = "writable_once")]
     pub writable: &'a [String],
     pub briefs: &'a [String],
     pub feedback: &'a str,
@@ -829,6 +830,16 @@ pub struct Request<'a> {
     /// it went.
     #[schemars(range(min = 1, max = 3600000))]
     pub timeout_ms: u64,
+}
+
+// A repeated path grants nothing more. Keep the frozen mission intact and
+// use the same first occurrences when sizing and sending the request.
+fn writable_once<S: serde::Serializer>(paths: &[String], out: S) -> Result<S::Ok, S::Error> {
+    if paths.len() < 2 {
+        return paths.serialize(out);
+    }
+    let mut seen = BTreeSet::new();
+    out.collect_seq(paths.iter().filter(|path| seen.insert(*path)))
 }
 
 impl<'a> Request<'a> {

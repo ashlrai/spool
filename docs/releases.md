@@ -48,7 +48,7 @@ the newer one, and so does the button **Update Spool** in the app.
 
 ## Choose a download
 
-The [website](https://spool.ashlr.ai/#get) has the newest app for each system. The
+The [website](https://spoolsf.com/#get) has the newest app for each system. The
 [releases page](https://github.com/ashlrai/spool/releases) has every file, here for the
 version `vX.Y.Z`.
 
