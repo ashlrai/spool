@@ -247,7 +247,7 @@ function readDashboard(source, account, labels, offers) {
     const button = 'button,[role="button"]';
     const control = table ? clickable : button;
     const paging = '[aria-label*="pagination" i],a[rel]';
-    const controls = new Set(document.querySelectorAll(table ? control + "," + paging : control));
+    const controls = document.querySelectorAll(table ? control + "," + paging : control);
     const inTable = new Set();
     const containers = new Map();
     let controlCount = 0;

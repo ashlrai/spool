@@ -67,6 +67,7 @@ function run(source, children, opts = {}) {
   };
   // Chrome injects a copy of the function with only its serialized arguments.
   context.countRows = opts.countRows;
+  if (opts.Set) context.Set = opts.Set;
   const count = opts.countRows ?
     "const every = Array.prototype.every; Array.prototype.every = function (...args) { " +
     "if (this.length === 5 && typeof this[0] === 'string') countRows(); " +
@@ -983,6 +984,22 @@ test("billing scans the page once for account controls and pagination", () => {
     element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i));
   assert.deepEqual(run("openai", [button(), probe, table(), ...links]), [credit]);
   assert.equal(scans, 1);
+});
+
+test("billing does not copy page controls into a set", () => {
+  let copied = 0;
+  class CountingSet extends Set {
+    constructor(values) {
+      if (values) {
+        values = Array.from(values);
+        copied += values.length;
+      }
+      super(values);
+    }
+  }
+  const nav = Array.from({ length: 20 }, (_, i) => button("Nav " + i));
+  assert.deepEqual(run("openai", [button(), table(), ...nav], { Set: CountingSet }), [credit]);
+  assert.equal(copied, 0);
 });
 
 test("billing measures only controls that can affect account or pagination checks", () => {
