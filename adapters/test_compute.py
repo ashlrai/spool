@@ -631,9 +631,14 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(failed.exception.stdout.strip(), b"partial")
 
     def test_oversized_system_probe_replies_are_not_used(self):
-        reply = subprocess.CompletedProcess([], 0, b"x" * (64 * 1024 + 1))
-        with patch.object(m.subprocess, "run", return_value=reply):
-            self.assertIsNone(m.optional(m.ask, ["ioreg"]))
+        child = "import sys; sys.stdout.buffer.write(b'x' * (4 * 1024 * 1024))"
+        tracemalloc.start()
+        try:
+            self.assertIsNone(m.optional(m.ask, [sys.executable, "-I", "-S", "-c", child]))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 400_000)
 
     def test_system_probes_do_not_inherit_the_callers_environment(self):
         seen = []
@@ -658,13 +663,13 @@ class ComputeTests(unittest.TestCase):
     def test_the_mac_hardware_profile_is_only_the_short_overview(self):
         calls = []
 
-        def run(argv, **_kwargs):
+        def popen(argv, **_kwargs):
             calls.append(argv)
-            return subprocess.CompletedProcess([], 0, b"")
+            return listing()
 
         mac = m.Mac.__new__(m.Mac)
         mac.sysctl_text = lambda _name: None
-        with patch.object(m.subprocess, "run", side_effect=run):
+        with patch.object(m.subprocess, "Popen", side_effect=popen):
             self.assertEqual(mac.identity(), {"model": None, "processor": None})
         self.assertEqual(calls, [["system_profiler", "-detailLevel", "mini", "SPHardwareDataType"]])
 
@@ -817,7 +822,7 @@ class ComputeTests(unittest.TestCase):
         mac = m.Mac.__new__(m.Mac)
         with patch.object(m, "mac_idle", side_effect=OSError):
             for said, idle in ((b'  "HIDIdleTime" = 9000000000\n  "HIDIdleTime" = 61500000000\n', 9), (b"", None)):
-                with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, said)):
+                with patch.object(m.subprocess, "Popen", return_value=listing(said)):
                     self.assertEqual(m.optional(mac.idle), idle)
         # No other system tells it, and that is not zero seconds.
         self.assertIsNone(sample(Fixture())["idle_seconds"])
@@ -876,7 +881,7 @@ class ComputeTests(unittest.TestCase):
             "/System/Library/Frameworks/IOKit.framework/IOKit": IOKit(),
         }
         with patch.object(m.c, "CDLL", side_effect=lambda path: libraries[path]), \
-                patch.object(m.subprocess, "run", side_effect=AssertionError("ioreg started")):
+                patch.object(m.subprocess, "Popen", side_effect=AssertionError("ioreg started")):
             self.assertEqual(m.mac_idle(), 9)
         self.assertEqual(events.count("value"), 1)
         self.assertEqual(events.count(("release", 22)), 1)
