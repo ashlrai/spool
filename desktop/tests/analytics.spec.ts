@@ -1,4 +1,6 @@
 import { expect } from '@playwright/test'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { visit } from './app'
 import { createFleet, test } from './native'
 import type { AnalyticsReport } from '../src/Analytics'
@@ -27,6 +29,19 @@ test('a first day says what came out, without a chart that repeats it',async({pa
   await expect(page.locator('.anCompare')).toContainText('Local model brought 1 of 1 job through the check.')
   await page.getByLabel('Period').selectOption('1')
   await expect(page.locator('.intro')).toContainText('Choose a longer period to see whether it gets better.')
+})
+
+test('a job that waits because its agent broke off is one of the jobs, and its try costs',async({page,native})=>{
+  await job(native)
+  writeFileSync(join(native.root,'stopped'),'')
+  native.cli('queue','add','mission.json','--id','two')
+  const {token}=await native.trust()
+  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  await native.load(page)
+  await visit(page,'Analytics')
+  await expect(page.locator('.lead')).toHaveText('50% of the jobs passed')
+  await expect(page.locator('.anResults .figure')).toHaveText(['1of 2','2units'])
+  await expect(page.locator('main')).not.toContainText('could not be read')
 })
 
 test('it says who delivers, what a job costs and whether both get better',async({page,native})=>{

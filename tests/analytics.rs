@@ -455,6 +455,44 @@ fn actual_parallel_workers_emit_consumable_metadata() {
 }
 
 #[test]
+fn a_job_that_waits_after_its_agent_broke_off_is_counted_and_not_called_unreadable() {
+    let p = Fleet::new();
+    let stopped = "print('{\"version\":1,\"status\":\"worker_stopped\"}'); raise SystemExit(68)";
+    let path = p.root.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["resources"]["a"]["command"][4] = json!(stopped);
+    fs::write(&path, pool.to_string()).unwrap();
+    let mission = json!({
+        "version":1,"family":"testing","root":".","goal":"PRIVATE fix",
+        "files":["test.txt"],"writable":["test.txt"],
+        "budget":6,"attempts":1,"timeout_ms":8000,"verify":[PYTHON,"-I","-S","-c","raise SystemExit(1)"]
+    });
+    fs::write(p.root.path().join("mission.json"), mission.to_string()).unwrap();
+    fs::write(p.root.path().join("test.txt"), "not yet").unwrap();
+    let out = p.cli(&["run", "mission.json", "--id", "broke_off"]);
+    // The engine itself says how it saves such a job, not this test.
+    let out: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((&out["status"], &out["units"]), (&json!("held"), &json!(1)));
+
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    // It can go on, so nobody may be told to move it away.
+    assert!(r["says"].is_null(), "{}", r["says"]);
+    // No answer came, which is not the same as a change that failed its check.
+    for (name, n) in [
+        ("writer_runs", 1),
+        ("units", 1),
+        ("rejected", 1),
+        ("checks", 0),
+        ("verified", 0),
+    ] {
+        assert_eq!(r["workload"][name], n, "{name}");
+        assert_eq!(r["workers"]["a"][name], n, "{name}");
+    }
+    assert_eq!(r["spend"]["outcomes"]["no_answer"]["calls"], 1);
+}
+
+#[test]
 fn handoff_before_original_dispatch_does_not_invent_an_extra_call() {
     let p = Fleet::new();
     let id = "capacity";
@@ -846,6 +884,33 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
     assert_eq!(spend["total"]["calls"], 4);
     assert_eq!(spend["unpriced"], json!({}));
     assert!(p.analytics(&[])["spend"]["days"].is_null());
+}
+
+#[test]
+fn what_a_waiting_job_took_is_in_the_cost_of_those_that_passed() {
+    let p = Fleet::new();
+    let told = json!({"used":[{"model":"claude-haiku-4-5","input":M}]});
+    let good = paid(
+        "good",
+        p.now,
+        json!({}),
+        ("reply", told.clone()),
+        Some(true),
+    );
+    p.save("good", &good);
+    let mut held = paid("held", p.now, json!({}), ("worker_stopped", told), None);
+    held["status"] = json!("held");
+    p.save("held", &held);
+    let total = p.analytics(&[])["spend"]["total"].take();
+    for (name, n) in [
+        ("calls", 2),
+        ("finished", 1),
+        ("included_micro_usd", 2 * M),
+        ("lost_micro_usd", M),
+        ("per_finished_micro_usd", 2 * M),
+    ] {
+        assert_eq!(total[name], n, "{name}");
+    }
 }
 
 #[test]
