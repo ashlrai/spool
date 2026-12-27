@@ -1369,6 +1369,59 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(calls, {"memory": 1, "times": 1})
         self.assertEqual(still_open, [])
 
+    def test_windows_running_never_splits_program_folders_into_lists(self):
+        paths = {1: "C:\\Users\\a\\.LMStudio\\bin\\node.exe", 2: "C:\\Program Files\\Vendor\\App\\worker.exe"}
+        copied = []
+
+        class Folder(str):
+            def rpartition(self, separator):
+                return tuple(Folder(part) for part in super().rpartition(separator))
+
+            def lower(self):
+                return Folder(super().lower())
+
+            def split(self, *args):
+                parts = super().split(*args)
+                copied.extend(parts)
+                return parts
+
+        class Kernel:
+            @staticmethod
+            def K32EnumProcesses(ids, _size, used):
+                ids[:len(paths)] = list(paths)
+                used._obj.value = 4 * len(paths)
+                return 1
+
+            @staticmethod
+            def OpenProcess(_rights, _inherit, pid):
+                return pid.value
+
+            @staticmethod
+            def QueryFullProcessImageNameW(program, _flags, path, _length):
+                path.value = Folder(paths[program.value])
+                return 1
+
+            @staticmethod
+            def K32GetProcessMemoryInfo(_program, memory, _size):
+                memory._obj.used = 2 * m.GIB
+                return 1
+
+            @staticmethod
+            def GetProcessTimes(_program, _made, _ended, kernel, user):
+                kernel._obj.value, user._obj.value = 10_000_000, 5_000_000
+                return 1
+
+            @staticmethod
+            def CloseHandle(_program):
+                pass
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Kernel()
+        with patch.object(m.c, "create_unicode_buffer", return_value=Mock()):
+            self.assertEqual(m.model_servers(host.running()), [
+                dict(name="LM Studio", memory_bytes=2 * m.GIB, cpu_ms=1500)])
+        self.assertEqual(copied, [])
+
     def test_windows_running_reuses_buffers_across_processes(self):
         paths = {1: "C:\\Program Files\\Ollama\\ollama.exe"}
         paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(2, 22)})
