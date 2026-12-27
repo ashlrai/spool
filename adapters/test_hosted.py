@@ -2296,6 +2296,16 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(said["state"], "refused")
         self.assertIn("status 403", said["why"])
 
+    def test_a_refusal_with_a_lost_body_still_refuses(self):
+        def lost(line, most):
+            raise TimeoutError
+
+        for status, state in ((403, "refused"), (429, "refused"), (502, "unclear"), (200, "unclear")):
+            with self.subTest(status=status), \
+                    patch.object(hosted.http.client.HTTPSConnection, "read", lost):
+                self.replies = [(status, {})]
+                self.assertEqual(self.say(*self.DEVIN, "start")["state"], state)
+
     def test_a_non_object_json_start_reply_says_the_json_was_invalid(self):
         for raw in (b"null", b"[]", b'"ok"', b"123"):
             with self.subTest(raw):

@@ -460,8 +460,9 @@ def api(host, name, method, path, body=None, headers=None):
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "Spool",
             **(headers or {})})
         reply = line.getresponse()
-        raw = reply.read((4 << 20) + 1)
-        if reply.length is not None and reply.length > 0 and len(raw) <= 4 << 20:
+        good = 200 <= reply.status < 300  # Any other status says enough without its body.
+        raw = reply.read((4 << 20) + 1) if good else b""
+        if good and reply.length is not None and reply.length > 0 and len(raw) <= 4 << 20:
             raise InvalidReply(f"{host} did not send a complete answer.")
     except (OSError, http.client.HTTPException):
         raise InvalidReply(f"{host} did not send a complete answer.") from None
@@ -473,7 +474,7 @@ def api(host, name, method, path, body=None, headers=None):
     if 400 <= reply.status < 500 and reply.status not in (408, 409):
         raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
                       "plan has left.")
-    if not 200 <= reply.status < 300:
+    if not good:
         raise OSError(reply.status)
     if len(raw) > 4 << 20:
         raise InvalidReply(f"{host} returned an answer that is too large.")
