@@ -1090,6 +1090,8 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     let dialogs=try descendants(view.area,findDialogs:true)
     try check(dialogs.count==1 && CFEqual(dialogs[0],view.panel))
     let button=try only(view.buttons)
+    clearSnapshot()
+    try check(try ancestors(of:button,in:view.area).contains(where: { CFEqual($0,view.panel) }))
     let buttonNames = [text(button,"AXDescription"), text(button,"AXTitle")].filter { !$0.isEmpty }
     try check(!buttonNames.isEmpty && buttonNames.allSatisfy { $0 == "Reset for free Weekly reset" })
     try press(button,view.area)
