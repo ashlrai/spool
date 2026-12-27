@@ -1500,6 +1500,15 @@ class PacketTests(unittest.TestCase):
                           errors.getvalue())
             self.assertIn("claim was written, so do not submit again", errors.getvalue())
 
+    def test_unwritten_uncertain_claim_says_to_queue_a_new_message(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        with redirect_stdout(None), redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(2, {"state": "claim_uncertain"})):
+            self.assertEqual(bus.main(cmd), 2)
+        self.assertIn("claim_uncertain state means nothing was sent", errors.getvalue())
+        self.assertIn("queue it as a new message", errors.getvalue())
+
     def test_closed_output_and_error_pipes_still_return_an_exit_status(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]
