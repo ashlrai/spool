@@ -368,6 +368,7 @@ class Mission:
         try:
             if self.missing is not None:
                 if ("missing", self.missing) in seen:
+                    self.unstable_reason = "input_missing"
                     return None
                 try:
                     stamp(self.missing)
@@ -375,6 +376,7 @@ class Mission:
                     raise
                 except (OSError, ValueError, RuntimeError):
                     seen["missing", self.missing] = True
+                    self.unstable_reason = "input_missing"
                     return None
                 self.missing = None
             self.check_dirs(seen)
@@ -409,6 +411,7 @@ class Mission:
                     entries[path] = entry
                 except (FileNotFoundError, NotADirectoryError):
                     self.missing = path
+                    self.unstable_reason = "input_missing"
                     raise
         except PermissionError:
             marks, self.unstable_reason = None, "input_unreadable"
@@ -588,6 +591,8 @@ def main():
                 action = "run watch again" if app.once else "watch retries on the next tick"
                 if reason == "resource_limit" and app.once:
                     action = "free process, memory or file descriptor capacity, then run watch again"
+                if reason == "input_missing":
+                    action = "restore missing source files" + (", then " if app.once else "; ") + action
                 if reason == "input_hardlinked":
                     action = "remove extra hard links to source files" + (", then " if app.once else "; ") + action
                 if reason == "input_unreadable":

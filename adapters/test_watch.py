@@ -198,8 +198,8 @@ class WatchTests(unittest.TestCase):
                 event="unstable",
                 mission=1,
                 code=1,
-                reason="input_unstable",
-                action="check source files, then run watch again",
+                reason="input_missing",
+                action="restore missing source files, then run watch again",
             ),
         )
 
@@ -240,6 +240,7 @@ class WatchTests(unittest.TestCase):
 
     def test_unstable_source_explains_automatic_retry(self):
         self.source.unlink()
+        self.source.symlink_to(self.guard)
         ticks = iter(range(1))
         output = io.StringIO()
         with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
@@ -249,6 +250,21 @@ class WatchTests(unittest.TestCase):
         (failure,) = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(failure["reason"], "input_unstable")
         self.assertEqual(failure["action"], "check source files; watch retries on the next tick")
+        self.assertFalse(self.calls.exists())
+
+    def test_missing_source_explains_automatic_retry(self):
+        self.source.unlink()
+        ticks = iter(range(1))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=lambda _: next(ticks))):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        (failure,) = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(failure["reason"], "input_missing")
+        self.assertEqual(
+            failure["action"], "restore missing source files; watch retries on the next tick"
+        )
         self.assertFalse(self.calls.exists())
 
     def test_once_touch_between_samples_still_submits(self):
