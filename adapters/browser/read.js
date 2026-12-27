@@ -171,7 +171,7 @@ function readDashboard(source, account, labels, offers) {
         for (let p = u; p && p !== d && !under.has(p); p = p.parentElement) under.add(p);
       }
       if (!nodes.some(h =>
-        h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage" &&
+        h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && !controlled.has(h) && text(h) === "Usage" &&
         !fromControl(h, "Usage"))) continue;
       if (!rendered(d)) continue;
       if (matches.push({ d, nodes, under, blocked }) > 1) return null;
