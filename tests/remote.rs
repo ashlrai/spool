@@ -573,11 +573,7 @@ fn a_future_phone_activity_time_is_repaired() {
 #[test]
 fn a_code_works_once_and_dies_after_five_guesses() {
     let factory = Factory::new(&[]);
-    let (status, said) = factory.post(
-        "/api/pair",
-        "",
-        json!({"code":"ABCD-EFGH","name":"Phone"}),
-    );
+    let (status, said) = factory.post("/api/pair", "", json!({"code":"ABCD-EFGH","name":"Phone"}));
     assert_eq!(status, 403);
     assert!(
         said["error"]
