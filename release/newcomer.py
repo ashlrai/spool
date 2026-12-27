@@ -490,6 +490,9 @@ def received(folder, errors=None):
                 raise ValueError("not a regular file")
             if meta.st_nlink != 1:
                 raise ValueError("linked to another file")
+            # `try` keeps no more than MOST characters of a log, and JSON needs at most 12 bytes for one.
+            if meta.st_size > 12 * MOST * len(STEPS):
+                raise ValueError("larger than any result")
             if path.resolve() != root / system / "result.json":
                 raise ValueError("points to another file")
             row = json.loads(path.read_text(encoding="utf-8"))

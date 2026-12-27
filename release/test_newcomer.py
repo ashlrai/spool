@@ -627,6 +627,21 @@ class IssueTests(unittest.TestCase):
             with patch.object(Path, "read_text", side_effect=AssertionError("must not read another job")):
                 self.assertEqual(list(newcomer.received(folder.parent)), [])
 
+    def test_a_result_larger_than_any_that_try_writes_is_not_read(self):
+        # Nothing else fails when there is no result, so these are the most logs at once.
+        steps = [step for step in newcomer.STEPS if step != "result"]
+        largest = {"system": DEBIAN, "failed": dict.fromkeys(steps, "\U0001f600" * newcomer.MOST)}
+        flood = {"system": FEDORA, "failed": {"demo": "x" * 10**6}}
+        errors = {}
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            for row in (largest, flood):
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            self.assertEqual(list(newcomer.received(room, errors)), [largest])
+        self.assertEqual(list(errors), [FEDORA])
+        self.assertIn("larger than any result", errors[FEDORA])
+
     def test_a_result_symlink_cannot_read_another_file_in_its_folder(self):
         row = {"system": FEDORA, "failed": {"demo": "not a result log"}}
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
