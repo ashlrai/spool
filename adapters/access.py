@@ -613,6 +613,8 @@ if __name__ == "__main__":
                  "Install a native executable or put it first on PATH. "
                  "A signed_out state means the program reported no sign-in. "
                  "Run the program's sign-in command, then run access.py again. "
+                 "Probes ignore API keys and profile overrides from the environment. "
+                 "Sign in to the CLI's default profile, then run access.py again. "
                  "Over SSH a keychain can be locked, so agy can report signed_out and a sign-in there helps no agent. "
                  "Sign in and run access.py at the computer itself. "
                  "An unknown state means sign-in could not be verified. "
