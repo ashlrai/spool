@@ -309,13 +309,16 @@ def setup(worker_sha256, expected, payload_hex):
             and os.path.normpath(home) == home)
     with ExitStack() as handles:
         def directory(shown, name, parent):
-            fd = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
-            handles.callback(os.close, fd)
-            info = os.fstat(fd)
             try:
+                fd = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+                handles.callback(os.close, fd)
+                info = os.fstat(fd)
                 owned(info)
                 require(info.st_mode & 0o500 == 0o500)
-            except ValueError:
+            except (OSError, ValueError) as error:
+                # A symlink, a file or an unreadable folder already fails to open.
+                if isinstance(error, OSError) and error.errno not in (errno.EACCES, errno.ELOOP, errno.ENOTDIR):
+                    raise
                 raise Unsafe(f"{shown} must be a folder with no setuid bit, that you own and can read and enter "
                              "and only you can write; fix it, then retry") from None
             return fd, identity(info)

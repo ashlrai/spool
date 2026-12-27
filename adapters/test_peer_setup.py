@@ -1116,6 +1116,33 @@ class PeerSetupTests(unittest.TestCase):
             path.chmod(0o700)
         self.call("different", current=BEFORE)
 
+    def test_a_folder_that_cannot_be_opened_says_which_one_to_fix(self):
+        def check(shown):
+            stream = io.StringIO()
+            with redirect_stderr(stream):
+                self.call("unsafe")
+            self.assertEqual(stream.getvalue(),
+                             f"{shown} must be a folder with no setuid bit, that you own and can read and enter "
+                             "and only you can write; fix it, then retry\n")
+
+        other = self.home / "other"
+        other.mkdir()
+        self.folder.symlink_to(other)
+        check("~/spool-home")
+        self.folder.unlink()
+        self.folder.write_bytes(b"mine")
+        check("~/spool-home")
+        self.assertEqual(self.folder.read_bytes(), b"mine")
+        self.folder.unlink()
+        self.folder.mkdir()
+        for path, shown in ((self.folder, "~/spool-home"), (self.home, "~")):
+            path.chmod(0o300)
+            try:
+                check(shown)
+            finally:
+                path.chmod(0o700)
+        self.call("missing")
+
     def test_conflicting_backup_is_reported_before_scanning_workers(self):
         self.prior()
         self.backup.write_bytes(b"existing")
