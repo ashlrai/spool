@@ -53,6 +53,7 @@ class Trouble(Exception):
         super().__init__(state)
         self.wait = wait
         self.rest = None
+        self.unsent = False
 
 
 def say(**row):
@@ -916,7 +917,13 @@ class Email:
     def send(self, chat, text, reply):
         if not isinstance(chat, str) or chat.lower() != self.me:
             raise ValueError("bad recipient")
-        letter, server = self.letter(chat, text, reply), self.outgoing()
+        letter = self.letter(chat, text, reply)
+        try:
+            server = self.outgoing()
+        except Trouble as e:
+            # No letter has left yet, so trying again cannot send it twice.
+            e.unsent = str(e) == "offline"
+            raise
         try:
             server.send_message(letter)
         except BaseException as e:
@@ -952,12 +959,12 @@ def deliver(link, row, ended):
                 return link.typing(row["chat"])
             return link.send(row["chat"], text, row.get("reply") or "")
         except Trouble as e:
-            # Sending twice is worse than not sending, so only a service
-            # that said "later" is asked again.
+            # Sending twice is worse than not sending, so try again only if a
+            # service said "later" or nothing was sent.
             state = str(e)
             if row.get("typing"):
                 return None
-            if state != "slow_down" or attempt == 2:
+            if not (state == "slow_down" or e.unsent) or attempt == 2:
                 say(event="trouble", state=state)
                 return None
             if ended.wait(e.wait):

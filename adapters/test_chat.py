@@ -1357,6 +1357,19 @@ class ChatTests(unittest.TestCase):
                 chat.deliver(box, dict(chat="me@gmail.com", text="hi"), Never())
         self.assertEqual(sent.call_count, 1)
 
+    def test_a_mail_reply_is_sent_after_the_server_could_not_be_reached(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        with patch("smtplib.SMTP_SSL.connect", side_effect=[OSError("down"), (220, b"")]), \
+             patch("smtplib.SMTP_SSL.login"), \
+             patch("smtplib.SMTP_SSL.send_message") as sent, \
+             patch.object(chat, "say") as said:
+            chat.deliver(chat.Email(EMAIL), dict(chat="me@gmail.com", text="hi"), Never())
+        self.assertEqual(sent.call_count, 1)
+        said.assert_not_called()
+
     def test_a_busy_smtp_greeting_is_retried(self):
         class Never:
             def wait(self, _):
