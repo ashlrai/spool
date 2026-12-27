@@ -176,6 +176,21 @@ def move(folder, source, target, exchange):
         raise OSError(code, os.strerror(code))
 
 
+def retain(folder, stage):
+    # Other accounts must not read these bytes through a loose copy.
+    with suppress(OSError):
+        fd = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        try:
+            info = os.fstat(fd)
+            # Another link would be a file elsewhere. Leave its mode alone.
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    # Pruning removes stage names, so bytes that stay need another one.
+    move(folder, stage, stage + ".changed", False)
+
+
 def publish(folder, name, payload, previous, guard):
     flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY
     for retries in range(10):
@@ -225,7 +240,7 @@ def publish(folder, name, payload, previous, guard):
                     with suppress(Changed, OSError, ValueError):
                         recovered = read(folder, stage)
                     if recovered != staged:
-                        move(folder, stage, stage + ".changed", False)
+                        retain(folder, stage)
                         os.fsync(folder)
             raise
         if swap:
@@ -240,18 +255,7 @@ def publish(folder, name, payload, previous, guard):
                 if stamp(item) == cleanup[0] and (not item.st_size or read(folder, stage) == cleanup):
                     os.unlink(stage, dir_fd=folder)
                 else:
-                    # Other accounts must not read these bytes through a loose copy.
-                    with suppress(OSError):
-                        fd = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-                        try:
-                            info = os.fstat(fd)
-                            # Another link would be a file elsewhere. Leave its mode alone.
-                            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                                os.fchmod(fd, 0o600)
-                        finally:
-                            os.close(fd)
-                    # Pruning removes stage names, so bytes that stay need another one.
-                    move(folder, stage, stage + ".changed", False)
+                    retain(folder, stage)
 
 
 def works():

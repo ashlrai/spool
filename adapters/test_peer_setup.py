@@ -1736,6 +1736,23 @@ class PeerSetupTests(unittest.TestCase):
                 for path in self.folder.glob(".worker-stage-*.changed")]
         self.assertEqual(kept, [(b"late edit", 0o600)])
 
+    def test_a_loose_edit_of_the_new_worker_is_kept_private_in_rollback(self):
+        self.prior()
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                self.worker.write_bytes(b"concurrent edit")
+                self.worker.chmod(0o644)
+
+        with patch.object(peer, "move", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        kept = [(path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                for path in self.folder.glob(".worker-stage-*.changed")]
+        self.assertEqual(kept, [(b"concurrent edit", 0o600)])
+
     def test_an_incomplete_stage_file_is_removed(self):
         self.prior()
         original = os.fdopen
