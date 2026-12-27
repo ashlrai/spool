@@ -331,6 +331,28 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_a_thread_started_by_sharing_a_file_still_delivers_its_replies(self):
+        parent, posted, answer = ("1700000000.00000" + n for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted, thread=parent,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        rows = [dict(ts=parent, thread_ts=parent, text="", subtype="file_share", files=[{}]),
+                dict(ts=answer, thread_ts=parent, text="answer")]
+        local = SimpleNamespace(call=call)
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(local, TOKEN, "issue")
+            self.assertEqual((result["imported"], result["after"]), (1, answer))
+            # Our own post is never a file share.
+            packet.update(external_id=parent, thread=None)
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(local, TOKEN, "issue")
+
     def test_an_edited_reply_is_received_while_an_edited_post_still_holds_the_page(self):
         root, answer, later = (f"1700000000.00000{n}" for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

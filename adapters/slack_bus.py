@@ -459,7 +459,9 @@ def receive(local, token, msg, after=None, replay=False):
             # Only our own post must stay unedited. Another author may edit theirs.
             check(index == 0 and (thread != root or row.get("edited") is None)
                   and row.get("type") in (None, "message")
-                  and row.get("subtype") in (None, "bot_message")
+                  and (row.get("subtype") in (None, "bot_message")
+                       # Another author may start a thread with a file. It is never imported.
+                       or thread != root and row.get("subtype") == "file_share")
                   and (row.get("hidden") is None or row.get("hidden") is False)
                   and row.get("thread_ts") in (None, thread)
                   and _scoped_row(packet, row))
