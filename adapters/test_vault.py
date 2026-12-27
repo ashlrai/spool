@@ -486,6 +486,12 @@ class VaultTests(unittest.TestCase):
                 scrub = vault.Scrub([{"name": "KEY", "secret": "sk real/0123"}])
                 self.assertEqual(scrub.feed(b"key=" + encoded, True), b"key=[KEY]")
 
+    def test_a_percent_encoded_key_that_keeps_its_slashes_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk/real+0123"}])
+        for encoded in (b"sk/real%2B0123", b"sk/real%2b0123"):
+            with self.subTest(encoded=encoded):
+                self.assertEqual(scrub.feed(b"url=" + encoded, True), b"url=[KEY]")
+
     def test_a_percent_encoded_key_that_is_not_ascii_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk\u00e9"}])
         self.assertEqual(scrub.feed(b"url=sk%C3%A9", True), b"url=[KEY]")

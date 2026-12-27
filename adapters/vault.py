@@ -84,6 +84,7 @@ def forms(secret):
              encoded, encoded.rstrip(b"="),
              upper, lower,
              upper.replace(b"%20", b"+"), lower.replace(b"%20", b"+"),
+             upper.replace(b"%2F", b"/"), lower.replace(b"%2f", b"/"),
              escaped_html.encode(),
              escaped_html.replace("&#x27;", "'").encode(),
              escaped_html.replace("&#x27;", "&#39;").encode(),
