@@ -1410,6 +1410,31 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(ended.waits, [7, 7])
         said.assert_called_once_with(event="trouble", state="slow_down")
 
+    def test_mail_open_checks_the_inbox_once_while_smtp_is_down(self):
+        counts = dict(opens=0, logins=0, logouts=0)
+
+        class FakeIMAP:
+            def login(self, *_):
+                counts["logins"] += 1
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                return ("OK", [b"1"])
+
+            def logout(self):
+                counts["logouts"] += 1
+
+        def connect(*_args, **_kwargs):
+            counts["opens"] += 1
+            return FakeIMAP()
+
+        box = chat.Email(EMAIL)
+        with patch.object(chat.imaplib, "IMAP4_SSL", side_effect=connect), \
+             patch("smtplib.SMTP_SSL.connect", side_effect=OSError("down")):
+            for _ in range(5):
+                self.trouble("offline", box.open)
+        self.assertEqual(counts, dict(opens=1, logins=1, logouts=1))
+
     def test_mail_open_recovers_when_smtp_closes_on_quit(self):
         class FakeSMTP:
             closed = False

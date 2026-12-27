@@ -647,6 +647,7 @@ class Email:
         self.tagged = f"{name}+spool-{tag}@{domain}"
         # A cursor from before generations were stored is just the UID.
         self.validity, self.after, self.misses, self.box, self.out = None, 0, {}, None, None
+        self.inbox_checked = False
         self.waiting = {}
         raw = setup.get("cursor")
         if raw:
@@ -716,8 +717,10 @@ class Email:
             pass
 
     def open(self):
-        self.leave(self.inbox())
-        self.box = None
+        if not self.inbox_checked:
+            self.leave(self.inbox())
+            self.box = None
+            self.inbox_checked = True
         server = self.outgoing()
         self.out = None
         try:
