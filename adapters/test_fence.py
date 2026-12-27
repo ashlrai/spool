@@ -342,6 +342,22 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         kill.assert_not_called()
 
+    def test_an_agent_that_no_longer_reads_ends_the_server_cleanly(self):
+        with tempfile.TemporaryDirectory() as place:
+            room = os.path.join(place, "room")
+            os.mkdir(room)
+            Path(place, "bwrap").write_text(NO_FENCE)
+            Path(place, "bwrap").chmod(0o755)
+            reader, writer = os.pipe()
+            os.close(reader)
+            try:
+                done = subprocess.run(
+                    [*FENCE, "--write", room, "--serve"], input=b'{"id": 1, "method": "ping"}\n', stdout=writer,
+                    stderr=subprocess.PIPE, env=dict(os.environ, PATH=place), timeout=30)
+            finally:
+                os.close(writer)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+
     def test_it_takes_a_program_or_serves_a_folder(self):
         for words in [], ["--write", "."], ["--serve"], ["--write", ".", "--serve", "--", "true"]:
             said = io.StringIO()

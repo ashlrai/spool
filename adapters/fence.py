@@ -598,6 +598,10 @@ def main():
         except OSError as error:
             parser.exit(69, f"Could not start the fence: {error}\n")
         serve(folders, folders[given[0]], bwrap)
+        try:
+            print(end="", flush=True)
+        except OSError:  # The agent is gone. At exit, Python would try to tell it again and end with 120.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     else:
         try:
             enter(folders, args.program, args.local)
