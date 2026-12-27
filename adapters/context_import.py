@@ -576,7 +576,7 @@ def convert(args):
         # An existing packet can never be replaced, so do not read the source again.
         require(not os.path.lexists(args.out), "output_exists_choose_new_path")
     else:
-        require(args.expect is None, "expect_requires_out")
+        require(args.expect is None, "expect_requires_output_add_out_with_new_json_path")
     bounds = check_selection(args)
     raw = read_source(args)
     source, text, encoded = selected_text(args, raw, bounds)

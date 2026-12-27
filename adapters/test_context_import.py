@@ -2372,9 +2372,10 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
         missing_out = [*args, "--expect", key]
-        with self.assertRaisesRegex(converter.Refused, "^expect_requires_out$"):
+        reason = "expect_requires_output_add_out_with_new_json_path"
+        with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
             self.convert(*missing_out)
-        self.assertEqual(self.run_adapter(missing_out, ok=False)["reason"], "expect_requires_out")
+        self.assertEqual(self.run_adapter(missing_out, ok=False)["reason"], reason)
 
     def test_missing_or_file_source_path_reports_source_path(self):
         for path, reason in ((self.root / "missing.md", "source_path_missing_select_existing_file"),
