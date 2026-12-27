@@ -708,7 +708,6 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
 }
 
 pub(crate) enum Positions {
-    Identity,
     Uniform(usize),
     Runs {
         runs: Vec<(usize, usize)>,
@@ -724,21 +723,16 @@ pub(crate) enum Positions {
 
 impl Positions {
     pub(crate) fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
-        if distinct == total {
-            return Self::Identity;
-        }
         if distinct > 1 {
             // Equal runs in first-seen order need only their length.
-            if runs.len() == distinct && total % distinct == 0 {
-                let width = total / distinct;
-                if width > 0
-                    && runs
-                        .iter()
-                        .enumerate()
-                        .all(|(i, &(id, end))| id == i && end == (i + 1) * width)
-                {
-                    return Self::Uniform(width);
-                }
+            let width = total / distinct;
+            if runs.len() == distinct
+                && runs
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &(id, end))| id == i && end == (i + 1) * width)
+            {
+                return Self::Uniform(width);
             }
             let bits = (usize::BITS - (distinct - 1).leading_zeros()) as usize;
             if let Some(packed_bits) = total.checked_mul(bits) {
@@ -786,7 +780,6 @@ impl Positions {
 
     pub(crate) fn get_with(&self, i: usize, mut searched: impl FnMut()) -> usize {
         match self {
-            Self::Identity => i,
             Self::Uniform(width) => i / *width,
             Self::Runs { runs, near, width } => {
                 let part = i / width;
