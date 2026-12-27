@@ -250,7 +250,9 @@ def read_rows():
 
 
 def report(rows, now, plan=None):
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or not all(
+        isinstance(row, list) and len(row) == 3 for row in rows
+    ):
         raise Failure(
             "No display reading. desktop.swift did not print a list of quota rows. "
             "Restore the original file or use an offline mode listed in --help."
@@ -258,7 +260,6 @@ def report(rows, now, plan=None):
     require(1 <= len(rows) <= 2)
     windows = {}
     for row in rows:
-        require(isinstance(row, list) and len(row) == 3)
         label, value, hint = row
         if not all(isinstance(part, str) for part in row):
             raise Failure(
