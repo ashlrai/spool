@@ -584,6 +584,9 @@ def main():
         raise InvalidCommand(invalid)
     try:
         zone = ZoneInfo(args.timezone)
+    except IsADirectoryError:
+        # A region such as America, where the tzdata package is installed.
+        raise InvalidCommand(invalid)
     except (OSError, ValueError) as error:
         if getattr(error, "errno", None) in (errno.EMFILE, errno.ENFILE):
             raise

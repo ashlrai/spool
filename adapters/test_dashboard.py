@@ -1657,6 +1657,18 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("not a valid IANA time zone", raised.exception.code)
         load.assert_not_called()
 
+    def test_time_zone_region_name_is_an_invalid_command(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America", "--map", "This week=main",
+        ]
+        region = mock.Mock(side_effect=IsADirectoryError(D["errno"].EISDIR, "directory"))
+        with mock.patch.dict(D["main"].__globals__, {"ZoneInfo": region}), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(D["InvalidCommand"]) as raised:
+            D["main"]()
+        self.assertIn("'America' is not a valid IANA time zone", str(raised.exception))
+
     def test_corrupt_time_zone_data_is_not_an_invalid_command(self):
         argv = [
             "dashboard.py", "claude", "--browser", "safari",
