@@ -685,6 +685,10 @@ class MemoryStatus(c.Structure):
                 ("unused", U64 * 5)]
 
 
+class LastInput(c.Structure):
+    _fields_ = [("cb", UINT), ("time", UINT)]
+
+
 def windows_memory(stats, pagefiles):
     total, available, limit, used = (pages(count, stats.page_size) for count in
                                      (stats.physical, stats.available, stats.limit, stats.committed))
@@ -755,6 +759,15 @@ class Windows:
         if ok and status[1] == 128:  # No system battery.
             return False
         return status[0] == 0 if ok and status[0] in (0, 1) else None
+
+    def idle(self):
+        user32 = c.WinDLL("user32")
+        user32.GetLastInputInfo.argtypes = [c.POINTER(LastInput)]
+        self.kernel.GetTickCount.restype = UINT
+        info = LastInput(cb=c.sizeof(LastInput))
+        if not user32.GetLastInputInfo(c.byref(info)):
+            raise OSError
+        return ((self.kernel.GetTickCount() - info.time) & 0xFFFFFFFF) // 1000
 
     def running(self):
         ids, size, handle = (UINT * 16384)(), UINT(), c.c_void_p

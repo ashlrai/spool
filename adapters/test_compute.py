@@ -928,13 +928,33 @@ class ComputeTests(unittest.TestCase):
             host.supplies = Path(root) / "missing"
             self.assertFalse(host.on_battery())
 
+    def test_windows_says_how_long_nobody_touched_it(self):
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Mock()
+        user32 = Mock()
+        for last, now, expected in ((20_000, 70_000, 50), (0xFFFFF000, 2_000, 6)):
+            def read(info, last=last):
+                info._obj.time = last
+                return 1
+
+            user32.GetLastInputInfo.side_effect = read
+            host.kernel.GetTickCount.return_value = now
+            with self.subTest(last=last, now=now), \
+                    patch.object(m.c, "WinDLL", return_value=user32, create=True):
+                self.assertEqual(host.idle(), expected)
+            self.assertEqual(user32.GetLastInputInfo.call_args.args[0]._obj.cb, c.sizeof(m.LastInput))
+        user32.GetLastInputInfo.side_effect = None
+        user32.GetLastInputInfo.return_value = 0
+        with patch.object(m.c, "WinDLL", return_value=user32, create=True):
+            self.assertIsNone(m.optional(host.idle))
+
     def test_a_mac_says_how_long_nobody_touched_it(self):
         mac = m.Mac.__new__(m.Mac)
         with patch.object(m, "mac_idle", side_effect=OSError):
             for said, idle in ((b'  "HIDIdleTime" = 9000000000\n  "HIDIdleTime" = 61500000000\n', 9), (b"", None)):
                 with patch.object(m.subprocess, "Popen", return_value=listing(said)):
                     self.assertEqual(m.optional(mac.idle), idle)
-        # No other system tells it, and that is not zero seconds.
+        # Linux does not tell it, and that is not zero seconds.
         self.assertIsNone(sample(Fixture())["idle_seconds"])
 
     def test_mac_idle_reads_the_hid_property_without_starting_ioreg(self):
