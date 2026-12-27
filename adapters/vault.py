@@ -510,7 +510,10 @@ class Door(BaseHTTPRequestHandler):
             self.sent = self.sent or conn.sock is not None
             conn.endheaders()
 
-        upstream = self.server.borrow(host)
+        try:
+            upstream = self.server.borrow(host)
+        except http.client.InvalidURL:
+            raise Refused(500, f"the allowed host {host} is not a valid host name with an optional port number, so nothing was sent; ask the operator to correct it and restart the vault") from None
         reused = upstream.sock is not None
         keep = False
         try:

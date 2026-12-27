@@ -2477,6 +2477,24 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 404)
         self.assertIn("nothing was sent; ask the operator to save a key with one and restart the vault", error)
 
+    def test_an_allowed_host_with_a_bad_port_is_not_called_a_network_failure(self):
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
+               "hosts": ["api.other.dev:https"], "mark": str(self.mark)}
+        door = vault.serve([key])
+        threading.Thread(target=door.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(door.server_close)
+        self.addCleanup(door.shutdown)
+        conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api.other.dev:https/v1/x", headers={"Authorization": TICKET})
+        reply = conn.getresponse()
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 500)
+        self.assertIn("the allowed host api.other.dev:https is not a valid host name", error)
+        self.assertIn("nothing was sent; ask the operator to correct it", error)
+        self.assertNotIn("check the network", error)
+        self.assertFalse(self.mark.exists())
+
     def test_a_key_with_no_allowed_hosts_says_what_to_do(self):
         key = {"name": "KEY", "secret": SECRET, "ticket": TICKET, "hosts": [], "mark": str(self.mark)}
         with self.assertRaises(vault.Refused) as refused:
