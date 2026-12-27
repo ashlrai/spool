@@ -1413,6 +1413,15 @@ class IncludedTests(unittest.TestCase):
         for payload in (b"", b" \t\r\n"):
             self.read(payload, error=message)
 
+    def test_empty_stdin_after_byte_order_mark_is_named(self):
+        message = (
+            "No reading. Standard input contains no balance. "
+            "Send the included balance shown in --demo, then close standard input."
+        )
+        for payload in (b"\xef\xbb\xbf", b"\xef\xbb\xbf\r\n"):
+            with self.subTest(payload=payload):
+                self.read(payload, error=message)
+
     def test_stdin_blank_check_does_not_copy_input(self):
         copies = []
 
