@@ -304,7 +304,13 @@ def inventory(included_only=False):
             return stored(self.storage.__enter__, errors=(OSError, ValueError))
 
         def __exit__(self, *exc):
-            return stored(self.storage.__exit__, *exc, errors=(OSError, ValueError))
+            try:
+                return stored(self.storage.__exit__, *exc, errors=(OSError, ValueError))
+            except FailedCommand:
+                # A failed cleanup must not replace the error that is already on its way out.
+                if exc[0] is None:
+                    raise
+                return False
 
     with Storage(scratch) as tmp:
 

@@ -2062,6 +2062,24 @@ class DevinCommandTests(unittest.TestCase):
                 self.fail("cleanup failure was not reported")
         self.assertEqual(len(self.args), 3)
 
+    def test_cleanup_failure_does_not_replace_the_error_that_ended_inventory(self):
+        directory = str(self.scratch)
+
+        class BrokenDirectory:
+            def __enter__(self):
+                return directory
+
+            def __exit__(self, *exc):
+                raise OSError(PRIVATE)
+
+        with (
+            patch.object(devin.tempfile, "TemporaryDirectory", return_value=BrokenDirectory()),
+            patch("subprocess.run", side_effect=subprocess.TimeoutExpired("devin", 1)),
+            self.assertRaises(TimeoutError) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(str(stopped.exception), devin.TIMEOUT_MESSAGE)
+
     def test_missing_temporary_directory_is_reported_apart_from_other_failures(self):
         message = (
             "Could not create temporary storage for Devin output; "
