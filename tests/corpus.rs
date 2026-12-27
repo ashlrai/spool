@@ -2827,7 +2827,10 @@ fn odd_text_has_numbers_at_each_limit_and_just_past_it() {
         i32::MIN as i128,
         i64::MIN as i128,
     ];
-    for number in minimums.into_iter().flat_map(|minimum| [minimum, minimum - 1]) {
+    for number in minimums
+        .into_iter()
+        .flat_map(|minimum| [minimum, minimum - 1])
+    {
         assert!(
             texts.contains(number.to_string().as_bytes()),
             "no odd text was {number}"
