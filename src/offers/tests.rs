@@ -3823,6 +3823,21 @@ fn reserve_explains_when_the_receipt_directory_cannot_be_created() {
 
 #[cfg(unix)]
 #[test]
+fn a_trailing_slash_does_not_hide_a_linked_state_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    touch(outside.path()).unwrap();
+    let link = d.path().join("state");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    let state = link.join("");
+
+    assert!(create_state(&state).is_err());
+    assert!(!by_itself(&state));
+    assert!(create_state(&outside.path().join("")).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
 fn read_only_offer_checks_do_not_follow_a_linked_state_directory() {
     let (p, mut ledger, view) = fixture();
     let offer = decide(&p, &mut ledger, &view, 100, true).unwrap();

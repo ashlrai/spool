@@ -164,7 +164,8 @@ fn marker_age_of(marker: &fs::Metadata) -> Option<u64> {
 fn marker_age(state: &Path) -> Option<u64> {
     let age = marker_age_of(&meta(&state.join(OWN)).ok()??)?;
     // Checks refuse a linked state directory, so a marker behind one is not theirs.
-    meta(state).ok()??.is_dir().then_some(age)
+    state_meta(state).ok()??;
+    Some(age)
 }
 
 fn meta(path: &Path) -> Result<Option<fs::Metadata>> {
@@ -996,7 +997,8 @@ fn prune(dir: &Path, at: u64) {
 
 /// The state directory, if there is one. A link or anything else there is refused.
 fn state_meta(state: &Path) -> Result<Option<fs::Metadata>> {
-    let found = meta(state).with_context(|| {
+    // A trailing slash makes symlink_metadata follow the final link.
+    let found = meta(state.components().as_path()).with_context(|| {
         format!(
             "could not check state directory {}; check the state path and retry",
             state.display()
