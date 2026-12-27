@@ -868,6 +868,20 @@ fn a_fragmented_header_checks_each_position_once() {
 }
 
 #[test]
+fn empty_request_bodies_keep_no_header_bytes() {
+    let mut kept = 0;
+    for _ in 0..32 {
+        let mut raw = vec![b'a'; 16 * 1024];
+        raw.extend_from_slice(b"\r\n\r\n");
+        let start = raw.len();
+        let body = http::body(raw, start);
+        assert!(body.is_empty());
+        kept += body.capacity();
+    }
+    assert_eq!(kept, 0, "empty bodies kept {kept} bytes");
+}
+
+#[test]
 fn a_request_body_keeps_the_received_buffer() {
     let mut raw = b"headers\r\n\r\n".to_vec();
     let start = raw.len();

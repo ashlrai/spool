@@ -97,6 +97,9 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
 
 /// Keep the allocation that received the request for its body.
 pub fn body(mut raw: Vec<u8>, start: usize) -> Vec<u8> {
+    if start == raw.len() {
+        return Vec::new();
+    }
     raw.drain(..start);
     raw
 }
