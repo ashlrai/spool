@@ -164,6 +164,22 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(newcomer.latest([comment]), "{}")
         self.assertLessEqual(10 * len(calls), 1000)
 
+    def test_inline_state_imitations_need_no_separate_backward_searches(self):
+        calls = []
+
+        class Counted(str):
+            def rfind(self, sub, start=0, end=None):
+                calls.append(sub)
+                return super().rfind(sub, start, len(self) if end is None else end)
+
+        for prefix in ("", "Someone looks into it.\n"):
+            with self.subTest(prefix=prefix):
+                calls.clear()
+                comment = Counted(prefix + "<!-- newcomer {} -->\n" +
+                                  "inline <!-- newcomer fake --> " * 1000)
+                self.assertEqual(newcomer.latest([comment]), "{}")
+                self.assertLessEqual(len(calls), 2)
+
     def test_a_system_without_a_result_is_not_taken_for_a_working_one(self):
         rows = [row for row in results() if row["system"] != FEDORA]
         self.assertEqual(newcomer.trouble(rows), {FEDORA: {"result": ""}})
