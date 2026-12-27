@@ -2351,6 +2351,17 @@ fn reserve_waits_for_an_active_reset_hold_to_end() {
 }
 
 #[test]
+fn a_submitted_reset_without_a_matching_claim_says_what_to_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = record_submitted(dir.path(), 1200).unwrap_err();
+    assert!(
+        format!("{error:#}").contains(
+            "free reset was submitted but no matching claim was found; check Claude Usage before retrying"
+        )
+    );
+}
+
+#[test]
 fn a_submitted_reset_is_recorded_when_its_receipt_cannot_be_saved() {
     let (_, l) = claimed();
     let mut offer = l.claude_offer.unwrap();

@@ -646,7 +646,7 @@ fn record_submitted(state: &Path, end: u64) -> Result<Option<Evidence>> {
             .as_mut()
             .and_then(|e| e.claim.as_mut())
             .filter(|c| c.expires_at == end)
-            .context("review prior reset")?;
+            .context("free reset was submitted but no matching claim was found; check Claude Usage before retrying")?;
         c.status = "submitted".into();
         // The receipt made before the request already bars a second one. Failing to
         // update it must not lose the confirmed submission.
