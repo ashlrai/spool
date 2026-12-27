@@ -396,7 +396,7 @@ class CommandTests(unittest.TestCase):
             os.close(ours)
         blocked = [argv[at + 2] for at, word in enumerate(argv) if word == "--ro-bind" and argv[at + 1] == "/dev/null"]
         self.assertEqual(blocked, [
-            "/run/docker.sock", "/run/systemd/journal/dev-log",
+            "/run/dbus/system_bus_socket", "/run/docker.sock", "/run/systemd/journal/dev-log",
             "/run/systemd/journal/socket", "/run/systemd/journal/stdout"])
 
     def test_a_hidden_temporary_folder_is_made_again(self):
@@ -427,7 +427,8 @@ class CommandTests(unittest.TestCase):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user --ro-bind /dev/null /run/docker.sock"
+            (False, "/run/user --ro-bind /dev/null /run/dbus/system_bus_socket"
+                    " --ro-bind /dev/null /run/docker.sock"
                     " --ro-bind /dev/null /run/systemd/journal/dev-log"
                     " --ro-bind /dev/null /run/systemd/journal/socket"
                     " --ro-bind /dev/null /run/systemd/journal/stdout", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),

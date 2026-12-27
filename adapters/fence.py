@@ -83,6 +83,7 @@ LONGEST = 1200
 LONGEST_LINE = 1 << 20
 PARSE_ERROR = json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}) + "\n"
 BLOCKED_SOCKETS = (
+    "/run/dbus/system_bus_socket",  # Services outside act on what they hear there, such as to power off.
     "/run/docker.sock",
     "/run/systemd/journal/dev-log",
     "/run/systemd/journal/socket",
