@@ -94,7 +94,7 @@ def deadline(*_):
 def close_connection(connection):
     try:
         connection.close()
-    except (OSError, http.client.HTTPException):
+    except (Deadline, OSError, http.client.HTTPException):
         pass  # Cleanup must not hide the timeout or quota result.
 
 
