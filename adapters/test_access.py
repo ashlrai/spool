@@ -653,11 +653,10 @@ class Readiness(unittest.TestCase):
         self.assertEqual(inspect.call_count, 1)
 
     def test_an_interrupted_report_ends_the_probes_it_started(self):
-        reading, release = threading.Event(), threading.Event()
+        starting, interrupted, release = threading.Event(), threading.Event(), threading.Event()
 
         class Silent(io.BytesIO):
             def read1(self, size=-1):
-                reading.set()
                 release.wait(2)
                 return b""
 
@@ -666,8 +665,16 @@ class Readiness(unittest.TestCase):
         real, probes = access.background, []
 
         def interrupt(timeout):
-            reading.wait(2)
+            starting.wait(2)
+            interrupted.set()
             raise KeyboardInterrupt()
+
+        def popen(*args, **kwargs):
+            starting.set()
+            interrupted.wait(2)
+            # The child exists only after the interrupt has arrived.
+            time.sleep(0.1)
+            return fake
 
         def background(fn, *args):
             future = real(fn, *args)
@@ -681,7 +688,7 @@ class Readiness(unittest.TestCase):
 
         with patch.object(access, "background", side_effect=background), \
                 patch.object(access, "inspect", side_effect=inspect), \
-                patch.object(access.subprocess, "Popen", return_value=fake):
+                patch.object(access.subprocess, "Popen", side_effect=popen):
             try:
                 with self.assertRaises(KeyboardInterrupt):
                     access.observe(["codex"])
