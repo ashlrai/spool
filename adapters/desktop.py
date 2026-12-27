@@ -378,9 +378,7 @@ def main(argv):
             if len(argv) == 4 and argv[3] not in ("--demo", "--stdin", "--unavailable"):
                 raise Failure("No reading. The mode is not one listed in --help.")
             plan = argv[2]
-        if output is not None:
-            pass
-        elif sys.stdout is None:
+        if sys.stdout is None:
             # No report can be delivered, so launch no reader and consume no input.
             output = ""
         elif len(argv) == 4:
@@ -476,7 +474,7 @@ def main(argv):
                     cached = (observed, json.dumps(result, separators=(",", ":")))
                     UNAVAILABLE_JSON[plan] = cached
                 output = cached[1]
-        else:
+        elif output is None:
             message = (
                 "No display reading. This computer is not macOS. "
                 "Use an offline mode listed in --help."
