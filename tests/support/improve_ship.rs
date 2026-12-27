@@ -340,6 +340,69 @@ fn the_same_red_request_gets_one_repair_that_can_change_other_files() {
     assert_eq!(f.called("\"create\""), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn delivery_repair_status_distinguishes_waiting_from_queued() {
+    let f = four_wait("import a, b, c, d");
+    fs::write(f.root().join("app/outside.py"), "READY = False\n").unwrap();
+    f.commit("A file outside any area");
+    f.ships();
+    f.slow("import outside\nassert outside.READY\n");
+    assert_eq!(f.pass()["landed"], 4);
+    conflict_in_the_delivered_pair(&f);
+    f.checks(json!([
+        {"name":"Linux","with":["a.py","return 1"],
+            "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"},
+        {"name":"Windows","with":["a.py","return 1"],
+            "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/23"}
+    ]));
+    fs::write(
+        f.root().join("said22"),
+        "✗ slow 0.1 s\nAn assertion failed.",
+    )
+    .unwrap();
+    fs::write(f.root().join("said23"), "The Windows job failed, too.").unwrap();
+    f.until("stage", json!("failing"));
+    f.remember(|old| old["delivery"]["red"]["since"] = json!(1));
+    let pending = f.pass()["delivery"]["why"].clone();
+    let pool = f.root().join("pool.json");
+    let context = |bytes| {
+        edit(&pool, |v| {
+            for resource in v["resources"].as_object_mut().unwrap().values_mut() {
+                resource["context_bytes"] = json!(bytes);
+            }
+        })
+    };
+    context(1);
+    f.json(&["improve", "continue"]);
+    let mut waiting = Value::Null;
+    for _ in 0..3 {
+        waiting = f.pass()["delivery"]["why"].clone();
+    }
+    assert!(f.requests("delivery-repair").is_empty());
+    context(65_536);
+    let queued = f.pass()["delivery"]["why"].clone();
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    let report: Value = serde_json::from_slice(&fs::read(progress).unwrap()).unwrap();
+    let repair = &report["delivery"]["red"]["repair"];
+    let job = repair["job"]
+        .as_str()
+        .expect("repair must have been queued");
+    assert!(f.root().join(".spool/queue/jobs").join(job).is_dir());
+    assert!(
+        pending.as_str().is_some_and(|why| why.contains("waiting"))
+            && waiting
+                .as_str()
+                .is_some_and(|why| why.contains("context limit"))
+            && queued
+                .as_str()
+                .is_some_and(|why| why.contains("repair job has the whole request"))
+            && repair["why"].is_null(),
+        "pending={pending}, waiting={waiting}, queued={queued}, repair reason={}",
+        repair["why"]
+    );
+}
+
 #[test]
 fn a_repair_goes_before_an_idea_for_another_area() {
     let f = four_parts("import a, b, c, d");
