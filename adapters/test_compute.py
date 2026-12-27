@@ -1163,6 +1163,10 @@ class ComputeTests(unittest.TestCase):
                          [16384, 49152])
         self.assertEqual(fields, [2, 2])
 
+    def test_linux_counters_accept_leading_whitespace(self):
+        raw = " pswpin 4\n\tpswpout 12\n"
+        self.assertEqual(m.linux_counters(raw, ("pswpin", "pswpout"), [], 4096), [16384, 49152])
+
     def test_linux_counters_bound_splitting_of_malformed_wanted_rows(self):
         fields = []
 

@@ -409,7 +409,7 @@ def linux_counters(raw, names, unit, size):
     values = {}
     try:
         for line in text_lines(raw):
-            if not line.startswith(names):
+            if not line.lstrip().startswith(names):
                 continue
             parts = line.split(None, 1)
             if len(parts) < 2 or parts[0] not in names:
