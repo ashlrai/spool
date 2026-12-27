@@ -177,10 +177,7 @@ def next_reset(line, zone, now, *, today=None):
                     continue
                 if hi // 60 == now // 60:
                     raise ResetDue()
-        if real and real[0] == real[-1]:
-            reset = int(real[0])
-        else:
-            reset = timestamp(local, zone)
+        reset = int(real[0]) if len(real) == 1 else timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.
         if reset // 60 == now // 60:
             raise ResetDue()
