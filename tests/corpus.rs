@@ -379,6 +379,13 @@ fn single_quoted_text_is_one_word() {
 }
 
 #[test]
+fn apostrophe_inside_a_single_quoted_field_stays_inside() {
+    let text = b"'say don't stop'";
+    assert_eq!(odd::word(text, 7), 0..16);
+    assert_eq!(odd::word(text, 12), 0..16);
+}
+
+#[test]
 fn unfinished_quoted_text_is_one_word() {
     let text = br#"xx "a b"#;
     assert_eq!(odd::word(text, 4), 3..7);

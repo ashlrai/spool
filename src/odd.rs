@@ -271,7 +271,14 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
         } else if open.is_some() && b == b'\\' {
             escaped = true;
         } else if let Some((from, quote)) = open {
-            if b == quote {
+            if b == quote
+                && !(quote == b'\''
+                    && i > from
+                    && text[i - 1].is_ascii_alphanumeric()
+                    && text.get(i + 1).is_some_and(u8::is_ascii_alphanumeric)
+                    && next_quote(&text[i + 1..], quote)
+                        .is_some_and(|next| next > 0 && text[i + next].is_ascii_alphanumeric()))
+            {
                 closing = false;
                 open = None;
                 boundary = i + 1;
