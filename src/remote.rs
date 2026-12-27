@@ -1502,6 +1502,7 @@ fn short(err: &anyhow::Error) -> String {
 }
 
 const SVG: &str = "image/svg+xml";
+const JS: &str = "text/javascript; charset=utf-8";
 
 /// The desktop app's marks. Their sources and terms are in NOTICE.txt there.
 fn brand(name: &str) -> Option<&'static [u8]> {
@@ -1528,18 +1529,9 @@ fn asset(path: &str) -> Option<Reply> {
             "text/html; charset=utf-8",
             include_bytes!("remote/page/index.html"),
         ),
-        "/app.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("remote/page/app.js"),
-        ),
-        "/worker.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("remote/page/worker.js"),
-        ),
-        "/markdown.mjs" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../desktop/src/markdown.mjs"),
-        ),
+        "/app.js" => (JS, include_bytes!("remote/page/app.js")),
+        "/worker.js" => (JS, include_bytes!("remote/page/worker.js")),
+        "/markdown.mjs" => (JS, include_bytes!("../desktop/src/markdown.mjs")),
         "/app.css" => (
             "text/css; charset=utf-8",
             include_bytes!("remote/page/app.css"),
