@@ -200,6 +200,9 @@ shows how to start with one gameplay, tool or build change that a test can prove
 
 ## Build it with us
 
+New to Spool? [Try a scheduling case](CONTRIBUTING.md#make-a-first-contribution) with the CLI.
+It runs locally with no account. If you want to contribute, add a small regression case next.
+
 Every week, allowance that somebody paid for runs out unused. With Spool it goes into your
 own projects and, if you say so, into an open one. For Spool itself, tell your agent:
 
