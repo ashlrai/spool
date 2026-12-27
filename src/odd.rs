@@ -679,9 +679,10 @@ impl Positions {
             if runs.len() == distinct && total % distinct == 0 {
                 let width = total / distinct;
                 if width > 0
-                    && runs.iter().enumerate().all(|(i, &(id, end))| {
-                        id == i && end == (i + 1) * width
-                    })
+                    && runs
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &(id, end))| id == i && end == (i + 1) * width)
                 {
                     return Self::Uniform(width);
                 }
