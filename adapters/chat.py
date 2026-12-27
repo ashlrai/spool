@@ -652,6 +652,13 @@ class Email:
                 except (imaplib.IMAP4.error, OSError):
                     pass
 
+    @staticmethod
+    def close(server):
+        try:
+            server.close()
+        except (smtplib.SMTPException, OSError):
+            pass
+
     def open(self):
         self.leave(self.inbox())
         self.box = None
@@ -660,7 +667,7 @@ class Email:
         try:
             server.quit()
         except (smtplib.SMTPException, OSError):
-            server.close()
+            self.close(server)
         return dict(name=self.tagged, link=f"mailto:{quote(self.tagged, safe='@+')}?subject=Spool",
                     chat=self.me)
 
@@ -880,7 +887,7 @@ class Email:
                     return self.out
             except (smtplib.SMTPException, OSError):
                 pass
-            self.out.close()
+            self.close(self.out)
             self.out = None
         server = None
         try:
@@ -895,7 +902,7 @@ class Email:
             return server
         except (smtplib.SMTPException, OSError) as e:
             if server:
-                server.close()
+                self.close(server)
             if isinstance(e, smtplib.SMTPAuthenticationError):
                 # A 4xx answer means later. It says nothing about the password.
                 if e.smtp_code < 500:
@@ -933,7 +940,7 @@ class Email:
         try:
             server.send_message(letter)
         except BaseException as e:
-            server.close()
+            self.close(server)
             if self.out is server:
                 self.out = None
             if not isinstance(e, (smtplib.SMTPException, OSError)):

@@ -1338,6 +1338,20 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(about["chat"], "me@gmail.com")
         self.assertTrue(smtp.closed)
 
+    def test_a_close_failure_does_not_hide_a_dropped_mail_connection(self):
+        class FakeSMTP:
+            def send_message(self, _letter):
+                raise chat.smtplib.SMTPServerDisconnected("gone")
+
+            def close(self):
+                raise OSError("close failed")
+
+        box, server = chat.Email(EMAIL), FakeSMTP()
+        box.out = server
+        with patch.object(box, "outgoing", return_value=server):
+            self.trouble("offline", lambda: box.send("me@gmail.com", "hi", ""))
+        self.assertIsNone(box.out)
+
     def test_a_rate_limited_reply_resumes_at_the_refused_part(self):
         class Never:
             def wait(self, _):
