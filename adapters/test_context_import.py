@@ -1627,6 +1627,18 @@ class Import(unittest.TestCase):
                 with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
                     self.convert(*args)
 
+    def test_closing_tag_must_repeat_the_underscores_of_its_opening_tag(self):
+        args = self.args("markdown", self.note)
+        for line in ("Run <token> here</token_>", "Run <token_> here</token>"):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line):
+                self.assertEqual(self.convert(*args)["status"], "preview")
+        for line in ('<token_ type="api">PRIVATE</Token_>', "<__token__>PRIVATE</__token__>"):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+
     def test_netrc_password_is_refused(self):
         args = self.args("markdown", self.note)
         for gap in (" ", "\n  "):
