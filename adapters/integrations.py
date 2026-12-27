@@ -684,7 +684,12 @@ def inventory(refresh):
 def complain(message):
     # print(file=None) writes to stdout, which carries only the report.
     if sys.stderr is not None:
-        print(message, file=sys.stderr)
+        try:
+            print(message, file=sys.stderr, flush=True)
+        except OSError:
+            # The exit status still tells the caller. Closing stops a retry at exit.
+            with suppress(OSError):
+                sys.stderr.close()
 
 
 def main(args):

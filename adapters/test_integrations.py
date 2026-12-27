@@ -1502,6 +1502,22 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.main([]), 1)
         self.assertEqual(out.getvalue(), "")
 
+    def test_unwritable_error_stream_keeps_the_exit_status(self):
+        class Broken(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError(PRIVATE)
+
+        for args, status in [([PRIVATE], 2), ([], 1)]:
+            out, err = io.StringIO(), Broken()
+            with (
+                patch("integrations.inventory", side_effect=RuntimeError(PRIVATE)),
+                redirect_stderr(err),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(scan.main(args), status)
+            self.assertTrue(err.closed)
+            self.assertEqual(out.getvalue(), "")
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Run python3 -I -S integrations.py to check local SDKs only."),
