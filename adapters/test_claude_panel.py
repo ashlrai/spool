@@ -559,8 +559,8 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
-// Permission failures and extra Chrome copies stop open and refresh polling at once.
-for fatal in [PanelError.chromeCopies, .accessibility, .automation] {
+// Permission failures, extra Chrome copies and too many windows stop polling at once.
+for fatal in [PanelError.chromeCopies, .tooManyWindows, .accessibility, .automation] {
     var refreshReads = 0, refreshLookups = 0, refreshPauses = 0
     do {
         _ = try refreshed(selected: {

@@ -9,7 +9,7 @@ import Foundation
 enum PanelError: Error, Equatable {
     case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeCopies, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants, redeemCharge, tooManyWindows
     var stopsPolling: Bool {
-        self == .chromeNotRunning || self == .chromeCopies || self == .accessibility || self == .automation
+        self == .chromeNotRunning || self == .chromeCopies || self == .tooManyWindows || self == .accessibility || self == .automation
     }
 }
 func check(_ value: Bool, _ error: PanelError = .unavailable) throws {
