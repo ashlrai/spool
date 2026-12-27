@@ -247,11 +247,7 @@ function readDashboard(source, account, labels, offers) {
     return count === 1 ? inTable : null;
   }
 
-  function matchesAccount(table) {
-    return scanAccountControls(table) !== null;
-  }
-
-  function singleRendered(nodes, label) {
+    function singleRendered(nodes, label) {
     let found = null;
     for (const node of nodes) {
       if ((label && node.getAttribute("aria-label") !== label) || !rendered(node)) continue;
@@ -262,7 +258,7 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function weekly() {
-    if (labels.length !== 1 || labels[0] !== "weekly" || !matchesAccount(null)) return null;
+    if (labels.length !== 1 || labels[0] !== "weekly" || scanAccountControls(null) === null) return null;
     const label = "Weekly included usage";
     const section = singleRendered(document.querySelectorAll('div[role="region"]'), label);
     if (!section) return null;
