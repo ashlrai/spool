@@ -166,6 +166,21 @@ def open_flags():
     )
 
 
+# Yields a stream over fd once it is known to be the file that carried the stamp before.
+@contextlib.contextmanager
+def reading(fd, before):
+    try:
+        stream = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with stream:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+        require(info.st_nlink == before[5])
+        yield stream
+
+
 def fingerprint(path, collect=None, before=None):
     digest = hashlib.sha256()
     if before is None:
@@ -180,15 +195,7 @@ def fingerprint(path, collect=None, before=None):
             if error.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
                 raise
             time.sleep(1)
-    try:
-        stream = os.fdopen(fd, "rb")
-    except BaseException:
-        os.close(fd)
-        raise
-    with stream:
-        info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
-        require(info.st_nlink == before[5])
+    with reading(fd, before) as stream:
         total = 0
         while total < before[2]:
             block = stream.read(min(131072, before[2] - total))
@@ -309,15 +316,7 @@ class Mission:
         with refusing("mission", OSError, ValueError, RuntimeError):
             admit("mission", before)
             if raw is None:
-                fd = os.open(self.path, open_flags())
-                try:
-                    stream = os.fdopen(fd, "rb")
-                except BaseException:
-                    os.close(fd)
-                    raise
-                with stream:
-                    info = os.fstat(fd)
-                    require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+                with reading(os.open(self.path, open_flags()), before) as stream:
                     raw = stream.read(MAX + 1)
             require(stamp(self.path) == before)
         try:
