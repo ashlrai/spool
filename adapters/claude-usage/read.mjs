@@ -285,6 +285,9 @@ export async function collect(query, options, config) {
     if (error?.code === "EAGAIN" || error?.code === "ENOMEM") {
       throw late("The system could not start another process for Claude Code just now. " + RETRY);
     }
+    if (error?.code === "ETXTBSY") {
+      throw late("The file for Claude Code is busy just now, such as while it updates. " + RETRY);
+    }
     // The system can refuse the file at once, before there is a stream.
     throw told(
       "Could not start claude. Its file may be incomplete or made for another kind of computer. " +

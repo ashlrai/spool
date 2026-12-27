@@ -838,6 +838,19 @@ test("too little memory to start Claude Code is late, not a broken install", asy
   );
 });
 
+test("a busy Claude binary during an update is late, not a broken install", async () => {
+  const query = () => {
+    throw Object.assign(new Error("spawn PRIVATE"), { code: "ETXTBSY" });
+  };
+  const end = await collect(query, {}, {}).catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.equal(
+    end.message,
+    "The file for Claude Code is busy just now, such as while it updates. Run " +
+      "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
+  );
+});
+
 test("a claude that cannot start says to install it again", async () => {
   const query = () => {
     throw Object.assign(new Error("spawn PRIVATE"), { code: "ENOEXEC" });
