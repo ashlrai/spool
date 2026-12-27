@@ -237,6 +237,7 @@ fn outside(url: &str) -> Result<String> {
         .to_ascii_lowercase();
     let host = host
         .strip_suffix(":443")
+        .filter(|name| !name.contains(':'))
         .unwrap_or(host.as_str())
         .to_owned();
     ensure!(

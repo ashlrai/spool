@@ -796,6 +796,7 @@ fn a_phone_address_with_an_invalid_port_is_refused() {
         "https://phone.example.test:0",
         "https://phone.example.test:65536",
         "https://phone.example.test:80:90",
+        "https://phone.example.test:8443:443",
     ] {
         let out = factory
             .command(&["remote", "pair", "--url", url])
