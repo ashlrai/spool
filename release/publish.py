@@ -156,11 +156,21 @@ def wait(what, look, minutes):
 
 def newest_build(tag, sha=None, legacy=False):
     exact = f"&head_sha={sha}" if sha else ""
-    rows = api(f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}&per_page=100")
     titles = {f"Build {tag}"} | ({"Draft release"} if legacy else set())
-    return next((r for r in rows["workflow_runs"]
-                 if r["display_title"] in titles and re.fullmatch("[a-f0-9]{40}", r["head_sha"])
-                 and (not sha or r["head_sha"] == sha)), None)
+    page, seen = 1, 0
+    while True:
+        rows = api(f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}"
+                   f"&per_page=10&page={page}")
+        batch = rows["workflow_runs"]
+        seen += len(batch)
+        found = next((r for r in batch
+                      if r["display_title"] in titles and re.fullmatch("[a-f0-9]{40}", r["head_sha"])
+                      and (not sha or r["head_sha"] == sha)), None)
+        if found:
+            return found
+        if len(batch) < 10 or seen >= rows.get("total_count", seen):
+            return None
+        page += 1
 
 
 def red():

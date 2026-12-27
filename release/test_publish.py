@@ -283,6 +283,31 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.tags, {done[3]: NEW})
         self.assertFalse([d for d in self.did if d.startswith(("git tag -m", "git push --quiet origin refs/tags/"))])
 
+    def test_the_newest_build_lookup_reads_ten_rows_instead_of_a_hundred(self):
+        tag = f"v{self.now}"
+        build = dict(display_title=f"Build {tag}", head_sha=NEW)
+        noise = [dict(display_title=f"Build v9.9.{number}", head_sha=NEW) for number in range(99)]
+        rows = [build, *noise]
+        read = []
+
+        def api(route):
+            size = int(route.split("per_page=", 1)[1].split("&", 1)[0])
+            page = int(route.rsplit("&page=", 1)[1]) if "&page=" in route else 1
+            batch = rows[(page - 1) * size:page * size]
+            read.extend(batch)
+            return dict(total_count=len(rows), workflow_runs=batch)
+
+        with patch.object(publish, "api", api):
+            self.assertIs(publish.newest_build(tag, NEW), build)
+        self.assertEqual(len(read), 10)
+
+        deep = dict(display_title=f"Build {tag}", head_sha=NEW)
+        rows = noise[:15] + [deep] + noise[15:19]
+        read.clear()
+        with patch.object(publish, "api", api):
+            self.assertIs(publish.newest_build(tag, NEW), deep)
+        self.assertEqual(len(read), 20)
+
     def test_a_build_begins_before_the_checks_have_ended(self):
         with patch.object(publish, "wait", side_effect=publish.ReleaseError("the packages and the checks ended")) as wait:
             with self.assertRaisesRegex(publish.ReleaseError, "ended"):
