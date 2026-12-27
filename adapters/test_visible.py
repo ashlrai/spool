@@ -1939,6 +1939,28 @@ if (scans !== 1) process.exit(2);
 """
         self.node(harness, visible._METERS)
 
+    def test_duplicate_usage_dialogs_stop_after_the_second_match(self):
+        harness = r"""
+function project() {
+    let checks = 0;
+    const dialogs = Array.from({length:20}, () => {
+        const dialog = {querySelectorAll:()=>[heading]};
+        const heading = {value:'Usage', closest:()=>dialog};
+        return dialog;
+    });
+    const visible = () => { checks++; return true; };
+    const text = h => h.value, rows = [];
+    const document = {querySelectorAll:()=>dialogs};
+    const result = (() => { BODY return 'accepted'; })();
+    return {checks, result};
+}
+const {checks, result} = project();
+if (result !== '') process.exit(1);
+// One heading and one dialog for each of the first two matches.
+if (checks !== 4) process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
     def test_non_matching_dialogs_skip_visibility_checks(self):
         harness = r"""
 function project() {
