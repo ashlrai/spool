@@ -6,17 +6,20 @@ use crate::{
     store::{Ledger, now},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 /// So many calls in a row are no bad luck any more.
 pub(crate) const CALLS: u32 = 3;
 /// Whoever ends within so many milliseconds has not read what it was asked. So that
 /// says nothing about the job, only about the worker or the way to it.
 pub(crate) const UNREAD_MS: u64 = 5000;
-/// How many seconds the first rest takes. Each one after a failed try takes twice as
-/// long, up to the longest.
+/// Base rest in seconds, doubled after each failed probe up to the longest.
 const FIRST: u64 = 10 * 60;
 const LONGEST: u64 = 2 * 60 * 60;
+const SPREAD: u64 = 60;
 
 /// How many seconds a job waits after its calls broke off, when it did so often before.
 pub(crate) fn pause(before: usize) -> u64 {
@@ -35,7 +38,7 @@ pub struct Rest {
     /// No call goes there before this.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub until: u64,
-    /// How many seconds the last rest took. 0 for one that still works.
+    /// Base duration of the last rest. 0 for one that still works.
     #[serde(default, skip_serializing_if = "is_zero")]
     seconds: u64,
     /// How many of these calls went out with the pool of now, and how many
@@ -119,16 +122,20 @@ pub(crate) fn finish_probe(ledger: &mut Ledger, id: &str, end: u64, ready: bool,
     if ready {
         ledger.rests.remove(id);
     } else {
-        rest.again(at);
+        rest.again(id, at);
     }
 }
 
 impl Rest {
-    fn again(&mut self, at: u64) {
+    fn again(&mut self, id: &str, at: u64) {
         // Without another answer, this computer may be the one that is cut off.
         let longest = if self.others { LONGEST } else { FIRST };
         self.seconds = self.seconds.saturating_mul(2).clamp(FIRST, longest);
-        self.until = at + self.seconds;
+        // Spread probes even once the base reaches the two-hour cap.
+        let mut jitter = DefaultHasher::new();
+        (id, at).hash(&mut jitter);
+        let delay = self.seconds.min(LONGEST - SPREAD) + jitter.finish() % (SPREAD + 1);
+        self.until = at + delay;
     }
 }
 
@@ -194,7 +201,7 @@ pub(crate) fn heard(
     // Calls that ran already when the rest began do not make it longer.
     let sure = rest.others || ms < UNREAD_MS;
     if rest.seconds == 0 && rest.calls >= CALLS && sure {
-        rest.again(at);
+        rest.again(id, at);
     }
 }
 
@@ -222,9 +229,16 @@ mod tests {
         assert_eq!(calls.silence_ms("one", "after"), None);
     }
 
-    /// How long this worker rests from now, in seconds.
     fn rest(ledger: &Ledger, id: &str) -> u64 {
-        until(ledger, id, now()).map_or(0, |rest| (rest.until - now()).next_multiple_of(60))
+        let at = now();
+        until(ledger, id, at).map_or(0, |rest| (rest.until - at).next_multiple_of(60))
+    }
+
+    fn scheduled(ledger: &Ledger, id: &str, at: u64, base: u64) {
+        let entry = &ledger.rests[id];
+        let earliest = base.min(LONGEST - SPREAD);
+        assert_eq!(entry.seconds, base);
+        assert!((at + earliest..=at + earliest + SPREAD).contains(&entry.until));
     }
 
     #[test]
@@ -243,12 +257,14 @@ mod tests {
         // Now somebody does.
         heard(&mut ledger, "", "other", "improve", Some(true), 60_000);
         assert_eq!(rest(&ledger, "slow"), 0);
+        let at = now();
         calls(&mut ledger, 1);
-        assert_eq!(rest(&ledger, "slow"), FIRST);
+        let first_until = ledger.rests["slow"].until;
+        assert!((at + FIRST..=now() + FIRST + SPREAD).contains(&first_until));
         assert_eq!(rest(&ledger, "other"), 0);
         // One that ran at the same time says nothing new.
         calls(&mut ledger, 1);
-        assert_eq!(rest(&ledger, "slow"), FIRST);
+        assert_eq!(ledger.rests["slow"].until, first_until);
         // After the rest it gets one probe, and no second one while that runs.
         ledger.rests.get_mut("slow").unwrap().until = now();
         assert_eq!(rest(&ledger, "slow"), 0);
@@ -264,13 +280,13 @@ mod tests {
         finish_probe(&mut ledger, "slow", end - 1, true, at);
         assert_eq!(rest(&ledger, "slow"), 300);
         finish_probe(&mut ledger, "slow", end, false, at);
-        assert_eq!(rest(&ledger, "slow"), 2 * FIRST);
+        scheduled(&ledger, "slow", at, 2 * FIRST);
         for _ in 0..5 {
             ledger.rests.get_mut("slow").unwrap().until = at;
             assert!(claim_probe(&mut ledger, "slow", at, end));
             finish_probe(&mut ledger, "slow", end, false, at);
         }
-        assert_eq!(rest(&ledger, "slow"), LONGEST);
+        scheduled(&ledger, "slow", at, LONGEST);
         // A successful probe ends it, and what was before counts no more.
         ledger.rests.get_mut("slow").unwrap().until = at;
         assert!(claim_probe(&mut ledger, "slow", at, end));
@@ -296,19 +312,86 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_outage_does_not_synchronize_recovery_probes() {
+        let mut ledger = Ledger::default();
+        let workers = 48;
+        let names: Vec<_> = (0..workers).map(|n| format!("worker-{n}")).collect();
+        for _ in 0..CALLS {
+            for id in &names {
+                heard(&mut ledger, "pool", id, "work", Some(false), 18_000);
+            }
+            heard(&mut ledger, "pool", "spare", "work", Some(true), 18_000);
+        }
+        assert!(names.iter().all(|id| needs_probe(&ledger, id)));
+        // All leases were due before this shift began.
+        let start = 1 << 40;
+        assert!(ledger.rests.values().all(|rest| rest.until <= start));
+        let mut probes = vec![1; workers];
+        let mut ready = 0;
+        for id in &names {
+            assert!(claim_probe(&mut ledger, id, start, start + 60));
+            finish_probe(&mut ledger, id, start + 60, false, start);
+        }
+
+        let mut waves = std::collections::BTreeMap::<u64, usize>::new();
+        while let Some(at) = ledger.rests.values().map(|rest| rest.until).min() {
+            assert!(at <= start + 6 * FIRST + 2 * SPREAD);
+            for (n, id) in names.iter().enumerate() {
+                let end = at + 60;
+                if !claim_probe(&mut ledger, id, at, end) {
+                    continue;
+                }
+                *waves.entry(at - start).or_default() += 1;
+                probes[n] += 1;
+                for _ in 0..8 {
+                    assert!(!claim_probe(&mut ledger, id, at, end));
+                }
+                let answers = probes[n] == if n % 2 == 0 { 2 } else { 3 };
+                finish_probe(&mut ledger, id, end, answers, at);
+                ready += usize::from(answers);
+                assert_eq!(needs_probe(&ledger, id), !answers);
+            }
+        }
+
+        let peak = waves.values().copied().max().unwrap();
+        let (first, last) = (
+            waves.first_key_value().unwrap().0,
+            waves.last_key_value().unwrap().0,
+        );
+        eprintln!(
+            "workers={workers} recovered={ready} probes={} retry_seconds={} peak_per_second={peak} first_retry={first}s last_retry={last}s",
+            probes.iter().sum::<usize>(),
+            waves.len(),
+        );
+        assert_eq!(ready, workers);
+        assert_eq!(probes.iter().sum::<usize>(), 120);
+        assert!(peak <= 8, "{peak} retry probes were due in one second");
+        assert!(waves.len() >= 25);
+        assert!((2 * FIRST..=2 * FIRST + SPREAD).contains(&first));
+        assert!((6 * FIRST..=6 * FIRST + 2 * SPREAD).contains(&last));
+    }
+
+    #[test]
     fn whoever_ends_at_once_rests_without_a_comparison_but_never_long() {
         let mut ledger = Ledger::default();
         let call = |ledger: &mut Ledger| heard(ledger, "", "away", "improve", Some(false), 400);
         for expected in [0, 0, FIRST, FIRST] {
+            let at = now();
             call(&mut ledger);
-            assert_eq!(rest(&ledger, "away"), expected);
+            let entry = &ledger.rests["away"];
+            assert_eq!(entry.seconds, expected);
+            if expected == 0 {
+                assert_eq!(entry.until, 0);
+            } else {
+                assert!((at + FIRST..=now() + FIRST + SPREAD).contains(&entry.until));
+            }
         }
         for _ in 0..5 {
             let at = now();
             ledger.rests.get_mut("away").unwrap().until = at;
             assert!(claim_probe(&mut ledger, "away", at, at + 300));
             finish_probe(&mut ledger, "away", at + 300, false, at);
-            assert_eq!(rest(&ledger, "away"), FIRST);
+            scheduled(&ledger, "away", at, FIRST);
         }
         // Once somebody else shows that the job can be done, it is this worker.
         heard(&mut ledger, "", "other", "improve", Some(true), 60_000);
@@ -316,6 +399,6 @@ mod tests {
         ledger.rests.get_mut("away").unwrap().until = at;
         assert!(claim_probe(&mut ledger, "away", at, at + 300));
         finish_probe(&mut ledger, "away", at + 300, false, at);
-        assert_eq!(rest(&ledger, "away"), 2 * FIRST);
+        scheduled(&ledger, "away", at, 2 * FIRST);
     }
 }
