@@ -204,6 +204,8 @@ def short_string(text):
 def unique(pairs):
     obj = {}
     for key, value in pairs:
+        if len(key) <= 64:
+            key = short_string(key)
         if key in obj:
             raise QuotaError("The quota response has duplicate JSON fields. " + RETRY_FETCH)
         if type(value) is str and len(value) <= 64:

@@ -1337,6 +1337,13 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(len({id(name) for name in names}), 1)
         self.assertEqual(glm_usage.short_string.cache_info().maxsize, 32)
 
+    def test_repeated_field_names_are_kept_once(self):
+        field = "modelCode"
+        keys = [(field + str(count))[:len(field)] for count in range(100)]
+        rows = [glm_usage.unique([(name, "search")]) for name in keys]
+        kept = [next(iter(row)) for row in rows]
+        self.assertEqual(len({id(key) for key in kept}), 1)
+
     def test_recurring_model_names_survive_larger_usage_details(self):
         glm_usage.short_string.cache_clear()
         self.addCleanup(glm_usage.short_string.cache_clear)
