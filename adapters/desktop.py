@@ -77,6 +77,14 @@ def require(ok):
         raise ValueError()
 
 
+def discard(stream):
+    # Closing drops unwritten text, which shutdown would flush again and exit 120.
+    try:
+        stream.close()
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def regular_file(path):
     # lstat so a symlink, writable helper, or writable folder cannot run beside this adapter.
     try:
@@ -484,11 +492,7 @@ def main(argv):
             require(sys.stdout is not None)
             print(output, flush=True)
         except (OSError, ValueError):
-            # Closing drops unwritten text, which shutdown would flush again and exit 120.
-            try:
-                sys.stdout.close()
-            except (AttributeError, OSError, ValueError):
-                pass
+            discard(sys.stdout)
             raise Failure(
                 "No output. The report could not be written to standard output. "
                 "Run again with it open and writable."
@@ -500,11 +504,7 @@ def main(argv):
             try:
                 print(text, file=sys.stderr, flush=True)
             except (OSError, ValueError):
-                # Closing drops unwritten text, as for standard output above.
-                try:
-                    sys.stderr.close()
-                except (AttributeError, OSError, ValueError):
-                    pass
+                discard(sys.stderr)
         return 1
 
 
