@@ -7,6 +7,7 @@
 //! commands: a shift it starts uses the flags given to `spool remote serve`.
 mod chat;
 mod http;
+mod mates;
 mod push;
 
 use crate::{
@@ -1122,6 +1123,7 @@ impl Server {
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
             "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),
             "computers":computers.collect::<serde_json::Map<_, _>>(), "improve":shipping,
+            "teammates":mates::rows(&report),
             "can":{
                 "start":self.options.start.then(|| json!({"max_hours":self.options.max_hours})),
                 "leader":!self.options.leader.is_empty()
@@ -1407,13 +1409,20 @@ fn brand(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "anthropic.svg" => include_bytes!("../desktop/public/brands/anthropic.svg"),
         "antigravity.svg" => include_bytes!("../desktop/public/brands/antigravity.svg"),
+        "chatgpt-dot.svg" => include_bytes!("../desktop/public/brands/chatgpt-dot.svg"),
         "claude.svg" => include_bytes!("../desktop/public/brands/claude.svg"),
+        "claude-duet.svg" => include_bytes!("../desktop/public/brands/claude-duet.svg"),
         "codex.svg" => include_bytes!("../desktop/public/brands/codex.svg"),
         "devin.svg" => include_bytes!("../desktop/public/brands/devin.svg"),
+        "devin-bot.svg" => include_bytes!("../desktop/public/brands/devin-bot.svg"),
         "gemini.svg" => include_bytes!("../desktop/public/brands/gemini.svg"),
         "grok.svg" => include_bytes!("../desktop/public/brands/grok.svg"),
+        "grokbot.svg" => include_bytes!("../desktop/public/brands/grokbot.svg"),
+        "instinct.svg" => include_bytes!("../desktop/public/brands/instinct.svg"),
+        "muse.svg" => include_bytes!("../desktop/public/brands/muse.svg"),
         "ollama.svg" => include_bytes!("../desktop/public/brands/ollama.svg"),
         "openai.svg" => include_bytes!("../desktop/public/brands/openai.svg"),
+        "openclaw.svg" => include_bytes!("../desktop/public/brands/openclaw.svg"),
         "qwen.svg" => include_bytes!("../desktop/public/brands/qwen.svg"),
         "xai.svg" => include_bytes!("../desktop/public/brands/xai.svg"),
         "zai.svg" => include_bytes!("../desktop/public/brands/zai.svg"),

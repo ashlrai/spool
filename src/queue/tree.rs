@@ -437,6 +437,12 @@ impl Tree {
         Ok(self.git(&["cat-file", "-e", &plan], &[])?.success)
     }
 
+    fn check_report(&self, commit: &str, choice: checks::Choice<'_>) -> Result<Value> {
+        let memory = checks::home(&self.dir)?;
+        let jobs = crate::cores::jobs();
+        checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)
+    }
+
     /// Every check of the project on one exact commit, or some of them, and
     /// those whatever is remembered: they failed, and this computer can be the
     /// cause. Returns those that fail. Where all must pass, one is enough.
@@ -444,7 +450,6 @@ impl Tree {
         if !self.strict && !self.planned(commit)? {
             return Ok(vec![]);
         }
-        let memory = checks::home(&self.dir)?;
         let choice = checks::Choice {
             only,
             again: !only.is_empty(),
@@ -452,8 +457,7 @@ impl Tree {
             hosts: &self.hosts,
             ..Default::default()
         };
-        let jobs = crate::cores::jobs();
-        let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)?;
+        let out = self.check_report(commit, choice)?;
         let rows = out["failed"].as_array().context("missing result")?;
         Ok(rows
             .iter()
@@ -534,22 +538,47 @@ impl Tree {
             }
             let mut found = false;
             let tip = made.iter().flatten().next_back().unwrap_or(&last);
+            let own = made[..changes.len()].iter().flatten();
+            let alone = own.clone().count() == 1;
             for (id, said) in self.look(tip, until)? {
-                let own = made[..changes.len()].iter().flatten();
-                let Some(commit) = self.pointed(&said, tip, own)? else {
-                    continue;
+                let (commit, why) = match self.pointed(&said, tip, own.clone())? {
+                    Some(commit) => (commit, "failed with it"),
+                    // A regression can name only the older test that caught it.
+                    // An ordering commit can break the check on its own.
+                    None if alone && tip == &last && self.passed_before(base, &id, until) => {
+                        (&last, "passed before this change and failed with it")
+                    }
+                    None => continue,
                 };
                 let n = made.iter().position(|c| c.as_ref() == Some(commit));
                 let n = n.context("missing change")?;
-                named.insert(n, format!("{id} failed with it. Its log says: {said}"));
+                named.insert(n, format!("{id} {why}. Its log says: {said}"));
                 // Nothing fits an empty patch, so it keeps its place.
                 changes[n].0.clear();
                 found = true;
+                if alone {
+                    break;
+                }
             }
             if !found {
                 return Ok((made, named));
             }
         }
+    }
+
+    /// A remembered pass can outlive a later failure. Confirm it on the base
+    /// in the time left. A skipped check, a timeout or a pass on retry won't do.
+    fn passed_before(&self, base: &str, id: &str, until: Instant) -> bool {
+        let choice = checks::Choice {
+            only: &[id.to_owned()],
+            confirm: true,
+            until: Some(until),
+            ..Default::default()
+        };
+        Instant::now() < until
+            && self.check_report(base, choice).is_ok_and(|out| {
+                out["ran"] == 1 && out["status"] == "passed" && Instant::now() < until
+            })
     }
 
     /// The checks that fail on a commit in the time there is, and why.
@@ -584,9 +613,7 @@ impl Tree {
         commit: &str,
         choice: checks::Choice<'_>,
     ) -> Result<Vec<(String, String)>> {
-        let memory = checks::home(&self.dir)?;
-        let jobs = crate::cores::jobs();
-        let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)?;
+        let out = self.check_report(commit, choice)?;
         let rows = out["failed"].as_array().context("missing result")?;
         let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         Ok(rows

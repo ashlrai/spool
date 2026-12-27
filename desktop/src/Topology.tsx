@@ -1,33 +1,35 @@
 import { memo, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Bot, Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Monitor, Server } from 'lucide-react'
+import { Bot, Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cloud, Cpu, Laptop, Monitor, Server } from 'lucide-react'
 import { glance, lacks, mateAllowance, mateActive, mateWork, spoken, tightest, said, mood } from './accounts'
 import { Brand, brandKey } from './brands'
 import { freshCompute, type ComputeReport, type ComputeSample } from './Compute'
 import { bestMode, inventory, stateOf, tally, type Row } from './inventory'
-import { duration, effortSays, jobName, jobsOf, modes, nextStatus, tones, type Mode } from './model'
+import { duration, effortSays, jobName, jobsOf, modes, nextStatus, staleQueue, targetLabel, targetReady, tones, type Mode } from './model'
 import { outsideOf } from './Outside'
 import { AccountTip } from './Pool'
 import { bytes } from './Storage'
 import { useTip } from './Tip'
-import type { Account, Limit, Outside, Snapshot } from './types'
+import type { Account, ExecutionTarget, Limit, Outside, Snapshot } from './types'
 import { Dot, IconButton, Mark, useWidth, WorkerMark } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import './topology.css'
 
-// The fleet as threads: Spool sends work to a computer, a tool there runs it
+// The fleet as threads: Spool sends work to a computer or a declared execution target, a tool runs it
 // and the tool calls a model. Every link is a worker of this pool. A thread
 // is as thick as the allowance behind it, and moves only during a call. What the person
 // does with an account outside Spool runs from this computer to it, not from Spool.
-type Spot={key:string;column:0|1|2;name:string;more?:string|null;query:string;rows:Row[];y:number}
+type Spot={key:string;column:0|1|2;name:string;more?:string|null;query:string;rows:Row[];y:number;target?:ExecutionTarget}
 type Wire={key:string;from:Spot;to:Spot;rows:Row[]}
 
 const clamp=(low:number,value:number,high:number)=>Math.min(high,Math.max(low,value))
 const card=60,pill=52,tallest=600
-function draw(rows:Row[]){
+function draw(rows:Row[],s:Snapshot){
+  const target=(r:Row)=>s.workers[r.worker!]?.target??undefined
+  const destination=(r:Row)=>target(r)?targetLabel(target(r)!):r.host!
   const spots=new Map<string,Spot>(),wires=new Map<string,Wire>()
-  const spot=(column:Spot['column'],name:string,query:string,row:Row)=>{
-    const key=column+query,at=spots.get(key)??{key,column,name,query,rows:[],y:0}
+  const spot=(column:Spot['column'],name:string,query:string,row:Row,t?:ExecutionTarget)=>{
+    const key=column+(t?'target:'+t.kind+':'+t.provider+(column===0?'':query):query),at=spots.get(key)??{key,column,name,query,rows:[],y:0,target:t}
     at.rows.push(row);spots.set(key,at);return at
   }
   const wire=(from:Spot,to:Spot,row:Row)=>{
@@ -37,10 +39,10 @@ function draw(rows:Row[]){
   // An account, or a tool that needs none, has a card on each computer while those
   // fit on a screen. In a large fleet it has one card, and its threads say where it runs.
   const who=(r:Row)=>r.account??r.tool,through=(r:Row)=>[r.account,r.tool].filter(Boolean).map(text=>'"'+text+'"').join(' ')
-  const here=(r:Row)=>through(r)+' "'+r.host+'"',shared=new Set(rows.map(here)).size>9
-  const local=(r:Row)=>Number(r.host!=='This computer')
-  for(const row of [...rows].sort((a,b)=>local(a)-local(b)||a.host!.localeCompare(b.host!)||who(a).localeCompare(who(b)))){
-    const host=spot(0,row.host!,'"'+row.host+'"',row),tool=spot(1,who(row),shared?through(row):here(row),row)
+  const here=(r:Row)=>through(r)+(target(r)?'':' "'+r.host+'"'),shared=new Set(rows.map(here)).size>9
+  const local=(r:Row)=>target(r)?2:Number(r.host!=='This computer')
+  for(const row of [...rows].sort((a,b)=>local(a)-local(b)||destination(a).localeCompare(destination(b))||who(a).localeCompare(who(b)))){
+    const t=target(row),host=spot(0,destination(row),'"'+destination(row)+'"',row,t),tool=spot(1,who(row),shared?through(row):here(row),row,t)
     wire(host,tool,row)
     if(row.model){
       const model=spot(2,row.uses?.name??row.model,'"'+row.model+'"',row)
@@ -50,7 +52,7 @@ function draw(rows:Row[]){
   const [hosts,tools,models]=[0,1,2].map(c=>[...spots.values()].filter(s=>s.column===c)),ties=[...wires.values()]
   if(shared)tools.sort((a,b)=>a.name.localeCompare(b.name))
   let y=0
-  tools.forEach((tool,i)=>{if(i)y+=card+(shared||tools[i-1].rows[0].host===tool.rows[0].host?0:14);tool.y=y})
+  tools.forEach((tool,i)=>{if(i)y+=card+(shared||destination(tools[i-1].rows[0])===destination(tool.rows[0])?0:14);tool.y=y})
   const step=models.length*card>y+card?pill:card,tall=Math.max(y,(models.length-1)*step,(hosts.length-1)*card)
   for(const tool of tools)tool.y+=(tall-y)/2
   // The others sit level with the tools they are tied to. Those that would
@@ -122,21 +124,24 @@ function MapSpot({n,i,active,query,s,now,used,sample,reading,slim,at,faded,say,o
   const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
   const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
   const account=n.column===1?accountFor(s,first):undefined
-  const model=n.column===0?sample?.model:null
-  const known=n.column===0&&!!sample&&!reading
+  const target=n.column===0?n.target:undefined
+  const launches=[...on].join(', '),targetKind=target?.kind==='computer'?'Computer use target':'Cloud execution target'
+  const model=n.column===0&&!target?sample?.model:null
+  const known=n.column===0&&!target&&!!sample&&!reading
   const os=known&&sample?systems[sample.platform]:null
-  const Icon=n.column===2?Cpu:n.column===1?Box:n.name==='This computer'?Laptop:Server
+  const Icon=n.column===2?Cpu:n.column===1?Box:target?(target.kind==='computer'?Monitor:Cloud):n.name==='This computer'?Laptop:Server
   const title=n.column===2?[first.uses?.name??n.name,first.uses?.more,first.uses?.model??first.model,first.worker&&effortSays(first.worker,first.tool)].filter(Boolean).join('\n')
+    :target?[targetKind,n.name,state,text,'Launch host: '+launches,'No machine capacity inferred'].filter(Boolean).join('\n')
     :n.column===0?[model??n.name,n.name,known?sample?.processor:reading?.detail??unread,text].filter(Boolean).join('\n')
     :[n.name,tool,state,text,since,look,you?.words,you?.say].filter(Boolean).join(', ')
-  const tip=useTip(()=>n.column===0?<ComputerTip name={n.name} sample={sample} reading={reading} runs={agents(n.rows.length)}/>
+  const tip=useTip(()=>target?<div className="accountTip"><header><Icon size={20}/><span><b>{n.name}</b><small>{targetKind}</small></span></header><p>{state}. {text}. Launch host: {launches}. The route is declared by the pool. A reported session belongs to its worker; its actual provider machine and capacity are not observed.</p></div>:n.column===0?<ComputerTip name={n.name} sample={sample} reading={reading} runs={agents(n.rows.length)}/>
     :<AccountTip s={s} a={account!} now={now} used={used} outside={you?.tip}/>,!(n.column===0||account))
-  return <button data-spot={i} data-os={os??undefined} tabIndex={i===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
+  return <button data-spot={i} data-os={os??undefined} data-target={target?.kind} tabIndex={i===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
     style={{left:at.x,top:n.y,width:at.width}} aria-pressed={!!query&&query===n.query}
-    aria-label={[n.column===2?first.model:n.name,model,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!known?(reading?.label??notRead).toLowerCase():'',you?.words,you?.say].filter(Boolean).join(', ')}
+    aria-label={[target?targetKind+', '+n.name:n.column===2?first.model:n.name,model,tool,n.column===1?(n.target?'launch host '+launches:'on '+(on.size>1?on.size+' computers':first.host)):target?'launch host '+launches:'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!target&&!known?(reading?.label??notRead).toLowerCase():'',you?.words,you?.say].filter(Boolean).join(', ')}
     title={title} {...tip} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
     {!n.column&&slim?null:n.column===0?(os?<Brand id={os} size={16}/>:<Icon size={16}/>):n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={n.column===1?20:16}/>:<Icon size={n.column===1?20:16}/>}
-    <span><b>{n.column===0?(model??n.name):n.name}</b>{n.column===0&&(model||!known)?<small>{model?(!known?(reading?.label??notRead)+', ':'')+n.name:reading?.label??notRead}{text&&!slim&&<>, <i>{text}</i></>}</small>
+    <span><b>{n.column===0?(model??n.name):n.name}</b>{n.column===0&&!target&&(model||!known)?<small>{model?(!known?(reading?.label??notRead)+', ':'')+n.name:reading?.label??notRead}{text&&!slim&&<>, <i>{text}</i></>}</small>
       :(state||text||you)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{you?brief.replace(/ until .*/,''):brief}</em>}{you?<><em className="blue"><Dot tone="blue"/>You</em>{you.agents>0&&!slim&&<em><Bot size={12}/>{you.agents}</em>}</>:text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
     {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
   </button>
@@ -174,11 +179,16 @@ function UnroutedAccount({app,s,a}:{app:App;s:Snapshot;a:Account}){
 
 type Props={app:App;s:Snapshot;outside:Outside[];query?:string;shown?:Set<string>;onPick:(query:string)=>void;onQueue:()=>void}
 export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPick,onQueue}:Props){
-  const rows=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s])
+  const current=!staleQueue(s,app.readError)
+  const targetCalls=(r:Row)=>{const w=s.workers[r.worker!],t=w?.target;return t&&current?jobsOf(s,r.worker!).filter(j=>j.calling?.workers.includes(r.worker!)&&(j.away?t.kind==='hosted_session':targetReady(s,w))):[]}
+  const rows=useMemo(()=>inventory(s,null,Math.max(s.as_of,app.now)).filter(r=>r.worker&&!r.disabled).map(r=>{
+    const w=s.workers[r.worker!]
+    return w?.target&&r.mode==='working'&&!targetCalls(r).length?{...r,mode:'unread' as const,state:'Activity unconfirmed'}:r
+  }),[s,app.now,app.readError])
   const unrouted=useMemo(()=>{const routed=new Set(rows.map(r=>accountFor(s,r)?.id));return [...new Map((s.accounts??[]).filter(a=>mapAccount(a)&&!routed.has(a.id)).map(a=>[a.id,a])).values()]},[rows,s])
-  const {spots,wires,shared,height}=useMemo(()=>draw(rows),[rows])
+  const {spots,wires,shared,height}=useMemo(()=>draw(rows,s),[rows,s])
   /** By worker, what the person does with its account outside Spool. A session is on this computer only. */
-  const yours=useMemo(()=>new Map(rows.filter(r=>r.host==='This computer').flatMap(r=>{
+  const yours=useMemo(()=>new Map(rows.filter(r=>r.host==='This computer'&&!s.workers[r.worker!]?.target).flatMap(r=>{
     const account=s.accounts?.find(a=>a.workers.includes(r.worker!)),now=Math.max(s.as_of,...outside.map(o=>o.seen))
     const own=account&&outsideOf({outside,snapshot:s,now},account.id)
     return own?.live?[[r.key,own] as const]:[]
@@ -192,9 +202,14 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
   const faded=(list:Row[])=>(lit&&!list.some(r=>lit.has(r.key)))||(shown&&!list.some(r=>shown.has(r.worker!)))?' tpFade':''
   const at=(n:Spot)=>place[n.column]
   /** The state that matters most, what else needs a look, and what is going on. */
-  function say({column,more,rows}:Spot){
+  function say({column,more,rows,target}:Spot){
     const [row]=rows,mode=bestMode(rows),same=rows.filter(r=>r.mode===mode),all=same.length===rows.length
-    const jobs=[...new Set(rows.flatMap(r=>jobsOf(s,r.worker!)))].filter(j=>j.calling)
+    const jobs=[...new Set(rows.flatMap(r=>s.workers[r.worker!]?.target?targetCalls(r):jobsOf(s,r.worker!)))].filter(j=>j.calling)
+    if(column===0&&target){
+      const calls=rows.flatMap(targetCalls),matched=rows.filter(r=>current&&!s.workers[r.worker!].off&&targetReady(s,s.workers[r.worker!])).length
+      const state=calls.length?(calls.some(j=>j.away)?'Reported session':'Call recorded'):matched===rows.length?'Target matched':matched?'Some matched':'Target unconfirmed'
+      return {mode:calls.length?'working' as const:matched?'ready' as const:'unread' as const,state,brief:state.replace('Target ','').replace('Reported session','Reported').replace('Call recorded','Call'),text:agents(rows.length)}
+    }
     if(column===2)return {mode,state:'',brief:'',text:more??''}
     const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
     // Two numbers do not fit on a card of a narrow map.
@@ -214,7 +229,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
   }
   return <div className="tpMap">
     <div className="tpScroll" style={{maxHeight:open?undefined:tallest}} hidden={!rows.length}>
-      <div className="tpBox" ref={box} style={{height}} role="group" aria-label="Fleet map. The arrow keys move between computers, tools and models." onKeyDown={keys} onPointerLeave={()=>setOver(null)}>
+      <div className="tpBox" ref={box} style={{height}} role="group" aria-label="Fleet map. The arrow keys move between computers, execution targets, tools and models." onKeyDown={keys} onPointerLeave={()=>setOver(null)}>
         <svg width={width} height={height} aria-hidden>
           {spots.filter(n=>n.column===0).map(n=><path key={n.key} className={'tpWire'+faded(n.rows)} d={'M58 '+mid+bend(58,mid,at(n).x,n.y)}/>)}
           {wires.map(({key,from,to,rows:list})=>{
@@ -234,8 +249,8 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
         <button className="tpSpool" style={{top:mid}} onClick={onQueue} aria-label={'Spool, '+nextStatus(s).toLowerCase()+'. Open the queue'}>
           <Mark size={38}/><small>{nextStatus(s)}</small></button>
         {spots.map((n,i)=>{
-          const host=n.column===0?compute?.machines[hostId(n.name)]:undefined
-          const reading:Reading=n.column!==0?null:computeError?{label:'Read failed',detail:'The latest reading could not be loaded. Values are not current.'}
+          const host=n.column===0&&!n.target?compute?.machines[hostId(n.name)]:undefined
+          const reading:Reading=n.column!==0||n.target?null:computeError?{label:'Read failed',detail:'The latest reading could not be loaded. Values are not current.'}
             :host?.scan_failed?{label:'Check failed',detail:'The last machine check failed. Values are not current.'}
             :!host?.sample?{label:notRead,detail:unread}
             :host.sample.observed_at>app.now?{label:'Clock ahead',detail:'Observation time is ahead of this clock.'}
@@ -247,8 +262,10 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
       </div>
     </div>
     <div className="tpLegend">
-      {(Object.keys(modes) as Mode[]).filter(m=>m==='working'?live.length:used.has(m)).map(m=>
+      {(Object.keys(modes) as Mode[]).filter(m=>m==='working'?live.some(r=>!s.workers[r.worker!]?.target):used.has(m)).map(m=>
         <span key={m}><svg width="26" height="6" aria-hidden><path className={m==='working'?'tpLive':'tpWire tp-'+m} strokeWidth={2} d="M1 3H25"/></svg>{m==='working'?'On a call now':modes[m]}</span>)}
+      {live.some(r=>s.workers[r.worker!]?.target)&&<span><svg width="26" height="6" aria-hidden><path className="tpLive" strokeWidth={2} d="M1 3H25"/></svg>Recorded target work</span>}
+      {spots.some(n=>n.column===0&&n.target)&&<span>Cloud and computer use targets are declared routes, not measured machines. A matched probe is not a session.</span>}
       {yours.size>0&&<span>A thread that starts at this computer is your own work outside Spool.</span>}
       {rows.some(r=>r.left?.share!=null)&&<span>A thicker thread has more left.</span>}
       {height>tallest&&<><span className="push"/><IconButton icon={open?ChevronsDownUp:ChevronsUpDown} text={open?'Show less of the map':'Show the whole map'} run={()=>setOpen(!open)}/></>}

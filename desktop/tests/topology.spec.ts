@@ -123,13 +123,15 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await page.setViewportSize({width:840,height:650})
   await page.clock.install()
   const {calls,errors,spot,sheet,row,open,close}=await boot(page)
-  await expect(page.getByText('2 agents on 1 computer and 1 agent in the cloud. 3 ready.')).toBeVisible()
-  await expect(spot(/^This computer, 2 agents/)).toBeVisible()
-  await expect(spot(/^Studio, 1 agent/)).toBeVisible()
-  await expect(spot(/^Example hosted session, on Studio, Ready/)).toBeVisible()
+  await expect(page.getByText('1 agent on 1 computer and 2 agents configured for cloud execution. 3 ready.')).toBeVisible()
+  await expect(spot(/^This computer, 1 agent/)).toBeVisible()
+  await expect(spot(/^Studio,/)).toHaveCount(0)
+  await expect(spot(/^Cloud execution target, Devin VM, launch host This computer/)).toBeVisible()
+  await expect(spot(/^Cloud execution target, Example hosted session, launch host Studio/)).toBeVisible()
+  await expect(spot(/^Example hosted session, launch host Studio, Ready/)).toBeVisible()
   expect(calls).toEqual([])
-  await spot(/^Devin VM, on This computer/).press('Enter')
-  await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"Devin VM" "This computer"')
+  await spot(/^Devin VM, launch host This computer/).press('Enter')
+  await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"Devin VM"')
   await expect(page.locator('.rsRow')).toHaveCount(1)
   await open('Devin')
   await expect(sheet).toContainText('Launch hostThis computer')
@@ -358,7 +360,7 @@ test('a cached computer reading ages on the map and a failed read never appears 
     swap_in_bytes_per_sec:null,swap_out_bytes_per_sec:null,commit_limit_bytes:null,commit_used_bytes:null,
     memory_pressure:'normal',pressure:'normal',model:'Fixture workstation',processor:'Fixture processor',
   })
-  const {map,errors}=await boot(page,fleet,true,[],(now,hash)=>{
+  const {map,errors}=await boot(page,s=>{fleet(s);s.workers.peer={...s.workers.cli,peer:'Studio',remote:true}},true,[],(now,hash)=>{
     reads++
     if(mode==='error')throw Error('Synthetic poll failure')
     const observed=(at??now)+(mode==='future'?120:0),measured=sample(observed)
@@ -414,4 +416,35 @@ test('a cached computer reading ages on the map and a failed read never appears 
     await shows(next)
   }
   expect(errors).toEqual([])
+})
+
+
+test('fleet map separates declared targets from measured hosts and only current modeled activity moves',async({page})=>{
+  await page.setViewportSize({width:840,height:650})
+  await page.clock.install()
+  const {map,spot}=await boot(page,s=>{
+    fleet(s)
+    s.workers.serverless={...s.workers.cli,target:{kind:'serverless',provider:'example'},observation:null}
+    s.workers.computer={...s.workers.cli,target:{kind:'computer',provider:'example'},observation:{state:'available',evidence:'worker_ready',checked_at:s.as_of+1}}
+    s.workers.reviewer.observation=null
+    s.queue.away=[{id:'real-cloud',run:'real-cloud',status:'running',writer:'reviewer',updated_at:s.as_of,calling:{workers:['reviewer'],role:'writer',step:1,at:s.as_of-5},away:{number:14,title:'Cloud work',status:'A session works on it.'}} as unknown as Snapshot['queue']['jobs'][number]]
+    s.queue.jobs=[{id:'unconfirmed',run:'unconfirmed',status:'running',writer:'serverless',pool_sha256:s.pool_sha256,calling:{workers:['serverless'],role:'writer',step:1,at:s.as_of},updated_at:s.as_of} as unknown as Snapshot['queue']['jobs'][number]]
+  })
+  const vm=spot(/^Cloud execution target, Devin VM,/),hosted=spot(/^Cloud execution target, Example hosted session,/),serverless=spot(/^Cloud execution target, Example serverless,/),computer=spot(/^Computer use target, Example computer use,/)
+  await expect(vm).toHaveAccessibleName(/Target matched/)
+  await expect(hosted).toHaveAccessibleName(/Reported session/)
+  await expect(serverless).toHaveAccessibleName(/Target unconfirmed/)
+  await expect(computer).toHaveAccessibleName(/Target unconfirmed/)
+  await expect(map.locator('[data-target]')).toHaveCount(4)
+  for(const target of [vm,hosted,serverless,computer])await expect(target).not.toHaveAttribute('data-os',/.+/)
+  await expect(spot(/^This computer, 1 agent/)).toBeVisible()
+  await expect(spot(/^Studio,/)).toHaveCount(0)
+  await expect(map.locator('svg g .tpLive')).toHaveCount(1)
+  await hosted.focus();await page.keyboard.press('ArrowRight')
+  await expect(spot(/^Example hosted session, launch host Studio/)).toBeFocused()
+  await page.clock.fastForward(31_000)
+  await expect(vm).toHaveAccessibleName(/Target unconfirmed/)
+  await expect(hosted).toHaveAccessibleName(/Target unconfirmed/)
+  await expect(map.locator('svg g .tpLive')).toHaveCount(0)
+  await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
 })
