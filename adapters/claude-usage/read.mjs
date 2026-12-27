@@ -359,6 +359,7 @@ export async function collect(query, options, config) {
     let displaySession;
     let report;
     let observed;
+    let sample;
     let skipped = 0;
     let complete = false;
     const missed = () => (!sent ? "Spool sent" : answered ? "it finished" : "it answered");
@@ -431,6 +432,8 @@ export async function collect(query, options, config) {
         refusePaid(report?.rate_limits?.extra_usage?.is_enabled);
         const activity = report?.session;
         if (activity != null) checkSession(activity);
+        // Nor can it repair limits that do not fit. Missing ones wait for it, as it can show a cost.
+        if (report?.rate_limits?.limits) sample = observation(report, options, observed);
         continue;
       }
       check(
@@ -454,7 +457,7 @@ export async function collect(query, options, config) {
           none(event.permission_denials),
       );
       if (report == null) throw told(NO_PLAN);
-      const sample = observation(report, options, observed);
+      sample ??= observation(report, options, observed);
       const models = names && (await Promise.race([names, undefined]));
       complete = true;
       return models ? { ...sample, models: { claude: models } } : sample;

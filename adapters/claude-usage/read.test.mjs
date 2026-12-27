@@ -2057,6 +2057,41 @@ test("refuse a session cost without reading any event after the answer", async (
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("refuse limits that cannot be used without reading any event after the answer", async () => {
+  const other = { ...scoped, scope: { model: { display_name: "PRIVATE" }, surface: null } };
+  for (const [limits, options, name, message] of [
+    [[week, short], {}, "Told", /with claude-cli-dual in place of claude-cli\./],
+    [[week], { fable: true }, "Told", /without fable\./],
+    [[week, other], {}, "Told", /a model that this version of Spool does not know/],
+    [[], {}, "Error", /^No reliable Claude usage observation$/],
+  ]) {
+    const [init, usage, result] = events();
+    usage.usage_report.rate_limits.limits = limits;
+    let reads = 0;
+    function* data() {
+      yield init;
+      yield usage;
+      for (let i = 0; i < 256; i++) {
+        reads++;
+        yield { type: "system", subtype: "ui_invalidate", session_id: "s" };
+      }
+      yield result;
+    }
+    const state = {};
+    const end = await collect(mock([builtin], data(), state), options, {}).catch((e) => e);
+    assert.deepEqual([end.constructor.name, end.exitCode], [name, undefined], String(end));
+    assert.match(end.message, message);
+    assert.equal(reads, 0);
+    assert.deepEqual(state, { sent: "/usage", closed: true });
+  }
+  // Limits that could not be fetched never make a result with a cost look late.
+  const paid = events();
+  paid[1].usage_report.rate_limits.limits = null;
+  paid[2].total_cost_usd = 0.01;
+  const end = await collect(mock([builtin], paid, {}), {}, {}).catch((e) => e);
+  assert.deepEqual([end.constructor.name, end.exitCode], ["Error", undefined], String(end));
+});
+
 test("refuse paid usage without reading any event after the answer", async () => {
   const [init, usage] = events();
   usage.usage_report.rate_limits.extra_usage.is_enabled = true;
