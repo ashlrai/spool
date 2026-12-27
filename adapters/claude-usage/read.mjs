@@ -283,6 +283,9 @@ export async function collect(query, options, config) {
     if (error?.code === "ETXTBSY") {
       throw late("The file for Claude Code is busy just now, such as while it updates. " + RETRY);
     }
+    if (error?.code === "EMFILE" || error?.code === "ENFILE") {
+      throw late("The system has too many open files to start Claude Code just now. " + RETRY);
+    }
     // The system can refuse the file at once, before there is a stream.
     throw told(
       "Could not start claude. Its file may be incomplete or made for another kind of computer. " +

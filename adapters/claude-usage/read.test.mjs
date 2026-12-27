@@ -838,6 +838,21 @@ test("too little memory to start Claude Code is late, not a broken install", asy
   );
 });
 
+test("too many open files makes starting Claude Code late", async () => {
+  for (const code of ["EMFILE", "ENFILE"]) {
+    const query = () => {
+      throw Object.assign(new Error("spawn PRIVATE"), { code });
+    };
+    const end = await collect(query, {}, {}).catch((e) => e);
+    assert.equal(end.exitCode, 75);
+    assert.equal(
+      end.message,
+      "The system has too many open files to start Claude Code just now. Run " +
+        "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
+    );
+  }
+});
+
 test("a busy Claude binary during an update is late, not a broken install", async () => {
   const query = () => {
     throw Object.assign(new Error("spawn PRIVATE"), { code: "ETXTBSY" });
