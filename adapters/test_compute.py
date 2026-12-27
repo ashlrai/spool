@@ -2639,6 +2639,16 @@ class ComputeTests(unittest.TestCase):
         # A version may carry the hash of its commit.
         self.assertIsNone(m.PRIVATE.search("0.2.0+" + "a1" * 20))
 
+    def test_hardware_identifiers_next_to_underscores_stay_private(self):
+        for identifier in ("Board_00:1a:2b:3c:4d:5e", "00-1A-2B-3C-4D-5E_board",
+                           "Board_550e8400e29b41d4a716446655440000_inventory"):
+            with self.subTest(identifier=identifier):
+                self.assertIsNone(m.label(identifier))
+                said = m.windows_identity(lambda _path, _name: identifier)
+                self.assertEqual(said, {"model": None, "processor": None})
+                self.assertNotIn(identifier, json.dumps(said))
+        self.assertIsNone(m.PRIVATE.search("0.2.0+" + "a1" * 20))
+
     def test_password_bearing_hardware_labels_stay_private(self):
         secret = "password=private-value"
         self.assertIsNone(m.label(secret))
