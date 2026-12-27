@@ -1331,6 +1331,19 @@ class Dashboard(unittest.TestCase):
             (10000, int(datetime.datetime(2011, 12, 31, tzinfo=apia).timestamp())),
         )
 
+    def test_grant_received_and_expired_on_one_date_does_not_hide_others(self):
+        date = "Nov 1, 2029"
+        active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
+        for state in ("Active", "Inactive", "Expired"):
+            brief = [date, state, "$0.00 / $120.00", date]
+            with self.subTest(state=state):
+                self.assertEqual(D["grants"]("openai", [brief, active], ZONE, NOW, None)[0], 4500)
+        rows = [
+            ["Promo", "$0 of $50", "API", date, date],
+            ["Promo", "$40 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"],
+        ]
+        self.assertEqual(D["grants"]("anthropic", rows, ZONE, NOW, "Promo")[0], 4000)
+
     def test_expired_grants_must_expire_by_observation_time(self):
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
         for expires in ("-", "Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):

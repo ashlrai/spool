@@ -381,7 +381,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 require(start <= now)
                 if expires != "-":
                     end = when(expires)
-                    require(start < end and (state != "Expired" or end <= now))
+                    require(start <= end and (state != "Expired" or end <= now))
                 matched = True
                 continue
             require(state == "Active")
@@ -389,7 +389,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         matched = True
         start = when(received)
         end = when(expires)
-        require(start <= now and start < end)
+        require(start <= now and start <= end)
         if end <= now:
             continue
         # A zero and a positive row sharing an expiry are ambiguous too.
