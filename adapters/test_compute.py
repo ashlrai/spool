@@ -406,6 +406,19 @@ class ComputeTests(unittest.TestCase):
                     self.assertEqual(m.model_servers(m.running()),
                                      [dict(name="Ollama", memory_bytes=m.GIB, cpu_ms=2000)])
 
+    def test_arguments_of_python_modules_and_snippets_are_not_model_servers(self):
+        server = [dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=1000)]
+        for command, expected in (
+            ("python3 -mpytest vllm", []), ("python3 -Impip vllm", []),
+            ("python3 -uc ollama", []), ("python3 -Ic vllm", []),
+            ("python3 -Ximporttime -Wonce -um vllm serve", server),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(m.model_servers([(m.GIB, 1, command)]), expected)
+                text = f"1048576 0:01.00 {command}\n".encode()
+                with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+                    self.assertEqual(m.model_servers(m.running()), expected)
+
     def test_a_python_script_only_named_after_a_model_server_is_none(self):
         for command in ("python3 ollama-client.py", "python3 /src/vllm-bench.py --n 1",
                         "python3 -u llama-server.py", "python3 mlx_lm.py"):

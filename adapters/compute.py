@@ -36,7 +36,7 @@ SPOOL_VERSION = re.compile(
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
            "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio",
            "ollama_llama_server": "Ollama"}
-SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]*t?[ \t]+(?:(?:(?:-X|-W|--check-hash-based-pycs)[ \t]+[^- \t]\S*|-(?!c)\S+)[ \t]+)*(?:-m|\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)(?![\w:.-]*\.py(?:[ \t]|$))"
+SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]*t?[ \t]+(?:(?:(?:-X|-W|--check-hash-based-pycs)[ \t]+[^- \t]\S*|-(?![bdeiopqrsuv]*(?:c|m\S))\S+)[ \t]+)*(?:-m|\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)(?![\w:.-]*\.py(?:[ \t]|$))"
                     r"(?:[-.:][\w:.-]*)?(?:[ \t]|$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
 SERVER_BYTES = re.compile(SERVER.pattern.replace(r"\w", r"\S").encode("ascii"), re.I)
 SERVER_NAMES = re.compile(b"|".join(re.escape(name.encode("ascii")) for name in SERVERS), re.I)
