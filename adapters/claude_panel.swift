@@ -499,6 +499,8 @@ func grantRows<Element: Equatable>(
             continue
         case "AXLandmarkForm","AXTextField","AXTextArea","AXWebArea":
             continue
+        case "AXComboBox":
+            throw PanelError.unavailable
         default: break
         }
         let control = ["AXButton","AXPopUpButton","AXLink","AXComboBox"].contains(role)

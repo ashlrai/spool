@@ -1146,6 +1146,11 @@ for extra in [table,button,Node("AXTable",[row([openAI ? "Received" : "Name"])])
 main.items.append(Node("AXButton",[]," Export  CSV "))
 precondition(capture() == expected)
 main.items.removeLast()
+let combo = Node("AXComboBox")
+combo.unreadable = true
+main.items.append(combo)
+precondition(capture() == nil)
+main.items.removeLast()
 for pageControl in [Node("AXButton",[],"First"),Node("AXButton",[],"Last")] {
     main.items.append(pageControl)
     precondition(capture() == nil)
