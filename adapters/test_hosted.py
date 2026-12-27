@@ -1543,6 +1543,23 @@ class CodexTests(unittest.TestCase):
         self.assertIn("may still be running", said["why"])
         self.assertIn(hosted.PAGES["codex"], said["why"])
 
+    def test_a_repeated_codex_start_says_why_its_log_cannot_be_used(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        other = self.root / "other-job"
+        other.write_text("keep this")
+        path.symlink_to(other)
+        args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+        with patch.object(hosted.shutil, "which", return_value=str(self.root / "codex")), \
+                patch.object(hosted.subprocess, "Popen") as opened, \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+            said = hosted.answer(args)
+        opened.assert_not_called()
+        self.assertEqual(said["state"], "unclear")
+        self.assertIn("The file is a symbolic link. ", said["why"])
+        self.assertIn(hosted.PAGES["codex"], said["why"])
+
     def test_a_codex_start_timeout_says_what_to_do_next(self):
         args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
                                          seconds=10, routine=None, organization=None, most_acus=None, model=None)

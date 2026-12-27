@@ -703,6 +703,8 @@ def answer(args):
                 detail = f"{failed} "
             elif isinstance(failed, OSError) and str(failed).isdigit():
                 detail = f"The service answered with status {failed}. "
+            elif isinstance(failed, OSError) and str(failed):
+                detail = f"{str(failed).rstrip('.')}. "
             else:
                 detail = ""
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
