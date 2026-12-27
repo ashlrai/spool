@@ -2452,6 +2452,21 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(refusal["component"], "mission")
         self.assertFalse(self.calls.exists())
 
+    @unittest.skipUnless(os.name == "posix", "these folders collide on Windows")
+    def test_windows_spellings_cannot_disguise_root_or_verify_files(self):
+        spec = json.loads(self.mission.read_text())
+        for folder in (".git.", "GIT~1", ".spool ", "spool~1"):
+            name = folder + "/config"
+            (self.root / folder).mkdir()
+            (self.root / name).write_text("PRIVATE")
+            for patch_spec in (dict(root=folder, files=["config"]), dict(verify_files=[name])):
+                with self.subTest(patch_spec=patch_spec):
+                    self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
+                    (refusal,) = self.once(code=2)
+                    self.assertEqual(refusal["reason"], "invalid")
+                    self.assertEqual(refusal["component"], "mission")
+        self.assertFalse(self.calls.exists())
+
     def test_mission_inside_git_cannot_use_its_source_root(self):
         git = self.root / ".git"
         (git / "src").mkdir(parents=True)

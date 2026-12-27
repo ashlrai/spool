@@ -93,10 +93,11 @@ def contained(parent, name, kind, cache):
                       action="keep root and verify_files inside the mission directory, then restart watch")
     if cache.get(key) == resolved:
         return candidate, resolved
-    if any(part.translate(IGNORABLE).lower() == ".git" for path in (candidate, resolved) for part in path.parts):
+    # FAT mounts also open these by short name or with trailing dots, and resolve() keeps that spelling.
+    if any(part.translate(IGNORABLE).rstrip(". ").casefold() in (".git", "git~1") for path in (candidate, resolved) for part in path.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .git, then restart watch")
-    if any(part.translate(IGNORABLE).casefold() == ".spool" for path in (candidate, resolved) for part in path.parts):
+    if any(part.translate(IGNORABLE).rstrip(". ").casefold() in (".spool", "spool~1") for path in (candidate, resolved) for part in path.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .spool, then restart watch")
     cache[key] = resolved
