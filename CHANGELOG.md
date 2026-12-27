@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.34 (2026-12-27)
+
+Spool can read a large delivery history in bounded groups rather than stopping when the complete Git log exceeds the command transport limit. It retains the full messages, their order and the exclusions recorded by merges.
+
+### Repaired
+
+- Recover from an explicitly oversized Git history by reading ordered object IDs in bounded groups; never silently omit commits or relax the transport limit.
+- Keep the public README's moving factory example, fleet topology and dated star-history chart up to date.
+
 ## v0.1.33 (2026-12-27)
 
 Spool makes the first factory easier to open and recommends only agents that its executable resolver can actually launch.
