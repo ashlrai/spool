@@ -97,6 +97,9 @@ def alarm_in_use():
     if signal.getsignal(signal.SIGALRM) != signal.SIG_DFL:
         return True
     try:
+        # A blocked signal is inherited from the parent, and its deadline never arrives.
+        if signal.SIGALRM in signal.pthread_sigmask(signal.SIG_BLOCK, ()):
+            return True
         return signal.getitimer(signal.ITIMER_REAL) != (0, 0)
     except (AttributeError, OSError):
         return True

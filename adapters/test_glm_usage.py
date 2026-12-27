@@ -743,6 +743,22 @@ class GlmTests(unittest.TestCase):
             )
         alarm.assert_not_called()
 
+    @unittest.skipIf(glm_usage.WINDOWS, "Windows has no signal mask.")
+    def test_fetch_keeps_a_deadline_when_sigalrm_is_blocked(self):
+        alarm = self.mock("glm_usage.signal.alarm")
+        previous = glm_usage.signal.pthread_sigmask(
+            glm_usage.signal.SIG_BLOCK, {glm_usage.signal.SIGALRM}
+        )
+        self.addCleanup(
+            glm_usage.signal.pthread_sigmask, glm_usage.signal.SIG_SETMASK, previous
+        )
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        alarm.assert_not_called()
+
     def test_delayed_fetch_keeps_the_original_plan_key(self):
         raw = json.dumps(envelope(SHORT)).encode()
         self.response.read.return_value = raw
