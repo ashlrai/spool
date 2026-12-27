@@ -310,6 +310,12 @@ class Readiness(unittest.TestCase):
             with patch.object(access, "run", side_effect=[(0, VERSIONS["devin"]), (0, wrong)]):
                 self.assertEqual(access.inspect("devin", 100), UNSUPPORTED)
 
+    def test_a_devin_heading_of_several_words_ends_the_command_list(self):
+        page = ("  USAGE\n      devin auth <command>\n\n  COMMANDS\n      login     Log in to Devin\n"
+                "%s      status    Check authentication status")
+        self.assertTrue(access.advertised(page % "", "devin auth", "status"))
+        self.assertFalse(access.advertised(page % "\n  MORE EXAMPLES\n", "devin auth", "status"))
+
     def test_only_devin_help_is_scanned_for_capital_headings(self):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         substitutions = []
