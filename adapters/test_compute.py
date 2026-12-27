@@ -435,6 +435,16 @@ class ComputeTests(unittest.TestCase):
                                 dict(name="vLLM", memory_bytes=100 * m.GIB, cpu_ms=100_000)])
         self.assertEqual(checks.match.call_count, 4)
 
+    def test_running_validates_only_rows_that_contain_a_model_server_name(self):
+        text = b"".join(f"1024 0:01.00 worker{number}\n".encode() for number in range(24))
+        text += b"1024 0:01.00 omlx-server\n"
+        checks = Mock(wraps=m.SERVER_BYTES)
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "SERVER_BYTES", checks):
+            rows = list(m.running())
+        self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
+        self.assertEqual(checks.match.call_count, 1)
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"

@@ -39,6 +39,7 @@ SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "
 SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]*t?[ \t]+(?:(?:(?:-X|-W|--check-hash-based-pycs)[ \t]+[^- \t]\S*|-(?!c)\S+)[ \t]+)*(?:-m|\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)(?![\w:.-]*\.py(?:[ \t]|$))"
                     r"(?:[-.:][\w:.-]*)?(?:[ \t]|$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
 SERVER_BYTES = re.compile(SERVER.pattern.replace(r"\w", r"\S").encode("ascii"), re.I)
+SERVER_NAMES = re.compile(b"|".join(re.escape(name.encode("ascii")) for name in SERVERS), re.I)
 PS_FIELDS = re.compile(rb"\s*(\S+)\s+(\S+)\s+")
 CPU_TIME = re.compile(rb"(?:([0-9]+)-)?((?:[0-9]+:){1,2}[0-9]+(?:\.[0-9]+)?)")
 
@@ -350,6 +351,8 @@ def running():
                 if not fields:
                     continue
                 end = len(line.rstrip(b"\r\n"))
+                if not SERVER_NAMES.search(line, fields.end(), end):
+                    continue
                 match = SERVER_BYTES.match(line, fields.end(), end)
                 if not match:
                     continue
