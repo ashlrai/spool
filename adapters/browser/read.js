@@ -21,10 +21,11 @@ function readDashboard(source, account, labels, offers) {
     if (!texts.has(el)) texts.set(el, clean(el.innerText ?? ""));
     return texts.get(el);
   };
-  const controlTexts = new Map();
-  const fromControl = (el, line) => {
-    if (!controlTexts.has(el)) controlTexts.set(el, [...el.querySelectorAll(clickable)].map(text));
-    return controlTexts.get(el).some(c => c.includes(line));
+  const fromControl = (el, ...lines) => {
+    for (const control of el.querySelectorAll(clickable)) {
+      if (lines.some(line => text(control).includes(line))) return true;
+    }
+    return false;
   };
 
   // The page cannot change during one synchronous read. Check each node once,
@@ -219,7 +220,7 @@ function readDashboard(source, account, labels, offers) {
         if (pct ? Number(pct[1]) > 100 :
             !value.endsWith(" USD used") || balance(value.slice(0, -9), " / ") === null) return null;
         if (!/^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M$/.test(resets[0])) return null;
-        if (fromControl(p, keys[0]) || fromControl(p, resets[0])) return null;
+        if (fromControl(p, keys[0], resets[0])) return null;
         found.set(keys[0], [keys[0], value, resets[0]]);
         break;
       }

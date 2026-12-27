@@ -1435,6 +1435,24 @@ test("Claude usage rejects a reset supplied by a nested dialog", () => {
   assert.equal(run("claude", [p]), null);
 });
 
+test("Claude usage stops reading controls at the first matching label or reset", () => {
+  for (const label of [week[0], week[2], "Details"]) {
+    const p = panel();
+    const card = p.children[1];
+    let reads = 0;
+    for (let i = 0; i < 20; i++) {
+      const control = button("Details");
+      Object.defineProperty(control, "innerText", {
+        get() { reads++; return i === 0 ? label : "Details"; },
+      });
+      control.parentElement = card;
+      card.children.push(control);
+    }
+    assert.deepEqual(run("claude", [p]), label === "Details" ? [week] : null);
+    assert.equal(reads, label === "Details" ? 20 : 1);
+  }
+});
+
 test("Claude usage scans card controls once for label and reset", () => {
   const p = panel();
   const card = p.children[1];
