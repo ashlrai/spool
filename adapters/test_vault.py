@@ -1334,6 +1334,13 @@ class VaultTests(unittest.TestCase):
                 reply = self.ask(f"/{self.host}/to-door", Authorization=TICKET)
                 self.assertEqual((reply.status, b"the door itself" in reply.read()), (502, True))
 
+    def test_a_moved_page_that_hides_a_path_on_the_door_is_refused(self):
+        for location in ("\\api.other.dev/v1/x", "http:/api.other.dev/v1/x", "http:../api.other.dev/v1/x"):
+            with self.subTest(location=location):
+                self.service.location = location
+                reply = self.ask(f"/{self.host}/to-door", Authorization=TICKET)
+                self.assertEqual((reply.status, b"the door itself" in reply.read()), (502, True))
+
     def test_a_moved_page_that_could_leave_its_host_is_refused(self):
         reply = self.ask(f"/{self.host}/escape", Authorization=TICKET)
         error = reply.read()

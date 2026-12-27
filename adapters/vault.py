@@ -623,7 +623,8 @@ class Door(BaseHTTPRequestHandler):
                     door = self.headers['Host']
                     here = f"http://{door}/{host}"
                     # Clients read 127.1 and other spellings as this computer, so the port alone decides.
-                    own = re.compile(rf"(?:http:)?[/\\]{{2,}}[^/\\?#]*:0*{door.rpartition(':')[2]}(?=[/\\?#]|$)", re.I)
+                    # Many also read "\" as "/", and "http:" without two slashes as a path on the door.
+                    own = re.compile(rf"\\(?![/\\])|http:(?![/\\]{{2}})|(?:http:)?[/\\]{{2,}}[^/\\?#]*:0*{door.rpartition(':')[2]}(?=[/\\?#]|$)", re.I)
                     escaped = re.escape(host)
                     there = re.compile(rf"(^|<)(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped}(?::(?:80|443))?)(?=[/?#>]|$)|(?=/(?!/)))", re.I)
                 if any(own.match(target.replace("\t", "").strip()) for target in targets):
