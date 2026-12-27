@@ -887,8 +887,11 @@ def main(argv=()):
         status = 0
     except Exception as error:
         if not isinstance(error, ExplainedError):
-            optional(lambda: print(
-                "Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr))
+            if isinstance(error, MemoryError):
+                message = "Compute sampling ran out of memory. Free memory or raise the memory limit and try again."
+            else:
+                message = "Compute sampling failed. Check that system counters are readable and try again."
+            optional(lambda: print(message, file=sys.stderr))
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
         print(payload)
