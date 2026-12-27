@@ -1620,6 +1620,39 @@ fn a_fingerprint_that_hangs_cleaning_up_does_not_blame_the_reader() {
 }
 
 #[test]
+fn reader_and_fingerprint_cleanup_each_get_the_whole_time_limit() {
+    use std::time::Duration;
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    }
+    let (reader, hasher) = (Guard, Guard);
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_with(
+            vec!["[1]"],
+            move |_| {
+                let _ = &reader;
+                false
+            },
+            Duration::from_secs(1),
+            move |_| {
+                let _ = &hasher;
+                [0, 0]
+            },
+        );
+    }))
+    .expect_err("a refused example was accepted");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("an example is no longer valid"),
+        "{message}"
+    );
+    assert!(!message.contains("did not finish"), "{message}");
+}
+
+#[test]
 fn idle_reader_checks_ten_times_per_second() {
     let checks = std::time::Duration::from_secs(1).as_millis() / odd::POLL.as_millis();
     assert_eq!(checks, 10);

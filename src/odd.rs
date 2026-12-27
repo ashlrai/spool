@@ -631,6 +631,8 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         // Both the panic payload and fingerprint cleanup may replace the hook.
         hide_reader_panics();
         cleaning_fingerprint.store(true, Ordering::Release);
+        // The reader is gone. What is cleaned up next gets the whole time limit too.
+        preparing.fetch_add(1, Ordering::Release);
         let cleaned = caught(|| drop(fingerprint));
         cleaning_fingerprint.store(false, Ordering::Release);
         std::mem::forget(cleaned);
