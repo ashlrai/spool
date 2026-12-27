@@ -792,7 +792,7 @@ def main(args):
             return 130
         complain(
             "Integration inventory was not written. Check the output pipe or disk, "
-            "then run integrations.py again."
+            f"then run integrations.py{' --refresh' if args else ''} again."
         )
         return 1
     return 0

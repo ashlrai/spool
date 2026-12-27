@@ -1619,6 +1619,21 @@ class Integrations(unittest.TestCase):
             "then run integrations.py again.\n",
         )
 
+    def test_unwritten_refresh_report_keeps_refresh_in_the_retry_command(self):
+        out, err = io.StringIO(), io.StringIO()
+        out.close()
+        with (
+            patch("integrations.inventory", return_value={}),
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(scan.main(["--refresh"]), 1)
+        self.assertEqual(
+            err.getvalue(),
+            "Integration inventory was not written. Check the output pipe or disk, "
+            "then run integrations.py --refresh again.\n",
+        )
+
     def test_closed_output_is_reported_instead_of_succeeding(self):
         err = io.StringIO()
         with (
