@@ -1002,6 +1002,26 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
 }
 
 #[test]
+fn a_reply_with_a_choice_and_words_is_refused_without_settling_the_question() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let ask = ["ask", "Continue?", "--choice", "yes", "--choice", "no"];
+    assert!(factory.json(&ask)["answer"].is_null());
+    let entry = factory.get("/api/state", &token).1["inbox"]["entries"][0].clone();
+    let answer = entry["answers"][0]["id"].clone();
+    let both = json!({"id":entry["id"],"answer":answer.clone(),"text":"Only the slow ones."});
+    let (status, said) = factory.post("/api/inbox", &token, both);
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(
+        factory.get("/api/state", &token).1["inbox"]["entries"][0]["id"],
+        entry["id"]
+    );
+    let one = json!({"id":entry["id"],"answer":answer});
+    assert_eq!(factory.post("/api/inbox", &token, one).0, 200);
+    assert_eq!(factory.json(&ask)["answer"], "yes");
+}
+
+#[test]
 fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() {
     let factory = Factory::new(&["--start", "--max-hours", "2", "--leader", "solo", "--live"]);
     let token = factory.join();

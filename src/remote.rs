@@ -824,6 +824,10 @@ impl Server {
             (true, "/api/queue") => body(request)
                 .and_then(|QueueBody { action, id }| self.control(&action, id, &device)),
             (true, "/api/inbox") => body(request).and_then(|InboxBody { id, answer, text }| {
+                ensure!(
+                    answer.is_none() || text.is_none(),
+                    "Choose an answer or words, not both"
+                );
                 let said = answer.map(inbox::Said::Answer);
                 let said = said.or(text.map(inbox::Said::Words));
                 self.settle(&id, said.context("Choose an answer")?, &device)
