@@ -1311,6 +1311,18 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_a_full_disk_says_how_to_recover(self):
+        import errno
+
+        self.prior()
+        for code in (errno.ENOSPC, errno.EDQUOT):
+            stream = io.StringIO()
+            with redirect_stderr(stream), patch.object(os, "fsync", side_effect=OSError(code, "private diagnostic")):
+                self.call("unsafe", BEFORE, PAYLOAD)
+            self.assertEqual(stream.getvalue(), "no disk space for the worker; free space or quota, then retry\n")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_unremovable_stage_file_does_not_fail_a_completed_upgrade(self):
         self.prior()
         original = os.unlink

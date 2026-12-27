@@ -463,6 +463,9 @@ def main(worker_sha256, expected, payload_hex):
         status, installed, backup = "unsafe", None, None
         with suppress(OSError, ValueError):
             print(str(error), file=sys.stderr)
-    except (OSError, ValueError, ImportError, AttributeError, NotImplementedError, subprocess.SubprocessError):
+    except (OSError, ValueError, ImportError, AttributeError, NotImplementedError, subprocess.SubprocessError) as error:
         status, installed, backup = "unsafe", None, None
+        if getattr(error, "errno", None) in (errno.ENOSPC, errno.EDQUOT):
+            with suppress(OSError, ValueError):
+                print("no disk space for the worker; free space or quota, then retry", file=sys.stderr)
     print(json.dumps(dict(version=1, status=status, installed_sha256=installed, backup_sha256=backup)))
