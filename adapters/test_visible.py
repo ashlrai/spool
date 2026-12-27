@@ -33,6 +33,9 @@ TIMED_OUT = ("The browser did not answer in time. Check for a macOS permission "
 @unittest.skipUnless(shutil.which("node"), "Node runs the isolated DOM fixture")
 class FocusedTables(unittest.TestCase):
     def node(self, harness, body):
+        # A real range measures the node it selected, not the walker's last one.
+        harness = harness.replace("selectNodeContents:()=>null, getClientRects:()=>current.rects",
+                                  "selectNodeContents:n=>{ current = n; }, getClientRects:()=>current.rects")
         run = subprocess.run([shutil.which("node"), "-"], input=harness.replace("BODY", body).encode(),
                              capture_output=True, timeout=5)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -508,6 +511,33 @@ if (plain.probes !== 0) process.exit(5);
 const split = capture(["Promotional credits", ...other, "$5"]);
 if (split.result !== "[]") process.exit(3);
 if (split.reads !== 2) process.exit(4);
+"""
+        self.node(harness, body)
+
+    def test_labels_are_measured_only_when_an_amount_needs_one(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let reads = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const texts = Array.from({length:40}, (_, i) => "Grant " + i);
+    const nodes = [...texts, "Promotional credits", "$5"].map(
+        data => ({data, length:data.length, parentElement:root}));
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null,
+            getClientRects:()=>{ reads++; return [rect]; }}),
+        elementFromPoint:()=>root};
+    const result = BODY;
+    return {reads, result};
+}
+const {reads, result} = capture();
+if (result !== '[["Promotional credits","$5"]]') process.exit(1);
+if (reads !== 2) process.exit(2);
 """
         self.node(harness, body)
 

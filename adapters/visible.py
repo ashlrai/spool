@@ -82,7 +82,20 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             excluded.set(el, !!el.closest('form,input,select,textarea,button,iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
         return excluded.get(el);
     };
-    let previous = null, count = 0, node;
+    let count = 0, node;
+    // Text since the last label that may matter; measured only when an amount asks.
+    const waiting = [];
+    const measure = node => {
+        if (!range) range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects();
+    };
+    const box = rects => {
+        if (rects.length !== 1) return null;
+        const r = rects[0];
+        return (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
+            r.right > innerWidth || r.bottom > innerHeight) ? null : r;
+    };
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
         // Layout usually shows source line breaks and runs of spaces as one space.
@@ -92,40 +105,43 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const possibleAmount = !overlong && amountPattern.test(line);
         const match = possibleAmount ? /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line) : null;
         const label = (overlong || match) ? null : line.replace(/\s*:$/, '');
-        const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
-                             : namePattern.test(label));
+        const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : waiting.length > 0)
+                             ) : namePattern.test(label));
         const skip = !usable || isExcluded(el);
-        // With no label waiting, skipped or known hidden text needs no layout read.
-        if (!previous && (skip || concealed.get(el) || invisible.get(el) || blank.get(el))) continue;
-        if (!range) range = document.createRange();
-        range.selectNodeContents(node);
-        const rects = range.getClientRects();
+        const known = skip || concealed.get(el) || invisible.get(el) || blank.get(el);
+        if (!match || skip) {
+            // With no label waiting, skipped or known hidden text cannot matter.
+            if (waiting.length || !known) waiting.push({node, el, label:!skip && !match && label});
+            continue;
+        }
+        if (!waiting.length && known) continue;
+        const rects = measure(node);
         if (!rects.length) continue;
+        const r = box(rects);
         // Any other text may be the real label of the next amount, even if it
         // is wrapped, covered or faded and cannot be read itself.
-        const prior = previous;
-        previous = null;
-        if (skip || rects.length > 1) continue;
-        const r = rects[0];
-        if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
-            r.right > innerWidth || r.bottom > innerHeight) continue;
+        let prior = null;
+        while (r && !match[1] && !prior && waiting.length) {
+            const last = waiting[waiting.length - 1], found = measure(last.node);
+            if (found.length) prior = {label:last.label, el:last.el, rect:box(found)};
+            else waiting.pop();
+        }
+        waiting.length = 0;
+        if (!r) continue;
         // On a lower line, an amount outside the label's column belongs to another label.
-        const paired = match && !match[1] && prior &&
+        const paired = prior && prior.label && prior.rect &&
             r.right > prior.rect.left &&
             r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
-             (r.left < prior.rect.right && r.right > prior.rect.left));
+             (r.left < prior.rect.right && r.right > prior.rect.left)) &&
+            !hidden(prior.el) && !blank.get(prior.el);
         // An amount with no label of its own or above it needs no style read.
-        if (match && !match[1] && !paired) continue;
+        if (!match[1] && !paired) continue;
         if (hidden(el) || blank.get(el)) continue;
-        if (!match) {
-            previous = {text:label, el:el, rect:r};
-            continue;
-        }
         let name = match[1];
         if (document.elementFromPoint(r.left + r.width/2, r.top + r.height/2) !== el) continue;
         if (paired && document.elementFromPoint(prior.rect.left + prior.rect.width/2,
-                prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
+                prior.rect.top + prior.rect.height/2) === prior.el) name = prior.label;
         if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
