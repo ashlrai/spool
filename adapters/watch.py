@@ -161,13 +161,12 @@ def fingerprint(path, collect=None, before=None):
         total = 0
         while total < before[2]:
             block = stream.read(min(131072, before[2] - total))
-            require(bool(block))
+            require(0 < len(block) <= before[2] - total)
             total += len(block)
-            require(total <= before[2])
             digest.update(block)
             if collect is not None and len(collect) <= MAX:
                 collect.extend(block[: MAX + 1 - len(collect)])
-    require(total == before[2] and before == stamp(path))
+    require(before == stamp(path))
     return before, digest.digest()
 
 
