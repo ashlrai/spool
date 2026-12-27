@@ -28,7 +28,8 @@ SELECT m.guid, m.text, m.attributedBody,
  WHERE c.style = 45 AND lower(c.chat_identifier) = lower(?)
    AND m.is_from_me = 0 AND coalesce(m.item_type, 0) = 0
    AND coalesce(m.associated_message_type, 0) = 0 AND at >= ?
- ORDER BY m.date DESC, m.ROWID DESC LIMIT ?
+ ORDER BY CASE WHEN m.date > 100000000000 THEN m.date ELSE m.date * 1000000000 END DESC,
+          m.ROWID DESC LIMIT ?
 """
 
 
