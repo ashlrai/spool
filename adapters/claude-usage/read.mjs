@@ -247,6 +247,7 @@ const CHECKED_EVENTS = new Set([
 const REPORT_FIELDS = [
   "usage_report", "message", "result", "total_cost_usd", "duration_api_ms", "usage", "modelUsage",
   "permission_denials", "is_error", "tool_name", "tool_use_id", "task_id",
+  "total_lines_added", "total_lines_removed",
 ];
 
 function showsOnly(type, name) {
