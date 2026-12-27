@@ -227,7 +227,7 @@ def codex_start(args, job):
         checked = codex_stat(path)
         try:
             return started("codex", json.loads(codex_read_text(codex_thread(path))))
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, InvalidReply):
             pass
         with codex_read(path, checked) as old:
             for event in codex_events(old, "thread.started"):

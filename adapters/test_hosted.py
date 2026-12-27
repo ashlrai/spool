@@ -126,6 +126,17 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(opened.call_count, 1)
         self.assertFalse(hosted.codex_thread(path).exists())
 
+    def test_codex_recovery_ignores_an_invalid_cached_thread(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"thread.started","thread_id":"0199-synthetic"}\n')
+        hosted.codex_write_json(hosted.codex_thread(path), "../odd")
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with patch.object(hosted.subprocess, "Popen") as opened:
+            self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
+        opened.assert_not_called()
+        self.assertEqual(json.loads(hosted.codex_thread(path).read_text()), "0199-synthetic")
+
     def test_codex_recovery_checks_log_metadata_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
