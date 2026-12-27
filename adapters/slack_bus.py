@@ -134,7 +134,8 @@ def api(token, method, params):
         response = conn.getresponse()
         if response.status == 429:
             raise Hold("rate_limited", **_retry_details(response))
-        check(response.status == 200, "service_unavailable")
+        if response.status != 200:
+            raise Hold("service_unavailable", http_status=response.status)
         body = response.read(LIMIT + 1)
         check(not isinstance(response.length, int) or response.length == 0)
         data = decode(body)

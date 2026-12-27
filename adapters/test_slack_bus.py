@@ -1052,6 +1052,14 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 conn.close.assert_called_once()
 
+    def test_failed_http_responses_name_the_status_slack_returned(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 503
+            with self.assertRaisesRegex(bus.Hold, "service_unavailable") as held:
+                bus.api(TOKEN, "auth.test", {})
+        self.assertEqual(held.exception.details, {"http_status": 503})
+
     def test_connection_setup_failures_hold_and_allow_the_next_call(self):
         for failure in (OSError("setup failed"), bus.http.client.HTTPException("setup failed")):
             with self.subTest(failure=type(failure).__name__), \
