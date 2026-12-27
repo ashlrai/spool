@@ -276,8 +276,9 @@ def main(argv=None):
         if sys.stdout is None:  # print() silently discards output when started without stdout.
             raise OSError
         # A person reviews this text, so escape it only where the stream may not carry it.
-        print(json.dumps(result, ensure_ascii=getattr(sys.stdout, "encoding", None) != "utf-8"), flush=True)
-    except (OSError, ValueError, KeyboardInterrupt):
+        print(json.dumps(result, ensure_ascii=codecs.lookup(
+            getattr(sys.stdout, "encoding", None) or "ascii").name != "utf-8"), flush=True)
+    except (OSError, LookupError, ValueError, KeyboardInterrupt):
         code = 2
         close(sys.stdout)
         try:

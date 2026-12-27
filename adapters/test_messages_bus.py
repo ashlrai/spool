@@ -1686,6 +1686,19 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(stdout.closed)
             self.assertTrue(stderr.closed)
 
+    def test_uppercase_utf8_output_encoding_is_not_escaped(self):
+        class Output(io.StringIO):
+            encoding = "UTF-8"
+
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        stdout = Output()
+        with redirect_stdout(stdout), \
+                patch.object(bus, "bridge", return_value=(0, {"state": "preview", "text": "👋"})):
+            self.assertEqual(bus.main(cmd), 0)
+        self.assertEqual(json.loads(stdout.getvalue())["text"], "👋")
+        self.assertIn("👋", stdout.getvalue())
+
     def test_utf8_preview_writes_each_non_ascii_character_once(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]
