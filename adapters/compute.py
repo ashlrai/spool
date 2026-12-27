@@ -786,7 +786,7 @@ class Windows:
         path, length, memory = c.create_unicode_buffer(1024), UINT(), ProcessMemory()
         memory.cb = c.sizeof(memory)
         made, ended, kernel, user = U64(), U64(), U64(), U64()
-        known = {}  # Many processes share one program name.
+        known = {}  # Many processes run the same file.
         for pid in ids[:size.value // c.sizeof(UINT)]:
             # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
             program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
@@ -795,11 +795,13 @@ class Windows:
             try:
                 length.value = 1024
                 if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
-                    folder, _, name = path.value.rpartition("\\")
-                    command = "/.lmstudio/" if "\\.lmstudio\\" in f"\\{folder}\\".lower() else name
-                    if command not in known:
-                        known[command] = SERVER.match(command)
-                    if known[command] \
+                    file = path.value
+                    if file not in known:
+                        folder, _, name = file.rpartition("\\")
+                        command = "/.lmstudio/" if "\\.lmstudio\\" in f"\\{folder}\\".lower() else name
+                        known[file] = command if SERVER.match(command) else None
+                    command = known[file]
+                    if command \
                             and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
                             and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
                         yield memory.used, (kernel.value + user.value) / 1e7, command

@@ -1713,6 +1713,37 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(checks.match.call_count, 2)
         self.assertEqual(host.kernel.CloseHandle.call_count, len(paths))
 
+    def test_windows_running_takes_a_repeated_program_path_apart_once(self):
+        taken = []
+
+        class Program(str):
+            def rpartition(self, separator):
+                taken.append(str(self))
+                return super().rpartition(separator)
+
+        service, server = "C:\\Windows\\System32\\svchost.exe", "C:\\Ollama\\ollama.exe"
+        paths = [service] * 100 + [server] * 2
+
+        def processes(ids, _size, used):
+            ids[:len(paths)] = list(range(1, len(paths) + 1))
+            used._obj.value = 4 * len(paths)
+            return 1
+
+        def query(program, _flags, path, _length):
+            path.value = Program(paths[program.value - 1])
+            return 1
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Mock()
+        host.kernel.K32EnumProcesses.side_effect = processes
+        host.kernel.OpenProcess.side_effect = lambda _rights, _inherit, pid: pid.value
+        host.kernel.QueryFullProcessImageNameW.side_effect = query
+        with patch.object(m.c, "create_unicode_buffer", return_value=Mock()):
+            rows = list(host.running())
+        self.assertEqual([command for _memory, _seconds, command in rows], ["ollama.exe"] * 2)
+        self.assertEqual(taken, [service, server])
+        self.assertEqual(host.kernel.CloseHandle.call_count, len(paths))
+
     def test_windows_running_never_splits_program_folders_into_lists(self):
         paths = {1: "C:\\Users\\a\\.LMStudio\\bin\\node.exe", 2: "C:\\Program Files\\Vendor\\App\\worker.exe"}
         copied = []
