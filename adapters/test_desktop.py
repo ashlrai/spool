@@ -712,6 +712,25 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
 
+    def test_second_signal_does_not_interrupt_reader_cleanup(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))
+        stopped_groups = []
+
+        def stop_group(pid, _number):
+            signal.raise_signal(signal.SIGTERM)
+            signal.raise_signal(signal.SIGHUP)
+            stopped_groups.append(pid)
+
+        self.select.side_effect = lambda *args: signal.raise_signal(signal.SIGTERM)
+        self.killpg.side_effect = stop_group
+        with self.assertRaises(SystemExit) as stopped:
+            desktop.read_rows()
+        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
+        self.assertEqual(stopped_groups, [self.child.pid])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
+
     def test_hung_up_adapter_stops_swift_child_too(self):
         previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
         self.addCleanup(signal.signal, signal.SIGHUP, previous)

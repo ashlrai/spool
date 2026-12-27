@@ -118,6 +118,10 @@ def regular_file(path):
 
 
 def exit_on_signal(number, _frame):
+    # A second signal must not interrupt the cleanup that stops the reader group.
+    for other in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(other) == exit_on_signal:
+            signal.signal(other, signal.SIG_IGN)
     raise SystemExit(128 + number)
 
 
