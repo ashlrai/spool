@@ -254,12 +254,11 @@ class Pins:
                     changed = (info.st_dev, info.st_ino) != before[:2]
                 if changed:
                     require(path.resolve(strict=True) == target)
+                    now = None
                     if path in self.verify_files:
                         now = stamp(target)
                         require(now[5] == 1)
-                        now, current = fingerprint(target, None, now)
-                    else:
-                        now, current = fingerprint(target)
+                    now, current = fingerprint(target, None, now)
                     require(digest == current)
             except PermissionError:
                 raise Refused("unreadable", kind) from None
