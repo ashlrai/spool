@@ -711,7 +711,11 @@ def answer(args):
         said = act(args, job)
         return said if args.action == "look" else dict(state="stopped")
     except (Refused, InvalidReply) as no:
-        return dict(state=fallback, why=str(no))
+        why = str(no)
+        if isinstance(no, InvalidReply) and PAGES[args.maker] not in why:
+            next_step = "check" if args.action == "look" else "stop"
+            why = f"{why} Open {PAGES[args.maker]} to {next_step} the session."
+        return dict(state=fallback, why=why)
     except Exception as failed:
         if args.action == "stop":
             return dict(state=fallback, why=f"Spool could not confirm that the {args.maker} session stopped. "

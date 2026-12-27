@@ -2167,6 +2167,8 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual(said["state"], state)
                     self.assertIn(why, said["why"])
                     self.assertIn(hosted.DEVIN, said["why"])
+                    next_step = "check" if action == "look" else "stop"
+                    self.assertIn(f"Open {hosted.PAGES['devin']} to {next_step} the session.", said["why"])
 
     def test_a_failed_look_says_why_and_where_to_check(self):
         self.replies = [(500, {})]
