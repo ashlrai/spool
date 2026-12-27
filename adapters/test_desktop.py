@@ -327,6 +327,20 @@ class DesktopTests(unittest.TestCase):
                 "Restore the original file or use an offline mode listed in --help.\n",
             )
 
+    def test_nonlist_helper_output_is_named(self):
+        for payload in (b"{}", b"null", b"0", b"\"rows\""):
+            with self.subTest(payload=payload):
+                self.read.side_effect = [payload, b""]
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No display reading. desktop.swift did not print a list of quota rows. "
+                    "Restore the original file or use an offline mode listed in --help.\n",
+                )
+
     def test_deeply_nested_helper_output_is_named(self):
         self.read.side_effect = [b"[]", b""]
         out, err = io.StringIO(), io.StringIO()
