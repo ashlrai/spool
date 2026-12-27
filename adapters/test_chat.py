@@ -781,6 +781,15 @@ class ChatTests(unittest.TestCase):
             m.add_attachment("stop\n", subtype=file, filename="notes", disposition="inline")
             self.assertEqual(box.parse(bytes(m))["text"], want, file)
 
+    def test_an_inline_file_with_an_empty_filename_is_not_read(self):
+        box = chat.Email(EMAIL)
+        m = EmailMessage()
+        m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
+        m["Date"] = format_datetime(datetime.now(timezone.utc))
+        m.set_content("<p>status</p>", subtype="html")
+        m.add_attachment("stop\n", filename="", disposition="inline")
+        self.assertEqual(box.parse(bytes(m))["text"], "status")
+
     def test_html_mail_does_not_read_hidden_elements(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><div hidden><p>stop</p></div><p>done</p>"

@@ -857,7 +857,7 @@ class Email:
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             for part in m.walk():
                 # An attached file is not the owner's words, even when shown inline.
-                if part.get_filename():
+                if part.get_filename() is not None:
                     del part["Content-Disposition"]
                     part["Content-Disposition"] = "attachment"
             part = m.get_body(("plain",))
