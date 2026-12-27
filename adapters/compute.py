@@ -335,7 +335,11 @@ def running():
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
             timer = threading.Timer(5, ps.kill)
             timer.start()
-            for line in ps.stdout:
+            # A command can be megabytes long. Its program is named at the start.
+            while line := ps.stdout.readline(16 * 1024):
+                rest = line
+                while len(rest) == 16 * 1024 and not rest.endswith(b"\n"):
+                    rest = ps.stdout.readline(16 * 1024)
                 fields = PS_FIELDS.match(line)
                 if not fields:
                     continue

@@ -400,7 +400,7 @@ class ComputeTests(unittest.TestCase):
         lines = [Line(f"1024 0:01.00 worker{number}\n".encode()) for number in range(12)]
         lines += [Line(f"1024 0:01.00 caf\u00e9{number}\n".encode()) for number in range(12)]
         lines.append(Line(b"1024 0:01.00 omlx-server\n"))
-        output = contextlib.nullcontext(Mock(stdout=iter(lines), returncode=0))
+        output = contextlib.nullcontext(Mock(stdout=Mock(readline=Mock(side_effect=lines + [b""])), returncode=0))
         with patch.object(m.subprocess, "Popen", return_value=output):
             rows = list(m.running())
         self.assertEqual(len(decodes), 1)
@@ -421,7 +421,7 @@ class ComputeTests(unittest.TestCase):
         lines = [Line(f"1024 0:01.00 worker{number} --use ollama serve\n".encode())
                  for number in range(12)]
         lines.append(Line(b"1024 0:01.00 omlx-server\n"))
-        output = contextlib.nullcontext(Mock(stdout=iter(lines), returncode=0))
+        output = contextlib.nullcontext(Mock(stdout=Mock(readline=Mock(side_effect=lines + [b""])), returncode=0))
         with patch.object(m.subprocess, "Popen", return_value=output):
             rows = list(m.running())
         self.assertEqual(len(decodes), 1)
@@ -440,7 +440,7 @@ class ComputeTests(unittest.TestCase):
                 return super().decode(*args)
 
         line = Line(b"1024 0:01.00 omlx-server --api-key private\n")
-        output = contextlib.nullcontext(Mock(stdout=iter([line]), returncode=0))
+        output = contextlib.nullcontext(Mock(stdout=Mock(readline=Mock(side_effect=[line, b""])), returncode=0))
         with patch.object(m.subprocess, "Popen", return_value=output):
             rows = list(m.running())
         self.assertEqual(decodes, [b"omlx-server "])
@@ -458,7 +458,7 @@ class ComputeTests(unittest.TestCase):
                 decoded.append(bytes(self))
                 return super().decode(*args)
 
-        output = contextlib.nullcontext(Mock(stdout=iter([Line(b"1024 0:01.00 omlx-server\n")]), returncode=0))
+        output = contextlib.nullcontext(Mock(stdout=Mock(readline=Mock(side_effect=[Line(b"1024 0:01.00 omlx-server\n"), b""])), returncode=0))
         with patch.object(m.subprocess, "Popen", return_value=output):
             self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
         self.assertEqual(decoded, [b"omlx-server"])
@@ -525,6 +525,24 @@ class ComputeTests(unittest.TestCase):
             tracemalloc.stop()
         self.assertLess(peak, 400_000)
 
+    def test_a_huge_command_line_is_never_held_whole(self):
+        child = "print('1024 0:01.00 omlx-server ' + 'x' * 4_000_000); print('1024 0:02.00 ollama serve')"
+        real = subprocess.Popen
+
+        def ps(_command, **kwargs):
+            kwargs.pop("env")
+            return real([sys.executable, "-I", "-S", "-c", child], **kwargs)
+
+        tracemalloc.start()
+        try:
+            with patch.object(m.subprocess, "Popen", side_effect=ps):
+                rows = list(m.running())
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(rows, [(1024**2, 1.0, "omlx-server"), (1024**2, 2.0, "ollama")])
+        self.assertLess(peak, 400_000)
+
     def test_running_keeps_the_ps_timeout_active_while_waiting_for_exit(self):
         events = []
 
@@ -558,7 +576,7 @@ class ComputeTests(unittest.TestCase):
 
         events.clear()
         class Broken:
-            def __iter__(self):
+            def readline(self, _limit):
                 raise OSError("input failed")
 
         bad = Process()
