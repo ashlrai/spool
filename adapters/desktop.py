@@ -488,7 +488,15 @@ def main(argv):
         return 0
     except Exception as exc:
         if sys.stderr is not None:
-            print(exc if isinstance(exc, Failure) else error_map().get(type(exc), message), file=sys.stderr)
+            text = exc if isinstance(exc, Failure) else error_map().get(type(exc), message)
+            try:
+                print(text, file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                # Closing drops unwritten text, as for standard output above.
+                try:
+                    sys.stderr.close()
+                except (AttributeError, OSError, ValueError):
+                    pass
         return 1
 
 

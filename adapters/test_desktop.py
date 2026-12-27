@@ -1054,6 +1054,23 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.launch.assert_not_called()
 
+    def test_unwritable_stderr_still_returns_failure(self):
+        class BlockedError:
+            closed = False
+
+            def write(self, _text):
+                raise BrokenPipeError()
+
+            def close(self):
+                self.closed = True
+
+        out, blocked = io.StringIO(), BlockedError()
+        with patch("desktop.sys.stderr", blocked), redirect_stdout(out):
+            self.assertEqual(desktop.main([]), 1)
+        self.assertTrue(blocked.closed)
+        self.assertEqual(out.getvalue(), "")
+        self.launch.assert_not_called()
+
     def test_unlisted_command_is_named(self):
         def failure(argv):
             out, err = io.StringIO(), io.StringIO()
