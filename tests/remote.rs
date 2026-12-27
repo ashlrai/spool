@@ -1572,7 +1572,10 @@ esac
     assert!(factory.root().join("changed").exists());
     assert!(!out.status.success());
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("Could not check whether Tailscale kept the change"), "{said}");
+    assert!(
+        said.contains("Could not check whether Tailscale kept the change"),
+        "{said}"
+    );
 }
 
 #[cfg(unix)]
