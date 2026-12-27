@@ -285,8 +285,8 @@ test('a session in the cloud is one more agent at work, and says where to look',
   const now=page.getByRole('region',{name:'Working now'})
   await expect(now.locator('.agentLabel')).toHaveText(['Claude subscriptionIn the cloud','Claude subscriptionIn the cloud'])
   await expect(now.getByRole('button',{name:/Steer/})).toHaveCount(0)
-  await expect(now.getByRole('button',{name:'Claude Cloud, Improve mean, writes, 10m. Show how it stands'})).toBeVisible()
-  await now.getByRole('button',{name:'Claude Cloud, Improve mean, checks, 5m. Show how it stands'}).click()
+  await expect(now.getByRole('button',{name:'Claude Cloud, Improve mean, hosted session, writes, 10m. Show how it stands'})).toBeVisible()
+  await now.getByRole('button',{name:'Claude Cloud, Improve mean, hosted session, checks, 5m. Show how it stands'}).click()
   const sheet=page.getByRole('dialog',{name:'Improve mean 2'})
   await expect(sheet).toContainText('The checks on GitHub have not finished.')
   // The app opens no browser, so a link is copied.
