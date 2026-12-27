@@ -174,9 +174,8 @@ def open_source(path, limit):
         # descriptor stat exposes change time. Compare creation time at
         # open, then use the descriptor's own metadata for the read check.
         stamp = "st_birthtime_ns" if os.name == "nt" else "st_ctime_ns"
-        require(os.path.samestat(info, current) and stat.S_ISREG(current.st_mode)
-                and current.st_nlink == 1 and info.st_size == current.st_size
-                and info.st_mtime_ns == current.st_mtime_ns
+        require(os.path.samestat(info, current) and current.st_nlink == 1
+                and info.st_size == current.st_size and info.st_mtime_ns == current.st_mtime_ns
                 and getattr(info, stamp, info.st_ctime_ns) == getattr(current, stamp, current.st_ctime_ns),
                 "source_changed")
     except BaseException:
