@@ -160,7 +160,9 @@ pub(super) fn dispatch(
     exists(&lockfile)?;
     let _lock = lock(&lockfile).context("team response already in progress")?;
     let team = get(pool, state)?;
-    let msg = team.messages.get(&opts.id).context("unknown handoff")?;
+    let msg = team.messages.get(&opts.id).with_context(|| {
+        format!("unknown handoff {}; run spool team status to find a message ID", opts.id)
+    })?;
     ensure!(
         msg.from == OPERATOR && msg.receipt.is_none() && msg.relay.is_none(),
         "only operator requests may start a worker"

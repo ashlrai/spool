@@ -2047,6 +2047,22 @@ fn project_instructions_are_bounded_and_selected_by_name() {
 }
 
 #[test]
+fn a_missing_handoff_names_the_id_and_where_to_find_valid_ids() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("present", "operator", "primary", None, "Please review.");
+    let err = f.cli(
+        &["team", "respond", "--id", "missing", "--all-in", "--live"],
+        "",
+        2,
+    );
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("unknown handoff missing"), "{message}");
+    assert!(message.contains("spool team status"), "{message}");
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn a_named_response_consumes_one_reservation_and_delivers_one_checked_reply() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
