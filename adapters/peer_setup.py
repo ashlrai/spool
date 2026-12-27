@@ -116,13 +116,16 @@ def read(folder, name):
         raise Unsafe(f"~/{FOLDER}/{name} must be a file of 1 byte to 1 MiB with one link and no special mode bits, "
                      "that you own and can read and only you can write; fix it or move it elsewhere, then retry") from None
     seen = stamp(before)
+
+    def check(info):
+        unchanged(info is not None and stamp(info) == seen
+                  and info.st_ctime_ns == before.st_ctime_ns)
+
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except OSError as error:
         if error.errno in (errno.EACCES, errno.EPERM, errno.ENXIO, errno.EOPNOTSUPP):
-            current = lookup(folder, name)
-            unchanged(current is not None and stamp(current) == seen
-                      and current.st_ctime_ns == before.st_ctime_ns)
+            check(lookup(folder, name))
         if error.errno != errno.ELOOP:
             raise
         raise Changed() from error
@@ -132,10 +135,6 @@ def read(folder, name):
         os.close(fd)
         raise Changed() from error
     with source:
-        def check(info):
-            unchanged(info is not None and stamp(info) == seen
-                      and info.st_ctime_ns == before.st_ctime_ns)
-
         check(os.fstat(fd))
         data = source.read(before.st_size + 1)
         unchanged(len(data) == before.st_size)
@@ -368,23 +367,22 @@ def setup(worker_sha256, expected, payload_hex):
                     return "busy", None, None
                 time.sleep(0.1)
 
-        backup = None
-        published_fence = None
+        kept = {}
 
         def guard():
             for parent, name, seen in ((None, home, root_id), (root, FOLDER, folder_id)):
                 current = lookup(parent, name)
                 unchanged(current is not None and identity(current) == seen)
                 owned(current)
-            if published_fence is not None:
-                current = lookup(folder, BESIDE)
-                unchanged(current is not None and stamp(current) == published_fence[0]
-                          and current.st_ctime_ns == kept_fence.st_ctime_ns)
-            if backup is not None:
+            for name, seen in kept.items():
                 # Any write or change of mode moves ctime, so the bytes need no second read.
-                current = lookup(folder, backup_name)
-                unchanged(current is not None and stamp(current) == backup[0]
-                          and current.st_ctime_ns == kept.st_ctime_ns)
+                current = lookup(folder, name)
+                unchanged(current is not None and (stamp(current), current.st_ctime_ns) == seen)
+
+        def keep(name, published):
+            info = lookup(folder, name)
+            unchanged(info is not None and read(folder, name) == published)
+            kept[name] = published[0], info.st_ctime_ns
 
         guard()
         previous = read(folder, WORKER)
@@ -437,9 +435,7 @@ def setup(worker_sha256, expected, payload_hex):
             os.fsync(root)
         if stale:
             # First, so that a new worker never meets an old one.
-            published_fence = publish(folder, BESIDE, fence_data, fence, guard)
-            kept_fence = lookup(folder, BESIDE)
-            unchanged(kept_fence is not None and read(folder, BESIDE) == published_fence)
+            keep(BESIDE, publish(folder, BESIDE, fence_data, fence, guard))
         if old == worker_sha256:
             prune()
             return "upgraded", old, old
@@ -463,8 +459,7 @@ def setup(worker_sha256, expected, payload_hex):
                 finally:
                     os.close(fd)
                 os.fsync(folder)
-            kept = lookup(folder, backup_name)
-            unchanged(kept is not None and read(folder, backup_name) == backup)
+            keep(backup_name, backup)
         publish(folder, WORKER, payload, previous, guard)
         prune()
         return "upgraded" if old else "installed", worker_sha256, old
