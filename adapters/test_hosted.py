@@ -1192,6 +1192,24 @@ class CodexTests(unittest.TestCase):
                 hosted.codex_read_text(path)
         opened.assert_not_called()
 
+    def test_codex_read_rejects_a_hard_link_added_before_open(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text("this job")
+        other = self.root / "other-job"
+        real, files = Path.open, []
+
+        def linked(target, *args, **options):
+            os.link(target, other)
+            file = real(target, *args, **options)
+            files.append(file)
+            return file
+
+        with patch.object(Path, "open", linked), self.assertRaises(OSError):
+            hosted.codex_read_text(path)
+        self.assertTrue(files[0].closed)
+        self.assertEqual(other.read_text(), "this job")
+
     def test_codex_read_rejects_a_log_swapped_before_open(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

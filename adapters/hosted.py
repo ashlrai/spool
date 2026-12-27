@@ -111,7 +111,7 @@ def codex_read(path, checked=None):
         checked = codex_stat(path)
     file = path.open("rb")
     opened = os.fstat(file.fileno())
-    if (checked.st_dev, checked.st_ino) != (opened.st_dev, opened.st_ino):
+    if (checked.st_dev, checked.st_ino) != (opened.st_dev, opened.st_ino) or opened.st_nlink != 1:
         file.close()
         raise OSError("The file changed while it was opened.")
     return file
