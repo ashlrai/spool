@@ -2110,6 +2110,47 @@ fn example_drops_the_panic_hook_in_a_process_of_its_own() {
 }
 
 #[test]
+fn an_example_that_drops_the_panic_hook_does_not_print_itself() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "example_fingerprint_panic_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-own-text"), "{log}");
+    assert!(
+        log.contains("panic while preparing examples, example 1 in the supplied list"),
+        "{log}"
+    );
+}
+
+#[test]
+#[ignore]
+fn example_fingerprint_panic_in_a_process_of_its_own() {
+    struct Example;
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            drop(std::panic::take_hook());
+            b"private-own-text"
+        }
+    }
+    let failed = std::panic::catch_unwind(|| {
+        odd::each_with(
+            vec![Example],
+            |_| true,
+            std::time::Duration::from_secs(60),
+            |text| panic!("invalid input: {}", String::from_utf8_lossy(text)),
+        );
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn a_reader_timeout_prints_its_diagnostic_instead_of_hiding_it() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

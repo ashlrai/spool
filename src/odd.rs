@@ -507,6 +507,11 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // An example may have replaced the hook before the next one is read.
             let valid = valid.into_iter().inspect(|_| hide_reader_panics());
+            // So may the example or reader that ran just before a fingerprint.
+            let fingerprint = |text: &[u8]| {
+                hide_reader_panics();
+                fingerprint(text)
+            };
             let (bytes, unique, runs) =
                 pack_until(valid, &fingerprint, &stopped, &preparing, &reading_example);
             if stopped.load(Ordering::Acquire) {
@@ -544,7 +549,6 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     making_text.store(true, Ordering::Release);
                     odd.fill_with(total, pick, &mut text);
-                    hide_reader_panics();
                     let key = fingerprint(&text);
                     if stopped.load(Ordering::Acquire) {
                         return None;
