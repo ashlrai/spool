@@ -354,6 +354,18 @@ class GlmTests(unittest.TestCase):
         self.response.read.assert_not_called()
         self.assertEqual(self.connection.close.call_count, 3)
 
+    def test_unsupported_http_version_says_the_response_is_malformed(self):
+        self.connection.getresponse.side_effect = glm_usage.http.client.UnknownProtocol(PRIVATE)
+        for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(
+                    envelope(SHORT),
+                    *args,
+                    reason="malformed HTTP response. Try again later.",
+                )
+        self.response.read.assert_not_called()
+        self.assertEqual(self.connection.close.call_count, 3)
+
     def test_deadline_while_connecting_does_not_try_the_next_address(self):
         tried = []
 

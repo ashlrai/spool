@@ -530,7 +530,7 @@ def main(argv):
         reason = "The quota server closed the connection before sending a response. Try again."
     except http.client.LineTooLong:
         reason = "The quota server sent an oversized HTTP line. Try again later."
-    except http.client.BadStatusLine:
+    except (http.client.BadStatusLine, http.client.UnknownProtocol):
         reason = "The quota server sent a malformed HTTP response. Try again later."
     except ConnectionRefusedError:
         reason = "The connection to api.z.ai was refused. Check your network and firewall settings, then try again."
