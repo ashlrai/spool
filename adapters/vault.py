@@ -460,11 +460,7 @@ class Door(BaseHTTPRequestHandler):
             for n in v.split(",")
             if n.strip()
         ]
-        if (
-            any(n not in ("identity", "chunked") for n in codings)
-            or codings.count("chunked") > 1
-            or (transfer_encodings and (not codings or codings[-1] != "chunked"))
-        ):
+        if transfer_encodings and not re.fullmatch(r"(?:identity,)*chunked", ",".join(codings)):
             raise Refused(400, "the Transfer-Encoding header is not valid; use chunked once as the final coding, or omit the header")
         chunked = "chunked" in codings
         lengths = self.headers.get_all("Content-Length", ())
