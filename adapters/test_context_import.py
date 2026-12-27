@@ -850,6 +850,14 @@ class Import(unittest.TestCase):
             self.assertGreaterEqual(len(patterns), size)
             self.assertEqual(len({id(pattern) for pattern in patterns}), 1)
 
+    def test_heading_scan_walks_back_over_wrapped_text_once(self):
+        for size in (20, 200):
+            chosen = ["# Summary", "- item", *(["  wrapped text", "==="] * size)]
+            with self.subTest(size=size), \
+                    mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
+                self.assertEqual(converter.section([*chosen, "# Other"], "Summary"), chosen)
+                self.assertLessEqual(match.call_count, 5 * size)
+
     def test_heading_scan_skips_underlines_outside_the_selected_section(self):
         before = [line for i in range(50) for line in (f"Before {i}", "---")]
         after = [line for i in range(50) for line in (f"After {i}", "===")]

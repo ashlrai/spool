@@ -395,6 +395,7 @@ def chatgpt(raw, args):
 def section(lines, title):
     start = depth = end = None
     fence, inset = None, 0
+    known = top = 0
     # An equals-sign line that did not end the section is plain text.
     text = (r" {0,3}(?!(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$"
             r"|#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]|-+[ \t]*$|`{3}|~{3})[^ \t]")
@@ -450,6 +451,10 @@ def section(lines, title):
                 first = i - 1
                 while first and lines[first - 1] and re.match(wrap, lines[first - 1]):
                     first -= 1
+                    # An earlier walk already found where this text starts.
+                    if first == known:
+                        first = top
+                known, top = i - 1, first
                 # Text that continues a list item or quote is no heading, so the line is a divider.
                 if not lines[first - 1] or not re.match(item, lines[first - 1]):
                     # Indented code before the text is not part of the heading.
