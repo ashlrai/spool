@@ -398,8 +398,10 @@ func grokRows<Element>(
             }
             continue
         case "AXLevelIndicator", "AXProgressIndicator":
-            if scope == .weekly {
+            if scope == .weekly || role == "AXProgressIndicator" {
                 try check(field(node,kAXElementBusyAttribute) == nil)
+            }
+            if scope == .weekly {
                 bars.append((node,role))
             }
             continue

@@ -889,6 +889,11 @@ do {
 }
 panel.items.removeLast()
 button.fields["AXTitle"] = label
+main.items.append(busySpinner)
+precondition(result() == nil)
+busySpinner.fields[kAXElementBusyAttribute] = nil
+precondition(result() == expected)
+main.items.removeLast()
 let busyText = Node("AXStaticText")
 busyText.fields["AXValue"] = "Loading"
 busyText.fields[kAXElementBusyAttribute] = "busy"
