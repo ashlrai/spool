@@ -576,7 +576,12 @@ def main():
         help="meter label=window (use weekly=WINDOW for grok, credit=WINDOW for anthropic and openai); "
         "WINDOW is 1-96 letters, digits, '_' or '-'",
     )
-    args = cli.parse_args()
+    args, unknown = cli.parse_known_args()
+    if unknown:
+        # The value of a misspelled option may be a private account or grant name.
+        raise InvalidCommand("unrecognized arguments: " + " ".join(
+            arg.split("=", 1)[0] if arg.startswith("-") else "VALUE" for arg in unknown
+        ))
     if (args.account is not None) != (args.source in ("anthropic", "openai")):
         raise InvalidCommand(
             "--account is required for anthropic and openai and not allowed for claude or grok"

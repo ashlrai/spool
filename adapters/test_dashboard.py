@@ -2182,6 +2182,25 @@ class Dashboard(unittest.TestCase):
             self.assertIn(f"argument {argument}: invalid choice", raised.exception.code)
             self.assertIn("Run --help", raised.exception.code)
 
+    def test_values_of_unknown_options_never_reach_the_log(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for options, expected in (
+            (["--acount", "private-name"], "unrecognized arguments: --acount VALUE."),
+            (["--acount=private-name"], "unrecognized arguments: --acount."),
+            (["--account", "Example", "private-name"], "unrecognized arguments: VALUE."),
+        ):
+            argv = [
+                "dashboard.py", "openai", "--browser", "safari",
+                "--timezone", "America/New_York", "--map", "credit=grant", *options,
+            ]
+            with self.subTest(options=options), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertNotIn("private-name", raised.exception.code)
+            self.assertIn(expected, raised.exception.code)
+
     def test_invalid_command_names_the_failing_option(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
