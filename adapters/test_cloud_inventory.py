@@ -1888,6 +1888,22 @@ class InventoryTests(unittest.TestCase):
         child.wait.assert_called_once_with(timeout=0.3)
         child.stdout.close.assert_called_once_with()
 
+    def test_windows_timeout_without_ctypes_still_stops_the_cli(self):
+        child = Mock(returncode=None, pid=42)
+        task = Mock()
+        task.result.side_effect = FutureTimeout()
+        with patch.dict(sys.modules, {"ctypes": None}), \
+                patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", True), \
+                patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                patch.object(subprocess, "Popen", return_value=child), \
+                patch.object(subprocess, "run") as kill, \
+                patch.object(cloud, "background", return_value=task):
+            with self.assertRaises(FutureTimeout):
+                cloud.run(self.root / "codex", ["--help"], self.root, time.monotonic() + 5)
+        kill.assert_called_once()
+        self.assertEqual(Path(kill.call_args[0][0][0]).name, "taskkill.exe")
+        child.kill.assert_called_once_with()
+
     def test_timed_out_cli_group_is_signalled_once(self):
         child = Mock(returncode=None, pid=42)
         task = Mock()

@@ -172,7 +172,10 @@ def validated_system_root(value):
 
 def system_directory():
     # Windows itself says where it is installed; SystemRoot can be forged.
-    import ctypes
+    try:
+        import ctypes
+    except ImportError:  # An application control policy can block its library.
+        return Path(r"C:\Windows\System32")
     buffer = ctypes.create_unicode_buffer(260)
     if hasattr(ctypes, "windll"):
         ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
