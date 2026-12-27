@@ -1223,7 +1223,10 @@ impl Server {
                 hand_over: false,
             },
             "cancel" => queue::Command::Cancel { id: job()? },
-            "retry" => queue::Command::Retry { id: job()? },
+            "retry" => {
+                self.reviewed()?;
+                queue::Command::Retry { id: job()? }
+            }
             _ => bail!("Unknown action. Choose pause, resume, checkpoint, cancel or retry"),
         };
         // Only an ID that was checked goes into the record.

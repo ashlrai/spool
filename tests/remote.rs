@@ -2432,6 +2432,32 @@ fn a_phone_does_not_resume_the_loop_after_the_pool_changed() {
 }
 
 #[test]
+fn a_phone_does_not_retry_a_job_after_the_pool_changed() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    hold(&factory, "job");
+    let status = || factory.get("/api/state", &token).1["jobs"][0]["status"].clone();
+    let held = status();
+    let retry = || factory.post("/api/queue", &token, json!({"action":"retry","id":"job"}));
+
+    let path = factory.root().join("pool.json");
+    let reviewed = fs::read_to_string(&path).unwrap();
+    fs::write(&path, reviewed.replace("\"limit\":30", "\"limit\":31")).unwrap();
+    let (code, said) = retry();
+    assert_eq!(code, 409, "{said}");
+    assert_eq!(
+        said["error"],
+        "The pool changed. Review it in Spool on your computer"
+    );
+
+    fs::write(&path, reviewed).unwrap();
+    assert_eq!(status(), held);
+    assert_eq!(retry().0, 200);
+    assert_ne!(status(), held);
+}
+
+#[test]
 fn a_json_post_with_uppercase_or_spaced_content_type_is_accepted() {
     let factory = Factory::new(&[]);
     let token = factory.join();
