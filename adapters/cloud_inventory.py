@@ -313,8 +313,9 @@ def cached_help_fields(text, usage, windows):
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)*--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     seen = set()
-    # Only a page naming a table can list commands: do not walk the others.
-    named = re.search(r"(?i)(?:commands|sessions):", plain)
+    # Only a page with a table's heading can list commands: do not walk the
+    # others, even when an option's description mentions the word.
+    named = re.search(r"(?im)^(?=\S).*(?:commands|sessions):[^\S\n]*$", plain)
     for line in plain.splitlines() if named else ():
         if section and (not line or line.isspace()):
             section = False

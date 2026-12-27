@@ -1483,6 +1483,26 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, set())
         self.assertEqual(len(walked), 0)
 
+    def test_help_only_mentioning_commands_in_descriptions_is_not_walked(self):
+        walked = []
+
+        class Text(str):
+            def splitlines(self):
+                lines = super().splitlines()
+                walked.extend(lines)
+                return lines
+
+        text = Text("Usage: codex exec [OPTIONS]\nOptions:\n"
+                    + "  --allow <rule>  Shell commands: which to allow\n" * 1000)
+        flags, commands = cloud.help_fields(text, "codex exec")
+        self.assertEqual(flags, {"allow"})
+        self.assertEqual(commands, set())
+        self.assertEqual(len(walked), 0)
+        _, commands = cloud.help_fields(
+            Text("Usage: codex exec [OPTIONS]\nAvailable COMMANDS: \t\n  resume  Resume\n"), "codex exec")
+        self.assertEqual(commands, {"resume"})
+        self.assertEqual(len(walked), 3)
+
     def test_blank_line_ends_a_command_table(self):
         top = ("Commands:\n  sessions  List sessions\n\n"
                "  cloud  mentioned outside the table\nOptions:\n  -p, --single [prompt]\n")
