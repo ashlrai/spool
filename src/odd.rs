@@ -9,7 +9,7 @@ use std::{
     ops::Range,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -352,7 +352,7 @@ fn fingerprint(text: &[u8]) -> [u64; 2] {
 }
 
 /// Readers have run. Threads they start can outlive them and have no flag of their own.
-static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static READING: AtomicUsize = AtomicUsize::new(0);
 
 type Outcome = Option<Result<usize, usize>>;
 type Hook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync>;
@@ -441,11 +441,11 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let (done, end) = mpsc::channel();
     let now = given.clone();
     let stopped = stop.clone();
-    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = Arc::new(AtomicUsize::new(0));
     let packed_runs = runs.clone();
-    let example = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let example = Arc::new(AtomicUsize::new(0));
     let reading_example = example.clone();
-    let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let prepared = Arc::new(AtomicUsize::new(0));
     let preparing = prepared.clone();
     let refused = Arc::new(AtomicBool::new(false));
     let reader_refused = refused.clone();
@@ -692,23 +692,20 @@ impl Positions {
 pub(crate) fn pack<S: AsRef<[u8]>>(
     valid: Vec<S>,
     stopped: &AtomicBool,
-    prepared: &std::sync::atomic::AtomicUsize,
-    example: &std::sync::atomic::AtomicUsize,
+    prepared: &AtomicUsize,
+    example: &AtomicUsize,
 ) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
-    pack_until(
-        valid,
-        fingerprint,
-        Some(stopped),
-        Some(prepared),
-        Some(example),
-    )
+    pack_until(valid, fingerprint, stopped, prepared, example)
 }
 
 pub(crate) fn pack_with<S: AsRef<[u8]>>(
     valid: Vec<S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
 ) -> (Vec<u8>, Vec<Range<usize>>, usize) {
-    let (bytes, unique, runs) = pack_until(valid, fingerprint, None, None, None);
+    // Nobody stops or watches this one.
+    let never = AtomicBool::new(false);
+    let unread = AtomicUsize::new(0);
+    let (bytes, unique, runs) = pack_until(valid, fingerprint, &never, &unread, &unread);
     let total = runs.last().map_or(0, |&(_, end)| end);
     let mut ranges = Vec::with_capacity(total);
     for (id, end) in runs {
@@ -720,9 +717,9 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
 fn pack_until<S: AsRef<[u8]>>(
     valid: Vec<S>,
     fingerprint: impl Fn(&[u8]) -> [u64; 2],
-    stopped: Option<&AtomicBool>,
-    prepared: Option<&std::sync::atomic::AtomicUsize>,
-    example: Option<&std::sync::atomic::AtomicUsize>,
+    stopped: &AtomicBool,
+    prepared: &AtomicUsize,
+    example: &AtomicUsize,
 ) -> (Vec<u8>, Vec<(Range<usize>, usize)>, Vec<(usize, usize)>) {
     let mut bytes = Vec::new();
     let mut unique: Vec<(Range<usize>, usize)> = Vec::new();
@@ -731,20 +728,16 @@ fn pack_until<S: AsRef<[u8]>>(
     let mut addresses: HashMap<(usize, usize), usize> = HashMap::new();
     let mut position = 0usize;
     for text in valid {
-        if stopped.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+        if stopped.load(Ordering::Acquire) {
             break;
         }
         position += 1;
-        if let Some(example) = example {
-            example.store(position, Ordering::Release);
-        }
+        example.store(position, Ordering::Release);
         let text = text.as_ref();
-        if stopped.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+        if stopped.load(Ordering::Acquire) {
             break;
         }
-        if let Some(prepared) = prepared {
-            prepared.fetch_add(1, Ordering::Release);
-        }
+        prepared.fetch_add(1, Ordering::Release);
         // Keep every position for seeded picks. Consecutive copies need no hash.
         if let Some((last_id, end)) = runs.last_mut()
             && &bytes[unique[*last_id].0.clone()] == text
