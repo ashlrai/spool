@@ -784,6 +784,20 @@ fn recorded(pool: &Pool, l: &Ledger, e: &Evidence, p: &Panel, at: u64) -> bool {
         }
 }
 
+/// Whether the usage history already holds what this reading says of Duet.
+fn in_history(state: &Path, p: &Panel) -> bool {
+    let history = crate::leftover::load(state);
+    p.duet.iter().all(|(id, r)| {
+        history.get(id.as_str()).is_some_and(|levels| {
+            levels.contains(&crate::leftover::Level::new(
+                p.observed_at,
+                r.remaining_bps.into(),
+                r.reset_at,
+            ))
+        })
+    })
+}
+
 fn record_missed(state: &Path, at: u64, why: String) -> Result<()> {
     if same_missed(Ledger::load(state)?.claude_page.as_ref(), at, &why) {
         return Ok(());
@@ -1125,7 +1139,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                         decide(pool, &key, &mut ledger, &p, at, options.refresh, duet)?;
                     if !observed.duet
                         // A rejected reading can still contribute to the usage history.
-                        && ledger.heard.is_empty()
+                        && (ledger.heard.is_empty() || in_history(state, &p))
                         && observed == prev
                         && (!duet
                             || same_missed(

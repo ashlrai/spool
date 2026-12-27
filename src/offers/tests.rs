@@ -3369,6 +3369,10 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
     assert!(saved.unavailable.contains("duet-day"));
     assert_eq!(saved.failures["duet-day"].at, at);
     assert!(saved.failures["duet-day"].passive);
+    for _ in 0..20 {
+        assert_eq!(capture_view(&view)["offer"], initial["offer"]);
+    }
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
     let history = crate::leftover::load(dir.path());
     for id in ["duet-day", "duet-week"] {
         assert_eq!(saved.usage.observed_at(id), None);
@@ -3382,6 +3386,11 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
             )]
         );
     }
+
+    // Other numbers from the same second are still recorded.
+    view.duet.get_mut("duet-day").unwrap().remaining_bps = 6000;
+    capture_view(&view);
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 2);
 }
 
 #[test]
