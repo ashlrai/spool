@@ -6,7 +6,6 @@ import { pacePanel } from './pace.mjs'
 const REPO = 'https://github.com/ashlrai/spool'
 const HOUR = 3600e3, DAY = 24 * HOUR, WEEK = 7 * DAY, MONDAY = 4 * DAY
 const SHORT = { month: 'short', year: 'numeric' }
-const STARS = 10 // Fewer make no curve.
 
 const whole = n => n.toLocaleString('en-US')
 const some = (n, one, more = `${one}s`) => `${whole(n)} ${n === 1 ? one : more}`
@@ -81,7 +80,7 @@ ${n.lent.map(({ login, agents, changes }) => `| [${login}](https://github.com/${
 
 ## Who likes it
 
-${n.stars ? `${some(n.stars, 'person has', 'people have')} given Spool a star` : 'Nobody has given Spool a star yet'}. [Give it one](${REPO}) if you want others to find it.
+${Number.isSafeInteger(n.stars) && n.stars >= 0 ? `${some(n.stars, 'GitHub star')} in the dated count` : 'GitHub star count unavailable'}. [Star Spool on GitHub](${REPO}) if you want others to find it.
 
 ${n.projects_with_topic ? `${some(n.projects_with_topic, 'project says', 'projects say')} that Spool works on it` : 'No project has said yet that Spool works on it'}. Spool sends nothing home, so we only know what somebody wants to be known: give your project [the topic \`built-with-spool\`](https://github.com/topics/built-with-spool) on GitHub, and it counts here.
 
@@ -103,14 +102,14 @@ This counts all of it in a clone of any project on GitHub, also one that never u
 
 /** Up to four round numbers on the way to the top. */
 function steps(most) {
-  const size = 10 ** Math.floor(Math.log10(most / 2)), step = [1, 2, 5, 10].map(n => n * size).find(step => most / step < 5)
+  const size = Math.max(1, 10 ** Math.floor(Math.log10(most / 2))), step = [1, 2, 5, 10].map(n => n * size).find(step => most / step < 5)
   return Array.from({ length: Math.ceil(most / step) - 1 }, (_, i) => (i + 1) * step)
 }
 
 /** A thread for each column of the history, the last one in front. Everything stands at a part of
     the width or height, so no script is needed. Each moment says its numbers under the pointer. */
 function curve(rows, threads, about, says) {
-  const [start, end] = [rows[0], rows.at(-1)].map(([at]) => Date.parse(at)), most = Math.max(1, ...threads.map(({ column }) => rows.at(-1)[column]))
+  const [start, end] = [rows[0], rows.at(-1)].map(([at]) => Date.parse(at)), most = Math.max(1, ...threads.flatMap(({ column }) => rows.map(row => row[column])))
   const x = at => (Date.parse(at) - start) / Math.max(end - start, 1) * 100, y = n => 100 - n / most * 100
   const path = column => 'M' + rows.map(row => `${x(row[0]).toFixed(2)} ${y(row[column]).toFixed(2)}`).join('L')
   const front = threads.at(-1).column
@@ -129,6 +128,36 @@ ${rows.map((row, i) => {
 </figure>`
 }
 
+// Only the sampled repository count series is a truthful historical trend.
+export function starSeries(n) {
+  const h=n.star_history, rows=h?.rows
+  const utc=at=>typeof at==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(at)&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString().replace('.000Z','Z')===at
+  const count=value=>Number.isSafeInteger(value)&&value>=0
+  if(h?.kind!=='observed_github_counts'||!utc(h.observed_at)||!utc(n.read_at)||Date.parse(h.observed_at)<Date.parse(n.read_at)||
+    Date.parse(h.observed_at)>Date.parse(n.read_at)+20*60*1000||!count(h.count)||h.count!==n.stars||
+    !Array.isArray(rows)||rows.length<1||rows.length>256)return null
+  let last=''
+  for(const row of rows){
+    if(!Array.isArray(row)||row.length!==2||!utc(row[0])||!count(row[1])||row[0].slice(0,10)<=last)return null
+    last=row[0].slice(0,10)
+  }
+  if(rows.at(-1)[0]!==h.observed_at||rows.at(-1)[1]!==h.count)return null
+  return h
+}
+
+export function starChart(n) {
+  const h=starSeries(n)
+  if(!h)return ''
+  const rows=h.rows
+  const observed=`${day(h.observed_at)} at ${hour(h.observed_at)}`
+  const note='<p class="small">Latest observed GitHub count per UTC day. Missing days are not measured; stars can be removed. No earlier totals are inferred.</p>'
+  const table=`<details><summary>Observed star counts</summary><table><thead><tr><th scope="col">Observed UTC</th><th scope="col">Stars</th></tr></thead><tbody>${rows.map(([at,c])=>`<tr><td><time datetime="${at}">${day(at)} at ${hour(at)}</time></td><td>${whole(c)}</td></tr>`).join('')}</tbody></table></details>`
+  const graphic=rows.length>1?curve(rows,[{column:1,name:'proven',label:some(h.count,'star')}],
+    `${some(h.count,'GitHub star')} observed ${observed}. Sampled counts; stars may be removed.`,
+    ([at,c])=>`${day(at)} at ${hour(at)}: ${some(c,'star')}`):''
+  return `<p>${some(h.count,'GitHub star')} observed ${observed}.</p>${graphic}${note}${table}`
+}
+
 /** The page for people: the same text in sections, with the curve below its first words and the agents
     as bars. `markOf` makes the picture of an agent's mark. */
 export function draw(n, html, markOf) {
@@ -138,8 +167,7 @@ export function draw(n, html, markOf) {
   const thread = curve(rows, [{ column: 1, name: 'all', label: `${whole(n.changes)} in all` }, { column: 2, name: 'proven', label: `${whole(n.verified)} verified` }],
     `${whole(n.verified)} of ${whole(n.changes)} changes were verified by ${day(n.read_at)}. The numbers stand in the table at the end of this page.`,
     ([at, all, proven]) => `${moment(at)}: ${whole(proven)} of ${whole(all)} verified`)
-  const stars = n.stars >= STARS && rows.at(-1)[3] !== null ? curve(rows, [{ column: 3, name: 'proven', label: some(n.stars, 'star') }],
-    `Spool had ${some(n.stars, 'star')} on ${day(n.read_at)}.`, row => `${moment(row[0])}: ${some(row[3], 'star')}`) : ''
+  const stars = starChart(n)
   const most = Math.max(...n.agents.map(({ changes }) => changes))
   const bars = `<ul class="makers">${n.agents.map(({ id, name, changes }) =>
     `<li>${markOf(id)}<b>${safe(name)}</b><svg aria-hidden="true"><rect width="${place(changes / most * 100)}" height="100%" rx="6"/></svg><span>${whole(changes)}</span></li>`).join('')}</ul>`
