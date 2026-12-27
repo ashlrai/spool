@@ -11,7 +11,7 @@ function readDashboard(source, account, labels, offers) {
   const foreign = [unsafe, modal, 'progress', '[role="progressbar"]'].join(",");
   // Never part of an account label, a weekly region or a grant table.
   const barred = foreign + "," + busy;
-  const clickable = 'button,a,[role="button"],[role="link"]';
+  const clickable = 'button,a,[role="button"],[role="link"],summary';
   const group = 'div[role="group"]';
   const names = ["This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"];
   const clean = text => text.trim().replace(/\s+/g, " ");

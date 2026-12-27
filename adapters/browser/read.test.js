@@ -1452,6 +1452,17 @@ test("Claude usage rejects a reset supplied by a control", () => {
   }
 });
 
+test("Claude usage rejects a reset supplied by a summary control", () => {
+  const p = panel();
+  const card = p.children[1];
+  const control = element("summary", {}, [], week[2]);
+  control.parentElement = card;
+  card.children.push(control);
+  assert.equal(run("claude", [p]), null);
+  control.innerText = "Details";
+  assert.deepEqual(run("claude", [p]), [week]);
+});
+
 test("Claude usage rejects a meter supplied by a control", () => {
   for (const [tag, attrs] of [["button", {}], ["a", {}],
     ["div", { role: "button" }], ["div", { role: "link" }]]) {
@@ -1543,7 +1554,7 @@ test("Claude usage scans card controls once for label and reset", () => {
   let scans = 0;
   const query = card.querySelectorAll;
   card.querySelectorAll = function (selector) {
-    if (selector === 'button,a,[role="button"],[role="link"]') scans++;
+    if (selector === 'button,a,[role="button"],[role="link"],summary') scans++;
     return query.call(this, selector);
   };
   assert.deepEqual(run("claude", [p]), [week]);
