@@ -31,6 +31,7 @@ TIMEOUT_MESSAGE = (
 DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 CONTROL = re.compile(r"[\x1b\x9b\x9d\x90\x98\x9e\x9f]")
+DROP_WHITESPACE = str.maketrans("", "", "\t\r\n")
 STATUS_LINE = re.compile(
     r"(?:\A|(?<=[\r\n]))[ \t✓✔]*(?:plan|(?:status:[ \t✓✔]*)?(?:signed|logged) in)[^\r\n]*",
     re.I,
@@ -75,7 +76,7 @@ def parse_plan(text):
             lambda m: "\x00" if m.lastindex else " " if m[0].startswith(("\x1b[", "\x9b")) and m[0][-1] in "CG" else "",  # C and G move along the line.
             text,
         )
-    if not plain.isascii() and not plain.replace("\t", "").replace("\r", "").replace("\n", "").isprintable():
+    if not plain.isascii() and not plain.translate(DROP_WHITESPACE).isprintable():
         return "unknown"
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.

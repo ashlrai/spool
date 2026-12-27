@@ -265,6 +265,22 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(text.reads, 0)
         self.assertEqual(devin.parse_plan(text + "\u2028"), "unknown")
 
+    def test_marked_plan_removes_allowed_whitespace_in_one_pass(self):
+        class Counted(str):
+            def replace(self, *args):
+                self.replacements += 1
+                return super().replace(*args)
+
+            def translate(self, table):
+                self.translations += 1
+                return super().translate(table)
+
+        text = Counted("✓ Logged in\nPlan: Max\n" + "Workspace:\tactive\r\n" * 100)
+        text.replacements = 0
+        text.translations = 0
+        self.assertEqual(devin.parse_plan(text), "max")
+        self.assertEqual((text.replacements, text.translations), (0, 1))
+
     def test_unfinished_terminal_string_cannot_hide_signout_evidence(self):
         for start in ("\x1b]0;devin", "\x1b_", "\x1bP", "\x9d0;devin", "\x90"):
             for end in ("", "\x1b[0m"):
