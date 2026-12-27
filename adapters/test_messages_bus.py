@@ -861,8 +861,26 @@ class PacketTests(unittest.TestCase):
                     patch.object(bus.codecs, "getincrementaldecoder",
                                  return_value=lambda: SimpleNamespace(decode=decode)):
                 self.assertEqual(bus.available(name), expected)
-            self.assertEqual(len(calls), 63)
+            self.assertEqual(len(calls), 2)
             self.assertEqual(sum(calls), len(names + suffix))
+
+    def test_unicode_shortcut_list_validation_decodes_the_list_once(self):
+        name = "Spool iMessage - instinct"
+        names = "é".encode() * 20000 + b"\n" + name.encode() + b"\n"
+        decoder = bus.codecs.getincrementaldecoder("utf-8")()
+        calls = []
+
+        def decode(data, final=False):
+            calls.append(len(data))
+            return decoder.decode(data, final=final)
+
+        listed = SimpleNamespace(returncode=0, stdout=names)
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.subprocess, "run", return_value=listed), \
+                patch.object(bus.codecs, "getincrementaldecoder",
+                             return_value=lambda: SimpleNamespace(decode=decode)):
+            self.assertTrue(bus.available(name))
+        self.assertEqual(calls, [len(names), 0])
 
     def test_non_ascii_shortcut_list_validation_copies_no_bytes(self):
         class Counted(bytes):
