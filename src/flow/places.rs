@@ -236,7 +236,9 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
     }
     // A job takes one place. So the accounts that could have it come first, and
     // of what is left the others only miss what they could have done.
-    free.sort();
+    free.sort_by_key(|&(held, id, places)| {
+        (held.is_some() || look.silent.contains(id), held, id, places)
+    });
     for (held, id, places) in free {
         let none = if waiting.is_empty() {
             "no_job"
@@ -245,10 +247,7 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         };
         for taken in 0..places {
             let fits = |w: &Waiting| w.groups.as_ref().is_none_or(|g| g.contains(id));
-            let job = waiting
-                .iter()
-                .position(fits)
-                .map(|n| waiting.swap_remove(n));
+            let job = waiting.iter().position(fits).map(|n| waiting.remove(n));
             let why = match (job, held) {
                 _ if look.paused => "paused",
                 // The rest of its places would have had nothing to do anyway.
@@ -425,6 +424,62 @@ mod tests {
         assert_eq!(
             see(&ledger, one(), true)[3..],
             ["b 1 no_job", "b 1 too_many_jobs", "c 1 no_job"]
+        );
+    }
+
+    #[test]
+    fn responsive_places_and_waiting_priority_determine_attribution() {
+        let pool = pool();
+        let mut ledger = Ledger::default();
+        let here = "here".to_owned();
+        let see = |ledger: &Ledger, silent: BTreeSet<&String>, waiting: Vec<Waiting>| {
+            let all = now_do(Look {
+                pool: &pool,
+                ledger,
+                accounts: pool.groups.keys().collect(),
+                silent,
+                running: BTreeSet::from([&here]),
+                waiting,
+                paused: false,
+                full: false,
+            });
+            all.iter()
+                .map(|(id, what, n)| format!("{id} {n} {what}"))
+                .collect::<Vec<_>>()
+        };
+        // A silent group sorts before the responsive one by name.
+        assert_eq!(
+            see(
+                &ledger,
+                BTreeSet::from([pool.groups.get_key_value("a").unwrap().0]),
+                vec![waits(&["a", "b"], true)],
+            ),
+            [
+                "a 3 no_job",
+                "b 1 no_job",
+                "b 1 waits_for_quicker",
+                "c 1 no_job",
+            ]
+        );
+        // Removing a job must not move the last one ahead of an earlier fit.
+        ledger.pending.insert(here.clone(), call("b", "writer"));
+        assert_eq!(
+            see(
+                &ledger,
+                BTreeSet::new(),
+                vec![
+                    waits(&["a"], false),
+                    waits(&["b", "c"], true),
+                    waits(&["b"], false),
+                ],
+            ),
+            [
+                "a 2 no_job",
+                "a 1 other",
+                "b 1 waits_for_quicker",
+                "b 1 works",
+                "c 1 no_fitting_job",
+            ]
         );
     }
 
