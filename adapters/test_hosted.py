@@ -1876,6 +1876,8 @@ class ServiceTests(unittest.TestCase):
                 self.host = host
 
             def connect(self):
+                if getattr(test, "connect_error", None):
+                    raise test.connect_error
                 if not test.replies:
                     raise ConnectionRefusedError
 
@@ -2169,6 +2171,16 @@ class ServiceTests(unittest.TestCase):
         self.assertIn(f"{hosted.GROK} cannot be reached", said["why"])
         self.assertIn("No session request was sent", said["why"])
         self.assertIn("Check the network connection and try again", said["why"])
+        self.assertEqual(self.asked, [])
+
+    def test_a_tls_failure_says_how_to_retry(self):
+        self.connect_error = hosted.ssl.SSLError("certificate verify failed")
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("could not be reached over a trusted connection", said["why"])
+        self.assertIn("certificate verify failed", said["why"])
+        self.assertIn("No session request was sent", said["why"])
+        self.assertIn("Check the certificate trust settings and the network", said["why"])
         self.assertEqual(self.asked, [])
 
     def test_a_rate_limited_start_says_to_try_again_later(self):

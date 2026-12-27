@@ -457,6 +457,10 @@ def api(host, name, method, path, body=None, headers=None):
     try:
         try:
             line.connect()
+        except ssl.SSLError as failed:
+            raise Refused(f"{host} could not be reached over a trusted connection: {failed}. "
+                          "No session request was sent. Check the certificate trust settings and the "
+                          "network, then try again.") from None
         except OSError:
             raise Refused(f"{host} cannot be reached. No session request was sent. "
                           "Check the network connection and try again.") from None
