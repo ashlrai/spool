@@ -959,6 +959,17 @@ class InventoryTests(unittest.TestCase):
         redirect.assert_called_once_with(3, 1)
         self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_nonblocking_stdout_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.flush.side_effect = BlockingIOError(errno.EAGAIN, "PRIVATE_peer")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), patch.object(os, "open", return_value=3):
+            with patch.object(os, "dup2") as redirect, patch.object(os, "close"):
+                with self.assertRaisesRegex(SystemExit, "output connection was not ready") as error:
+                    cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+        self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_unreachable_output_network_says_how_to_retry(self):
         for code in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH):
             with self.subTest(code=code):

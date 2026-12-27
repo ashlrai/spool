@@ -491,7 +491,7 @@ def write_report(data):
         if isinstance(error, ValueError):
             if not sys.stdout.closed:
                 raise
-        elif (not timed_out and not unreachable and not isinstance(error, ConnectionError)
+        elif (not timed_out and not unreachable and not isinstance(error, (ConnectionError, BlockingIOError))
                 and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
@@ -511,6 +511,8 @@ def write_report(data):
             sys.exit("cloud inventory could not write its report because the output network was unreachable; run it again when the connection is restored")
         if timed_out:
             sys.exit("cloud inventory could not write its report because the output connection timed out; run it again when the connection is responsive")
+        if isinstance(error, BlockingIOError):
+            sys.exit("cloud inventory could not write its report because the output connection was not ready; run it again when the connection is responsive")
         sys.exit("cloud inventory could not write its report; run it again with an open stdout")
 
 
