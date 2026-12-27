@@ -381,15 +381,17 @@ def main(argv):
 
                     def read_stdin():
                         try:
+                            size = 0
                             while not is_stopped():
-                                chunk = read(MAX_BYTES + 1 - len(raw))
+                                chunk = read(MAX_BYTES + 1 - size)
                                 if chunk is None:
                                     raise OSError("Standard input would block")
                                 if is_stopped():
                                     break
                                 if chunk:
                                     extend(chunk)
-                                if not chunk or len(raw) > MAX_BYTES:
+                                    size = len(raw)
+                                if not chunk or size > MAX_BYTES:
                                     outcome.append(None)
                                     break
                         except BaseException as exc:
