@@ -916,6 +916,20 @@ class InventoryTests(unittest.TestCase):
         redirect.assert_called_once_with(3, 1)
         self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_unreachable_output_network_says_how_to_retry(self):
+        for code in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH):
+            with self.subTest(code=code):
+                stdout = Mock()
+                stdout.flush.side_effect = OSError(code, "PRIVATE_peer")
+                stdout.fileno.return_value = 1
+                with patch.object(sys, "stdout", stdout), \
+                        patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                        patch.object(os, "close"):
+                    with self.assertRaisesRegex(SystemExit, "run it again when the connection is restored") as error:
+                        cloud.write_report({})
+                redirect.assert_called_once_with(3, 1)
+                self.assertNotIn("PRIVATE", str(error.exception))
+
     def test_output_permission_denied_says_how_to_retry(self):
         for code in (errno.EACCES, errno.EPERM):
             with self.subTest(code=code):
