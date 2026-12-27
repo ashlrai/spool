@@ -455,7 +455,9 @@ class Models:
         def know(path, row):
             # The number tells which came first, for a path inside several.
             prefixes.setdefault(path, (len(prefixes), row))
-            ancestors.update(path[:end + 1] for end, char in enumerate(path) if char == os.sep)
+            while path and path not in ancestors:
+                ancestors.add(path)
+                path = path[:path.rfind(os.sep, 0, -1) + 1]
 
         for other, row in self.found.items():
             know(str(other) + os.sep, row)

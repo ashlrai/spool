@@ -2555,6 +2555,29 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row["name"] for row in report["models"]], ["own"])
         self.assertEqual(report["refused"], {})
 
+    @unittest.skipUnless(POSIX, "absolute paths")
+    def test_omlx_records_shared_parents_once(self):
+        models = storage.Models(str(self.home))
+        shared = "/" + "/".join(["kept"] * 40)
+        for n in range(100):
+            models.add(f"{shared}/{n}", str(n), "LM Studio", 10 * storage.MB)
+        added = []
+
+        class Counting(set):
+            def add(self, value):
+                added.append(value)
+                super().add(value)
+
+            def update(self, values):
+                for value in values:
+                    self.add(value)
+
+        with patch.object(storage, "set", Counting, create=True):
+            models.omlx(str(self.home / ".omlx"))
+        self.assertEqual(len(models.found), 100)
+        self.assertEqual(len(added), 141)
+        self.assertEqual(len(set(added)), 141)
+
     def test_omlx_reads_the_list_of_known_models_once(self):
         class Counting(dict):
             def items(self):
