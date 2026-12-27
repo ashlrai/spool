@@ -287,7 +287,8 @@ def main(argv=None):
                   "A preview or held state means this run wrote no claim, so run it again with "
                   "a writable standard output. A submitted state means the claim was written, "
                   "so do not submit again. A claim_uncertain state means nothing was sent; if the "
-                  "receipt shows the claim, queue it as a new message. An unavailable state may have "
+                  "receipt shows the claim, queue it as a new message; if it shows no claim, submit again. "
+                  "An unavailable state may have "
                   "written a claim; if the receipt shows none, run it again, otherwise do not retry "
                   "the same message, and queue it as a new message only if Messages has no copy of it."
                   % result["state"], file=sys.stderr, flush=True)

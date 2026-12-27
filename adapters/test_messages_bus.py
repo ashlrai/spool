@@ -1577,6 +1577,7 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(bus.main(cmd), 2)
         self.assertIn("claim_uncertain state means nothing was sent", errors.getvalue())
         self.assertIn("queue it as a new message", errors.getvalue())
+        self.assertIn("if it shows no claim, submit again", errors.getvalue())
 
     def test_unwritten_unavailable_result_says_how_to_recover(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
