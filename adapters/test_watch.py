@@ -203,6 +203,28 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_directory_as_source_explains_the_next_step(self):
+        self.source.unlink()
+        self.source.mkdir()
+        (unstable,) = self.once(code=1)
+        self.assertEqual(unstable["reason"], "input_directory")
+        self.assertEqual(
+            unstable["action"],
+            "replace source directories with regular files, then run watch again",
+        )
+        self.assertFalse(self.calls.exists())
+        self.source.rmdir()
+        self.source.write_text("restored")
+        self.assertEqual(self.once()[0]["event"], "queued")
+
+    def test_missing_source_replaced_by_directory_is_named(self):
+        self.source.unlink()
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.source.mkdir()
+        self.assertIsNone(mission.sample({}))
+        self.assertEqual(mission.unstable_reason, "input_directory")
+        self.assertFalse(self.calls.exists())
+
     def test_missing_source_folder_is_reported_as_missing(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, files=["pkg/f"])))

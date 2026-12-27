@@ -124,6 +124,8 @@ def decode(raw):
 
 def stamp(path):
     info = path.lstat()
+    if stat.S_ISDIR(info.st_mode):
+        raise IsADirectoryError()
     require(stat.S_ISREG(info.st_mode))
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
 
@@ -399,7 +401,7 @@ class Mission:
                 if self.missing not in seen and ("rejected", self.missing) not in seen:
                     try:
                         seen["rejected", self.missing] = stamp(self.missing)
-                    except PermissionError:
+                    except (PermissionError, IsADirectoryError):
                         raise
                     except (OSError, RuntimeError):
                         seen["missing", self.missing] = True
@@ -444,6 +446,8 @@ class Mission:
                     self.missing = path
                     self.unstable_reason = "input_missing"
                     raise
+        except IsADirectoryError:
+            marks, self.unstable_reason = None, "input_directory"
         except PermissionError:
             marks, self.unstable_reason = None, "input_unreadable"
         except (FileNotFoundError, NotADirectoryError):
@@ -642,6 +646,7 @@ def main():
                     action = "free process, memory or file descriptor capacity, then run watch again"
                 prefix = {
                     "input_missing": "restore missing source files",
+                    "input_directory": "replace source directories with regular files",
                     "input_hardlinked": "remove extra hard links to source files",
                     "input_unreadable": "make source files readable",
                     "input_too_large": f"reduce source files to {MAX} bytes or fewer",
