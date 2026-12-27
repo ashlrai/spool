@@ -191,13 +191,16 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
     word_with(text, at, || {})
 }
 
-pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> Range<usize> {
+pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Range<usize> {
     let at = at.min(text.len());
     let apart = |b: &u8| b.is_ascii_control() || b" ,:;=?&#|@/\\{}[]()<>".contains(b);
     let starts = |i: usize| i == 0 || apart(&text[i - 1]) || matches!(text[i - 1], b'"' | b'\'');
+    let inspected = std::cell::RefCell::new(inspected);
+    let inspect = || (*inspected.borrow_mut())();
     let next_quote = |rest: &[u8], quote: u8| {
         let mut escaped = false;
         rest.iter().position(|&b| {
+            inspect();
             if escaped {
                 escaped = false;
                 false
@@ -209,7 +212,9 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
             }
         })
     };
-    let closes = |rest: &[u8], quote: u8| {
+    // Where the quotes left were last counted, and whether their number was odd.
+    let mut left = [None; 2];
+    let mut closes = |rest: &[u8], quote: u8| {
         let Some(i) = next_quote(rest, quote) else {
             return false;
         };
@@ -228,7 +233,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
         if !apart(&next[0]) {
             return false;
         }
-        let mut after = &next[end + 1..];
+        let after = &next[end + 1..];
         if after.first().is_some_and(|b| !apart(b)) {
             return true;
         }
@@ -236,11 +241,18 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
             return false;
         }
         // Separators on both sides: an odd number of quotes left means this one closes.
-        let mut odd = false;
-        while let Some(i) = next_quote(after, quote) {
+        // Count them all once. Later only take off those passed since.
+        let start = text.len() - after.len();
+        let counted = &mut left[usize::from(quote == b'"')];
+        let (mut passed, mut odd) = match *counted {
+            Some((from, odd)) => (&text[from..start], odd),
+            None => (after, false),
+        };
+        while let Some(i) = next_quote(passed, quote) {
             odd = !odd;
-            after = &after[i + 1..];
+            passed = &passed[i + 1..];
         }
+        *counted = Some((start, odd));
         odd
     };
     let mut open = None;
@@ -252,7 +264,7 @@ pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> 
         if i > at && open.is_none() {
             break;
         }
-        inspected();
+        inspect();
         if let Some((from, quote)) = open
             && !closing
             && b.is_ascii_control()

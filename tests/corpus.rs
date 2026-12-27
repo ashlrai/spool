@@ -318,6 +318,20 @@ fn word_does_not_scan_the_rest_of_the_text_for_quotes() {
 }
 
 #[test]
+fn quotes_left_are_not_counted_again_for_every_field() {
+    let text = "\",\n".repeat(1_000);
+    let len = text.len();
+    let mut inspected = 0;
+    let found = odd::word_with(text.as_bytes(), len, || inspected += 1);
+    assert_eq!(found, len..len);
+    // More than one pass, because looking ahead counts too.
+    assert!(
+        inspected > len && inspected <= 5 * len,
+        "inspected {inspected} bytes of a text of {len}"
+    );
+}
+
+#[test]
 fn repeating_an_empty_segment_does_not_copy() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;
