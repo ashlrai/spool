@@ -1168,6 +1168,11 @@ class DesktopTests(unittest.TestCase):
                 self.display([WEEK])
         self.assertEqual(calls, [])
 
+    def test_unknown_panel_label_does_not_reach_exception(self):
+        with self.assertRaises((KeyError, ValueError)) as failure:
+            desktop.report([[PRIVATE, WEEK[1], WEEK[2]]], NOW)
+        self.assertNotIn(PRIVATE, repr(failure.exception))
+
     def test_report_reuses_compiled_patterns(self):
         calls = []
         real_fullmatch = desktop.re.fullmatch

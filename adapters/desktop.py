@@ -249,6 +249,8 @@ def report(rows, now, plan=None):
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
         label, value, hint = row
+        # A failed lookup would carry unknown panel text in its KeyError.
+        require(label in LABELS)
         key = LABELS[label]
         require(key not in windows)
         match = USED_RE.fullmatch(value)
