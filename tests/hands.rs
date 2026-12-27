@@ -315,6 +315,22 @@ fn a_disabled_worker_may_not_use_apps() {
 }
 
 #[test]
+fn a_broken_link_at_the_stop_marker_still_stops_hands() {
+    let project = Project::new();
+    let marker = project.path().join("hands.stop");
+    std::os::unix::fs::symlink("missing", &marker).unwrap();
+    let hands = |verb: &str| project.json(&["hands", "--shared", ".", verb]);
+    assert_eq!(hands("stop")["stopped"], true);
+    assert_eq!(hands("status")["stopped"], true);
+    let see = ["hands", "--shared", ".", "--worker", "maker", "see", "Demo"];
+    let (code, _, why) = project.spool(&see);
+    assert_eq!(code, 2);
+    assert!(why.contains("The operator stopped all hands"), "{why}");
+    assert_eq!(hands("resume")["stopped"], false);
+    assert!(!marker.is_symlink());
+}
+
+#[test]
 fn stopping_and_resuming_read_the_pool_zero_times() {
     let project = Project::new();
     fs::write(project.path().join("pool.json"), "{").unwrap();
