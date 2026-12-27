@@ -1993,6 +1993,36 @@ fn preparation_failure_names_the_supplied_example() {
 }
 
 #[test]
+fn nested_preparation_panic_payloads_do_not_blame_the_reader() {
+    struct Last;
+    impl Drop for Last {
+        fn drop(&mut self) {
+            panic!("last payload broke");
+        }
+    }
+    struct Payload;
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            std::panic::panic_any(Last);
+        }
+    }
+    struct Example;
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            std::panic::panic_any(Payload);
+        }
+    }
+    let error = std::panic::catch_unwind(|| odd::each_from(vec![Example], |_| true))
+        .expect_err("a panicking example was accepted");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("panic while preparing examples, example 1 in the supplied list"),
+        "{message}"
+    );
+    assert!(!message.contains("the reader panicked"), "{message}");
+}
+
+#[test]
 fn timed_out_preparation_keeps_the_failing_example_position() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     struct Example<'a>(Option<&'a AtomicBool>);

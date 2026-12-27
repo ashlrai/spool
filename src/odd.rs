@@ -560,9 +560,16 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
         std::mem::forget(cleaned);
         // Dropping the cleanup panic payload may have replaced the hook too.
         hide_reader_panics();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok()))
-            .ok()
-            .flatten();
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok())) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // Dropping what that panicked with may panic again or leak input.
+                std::mem::forget(error);
+                None
+            }
+        };
+        // Dropping the panic payload may have replaced the hook too.
+        hide_reader_panics();
         FINISH.with(|finish| {
             if let Some(reading) = finish.borrow_mut().as_mut() {
                 reading.outcome = Some(outcome);
@@ -642,7 +649,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                     );
                 }
             }
-            Ok(None) if given.lock().unwrap().0 == 0 => panic!(
+            Ok(None) | Err(_) if given.lock().unwrap().0 == 0 => panic!(
                 "panic while preparing examples{}; check how each example supplies its bytes and run again",
                 supplied_example()
             ),
