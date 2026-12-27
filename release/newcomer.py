@@ -153,7 +153,9 @@ def start(*argv, **options):
     if code and not (out or err or note):
         note = (f"It exited {code} without output. "
                 "Fix what made it fail, then run try again.\n")
-    log = f"$ {' '.join(argv)}\n{out}{err}{note}\n"
+    # On the same line, an escape sequence that `out` left unfinished would hide the error.
+    gap = "\n" if out and err and not out.endswith("\n") else ""
+    log = f"$ {' '.join(argv)}\n{out}{gap}{err}{note}\n"
     print(inert(log), flush=True)
     return code, out, log
 

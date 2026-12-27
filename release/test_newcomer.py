@@ -1267,6 +1267,18 @@ class MainTests(unittest.TestCase):
         self.assertIn("$ installer\nIt exited 7 without output. "
                       "Fix what made it fail, then run try again.\n", log)
 
+    def test_output_without_a_line_end_does_not_hide_the_error(self):
+        def run(argv, **options):
+            options["stdout"].write(b"Downloading\x1b]0;spool")
+            options["stderr"].write(b"curl: (28) timed out\n")
+            return newcomer.subprocess.CompletedProcess(argv, 1)
+
+        with patch.object(newcomer.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
+            code, out, log = newcomer.start("installer")
+        self.assertEqual((code, out), (1, "Downloading\x1b]0;spool"))
+        self.assertEqual(newcomer.tail(log, 2000),
+                         "    $ installer\n    Downloading\n    curl: (28) timed out")
+
     def test_a_timed_out_command_keeps_output_and_says_how_to_retry(self):
         def run(argv, **options):
             options["stdout"].write(b"download stalled\n")
