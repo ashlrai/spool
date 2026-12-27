@@ -19,7 +19,7 @@ SHORTCUTS = "/usr/bin/shortcuts"
 ALIAS = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 KEY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
-INVISIBLE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u17b4-\u17b5\u180b-\u180f\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U00016fe4\U0001d159\U000e0100-\U000e01ef]")
+INVISIBLE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u17b4-\u17b5\u180b-\u180f\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U00013441\U00013442\U00016fe4\U0001d159\U000e0100-\U000e01ef]")
 FIELDS = {"version", "pool_sha256", "id", "agent", "transport", "workspace",
           "target", "text", "expect"}
 
