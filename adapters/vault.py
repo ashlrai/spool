@@ -548,6 +548,9 @@ class Door(BaseHTTPRequestHandler):
                 raise Refused(error.status, why) from None
             keep = not gone and not answer.will_close and answer.isclosed()
         except ssl.SSLCertVerificationError as error:
+            # Only a new connection is refused here. The one before it may have sent the request.
+            if self.sent:
+                raise
             why = f"the certificate of {host} was not accepted ({error.verify_message}), so nothing was sent"
             fix = "check this computer's clock, root certificates and any proxy before trying again"
             raise Refused(502, f"{why}; {fix}") from None

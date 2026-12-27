@@ -2000,6 +2000,28 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 502)
         self.assertIn("check whether it acted before trying again", error)
 
+    def test_a_rejected_certificate_on_reconnect_keeps_the_first_send_uncertain(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Sent(http.client.HTTPConnection):
+            def endheaders(self, *args, **kwargs):
+                super().endheaders(*args, **kwargs)
+                raise BrokenPipeError
+
+        pooled = Sent(self.host, timeout=10)
+        pooled.sock = left
+        self.door.pool[self.host] = [pooled]
+        rejected = vault.ssl.SSLCertVerificationError()
+        rejected.verify_message = "certificate has expired"
+        with patch.object(vault, "connect", side_effect=rejected):
+            reply = self.ask(Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("check whether it acted before trying again", error)
+        self.assertNotIn("nothing was sent", error)
+
     def test_a_read_without_an_answer_on_a_reused_connection_is_uncertain(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
