@@ -2064,13 +2064,10 @@ impl Engine<'_> {
             let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
         };
-        let (mut dir, mut out) = once()?;
+        let mut first_crash = None;
+        loop {
+        let (dir, out) = once()?;
         let crash = out.crash();
-        // The computer can be the reason that a program crashes. The second time
-        // in a row it is the change, and that is an answer.
-        if crash.is_some() {
-            (dir, out) = once()?;
-        }
         ensure!(
             matches!(out.code, Some(0 | 1)) || out.crash().is_some(),
             "verifier infrastructure failure: {:?}",
@@ -2111,11 +2108,17 @@ impl Engine<'_> {
                 "verifier modified its inputs: {name}"
             );
         }
-        Ok(Tested {
+        // Check each copy before retrying, including the one that crashed.
+        if first_crash.is_none() && crash.is_some() {
+            first_crash = crash;
+            continue;
+        }
+        return Ok(Tested {
             out,
-            crash,
+            crash: first_crash,
             computer: None,
-        })
+        });
+        }
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {

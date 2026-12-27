@@ -255,6 +255,23 @@ fn a_check_that_crashes_runs_once_more_and_then_counts() {
 }
 
 #[test]
+fn a_crashing_check_cannot_hide_a_changed_input_on_retry() {
+    let p = Project::new();
+    let marker = p.root().join("crashed");
+    fs::write(
+        p.root().join("check"),
+        format!(
+            "if [ ! -f '{}' ]; then touch '{}'; echo changed > code; exit 139; fi\nexit 1",
+            marker.display(), marker.display()
+        ),
+    )
+    .unwrap();
+    let error = p.run(2);
+    assert!(error["error"].as_str().unwrap().contains("verifier modified its inputs: code"));
+    assert!(!p.root().join(".spool/capacity.json").exists());
+}
+
+#[test]
 fn ssh_uses_fixed_arguments_and_json_stdin_only() {
     let mut p = Project::new();
     let r = &mut p.pool["resources"]["a"];
