@@ -1086,12 +1086,15 @@ let repeatedRows = (1...30).map { day in
 }
 table.items.append(contentsOf:repeatedRows)
 table.visible = table.items
-var repeatedNormalizations = 0
+var repeatedNormalizations = 0, repeatedChecks = 0
 let repeatedReading = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ $0.nodes($1) },normalize:{ value in
     if value == repeatName { repeatedNormalizations += 1 }
     return text(value)
+},matching:{ value, pattern in
+    if value == repeatName.lowercased() { repeatedChecks += 1 }
+    return matches(value,pattern)
 })
-precondition(repeatedReading.rows.count == 32 && repeatedNormalizations == 1)
+precondition(repeatedReading.rows.count == 32 && repeatedNormalizations == 1 && repeatedChecks == 1)
 table.items = originalRows
 table.visible = table.items
 precondition(capture() == expected && capture("Other") == nil)

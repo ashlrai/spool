@@ -453,7 +453,7 @@ func hasControls(_ value: String, cache: inout [String:Bool],
 func grantRows<Element: Equatable>(
     _ area: Element, site: UsageSite, account: String,
     field: (Element,String) -> String?, list: (Element,String) throws -> [Element]?,
-    normalize: (String) -> String = { text($0) }
+    normalize: (String) -> String = { text($0) }, matching: (String, String) -> Bool = matches
 ) throws -> (panel: Element, rows: [[String]]) {
     try check(site.grants && field(area,"AXRole") == "AXWebArea")
     let openAI = site == .openai
@@ -578,6 +578,7 @@ func grantRows<Element: Equatable>(
         return amount.contains(".") ? digits : digits * 100
     }
     var result = [[String]](), deadlines = Set<[String]>()
+    var loadingCache = [String:Bool]()
     for (i,row) in rows.enumerated() {
         try check(field(row,"AXRole") == "AXRow")
         try count(row,"AXIndex",i)
@@ -601,7 +602,9 @@ func grantRows<Element: Equatable>(
             } else {
                 label = try value(only(leaves))
             }
-            try check((1...256).contains(label.count) && !matches(label.lowercased(),#"…|\.{3}|\Aloading\z"#))
+            try check((1...256).contains(label.count) && !cached(label.lowercased(),cache:&loadingCache) {
+                matching($0,#"…|\.{3}|\Aloading\z"#)
+            })
             data.append(label)
         }
         try check(matches(data[openAI ? 0 : 4],date))
