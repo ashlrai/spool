@@ -693,6 +693,23 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(rows), 20)
         self.assertLessEqual(calls, 19)
 
+    def test_a_cache_scan_uses_directory_entries_for_child_stats(self):
+        children = [self.work / str(n) for n in range(20)]
+        for child in children:
+            child.mkdir()
+        lstat = os.lstat
+        checked = []
+
+        def counting(path):
+            if path in {str(child) for child in children}:
+                checked.append(path)
+            return lstat(path)
+
+        models = storage.argparse.Namespace(found={})
+        with patch.object(storage.os, "lstat", counting):
+            self.assertEqual(list(storage.Storage(60).caches(models)), [])
+        self.assertEqual(checked, [])
+
     def test_a_cache_root_that_vanishes_as_the_scan_starts_is_skipped(self):
         root = self.work / "gone"
         root.mkdir()

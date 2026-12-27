@@ -716,7 +716,7 @@ class Storage:
                     try:
                         if item.name == ".git" or not item.is_dir(follow_symlinks=False):
                             continue
-                        info = os.lstat(item.path)
+                        info = item.stat(follow_symlinks=False)
                     except OSError:
                         continue  # A build took it away since it was listed.
                     if ours(info) and info.st_dev == disk and os.path.normcase(item.path) not in model_paths:
