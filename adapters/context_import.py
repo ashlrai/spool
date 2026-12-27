@@ -356,7 +356,7 @@ def chatgpt(raw, args):
     if isinstance(gizmo, str) and gizmo.startswith("g-p-"):
         require(project in (None, gizmo), "project_mismatch")
         project = gizmo
-    require(project == args.project and (project is None or REFERENCE.fullmatch(project)), "project_mismatch")
+    require(project == args.project, "project_mismatch")
     nodes = row.get("mapping")
     require(isinstance(nodes, dict) and 0 < len(nodes) <= 16384 and "current_node" in row)
     seen, selected = set(), None
@@ -392,7 +392,6 @@ def chatgpt(raw, args):
 
 
 def section(lines, title):
-    require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
     start = depth = end = None
     fence, inset = None, 0
     for i, line in enumerate(lines):
@@ -470,8 +469,7 @@ def check_selection(args):
     if args.source == "chatgpt":
         require(all(isinstance(v, str) and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
                 "select_conversation_and_message")
-        require(args.project is None or (isinstance(args.project, str) and REFERENCE.fullmatch(args.project)),
-                "project_mismatch")
+        require(args.project is None or REFERENCE.fullmatch(args.project), "project_mismatch")
     else:
         require(args.conversation is None and args.project is None and args.message is None, "invalid_selection")
     if args.lines is not None:
