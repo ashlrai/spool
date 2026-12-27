@@ -317,12 +317,16 @@ def python_sdks():
     extra = {"claude": "sdk", "google": "genai"}
 
     found = set()
-
-    def scan(root):
+    # A linked parent, like a venv's lib64, can name one folder twice.
+    for root in {
+        root if WINDOWS else os.path.realpath(root): root
+        for root in roots
+        if (real_directory(root) if WINDOWS else not os.path.islink(root))
+    }.values():
         try:
             entries = os.scandir(root)
         except (FileNotFoundError, NotADirectoryError):
-            return
+            continue
         with entries, suppress(FileNotFoundError, NotADirectoryError):
             for entry in entries:
                 if entry.name[-10:].lower() != ".dist-info":
@@ -349,18 +353,8 @@ def python_sdks():
                         )
                     ):
                         found.add(PYTHON[name])
-                        yield PYTHON[name]
 
-    return sdks(
-        label
-        # A linked parent, like a venv's lib64, can name one folder twice.
-        for root in {
-            root if WINDOWS else os.path.realpath(root): root
-            for root in roots
-            if (real_directory(root) if WINDOWS else not os.path.islink(root))
-        }.values()
-        for label in scan(root)
-    )
+    return sdks(found)
 
 
 def absolute_entry(entry):
