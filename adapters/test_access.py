@@ -852,6 +852,20 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
 
+    def test_windows_probe_locations_do_not_resolve_to_a_network_share(self):
+        folder, home = self.root / "scratch", self.root / "home"
+
+        def realpath(path):
+            remote = str(path) in (str(folder), str(home))
+            return r"\\server\share" if remote else str(path)
+
+        with patch.object(access, "WINDOWS", True), \
+                patch.object(Path, "home", return_value=home), \
+                patch.object(os.path, "realpath", side_effect=realpath):
+            for location, status in ((folder, False), (self.root, True)):
+                with self.assertRaises(access.Unavailable):
+                    access.environment(location, status)
+
     def test_windows_environment_rejects_relative_or_unc_system_folders(self):
         with patch.object(access, "WINDOWS", True):
             for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):

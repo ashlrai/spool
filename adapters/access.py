@@ -233,6 +233,8 @@ def environment(folder, status):
     # status command can see the host's default profile via the official CLI.
     home = getattr(PATH_LISTINGS, "env_home", Path.home)() if status else folder
     require(folder.is_absolute() and home.is_absolute())
+    require(not WINDOWS or not os.path.realpath(folder).startswith("\\\\"))
+    require(not WINDOWS or not os.path.realpath(home).startswith("\\\\"))
     env = dict(PATH=join_search_path(SEARCH or (folder / os.devnull,)), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
