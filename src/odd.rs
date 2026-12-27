@@ -194,7 +194,7 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
 
 pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Range<usize> {
     let at = at.min(text.len());
-    let apart = |b: &u8| b.is_ascii_control() || b" ,:;=?!&#|@/\\{}[]()<>".contains(b);
+    let apart = |b: &u8| b.is_ascii_control() || b" ,:;=?!&#|@/\\{}[]()<>`".contains(b);
     let starts = |i: usize| i == 0 || apart(&text[i - 1]) || matches!(text[i - 1], b'"' | b'\'');
     let inspected = std::cell::RefCell::new(inspected);
     let inspect = || (*inspected.borrow_mut())();

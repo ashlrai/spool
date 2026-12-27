@@ -706,6 +706,14 @@ fn exclamation_marks_separate_words_in_odd_text() {
 }
 
 #[test]
+fn backquotes_separate_words_in_odd_text() {
+    let text = b"`run 123` next";
+    assert_eq!(odd::word(text, 2), 1..4);
+    assert_eq!(odd::word(text, 6), 5..8);
+    assert_eq!(odd::word(b"\"a`b\"", 3), 0..5);
+}
+
+#[test]
 fn url_fragments_are_separate_words_in_odd_text() {
     let text = b"page?id=123#top";
     assert_eq!(odd::word(text, 9), 8..11);
