@@ -412,17 +412,23 @@ def linux_cpu(raw, selected=None):
         return None
     work = idle = 0
     for line in text_lines(raw):
-        if not line.lstrip().startswith("cpu"):
+        start = 0
+        while start < len(line) and line[start].isspace():
+            start += 1
+        if not line.startswith("cpu", start):
             break
-        parts = line.split(None, 1)
-        if not parts or parts[0] not in wanted:
+        end = start + 3
+        while end < len(line) and not line[end].isspace():
+            end += 1
+        name = line[start:end]
+        if name not in wanted:
             continue
-        numbers = list(map(int, parts[1].split(None, 8)[:8])) if len(parts) > 1 else []
+        numbers = list(map(int, line.split(None, 9)[1:9]))
         if len(numbers) < 4 or min(numbers) < 0:
             return None
         idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
-        wanted.remove(parts[0])
+        wanted.remove(name)
         if not wanted:
             return work, idle
     return None

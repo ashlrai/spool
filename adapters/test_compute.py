@@ -1156,6 +1156,18 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_cpu(raw, selected), expected)
             self.assertEqual(m.linux_cpu(iter(raw.splitlines()), selected), expected)
 
+    def test_linux_cpu_splits_only_the_row_of_a_selected_core(self):
+        splits = []
+
+        class Line(str):
+            def split(self, *args):
+                splits.append(args)
+                return super().split(*args)
+
+        raw = [Line(f"cpu{n} 1 2 3 4\n") for n in range(101)]
+        self.assertEqual(m.linux_cpu(raw, {100}), (6, 4))
+        self.assertEqual(splits, [(None, 9)])
+
     def test_linux_cpu_does_not_split_unused_counter_fields(self):
         fields = []
 
@@ -1168,7 +1180,7 @@ class ComputeTests(unittest.TestCase):
         raw = [Line(f"cpu{n} 1 2 3 4 5 6 7 8 9 10\n") for n in range(100)]
         raw.append("cpu100 1 2 3 4 5 6 7 8 9 10\n")
         self.assertEqual(m.linux_cpu(raw, {100}), (27, 9))
-        self.assertEqual(sum(fields), 200)
+        self.assertEqual(fields, [])
 
     def test_linux_cpu_bounds_splitting_of_trailing_counters(self):
         fields = []
@@ -1181,7 +1193,7 @@ class ComputeTests(unittest.TestCase):
 
         raw = [Line("cpu 1 2 3 4 5 6 7 8 " + "9 " * 992)]
         self.assertEqual(m.linux_cpu(raw), (27, 9))
-        self.assertEqual(fields, [2, 9])
+        self.assertEqual(fields, [10])
 
     def test_linux_cpu_does_not_scan_stat_for_an_empty_selection(self):
         visited = []
