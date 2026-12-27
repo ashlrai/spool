@@ -302,7 +302,7 @@ mod tests {
             let after = request_bytes(goal, &files, &writable, &fb, timeout_ms).unwrap();
             eprintln!("{label}: limit={WRITER_192_KIB} before={before} after={after}");
             assert!(
-                after <= WRITER_192_KIB && after >= WRITER_192_KIB - 256,
+                (WRITER_192_KIB - 256..=WRITER_192_KIB).contains(&after),
                 "{label}: expected tight fit <= {WRITER_192_KIB}, got {after} (before: {before})"
             );
         }
@@ -345,6 +345,6 @@ mod tests {
         files.insert("1.diff".to_owned(), diff);
         let after = request_bytes(&goal, &files, &writable, &fb, timeout_ms).unwrap();
         eprintln!("review_single_giant: limit={WRITER_192_KIB} before={before} after={after}");
-        assert!(after <= WRITER_192_KIB && after >= WRITER_192_KIB - 256);
+        assert!((WRITER_192_KIB - 256..=WRITER_192_KIB).contains(&after));
     }
 }
