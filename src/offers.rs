@@ -473,6 +473,7 @@ fn decide(
     p: &Panel,
     at: u64,
     native: bool,
+    duet_tracked: bool,
 ) -> Result<(Evidence, bool)> {
     let saved = l.claude_offer.as_ref();
     check_reading(saved, p, at)?;
@@ -529,7 +530,7 @@ fn decide(
     } else {
         None
     };
-    let duet = coupled && tracks_duet(pool) && p.duet_valid(at) && update_duet(pool, l, at, p);
+    let duet = coupled && duet_tracked && p.duet_valid(at) && update_duet(pool, l, at, p);
     Ok((
         Evidence {
             pool_sha256: key.into(),
@@ -1089,7 +1090,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                         )))
             {
                 let prev = prev.clone();
-                let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
+                let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh, duet)?;
                 if !observed.duet
                     // A rejected reading can still contribute to the usage history.
                     && ledger.heard.is_empty()
@@ -1108,7 +1109,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         if saved.is_none() {
             change_ledger(state, |ledger| {
                 let at = now();
-                let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
+                let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh, duet)?;
                 if observed.duet {
                     ledger.claude_page = None;
                 } else if duet {

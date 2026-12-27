@@ -296,7 +296,7 @@ fn fixture() -> (Pool, Ledger, Panel) {
 }
 
 fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Result<Evidence> {
-    Ok(super::decide(pool, &hash(pool)?, l, p, at, native)?.0)
+    Ok(super::decide(pool, &hash(pool)?, l, p, at, native, tracks_duet(pool))?.0)
 }
 
 fn claimed() -> (Pool, Ledger) {
@@ -618,7 +618,7 @@ fn a_missing_claude_code_balance_says_how_to_retry() {
     let (p, _, view) = fixture();
     let mut l = Ledger::default();
     let key = hash(&p).unwrap();
-    let (e, current) = super::decide(&p, &key, &mut l, &view, 100, true).unwrap();
+    let (e, current) = super::decide(&p, &key, &mut l, &view, 100, true, tracks_duet(&p)).unwrap();
     assert!(!e.matched);
     assert!(!current);
     assert_eq!(
@@ -1201,7 +1201,7 @@ fn a_reading_is_judged_without_hashing_the_pool_again() {
     let (p, mut l, view) = fixture();
     let key = pool_hash(&p).unwrap();
     POOL_HASHES.with(|count| count.set(0));
-    let (e, _) = super::decide(&p, &key, &mut l, &view, 100, true).unwrap();
+    let (e, _) = super::decide(&p, &key, &mut l, &view, 100, true, tracks_duet(&p)).unwrap();
     assert_eq!(e.pool_sha256, key);
     assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
 }
@@ -3023,7 +3023,7 @@ fn unchanged_captures_check_duet_tracking_once_each() {
     DUET_TRACKING_CHECKS.with(|count| count.set(0));
     assert_eq!(capture()["state"], "unmatched");
     let first = DUET_TRACKING_CHECKS.with(|count| count.get());
-    assert!(first > 0);
+    assert_eq!(first, 1);
     DUET_TRACKING_CHECKS.with(|count| count.set(0));
     for _ in 0..20 {
         assert_eq!(capture()["state"], "unmatched");
