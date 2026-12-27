@@ -475,10 +475,8 @@ def main(argv):
                         try:
                             limit = MAX_BYTES + 1
                             size = 0
-                            if is_stopped():
-                                return
-                            # The check after each read also guards the next read.
-                            while True:
+                            # A stop can arrive during the append, so check before each read too.
+                            while not is_stopped():
                                 chunk = read(limit - size)
                                 if chunk is None:
                                     raise OSError("Standard input would block")

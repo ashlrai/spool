@@ -1692,7 +1692,7 @@ class IncludedTests(unittest.TestCase):
         self.assertGreater(len(payload), 100)
         self.assertEqual(len(lookups), 1)
 
-    def test_fragmented_stdin_checks_stop_once_per_read(self):
+    def test_fragmented_stdin_checks_stop_before_and_after_each_read(self):
         import threading
 
         events = []
@@ -1736,7 +1736,45 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
         self.assertEqual(len(reads), len(payload) + 1)
-        self.assertEqual(len(checks), len(reads) + 1)
+        self.assertEqual(len(checks), 2 * len(reads))
+
+    def test_stdin_reader_stopped_during_append_starts_no_further_read(self):
+        import threading
+
+        events = []
+        reads = []
+
+        class Event(threading.Event):
+            def __init__(self):
+                super().__init__()
+                events.append(self)
+
+        class Buffer(bytearray):
+            def extend(self, chunk):
+                super().extend(chunk)
+                events[0].set()
+
+        class OpenInput:
+            @property
+            def buffer(self):
+                return self
+
+            def read(self, _limit):
+                reads.append(True)
+                return b" "
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.bytearray", Buffer, create=True),
+            patch("threading.Event", Event),
+            patch("desktop.sys.stdin", OpenInput()),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(reads, [True])
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("did not finish within 15 seconds", err.getvalue())
 
     def test_fragmented_stdin_looks_up_read_once(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
