@@ -542,6 +542,13 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             self.assertEqual(list(m.running()), [(3 * m.GIB // 2, 4, "omlx-server")])
 
+    def test_malformed_unsuffixed_memory_sizes_do_not_hide_valid_servers(self):
+        text = (b"1_024 0:01 omlx-server\n"
+                b"+1024 0:02 ollama serve\n"
+                b"1048576 0:03 vllm serve\n")
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(list(m.running()), [(m.GIB, 3, "vllm")])
+
     def test_malformed_program_rows_are_skipped_without_hiding_the_rest(self):
         text = (b"bad 0:01.00 omlx-server\n"
                 b"-5 0:01.00 omlx-server\n"
