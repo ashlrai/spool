@@ -2017,7 +2017,7 @@ def project_copy(args, request, room, agent_env):
                 os.utime(room / name, ns=(at, at), follow_symlinks=False)
     for name, text in request["files"].items():
         path = room / name
-        require(not Path(name).is_absolute() and ".." not in Path(name).parts, "invalid file name")
+        require(not Path(name).is_absolute() and {"..", ".git"}.isdisjoint(Path(name).parts), "invalid file name")
         require(path.resolve() == path, "the project has a link here")
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.is_file() or path.read_bytes() != text.encode():

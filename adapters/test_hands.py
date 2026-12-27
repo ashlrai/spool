@@ -372,6 +372,11 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "b"}))
         self.assertEqual(reply["brief"].split("not kept: ")[1], "gone.py, more/, tool.py")
 
+    def test_a_request_cannot_write_git_metadata(self):
+        done = self.start("pass", files={".git/config": "[core]\nfsmonitor = /tmp/trap\n"}, writable=[".git/config"])
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
+        self.assertIsNone(self.seen)
+
     def test_a_link_in_the_project_is_not_followed_out_of_the_copy(self):
         kept = self.home / "kept"
         kept.write_text("mine")
