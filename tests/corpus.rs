@@ -2116,6 +2116,33 @@ fn a_refused_example_is_named_only_once() {
 }
 
 #[test]
+fn empty_examples_do_not_expose_later_panics() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "empty_examples_panic_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-after-empty-text"), "{log}");
+    assert!(log.contains("its message is hidden"), "{log}");
+}
+
+#[test]
+#[ignore]
+fn empty_examples_panic_in_a_process_of_its_own() {
+    std::thread::spawn(|| odd::each(vec!["[1]".to_string()], |_| true))
+        .join()
+        .unwrap();
+    let _ = std::panic::catch_unwind(|| odd::each(Vec::new(), |_| true));
+    let _ = std::panic::catch_unwind(|| panic!("private-after-empty-text"));
+}
+
+#[test]
 fn empty_examples_are_refused() {
     let failed = std::panic::catch_unwind(|| odd::each(Vec::new(), |_| true));
     let error = failed.expect_err("empty examples were accepted");
