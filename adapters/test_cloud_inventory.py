@@ -714,6 +714,18 @@ class InventoryTests(unittest.TestCase):
                         patch.object(os, "access", return_value=True):
                     self.assertIsNone(cloud.executable_in("codex", (folder,), True))
 
+    def test_windows_unquoted_shim_path_cannot_be_split_into_another_command(self):
+        quoted = Path("/Doe, Jane;a=b")
+        with patch.object(cloud, "folder_entries", return_value={"codex.cmd"}), \
+                patch.object(Path, "is_file", return_value=True), \
+                patch.object(os, "access", return_value=True):
+            for char in ",;=":
+                with self.subTest(char=char):
+                    folder = Path("/bad" + char + "path")
+                    self.assertIsNone(cloud.executable_in("codex", (folder,), True))
+                    self.assertEqual(cloud.executable_in("codex", (folder, quoted), True),
+                                     quoted / "codex.cmd")
+
     def test_windows_timeout_ends_the_whole_process_tree(self):
         real = subprocess.Popen
         for failure in (None, OSError(), subprocess.TimeoutExpired("taskkill", 2)):
