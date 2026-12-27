@@ -31,6 +31,17 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
+/// Search only positions that could not have been checked before.
+pub fn head_end(raw: &[u8], checked: &mut usize) -> Option<usize> {
+    let start = *checked;
+    let found = raw[start..]
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|at| start + at);
+    *checked = found.map_or(raw.len().saturating_sub(3), |at| at + 1);
+    found
+}
+
 /// Returns the status to refuse with, or None when nothing usable arrived.
 pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
     let end = Instant::now() + PATIENCE;
@@ -56,8 +67,9 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
             }
         }
     };
+    let mut checked = 0;
     let head = loop {
-        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(at) = head_end(&raw, &mut checked) {
             if at > MAX_HEAD {
                 return Err(Some(431));
             }

@@ -3,6 +3,18 @@
 #[path = "support/fenced.rs"]
 mod fenced;
 
+#[path = "../src/remote/http.rs"]
+mod http;
+
+// The included HTTP parser's own tests use the binary's odd-input helper.
+mod odd {
+    pub fn each(inputs: Vec<Vec<u8>>, mut check: impl FnMut(&[u8]) -> bool) {
+        for input in inputs {
+            check(&input);
+        }
+    }
+}
+
 use fenced::{fenced, skipped};
 use serde_json::{Value, json};
 use std::{
@@ -673,6 +685,21 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
         .map(|_| TcpStream::connect(("127.0.0.1", factory.port)).unwrap())
         .collect();
     assert_eq!(factory.get("/api/state", "").0, 401);
+}
+
+#[test]
+fn a_fragmented_header_checks_each_position_once() {
+    let mut raw = Vec::new();
+    let mut checked = 0;
+    let mut positions = 0;
+    for byte in vec![b'a'; 1020].into_iter().chain(*b"\r\n\r\n") {
+        raw.push(byte);
+        let before = checked;
+        let found = http::head_end(&raw, &mut checked);
+        positions += checked - before;
+        assert_eq!(found, (raw.len() == 1024).then_some(1020));
+    }
+    assert_eq!(positions, 1021);
 }
 
 #[test]
