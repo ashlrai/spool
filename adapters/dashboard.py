@@ -578,9 +578,10 @@ def main():
     )
     args, unknown = cli.parse_known_args()
     if unknown:
-        # The value of a misspelled option may be a private account or grant name.
+        # After the first unknown option, even a hyphen-prefixed word may be private.
         raise InvalidCommand("unrecognized arguments: " + " ".join(
-            arg.split("=", 1)[0] if arg.startswith("-") else "VALUE" for arg in unknown
+            arg.split("=", 1)[0] if i == 0 and arg.startswith("-") else "VALUE"
+            for i, arg in enumerate(unknown)
         ))
     if (args.account is not None) != (args.source in ("anthropic", "openai")):
         raise InvalidCommand(

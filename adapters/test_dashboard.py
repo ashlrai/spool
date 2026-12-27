@@ -2187,6 +2187,8 @@ class Dashboard(unittest.TestCase):
         path = str(Path(__file__).with_name("dashboard.py"))
         for options, expected in (
             (["--acount", "private-name"], "unrecognized arguments: --acount VALUE."),
+            (["--acount", "-private-name"], "unrecognized arguments: --acount VALUE."),
+            (["--acount", "--private-name"], "unrecognized arguments: --acount VALUE."),
             (["--acount=private-name"], "unrecognized arguments: --acount."),
             (["--account", "Example", "private-name"], "unrecognized arguments: VALUE."),
         ):
