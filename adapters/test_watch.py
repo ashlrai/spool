@@ -2441,6 +2441,24 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(refusal["component"], "mission")
         self.assertFalse(self.calls.exists())
 
+    def test_ignorable_characters_cannot_disguise_metadata(self):
+        spec = json.loads(self.mission.read_text())
+        for folder in (".g\u200cit", ".sp\ufeffool"):
+            name = folder + "/config"
+            (self.root / folder).mkdir()
+            (self.root / name).write_text("PRIVATE")
+            for patch_spec in (
+                dict(root=folder, files=["config"]),
+                dict(root=".", files=[name]),
+                dict(verify_files=[name]),
+            ):
+                with self.subTest(patch_spec=patch_spec):
+                    self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
+                    (refusal,) = self.once(code=2)
+                    self.assertEqual(refusal["reason"], "invalid")
+                    self.assertEqual(refusal["component"], "mission")
+        self.assertFalse(self.calls.exists())
+
     def test_symlinked_git_metadata_cannot_be_a_source_root(self):
         spec = json.loads(self.mission.read_text())
         gitdir = self.root / "gitdir"

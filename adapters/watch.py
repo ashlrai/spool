@@ -17,6 +17,10 @@ import time
 MAX = 2 * 1024 * 1024
 FIELDS = ("input_sha256", "pool_sha256", "definition_sha256")
 EX_TEMPFAIL = getattr(os, "EX_TEMPFAIL", 75)
+# HFS+ skips these characters in names, so a name holding one can still open .git or .spool.
+IGNORABLE = dict.fromkeys(
+    [*range(0x200C, 0x2010), *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
+)
 
 
 def require(ok):
@@ -88,10 +92,10 @@ def contained(parent, name, kind, cache):
                       action="keep root and verify_files inside the mission directory, then restart watch")
     if cache.get(key) == resolved:
         return candidate, resolved
-    if any(part.lower() == ".git" for path in (candidate, resolved) for part in path.parts):
+    if any(part.translate(IGNORABLE).lower() == ".git" for path in (candidate, resolved) for part in path.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .git, then restart watch")
-    if any(part.casefold() == ".spool" for path in (candidate, resolved) for part in path.parts):
+    if any(part.translate(IGNORABLE).casefold() == ".spool" for path in (candidate, resolved) for part in path.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .spool, then restart watch")
     cache[key] = resolved
@@ -335,7 +339,7 @@ class Mission:
             windows = PureWindowsPath(name)
             # Windows opens .git as ".git." or by its short name "GIT~1".
             if "\\" in name or ":" in name or windows.is_absolute() or windows.drive or not all(
-                p.rstrip(". ").casefold() not in ("", ".git", "git~1", ".spool", "spool~1") for p in name.split("/")
+                p.translate(IGNORABLE).rstrip(". ").casefold() not in ("", ".git", "git~1", ".spool", "spool~1") for p in name.split("/")
             ):
                 raise Refused("invalid", "mission")
             path = paths[name]
