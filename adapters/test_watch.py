@@ -297,6 +297,27 @@ class WatchTests(unittest.TestCase):
             ["add_failed", "queued"],
         )
 
+    def test_change_during_inspection_settles_on_the_next_tick(self):
+        self.mock_spool(
+            after=(
+                "if action == 'inspect' and source.read_text() == 'PRIVATE text': "
+                "source.write_text('settled')"
+            )
+        )
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["unstable", "queued"],
+        )
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(self.calls.read_text().count("add"), 1)
+
     def test_drift_stops_submission(self):
         for path in (self.guard, self.pool, self.mission, self.controller):
             with self.subTest(path=path.name):

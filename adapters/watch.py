@@ -457,10 +457,12 @@ class Mission:
         pins.pool_hash, self.definition = pool, definition
         # Rust hashed content, so a touch during inspection is not a change.
         after = current if cached else self.sample({})
-        if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
+        if after is None:
             self.previous = None
             return "unstable", 1, "input_unstable"
         self.previous = after
+        if [digest for _, digest in after] != [digest for _, digest in current]:
+            return "unstable", 1, "input_unstable"
         if cached:
             job = self.pending[2]
         else:
