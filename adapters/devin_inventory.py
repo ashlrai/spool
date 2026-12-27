@@ -68,6 +68,24 @@ def require(ok, message="Devin inventory unavailable"):
         raise ValueError(message)
 
 
+def confirmed_sign_in(head, line):
+    if head.startswith("status:"):
+        head = head[7:].lstrip(" \t✓✔")
+    if head.startswith(("signed in", "logged in")):
+        rest = head[9:]
+        if not rest.strip(" \t"):
+            return True
+        if rest[0] in " \t":
+            tail = rest.lstrip(" \t")
+            if tail.startswith("as"):
+                after = tail[2:]
+                if after and after[0] in " \t":
+                    after = after.lstrip(" \t")
+                    if after and after[0] not in " \t":
+                        return True
+    return bool(SIGN_IN.match(line.casefold()))
+
+
 def parse_plan(text):
     plain = text
     if CONTROL.search(text):
@@ -86,7 +104,7 @@ def parse_plan(text):
         line = line[0]
         head = line.lstrip(" \t✓✔").casefold()
         if not head.startswith("plan"):
-            if not SIGN_IN.match(line.casefold()):
+            if not confirmed_sign_in(head, line):
                 return "unknown"
             positive = True
             continue

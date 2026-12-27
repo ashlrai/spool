@@ -433,6 +433,25 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
         self.assertEqual(calls, 1)
 
+    def test_plan_confirms_repeated_sign_in_lines_without_regex_replays(self):
+        lines = (
+            ["Logged in"]
+            + ["Signed in as workspace"] * 50
+            + ["Status: logged in"] * 50
+            + ["Plan: Max"]
+        )
+        calls = 0
+        real = devin.SIGN_IN
+
+        def match(line):
+            nonlocal calls
+            calls += 1
+            return real.match(line)
+
+        with patch.object(devin, "SIGN_IN", SimpleNamespace(match=match)):
+            self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
+        self.assertEqual(calls, 0)
+
     def test_plan_stops_scanning_once_status_cannot_succeed(self):
         tail = ["Status: checking"] * 50
         matches, searches = 0, 0
