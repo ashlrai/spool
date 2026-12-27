@@ -251,8 +251,12 @@ def publish(folder, name, payload, previous, guard):
         with suppress(Changed, OSError, ValueError):
             item = lookup(folder, stage)
             if cleanup and item:
-                # An empty file has no bytes to keep, and read refuses it.
-                if stamp(item) == cleanup[0] and (not item.st_size or read(folder, stage) == cleanup):
+                same = False
+                # An edit during this read makes it fail. Keep those bytes too.
+                with suppress(Changed, OSError, ValueError):
+                    # An empty file has no bytes to keep, and read refuses it.
+                    same = stamp(item) == cleanup[0] and (not item.st_size or read(folder, stage) == cleanup)
+                if same:
                     os.unlink(stage, dir_fd=folder)
                 else:
                     retain(folder, stage)

@@ -1718,6 +1718,27 @@ class PeerSetupTests(unittest.TestCase):
         kept = [path.read_bytes() for path in self.folder.glob(".worker-stage-*.changed")]
         self.assertEqual(kept, [b"late edit"])
 
+    def test_an_edit_during_the_cleanup_read_survives_the_next_upgrade(self):
+        self.prior()
+        original = os.open
+        opened = []
+
+        def race(path, flags, mode=0o777, *, dir_fd=None):
+            if dir_fd is not None and path.startswith(".worker-stage-") and self.worker.read_bytes() == NEW:
+                opened.append(path)
+                # The first read verifies the swap. The second one is the cleanup.
+                if len(opened) == 2:
+                    (self.folder / path).write_bytes(b"late edit")
+            return original(path, flags, mode, dir_fd=dir_fd)
+
+        with patch.object(os, "open", race):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertGreaterEqual(len(opened), 2)
+        self.call("upgraded", AFTER, OLD.hex(), current=BEFORE, backup=AFTER, sha=BEFORE)
+        kept = [(path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                for path in self.folder.glob(".worker-stage-*")]
+        self.assertEqual(kept, [(b"late edit", 0o600)])
+
     def test_a_late_edit_of_a_loose_worker_is_kept_private(self):
         self.prior()
         original = os.fsync
