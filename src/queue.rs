@@ -526,9 +526,14 @@ impl Queue<'_> {
         Ok(crate::crashes::closed() || self.hold()?.is_some())
     }
     fn tell_hold(&self, report: &mut Value) -> Result<()> {
-        let finishing = self.finishing().len();
-        if finishing > 0 {
-            report["finishing"] = json!(finishing);
+        match self.finishing() {
+            finishing::Inventory::Known(jobs) if !jobs.is_empty() => {
+                report["finishing"] = json!(jobs.len());
+            }
+            finishing::Inventory::Known(_) => {}
+            finishing::Inventory::Unknown => {
+                report["finishing_unknown"] = json!(true);
+            }
         }
         if let Some(hold) = self.hold()? {
             report["hold"] = hold;
@@ -905,7 +910,7 @@ impl Queue<'_> {
         if e.in_hand(ledger) && self.wish(&e.run).is_some_and(|wish| wish.exists()) {
             view["cancels"] = json!(true);
         }
-        if e.status == Status::Running && (active || self.finishing().contains(&e.id)) {
+        if e.status == Status::Running && (active || self.finishing().protects(&e.id)) {
             if let Some(calling) = record.as_ref().and_then(Record::open_call) {
                 view["calling"] = calling;
             }
@@ -1480,7 +1485,7 @@ impl Queue<'_> {
     /// Whether a shift works on a job, as far as anybody can tell.
     pub(crate) fn works_on(&self, e: &Entry) -> Result<bool> {
         Ok(e.status == Status::Running
-            && (self.consumer_active()? || self.finishing().contains(&e.id)))
+            && (self.consumer_active()? || self.finishing().protects(&e.id)))
     }
 
     /// Whether surely nobody works on a job. A shift that died has left it at
@@ -1783,12 +1788,21 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     thread::sleep(Duration::from_millis(20));
                 }
                 let free = !waits()?;
-                result["handed_over"] = json!(free);
-                result["summary"] = json!(if free {
-                    let jobs = crate::trace::many(queue.finishing().len() as u64, "job");
-                    format!("You can start the queue again now. The old shift finishes {jobs}.")
-                } else {
-                    "The queue lets go once its look for new work is over.".into()
+                let inventory = queue.finishing();
+                let safe = free && inventory.is_known();
+                result["handed_over"] = json!(safe);
+                if !inventory.is_known() {
+                    result["finishing_unknown"] = json!(true);
+                }
+                result["summary"] = json!(match (free, inventory) {
+                    (true, finishing::Inventory::Known(jobs)) => {
+                        let jobs = crate::trace::many(jobs.len() as u64, "job");
+                        format!("You can start the queue again now. The old shift finishes {jobs}.")
+                    }
+                    (true, finishing::Inventory::Unknown) => {
+                        "The old shift let go of the queue, but its finishing inventory could not be verified.".into()
+                    }
+                    (false, _) => "The queue lets go once its look for new work is over.".into(),
                 });
                 return Ok(result);
             }
