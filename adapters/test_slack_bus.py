@@ -514,6 +514,29 @@ class SlackTests(unittest.TestCase):
         self.assertEqual((result["imported"], result["after"]), (1, answer))
         sleep.assert_called_once_with(60)
 
+    def test_a_long_page_that_is_too_large_and_rate_limited_is_still_read(self):
+        root, deleted, answer = (f"1700000000.00000{n}" for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        parent = dict(ts=root, text=BODY)
+        limited = bus.Hold("rate_limited", retry_after_seconds=60)
+        responses = [{"messages": [parent, dict(ts=deleted, thread_ts=root, subtype="tombstone")],
+                      "has_more": True},
+                     limited, bus.Hold("invalid_receipt"), limited,
+                     {"messages": [parent, dict(ts=answer, thread_ts=root, text="answer")]}]
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", side_effect=responses), \
+                patch.object(bus.time, "sleep") as sleep:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (1, answer))
+        self.assertEqual(sleep.call_count, 2)
+
     def test_a_reply_repeating_the_slack_token_is_saved_without_it(self):
         root, answer = (f"1700000000.00000{n}" for n in "12")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

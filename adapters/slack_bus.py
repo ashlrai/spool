@@ -459,19 +459,23 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
         args.update(oldest=skip, inclusive="false", limit=200)
     if skip is None:
         connected(token, packet["workspace"], packet["target"])
-    try:
-        data = api(token, "conversations.replies", args)
-    except Hold as err:
-        wait = err.details.get("retry_after_seconds")
-        if str(err) == "invalid_receipt" and args["limit"] > 15:
-            # A long page can outgrow the body limit, so read an ordinary one.
-            args["limit"] = 15
-        # The position past deleted replies lives only in this run, so wait here to keep it.
-        elif skip is None or wait is None or wait > 60:
-            raise
-        else:
-            time.sleep(wait)
-        data = api(token, "conversations.replies", args)
+    waited = None
+    while True:
+        try:
+            data = api(token, "conversations.replies", args)
+            break
+        except Hold as err:
+            wait = err.details.get("retry_after_seconds")
+            if str(err) == "invalid_receipt" and args["limit"] > 15:
+                # A long page can outgrow the body limit, so read an ordinary one.
+                args["limit"] = 15
+            # The position past deleted replies lives only in this run, so wait here to keep it.
+            # Once for each page size, so a lasting limit still ends the run.
+            elif skip is None or waited == args["limit"] or wait is None or wait > 60:
+                raise
+            else:
+                waited = args["limit"]
+                time.sleep(wait)
     rows = data.get("messages")
     # Slack leaves out what is not after `oldest`, and that can be the parent too.
     check(isinstance(rows, list) and len(rows) <= args["limit"] + 1
