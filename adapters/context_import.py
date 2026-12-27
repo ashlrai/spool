@@ -45,7 +45,7 @@ SENSITIVE = re.compile(
     r"|(?<![a-z0-9])bearer\s+[a-z0-9._~+/-]{6,}|(?<![a-z0-9])basic\s+[a-z0-9+/]{16,}={0,2}"
     r"|(?<![a-z0-9])eyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
     r"|(?:[a-z][a-z0-9+.-]{0,20}:)?//[^\s/@]+@"
-    r"|[?&]sig="
+    r"|[?&](?:amp;)?sig="
     r"|;[ \t]*pwd[ \t]*="
     r"|<password(?:\s[^>]*)?>"
     r"|(?<![a-z0-9])machine\s+\S+\s+login\s+\S+\s+password\s+\S"

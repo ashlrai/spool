@@ -1832,7 +1832,7 @@ class Import(unittest.TestCase):
 
     def test_signed_url_signature_is_refused(self):
         args = self.args("markdown", self.note)
-        for separator in ("?", "?sv=2023-01-01&"):
+        for separator in ("?", "?sv=2023-01-01&", "?sv=2023-01-01&amp;"):
             self.note.write_text("Download: https://example.invalid/note" + separator
                                  + "sig=" + "g" * 43 + "%3D", encoding="utf-8")
             with self.subTest(separator=separator):
