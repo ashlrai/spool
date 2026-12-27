@@ -141,8 +141,8 @@ def end_the_rest(name, *starters):
 
     while True:
         listed = []
-        with suppress(OSError):  # Those that are left may have used up all the processes that the user can have.
-            listed = subprocess.run(["/bin/ps", "-Axo", "pid="], stdout=subprocess.PIPE).stdout.split()
+        with suppress(OSError, subprocess.CalledProcessError):  # Those that are left may have used up all the processes that the user can have.
+            listed = subprocess.run(["/bin/ps", "-Axo", "pid="], stdout=subprocess.PIPE, check=True).stdout.split()
         if not listed:  # It lists at least itself, so it failed. That does not mean that all are gone.
             time.sleep(0.1)
             continue

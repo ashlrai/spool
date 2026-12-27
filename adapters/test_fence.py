@@ -276,6 +276,22 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         kill.assert_called_once_with(7, signal.SIGKILL)
 
+    def test_what_is_left_ends_when_ps_breaks_off_its_list(self):
+        listings = [b" 1\n", b" 1\n 7\n", b" 1\n"]
+
+        def ps(argv, check=False, **_):
+            said = listings.pop(0)
+            if len(listings) == 2 and check:
+                raise subprocess.CalledProcessError(-signal.SIGKILL, argv, said)
+            return Mock(stdout=said)
+
+        with patch("fence.select"), patch("ctypes.CDLL") as library, patch("time.sleep"), \
+                patch("subprocess.run", side_effect=ps), patch("os.kill") as kill:
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        kill.assert_called_once_with(7, signal.SIGKILL)
+
     def test_what_is_left_ends_when_one_kill_is_refused(self):
         listings = [Mock(stdout=b" 7\n 8\n"), Mock(stdout=b" 1\n")]
         refusal = PermissionError(errno.EPERM, "Operation not permitted")
