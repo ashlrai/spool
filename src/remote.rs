@@ -359,19 +359,24 @@ fn front(host: &str) -> Option<Front> {
     let (program, config) = tailscale(&["serve", "status", "--json"])?;
     let (name, port) = host.split_once(':').unwrap_or((host, "443"));
     let key = format!("{}:{port}", name.trim_end_matches('.'));
-    let named = |map: &Value| {
-        let map = map.as_object()?;
-        map.iter()
+    let named = |field: &str| {
+        // What runs in a terminal, without --bg, has a config of its own and goes first.
+        let sessions = config["Foreground"].as_object().into_iter();
+        sessions
+            .flat_map(|all| all.values())
+            .chain([&config])
+            .filter_map(|one| one[field].as_object())
+            .flatten()
             .find(|(k, _)| k.eq_ignore_ascii_case(&key))
             .map(|(_, v)| v.clone())
     };
-    let root = named(&config["Web"]).map(|web| web["Handlers"]["/"].clone());
+    let root = named("Web").map(|web| web["Handlers"]["/"].clone());
     Some(Front {
         program,
         proxy: root
             .filter(|root| !root.is_null())
             .map(|root| root["Proxy"].as_str().unwrap_or("other").to_owned()),
-        public: named(&config["AllowFunnel"]) == Some(json!(true)),
+        public: named("AllowFunnel") == Some(json!(true)),
     })
 }
 

@@ -1724,6 +1724,13 @@ esac
         "run tailscale serve --https=443 --set-path=/ off, then connect again",
     );
     refuse(&web("http://127.0.0.1:8470", true), "Funnel");
+    // The same holds for what somebody runs in a terminal, without --bg.
+    let session = |config: &str| format!("{{\"Foreground\":{{\"n1\":{config}}}}}");
+    refuse(
+        &session(&web("http://127.0.0.1:3000", false)),
+        "already serves something else",
+    );
+    refuse(&session(&web("http://127.0.0.1:8470", true)), "Funnel");
     // Turning it off leaves someone else's page alone and reads the status once.
     set(&web("http://127.0.0.1:3000", false));
     fs::write(root.join("statuses"), "").unwrap();
