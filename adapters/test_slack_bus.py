@@ -672,6 +672,32 @@ class SlackTests(unittest.TestCase):
         self.assertEqual((result["imported"], result["after"]), (2, answer))
         self.assertEqual([row["text"] for row in pages[0]["rows"]], ["[file not imported]", "answer"])
 
+    def test_a_reply_with_only_an_attachment_does_not_block_later_replies(self):
+        root, shared, answer = (f"1700000000.00000{n}" for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        for extra in ({"text": ""}, {"text": " \n"}, {"text": None}, {}):
+            pages = []
+
+            def call(action, msg, digest=None, data=None, pages=pages):
+                if action == "thread":
+                    return packet
+                pages.append(data)
+                return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+            rows = [dict(ts=root, text=BODY),
+                    dict(ts=shared, thread_ts=root, subtype="bot_message",
+                         bot_profile={"team_id": ROUTE["workspace"]},
+                         attachments=[{"text": "PRIVATE_PREVIEW"}], **extra),
+                    dict(ts=answer, thread_ts=root, text="answer")]
+            with self.subTest(extra=extra), patch.object(bus, "connected", return_value=USER), \
+                    patch.object(bus, "api", return_value={"messages": rows}):
+                result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+                self.assertEqual((result["imported"], result["after"]), (2, answer))
+                self.assertEqual([row["text"] for row in pages[0]["rows"]],
+                                 ["[attachment not imported]", "answer"])
+                self.assertNotIn("PRIVATE_PREVIEW", json.dumps(pages))
+
     def test_reply_attachments_are_ignored_but_post_attachments_still_hold(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         reply = dict(ts="1700000000.000002", thread_ts=packet["external_id"],
