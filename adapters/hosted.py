@@ -404,7 +404,7 @@ def codex_step(path, checked, kept, logs):
                 most -= 1 << 12
             log.seek(seen)
             fresh = log.read(min(most, size - seen))
-            if b"\n" in fresh or b"\r" in fresh or RARE_ENDS.search(fresh):
+            if LINE_ENDS.search(fresh):
                 data = fresh
                 if at < seen:
                     log.seek(at)

@@ -370,6 +370,41 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
+    def test_a_codex_look_scans_a_piece_without_line_ends_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.started"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write(b"x" * 1024)
+        scans, real = [], Path.open
+
+        class Counted(bytes):
+            def __contains__(self, needle):
+                scans.append(len(self))
+                return super().__contains__(needle)
+
+        class LineEnds:
+            def __init__(self, pattern):
+                self.pattern = pattern
+
+            def search(self, data):
+                scans.append(len(data))
+                return self.pattern.search(data)
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+                file.read = lambda *most: Counted(inner(*most))
+            return file
+
+        with patch.object(Path, "open", opened), \
+                patch.object(hosted, "LINE_ENDS", LineEnds(hosted.LINE_ENDS)), \
+                patch.object(hosted, "RARE_ENDS", LineEnds(hosted.RARE_ENDS)):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        self.assertEqual(scans, [1024])
+
     def test_codex_look_keeps_the_start_of_a_long_growing_completion_line(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
