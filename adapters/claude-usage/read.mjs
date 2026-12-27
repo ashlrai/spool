@@ -601,12 +601,14 @@ async function main() {
     }
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME, USERNAME: username });
   }
-  const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(() => {
+  const sdk = await import("@anthropic-ai/claude-agent-sdk").catch(() => {});
+  if (typeof sdk?.query !== "function") {
     throw told(
       "What reads Claude's usage is not installed. Run this in the folder of your pool: " +
         "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund",
     );
-  });
+  }
+  const { query } = sdk;
   let cwd;
   try {
     cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "spool-claude-"));

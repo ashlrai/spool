@@ -156,6 +156,11 @@ test("without Claude Code or the package it says what to install", (t) => {
   });
   writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
   assert.match(why().reason, /in the folder of your pool: npm ci --prefix \.\/claude-usage /);
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  writeFileSync(join(sdk, "read.mjs"), "export {}");
+  assert.match(why().reason, /in the folder of your pool: npm ci --prefix \.\/claude-usage /);
 });
 
 test("a PATH without full folders says how to repair the collector", (t) => {
