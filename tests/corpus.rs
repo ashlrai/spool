@@ -2995,7 +2995,10 @@ fn odd_text_has_numbers_at_each_limit_and_just_past_it() {
         u128::MAX.to_string(),
         "340282366920938463463374607431768211456".to_string(),
     ] {
-        assert!(texts.contains(number.as_bytes()), "no odd text was {number}");
+        assert!(
+            texts.contains(number.as_bytes()),
+            "no odd text was {number}"
+        );
     }
     let minimums = [
         i8::MIN as i128,
