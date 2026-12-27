@@ -1873,6 +1873,14 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0, hours=0), {"work"})
         self.assertEqual(list(self.temp.iterdir()), [])
 
+    def test_an_interrupted_removal_dated_in_the_future_is_finished(self):
+        aside = self.temp / (".spool-removing-" + "0" * 32)
+        file = self.file(aside / "home/download")
+        future = time.time() + 24 * 3600
+        os.utime(file, (future, future))
+        self.assertEqual(self.freed("--free", "all", "--leftovers", hours=0), {"leftovers"})
+        self.assertFalse(aside.exists())
+
     def test_an_interrupted_cache_removal_is_finished_once_its_tag_is_gone(self):
         # The tag goes last, so what remains when the last step is refused is Spool's by name only.
         folder = self.target()

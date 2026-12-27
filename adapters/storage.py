@@ -592,7 +592,8 @@ class Storage:
                 "can be read and lie on one disk, and clean again")
             return None
         age = time.time() - row.used
-        old = age > row.quiet if row.build and row.quiet else age >= row.quiet
+        # Without a quiet time nothing waits, even when its last use lies in the future.
+        old = not row.quiet or (age > row.quiet if row.build else age >= row.quiet)
         # What was used too recently stays anyway, whoever holds its locks.
         for lock in row.locks if old and not row.active and not row.stays else []:
             try:
