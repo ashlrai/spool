@@ -697,7 +697,7 @@ fn unread(p: &Panel, e: &Evidence, at: u64, current: bool) -> &'static str {
             "The usage page and Claude Code show different numbers. Check that both use the same account, then take new readings."
         }
     } else if p.duet.is_empty() {
-        "Claude's usage page shows no numbers for Duet."
+        "Claude's usage page shows no numbers for Duet. Check that this account has Duet, then take new readings."
     } else if p.duet.iter().any(|(k, r)| !duet_reading_valid(k, r, at)) {
         "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
     } else if p.duet.len() != 2 {
