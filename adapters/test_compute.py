@@ -2537,6 +2537,18 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(said, {"model": None, "processor": None})
         self.assertNotIn(identifier, json.dumps(said))
 
+    def test_network_addresses_and_undashed_uuids_in_hardware_labels_stay_private(self):
+        for identifier in ("00:1a:2b:3c:4d:5e", "00-1A-2B-3C-4D-5E", "Board 00:1a:2b:3c:4d:5e",
+                           "550e8400e29b41d4a716446655440000"):
+            with self.subTest(identifier=identifier):
+                self.assertIsNone(m.label(identifier))
+                said = m.windows_identity(lambda _path, _name: identifier)
+                self.assertEqual(said, {"model": None, "processor": None})
+        for name in ("ThinkPad T14 Gen 5", "Intel(R) Core(TM) i7-8650U CPU @ 1.90GHz"):
+            self.assertEqual(m.label(name), name)
+        # A version may carry the hash of its commit.
+        self.assertIsNone(m.PRIVATE.search("0.2.0+" + "a1" * 20))
+
     def test_password_bearing_hardware_labels_stay_private(self):
         secret = "password=private-value"
         self.assertIsNone(m.label(secret))
