@@ -451,7 +451,7 @@ def show(line):
         except (AttributeError, OSError, ValueError):
             pass
         try:
-            print("Could not write the quota result to standard output.", file=sys.stderr)
+            print("Could not write the quota result to standard output. Check the output destination and try again.", file=sys.stderr)
         except (OSError, ValueError):
             pass
         return False

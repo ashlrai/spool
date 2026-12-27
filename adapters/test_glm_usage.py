@@ -1259,7 +1259,8 @@ class GlmTests(unittest.TestCase):
         )
         self.assertEqual(child.returncode, 1, child.stderr)
         self.assertEqual(
-            child.stderr.strip(), b"Could not write the quota result to standard output."
+            child.stderr.strip(),
+            b"Could not write the quota result to standard output. Check the output destination and try again."
         )
 
     def test_missing_stdout_is_reported_on_stderr_and_fails(self):
@@ -1268,7 +1269,7 @@ class GlmTests(unittest.TestCase):
         with patch.object(glm_usage.sys, "stdout", None), redirect_stderr(err):
             code = glm_usage.main([])
         self.assertEqual(code, 1)
-        self.assertIn("standard output", err.getvalue())
+        self.assertIn("Check the output destination and try again.", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
     def test_idle_stdin_does_not_wait_forever(self):
