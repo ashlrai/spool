@@ -1657,6 +1657,52 @@ class IncludedTests(unittest.TestCase):
         self.assertGreater(len(payload), 100)
         self.assertEqual(len(lookups), 1)
 
+    def test_fragmented_stdin_checks_stop_once_per_read(self):
+        import threading
+
+        events = []
+        checks = []
+        reads = []
+
+        class Event(threading.Event):
+            def __init__(self):
+                super().__init__()
+                events.append(self)
+
+            def is_set(self):
+                if self is events[0]:
+                    checks.append(True)
+                return super().is_set()
+
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+
+        class FragmentedInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter(bytes([value]) for value in payload)
+
+            def read(self, _limit):
+                reads.append(True)
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("threading.Event", Event),
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertEqual(len(reads), len(payload) + 1)
+        self.assertEqual(len(checks), len(reads) + 1)
+
     def test_fragmented_stdin_looks_up_read_once(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
