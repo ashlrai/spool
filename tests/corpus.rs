@@ -1918,6 +1918,23 @@ fn a_panic_in_a_readers_own_thread_does_not_print_the_input() {
 }
 
 #[test]
+fn a_hidden_panic_with_a_closed_log_does_not_end_the_process() {
+    let (reader, log) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "reader_thread_panic_in_a_process_of_its_own",
+        ])
+        .stderr(log)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
 #[ignore]
 fn reader_thread_panic_in_a_process_of_its_own() {
     let failed = std::panic::catch_unwind(|| {

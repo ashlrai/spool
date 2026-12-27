@@ -6,6 +6,7 @@ use std::{
         hash_map::{DefaultHasher, Entry},
     },
     hash::Hasher,
+    io::Write as _,
     ops::Range,
     sync::{
         Arc, Mutex,
@@ -456,7 +457,9 @@ fn hide_reader_panics() {
                 .try_with(|reporting| reporting.get())
                 .unwrap_or(false)
         {
-            eprintln!(
+            // A closed log must not matter. A panic in this hook ends the process.
+            let _ = writeln!(
+                std::io::stderr(),
                 "a thread panicked; its message is hidden because it may contain reader input; fix the reader and run again; if a test that uses no reader failed, run it alone to see its message"
             );
         } else if let Some(previous) = PREVIOUS.get() {
