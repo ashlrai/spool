@@ -106,18 +106,11 @@ def parse_plan(text):
                 return "unknown"
             positive = True
             continue
-        match = re.match(
-            r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))",
-            line,
-            re.I,
-        )
-        if match[1]:
-            found = line.lstrip(" \t✓✔")[5:].strip().lower()
-            if plan is not None or found not in PLANS:
-                return "unknown"
-            plan = found
-        else:
+        match = re.match(r"[ \t✓✔]*plan:(.*)", line, re.I)
+        found = match and match[1].strip().lower()
+        if plan is not None or found not in PLANS:
             return "unknown"
+        plan = found
     if plan is None or not positive:
         return "unknown"
     if re.search(
