@@ -1455,7 +1455,15 @@ class IncludedTests(unittest.TestCase):
         message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
         for payload in (b"\xff", b"{", b"[]\n{}"):
             self.read(payload, error=message)
-        self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
+        for payload in ([], None, True, 1, 1.5, PRIVATE):
+            with self.subTest(payload=payload):
+                self.read(
+                    payload,
+                    error=(
+                        "No reading. The input must be a JSON object. "
+                        "Send the included balance in the input format shown in --demo."
+                    ),
+                )
 
     def test_unparseable_stdin_does_not_chain_parser_details(self):
         import traceback

@@ -304,7 +304,11 @@ def unique(pairs):
 
 
 def normalize(data, plan, now):
-    require(isinstance(data, dict))
+    if not isinstance(data, dict):
+        raise Failure(
+            "No reading. The input must be a JSON object. "
+            "Send the included balance in the input format shown in --demo."
+        )
     if data.get("demo") is True:
         raise Failure(
             "No reading. The input is a --demo example. "
