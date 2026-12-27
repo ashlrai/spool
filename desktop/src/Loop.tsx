@@ -5,7 +5,8 @@ import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
 import { jobName, pretty, until } from './model'
 import { openTrace, traceSays } from './Trace'
-import type { Account, Outside } from './types'
+import type { Account, Outside, ReportedCloud } from './types'
+import { cloudReportLabel } from './reportedCloud'
 import { outsideKey, outsideWorkLabel } from './Outside'
 import { RingThread, useWidth } from './ui'
 import type { App } from './useSpool'
@@ -74,13 +75,15 @@ function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number
 
 /** Who works now, as beads on the thread, and beside it who could. The thread moves only
  * along itself, and only while agents work and somebody can see it. */
-export function Loop({app,agents,all,local,outside,reported,stale}:{app:App;agents:Row[];all:AtWork;local:Account[];outside:Outside[];reported:Account[];stale:boolean}){
+export function Loop({app,agents,all,local,outside,cloudReports,reported,stale}:{app:App;agents:Row[];all:AtWork;local:Account[];outside:Outside[];cloudReports:ReportedCloud[];reported:Account[];stale:boolean}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
   // The thread shows the tool that does the work, not the model inside it.
-  const {beads,more,places}=useBeads(all,local.length+outside.length),reports=local.slice(0,places),external=outside.slice(0,Math.max(0,places-reports.length)),hidden=local.length+outside.length-reports.length-external.length
-  const by=useSeats([...beads.map(({key})=>key),...reports.map(a=>'mate:'+a.id),...external.map(a=>'outside:'+outsideKey(a)),...(more||hidden?['more']:[])])
+  const {beads,more,places}=useBeads(all,local.length+outside.length+cloudReports.length),reports=local.slice(0,places)
+  const hosted=cloudReports.slice(0,Math.max(0,places-reports.length)),external=outside.slice(0,Math.max(0,places-reports.length-hosted.length))
+  const hiddenCloud=cloudReports.length-hosted.length,hidden=local.length+outside.length-reports.length-external.length
+  const by=useSeats([...beads.map(({key})=>key),...reports.map(a=>'mate:'+a.id),...external.map(a=>'outside:'+outsideKey(a)),...hosted.map(a=>'cloud-report:'+a.id),...(more||hidden?['more']:[])])
   const size=19*scale, seats=[...by].join()
-  const moving=local.length>0||outside.length>0||all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
+  const moving=local.length>0||outside.length>0||cloudReports.length>0||all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
   const gone=useRef(0)
   useLayoutEffect(()=>{
     const loop=ref.current!, still=matchMedia('(prefers-reduced-motion:reduce)')
@@ -144,12 +147,14 @@ export function Loop({app,agents,all,local,outside,reported,stale}:{app:App;agen
         return <button key={'mate:'+a.id} className="bead localActivity" data-seat={by.get('mate:'+a.id)} style={place} title={what} aria-label={what+'. Show resource pool'} onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={mark}/></button>})}
       {external.map(a=>{const what=outsideWorkLabel(a)
         return <button key={'outside:'+outsideKey(a)} className="bead outsideActivity" data-seat={by.get('outside:'+outsideKey(a))} style={place} title={what} aria-label={what+'. Show resource pool'} onClick={()=>app.navigate('usage')}><Brand id={a.mark} size={mark}/></button>})}
-      {more+hidden>0&&<button className="bead" data-seat={by.get('more')} style={place} title={hidden?[more&&more+' more jobs in Live',hidden+' more outside or owner-local reports'].filter(Boolean).join('; '):more+' more in Live'} onClick={()=>app.navigate(hidden?'usage':'live')}>+{more+hidden}</button>}
+      {hosted.map(a=><span key={'cloud-report:'+a.id} role="img" className="bead cloudActivity" data-seat={by.get('cloud-report:'+a.id)} style={place} title={cloudReportLabel(a)} aria-label={cloudReportLabel(a)}><Brand id={a.mark} size={mark}/></span>)}
+      {more+hidden>0&&<button className="bead" data-seat={by.get('more')} style={place} title={[more&&more+' more jobs in Live',hidden&&hidden+' more outside or owner-local reports'].filter(Boolean).join('; ')} onClick={()=>app.navigate(hidden?'usage':'live')}>+{more+hidden}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}
-      {!agents.length&&!local.length&&!outside.length&&!all.length&&<button className="bead free" data-seat="0" style={place} aria-hidden="true" tabIndex={-1} onClick={()=>app.open({type:'factory'})}><Plus size={mark}/></button>}
+      {!agents.length&&!local.length&&!outside.length&&!cloudReports.length&&!all.length&&<button className="bead free" data-seat="0" style={place} aria-hidden="true" tabIndex={-1} onClick={()=>app.open({type:'factory'})}><Plus size={mark}/></button>}
     </div>
     {!!local.length&&<p className="caption localActivityLegend">Dashed marks: owner-local activity reports, not observed jobs.</p>}
     {!!outside.length&&<p className="caption localActivityLegend">Dotted marks: observed outside Spool, not observed jobs.</p>}
+    {!!cloudReports.length&&<p className="caption localActivityLegend">Double-ring marks: {cloudReports.length} owner-local external cloud activity {cloudReports.length===1?'report':'reports'}. Provider sessions unverified; not observed jobs.{hiddenCloud>0&&' '+hiddenCloud+' more in the activity reports below.'}</p>}
     {!!reported.length&&<div className="reportedActivity"><span className="caption">Reported evidence, not live sessions</span><ul className="standing" aria-label="Reported persistent agents">{reported.map(a=><li key={a.id}><button className="ring reportedRing" title={a.name+', recent reported evidence; live session unconfirmed'} aria-label={a.name+', recent reported evidence; live session unconfirmed. Show resource pool'} onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/></button></li>)}</ul></div>}
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(({row,account})=>{
       const left=row.left, limits=account?drawn(account):[], [first,second]=limits

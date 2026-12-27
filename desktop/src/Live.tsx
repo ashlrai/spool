@@ -11,8 +11,9 @@ import './live.css'
 import { outsideKey, outsideWorkLabel } from './Outside'
 import { Brand } from './brands'
 import { mateWork } from './accounts'
+import { cloudReportLabel } from './reportedCloud'
 import { useSeconds, type App } from './useSpool'
-import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside } from './types'
+import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud } from './types'
 
 const spans=[15,60,360,1440] as const
 const spanName=(m:number)=>m<60?m+' min':m<1440?m/60+(m===60?' hour':' hours'):'1 day'
@@ -140,7 +141,7 @@ export function PersistentEvidence({app,mates}:{app:App;mates:Account[]}){
     })}</ul></section>
 }
 /** Home shows the longest work entries first, with an inline option to show all. */
-export function WorkingNow({app,all,local=[],outside=[]}:{app:App;all:AtWork;local?:Account[];outside?:Outside[]}){
+export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:App;all:AtWork;local?:Account[];outside?:Outside[];cloudReports?:ReportedCloud[]}){
   // The jobs say who works. Only what agents do in apps needs the record, and it is dear to read.
   const {data}=useActivity(app,1,15_000)
   const [expanded,setExpanded]=useLasting('home.workingNowExpanded',false)
@@ -156,7 +157,7 @@ export function WorkingNow({app,all,local=[],outside=[]}:{app:App;all:AtWork;loc
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
       {!places&&<p className="caption">No work entries observed in this snapshot.</p>}
       {(all.length>FEW||expanded)&&<button className="btn" aria-expanded={expanded} onClick={()=>{if(expanded&&all.length<=FEW)viewAll.current?.focus();setExpanded(!expanded)}}>{expanded?'Show fewer work entries':'Show all '+all.length+' work entries'}</button>}
-      {!!(local.length||outside.length)&&<><p className="caption">Separate activity reports, not observed jobs</p><ul className="nowList nowReports">{local.map(a=><li key={'mate:'+a.id}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/> {a.name}</button> — {mateWork(a,app.now)}</li>)}{outside.map(a=><li key={'outside:'+outsideKey(a)}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark} size={16}/> {outsideWorkLabel(a)}</button></li>)}</ul></>}
+      {!!(local.length||outside.length||cloudReports.length)&&<><p className="caption">Separate activity reports, not observed jobs</p><ul className="nowList nowReports">{local.map(a=><li key={'mate:'+a.id}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/> {a.name}</button> — {mateWork(a,app.now)}</li>)}{outside.map(a=><li key={'outside:'+outsideKey(a)}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark} size={16}/> {outsideWorkLabel(a)}</button></li>)}{cloudReports.map(a=><li key={'cloud-report:'+a.id}><Brand id={a.mark} size={16}/> {cloudReportLabel(a)}</li>)}</ul></>}
       {data&&<Hands app={app} data={data}/>}</section>
 }
 
