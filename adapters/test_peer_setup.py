@@ -134,6 +134,28 @@ class PeerSetupTests(unittest.TestCase):
         self.assertTrue(self.worker.is_dir())
         self.assertFalse(self.backup.exists())
 
+    def test_a_worker_made_unreadable_during_open_is_changed(self):
+        import errno
+
+        self.prior()
+        original = os.open
+
+        def race(path, flags, mode=0o777, *, dir_fd=None):
+            if path == peer.WORKER and dir_fd is not None:
+                self.worker.chmod(0)
+                raise PermissionError(errno.EACCES, "private diagnostic")
+            return original(path, flags, mode, dir_fd=dir_fd)
+
+        with patch.object(os, "open", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(stat.S_IMODE(self.worker.stat().st_mode), 0)
+        self.assertFalse(self.backup.exists())
+        self.worker.chmod(0o755)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_read_only_checks_and_exact_upgrade(self):
         self.call("missing")
         self.call("changed", BEFORE, PAYLOAD)

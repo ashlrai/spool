@@ -92,6 +92,10 @@ def read(folder, name):
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except OSError as error:
+        if error.errno in (errno.EACCES, errno.EPERM):
+            current = lookup(folder, name)
+            unchanged(current is not None and stamp(current) == seen
+                      and current.st_ctime_ns == before.st_ctime_ns)
         if error.errno != errno.ELOOP:
             raise
         raise Changed() from error
