@@ -329,6 +329,7 @@ class Mission:
             self.dirs.extend(reversed(chain))
         self.definition = self.last_error = self.settled = self.pending = None
         self.missing = None
+        self.unstable_reason = "input_unstable"
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
         self.cache = pins.cache
@@ -343,6 +344,7 @@ class Mission:
 
     def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
+        self.unstable_reason = "input_unstable"
         updates = {}
         try:
             if self.missing is not None:
@@ -359,14 +361,20 @@ class Mission:
                     entry = seen.get(path) or updates.get(path)
                     if entry is None:
                         mark = stamp(path)
-                        require(mark[2] <= remaining and mark[5] == 1)
+                        require(mark[2] <= remaining)
+                        if mark[5] != 1:
+                            self.unstable_reason = "input_hardlinked"
+                            raise ValueError()
                         if (entry := self.cache.get(path)) is None or entry[0] != mark:
                             entry = fingerprint(path, None, mark)
                             updates[path] = entry
                         else:
                             seen[path] = entry
                     remaining -= entry[0][2]
-                    require(remaining >= 0 and entry[0][5] == 1)
+                    require(remaining >= 0)
+                    if entry[0][5] != 1:
+                        self.unstable_reason = "input_hardlinked"
+                        raise ValueError()
                     marks.append(entry)
                 except (FileNotFoundError, NotADirectoryError):
                     self.missing = path
@@ -393,7 +401,7 @@ class Mission:
                 and [digest for _, digest in current] != [digest for _, digest in previous])
         )
         if current is None or (app.once and unstable):
-            return "unstable", 1, "input_unstable"
+            return "unstable", 1, self.unstable_reason
         if unstable or current == self.settled:
             return None, 0, None
         if self.pending and self.pending[3] == current:
@@ -459,7 +467,7 @@ class Mission:
         after = current if cached else self.sample({})
         if after is None:
             self.previous = None
-            return "unstable", 1, "input_unstable"
+            return "unstable", 1, self.unstable_reason
         self.previous = after
         if [digest for _, digest in after] != [digest for _, digest in current]:
             return "unstable", 1, "input_unstable"
@@ -547,6 +555,8 @@ def main():
                 action = "run watch again" if app.once else "watch retries on the next tick"
                 if reason == "resource_limit" and app.once:
                     action = "free process, memory or file descriptor capacity, then run watch again"
+                if reason == "input_hardlinked":
+                    action = "remove extra hard links to source files" + (", then " if app.once else "; ") + action
                 if reason in ("input_unstable", "spool_timeout"):
                     check = "check source files" if reason == "input_unstable" else "check that spool responds"
                     action = check + (", then " if app.once else "; ") + action

@@ -2015,6 +2015,22 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.once(code=1)[0]["event"], "unstable")
         self.assertFalse(self.calls.exists())
 
+    def test_hardlinked_source_explains_the_next_step(self):
+        os.link(self.source, self.root / "linked_source")
+        (unstable,) = self.once(code=1)
+        self.assertEqual(
+            unstable,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_hardlinked",
+                action="remove extra hard links to source files, then run watch again",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_source_hardlink_race_during_sampling_is_rejected(self):
         git = self.root / ".git"
         git.mkdir()
