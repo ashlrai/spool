@@ -367,8 +367,8 @@ mod tests {
         assert_eq!(probes.iter().sum::<usize>(), 120);
         assert!(peak <= 8, "{peak} retry probes were due in one second");
         assert!(waves.len() >= 25);
-        assert!((2 * FIRST..=2 * FIRST + SPREAD).contains(&first));
-        assert!((6 * FIRST..=6 * FIRST + 2 * SPREAD).contains(&last));
+        assert!((2 * FIRST..=2 * FIRST + SPREAD).contains(first));
+        assert!((6 * FIRST..=6 * FIRST + 2 * SPREAD).contains(last));
     }
 
     #[test]
