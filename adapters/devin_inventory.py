@@ -33,7 +33,7 @@ NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 CONTROL = re.compile(r"[\x1b\x9b\x9d\x90\x98\x9e\x9f]")
 DROP_WHITESPACE = str.maketrans("", "", "\t\r\n")
 STATUS_LINE = re.compile(
-    r"(?:\A|(?<=[\r\n]))[ \t✓✔]*(?:plan|(?:status:[ \t✓✔]*)?(?:signed|logged) in)[^\r\n]*",
+    r"(?:\A|(?<=[\r\n]))[ \t✓✔]*(?:plan\b|(?:status:[ \t✓✔]*)?(?:signed|logged) in)[^\r\n]*",
     re.I,
 )
 SIGN_IN = re.compile(
@@ -99,8 +99,6 @@ def parse_plan(text):
             line,
             re.I,
         )
-        if not match:
-            continue
         if match[1]:
             found = line.lstrip(" \t✓✔")[5:].strip().lower()
             if plan is not None or found not in PLANS:

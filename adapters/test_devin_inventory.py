@@ -489,6 +489,24 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
         self.assertEqual(produced, 2)
 
+    def test_plan_skips_matches_for_words_that_only_begin_with_plan(self):
+        produced = 0
+        real_finditer = devin.re.finditer
+
+        def finditer(*args, **kwargs):
+            nonlocal produced
+            for match in real_finditer(*args, **kwargs):
+                produced += 1
+                yield match
+
+        lines = ["Planned maintenance: Sunday", "✓ Planning: active"] * 50 + ["Logged in", "Plan: Max"]
+        with patch.object(devin.re, "finditer", side_effect=finditer):
+            self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
+        self.assertEqual(produced, 2)
+        for line in ("Plan Max", "Plan: Pro", "Planned sign-out: session expired"):
+            with self.subTest(line=line):
+                self.assertEqual(devin.parse_plan("\n".join([*lines, line])), "unknown")
+
     def test_plan_skips_matches_for_status_words_inside_unrelated_lines(self):
         produced = 0
         real_finditer = devin.re.finditer
