@@ -1386,6 +1386,40 @@ if (checks !== 5) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_partial_table_rowcount_skips_control_and_body_checks(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+function project(total) {
+    let checks = 0, scans = 0;
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const bodyRows = Array.from({length:31}, () => ({
+        cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+        getAttribute:()=>null, querySelector:()=>null,
+    }));
+    const grantTable = {
+        tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+        tBodies:[{rows:bodyRows.slice(0, 20)}, {rows:bodyRows.slice(20)}],
+        closest:()=>null, querySelector:()=>null, getAttribute:()=>total,
+    };
+    const visible = () => { checks++; return true; };
+    const text = item => item.value;
+    const rows = [], accounts = [];
+    const document = {querySelectorAll:s => { scans++; return s === "table" ? [grantTable] : []; }};
+    const result = (() => { BODY return "accepted"; })();
+    return {checks, scans, result, count:rows.length};
+}
+const complete = project("32");
+if (complete.result !== "accepted" || complete.count !== 31 || complete.checks !== 160) process.exit(1);
+for (const total of ["33", "31", "-1"]) {
+    const partial = project(total);
+    if (partial.result !== "") process.exit(2);
+    // 4 header cells and 1 table only; no control, body row or cell is checked.
+    if (partial.checks !== 5 || partial.scans !== 1) process.exit(3);
+}
+"""
+        self.node(harness, body)
+
     def test_account_buttons_share_the_pagination_scan(self):
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         body = body.replace("ACCOUNT_CHECK", visible._BUTTONS)

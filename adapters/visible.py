@@ -196,9 +196,10 @@ _TABLE = r"""
     if (!table) return '';
     if (table.tFoot && table.tFoot.rows.length) return '';
     const total = table.getAttribute('aria-rowcount');
-    if (total !== null && !/^(?:[2-9]|[12][0-9]|3[0-3])$/.test(total)) return '';
     const bodies = Array.from(table.tBodies);
-    if (bodies.reduce((count, body) => count + body.rows.length, 0) > 32) return '';
+    const shown = bodies.reduce((count, body) => count + body.rows.length, 0);
+    // The declared total includes the header row. A partial table needs no further reads.
+    if (shown > 32 || (total !== null && total !== String(shown + 1))) return '';
     if (table.closest('form,[aria-busy="true" i]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,object,embed,[aria-busy="true" i],[role="progressbar"]')) return '';
     var accountControls;
@@ -218,7 +219,6 @@ _TABLE = r"""
             rows.push(cells.map(text));
         }
     }
-    if (total !== null && total !== String(rows.length + 1)) return '';
 """.replace("PAGING", _PAGING)
 
 _BUTTONS = r"""
