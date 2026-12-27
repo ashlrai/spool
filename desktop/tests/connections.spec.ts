@@ -140,6 +140,28 @@ test('when every reading is old, nothing is said to be fine now',async({page})=>
   expect(errors).toEqual([])
 })
 
+test('a computer that lists no tool still counts by the age of its reading',async({page})=>{
+  const bare=(age:number)=>{
+    const host=machine()
+    host.connectors!.observed_at=now-age
+    for(const source of Object.values(host.connectors!.sources))source.items=[]
+    return host
+  }
+  const local=machine()
+  local.connectors!.observed_at=now-86400
+  local.connectors!.sources.codex_mcp.items=[]
+  const machines:Record<string,Machine>={local:bare(86400)}
+  const {view,errors}=await connections(page,machines)
+  await expect(view.locator('.lead')).toHaveText('No current tool reading')
+  // A fresh empty list is a current reading beside old tools elsewhere.
+  Object.assign(machines,{local,studio:bare(600)})
+  await page.reload()
+  await visit(page,'Connections')
+  await expect(view.locator('.intro')).toContainText('2 tools on 2 computers')
+  await expect(view.locator('.lead')).toHaveText('No tool needs you')
+  expect(errors).toEqual([])
+})
+
 test('before the first check each view asks for it once, and the tabs keep the focus',async({page})=>{
   const {view,errors,calls}=await connections(page,{local:unread,studio:unread})
   await expect(view.locator('.empty')).toHaveText(/^No tools were read yet.*A check can start the MCP servers/)

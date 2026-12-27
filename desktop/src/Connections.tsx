@@ -59,7 +59,7 @@ type Entry = {
   item:Item
 }
 type Node = {
-  host:string; entries:Entry[]; connectors:Inventory|null; issues:string[]; hidden:number
+  host:string; entries:Entry[]; connectors:Inventory|null; issues:string[]; hidden:number; old:boolean
 }
 
 function signal(item:Item):Signal {
@@ -89,6 +89,8 @@ function inventory(data:ConnectionReport,now:number):Node[] {
     const entries:Entry[]=[], issues:string[]=[]
     if(scan_failed)issues.push(connectors?'The last check failed. This is an older reading.':'The check failed.')
     let hidden=0
+    // A computer that lists nothing has a reading of an age, too.
+    const old=scan_failed||!!connectors&&now-connectors.observed_at>=lasts
     for(const source of sourceIds) {
       const summary=connectors?.sources[source], {title,kind,provider}=origins[source]
       if(!summary)continue
@@ -99,14 +101,13 @@ function inventory(data:ConnectionReport,now:number):Node[] {
         continue
       }
       hidden+=summary.other
-      const old=scan_failed||now-connectors!.observed_at>=lasts
       for(const item of summary.items)entries.push({
         key:[host,source,item.id].join('/'), id:item.id, host, kind, origin:title, provider, item,
         name:nameOf(item.id),mark:item.id, signal:old?past(signal(item)):signal(item), observed:connectors!.observed_at, failed:scan_failed, old,
         note:item.tools==null?undefined:count(item.tools,'tool'),
       })
     }
-    return {host,entries,connectors,issues,hidden}
+    return {host,entries,connectors,issues,hidden,old}
   })
 }
 
@@ -283,8 +284,8 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
   const read=nodes.some(n=>n.connectors||n.issues.length), tools=tab==='tools', join=tab==='agents'
   const all=nodes.flatMap(n=>n.entries), waits=lines(all.filter(row=>row.signal.attention)).length
   // The oldest reading, so that no computer looks newer than it is.
-  const times=nodes.flatMap(n=>n.connectors?[n.connectors.observed_at]:[]), since=times.length?Math.min(...times):0
-  const outdated=all.length>0&&all.every(row=>row.old)
+  const answered=nodes.filter(n=>n.connectors), since=answered.length?Math.min(...answered.map(n=>n.connectors!.observed_at)):0
+  const outdated=answered.length>0&&answered.every(n=>n.old)
   const change=(update:Partial<Filters>)=>setFilters(f=>({...f,...update}))
   const filtered=!!(filters.host||filters.query||filters.status!=='all'), found=lines(all.filter(row=>matches(row,filters)))
   const check=(name:string,busy:boolean,run:()=>void,title:string)=><button className="btn" onClick={run} disabled={busy} aria-busy={busy} title={title}>
