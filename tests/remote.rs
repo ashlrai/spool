@@ -1207,6 +1207,18 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
 }
 
 #[test]
+fn a_shift_that_is_too_long_is_refused_with_the_longest_one_allowed() {
+    let factory = Factory::new(&["--start", "--max-hours", "2"]);
+    let token = factory.join();
+    let (status, said) = factory.post("/api/start", &token, json!({"hours":3}));
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(
+        said["error"],
+        "That shift is too long. Choose at most 2h"
+    );
+}
+
+#[test]
 fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
     let factory = Factory::new(&["--start", "--leader", "solo"]);
     let token = factory.join();

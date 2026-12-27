@@ -1308,7 +1308,11 @@ impl Server {
             self.options.start,
             "Starting work from away is turned off on your computer"
         );
-        ensure!(hours <= self.options.max_hours, "That shift is too long");
+        ensure!(
+            hours <= self.options.max_hours,
+            "That shift is too long. Choose at most {}h",
+            self.options.max_hours
+        );
         let _one = self.shift.lock().expect("remote shift");
         ensure!(!self.working()?, "The queue is already running");
         let seconds = |hours: u8| (u32::from(hours) * 3600).to_string();
