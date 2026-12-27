@@ -1675,6 +1675,13 @@ esac
         asked(),
         "serve --bg 8470\nserve --bg 8470\nserve --https=443 --set-path=/ off\n"
     );
+
+    // Funnel came on between the first reading and the change.
+    fs::write(root.join("next.json"), web("http://127.0.0.1:8470", true)).unwrap();
+    let out = factory.command(&["remote", "connect"]).output().unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Funnel"), "{said}");
 }
 
 /// A chat service in two files: messages go in one, replies come out of the

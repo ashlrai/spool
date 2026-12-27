@@ -420,6 +420,13 @@ fn connect(off: bool, port: u16) -> Result<Value> {
     let host = private_name().with_context(first)?;
     let before = front(&host).with_context(first)?;
     let mine = before.leads_to(port);
+    let private = |front: &Front| -> Result<()> {
+        ensure!(
+            !front.public,
+            "Tailscale Funnel makes https://{host} public. Turn Funnel off for it first"
+        );
+        Ok(())
+    };
     let mut approve = None;
     if off {
         if mine {
@@ -430,10 +437,7 @@ fn connect(off: bool, port: u16) -> Result<Value> {
             )?;
         }
     } else {
-        ensure!(
-            !before.public,
-            "Tailscale Funnel makes https://{host} public. Turn Funnel off for it first"
-        );
+        private(&before)?;
         // Serving over it would silently replace whatever the operator put there.
         ensure!(
             mine || before.proxy.is_none(),
@@ -448,9 +452,11 @@ fn connect(off: bool, port: u16) -> Result<Value> {
     let connected = if approve.is_some() || (off && !mine) || (!off && mine) {
         mine
     } else {
-        front(&host)
-            .context("Could not check whether Tailscale kept the change")?
-            .leads_to(port)
+        let after = front(&host).context("Could not check whether Tailscale kept the change")?;
+        if !off {
+            private(&after)?;
+        }
+        after.leads_to(port)
     };
     ensure!(
         connected != off || approve.is_some(),
