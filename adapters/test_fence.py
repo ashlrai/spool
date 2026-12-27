@@ -399,6 +399,15 @@ class CommandTests(unittest.TestCase):
             "/run/dbus/system_bus_socket", "/run/docker.sock", "/run/systemd/journal/dev-log",
             "/run/systemd/journal/socket", "/run/systemd/journal/stdout"])
 
+    def test_a_folder_to_write_in_does_not_show_a_blocked_socket(self):
+        with patch("os.path.exists", return_value=True), patch("os.set_inheritable"), patch("fence.aside") as aside:
+            argv = fence.on_linux({"/run": 7}, ["true"], bwrap="/usr/bin/bwrap")
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        for path in fence.BLOCKED_SOCKETS:
+            self.assertGreater(argv.index(path), argv.index("--bind-fd"))
+
     def test_a_hidden_temporary_folder_is_made_again(self):
         with patch.dict(os.environ, TMPDIR="/tmp/user/1000"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
                 patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
