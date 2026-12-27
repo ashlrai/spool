@@ -1610,7 +1610,8 @@ fn a_refresh_without_a_claude_subscription_says_what_to_add_to_the_pool() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("no subscription group claude with the window claude-week; add it and retry"),
+        error
+            .contains("no subscription group claude with the window claude-week; add it and retry"),
         "{error}"
     );
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
