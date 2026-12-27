@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.31 (2026-12-27)
+
+Spool attributes waiting work to responsive agents before ones that do not answer. It preserves queue order when counting what the remaining agents could have done, so reports no longer credit an unavailable place with another agent’s work.
+
+### Repaired
+
+- Correct attribution of waiting work and the reason an agent had no job.
+- Keep the public verification count dated and the agent guide on spoolsf.com.
+
 ## v0.1.30 (2026-12-27)
 
 Spool explains why a frozen oversized job cannot start and whether other work can continue. Installation and documentation links use the canonical Spool website.
