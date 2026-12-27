@@ -359,9 +359,8 @@ def setup(worker_sha256, expected, payload_hex):
 
         unchanged(stale or old != worker_sha256)
         require(os.access(".", os.W_OK, dir_fd=folder))
-        backup_name = None
-        if previous and old != worker_sha256:
-            backup_name = f".worker-{old}.bak"
+        backup_name = f".worker-{old}.bak" if previous and old != worker_sha256 else None
+        if backup_name:
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
@@ -393,7 +392,6 @@ def setup(worker_sha256, expected, payload_hex):
         if previous:
             if saved is None:
                 backup = publish(folder, backup_name, previous[1], saved, guard)
-                kept = lookup(folder, backup_name)
             else:
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
@@ -411,11 +409,11 @@ def setup(worker_sha256, expected, payload_hex):
                 finally:
                     os.close(fd)
                 os.fsync(folder)
-                kept = lookup(folder, backup_name)
+            kept = lookup(folder, backup_name)
             unchanged(kept is not None and read(folder, backup_name) == backup)
             current = lookup(folder, backup_name)
-            unchanged(current is not None and current.st_ctime_ns == kept.st_ctime_ns)
-            unchanged(kept is not None and stamp(kept) == backup[0])
+            unchanged(current is not None and current.st_ctime_ns == kept.st_ctime_ns
+                      and kept is not None and stamp(kept) == backup[0])
         publish(folder, WORKER, payload, previous, guard)
         prune()
         return "upgraded" if old else "installed", worker_sha256, old
