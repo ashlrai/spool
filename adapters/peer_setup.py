@@ -312,11 +312,11 @@ def works():
                         cmdline = called.read(LIMIT + 1)
                         require(len(cmdline) <= LIMIT)
                         if basename in cmdline:
-                            require(os.fstat(called.fileno()).st_uid == uid)
                             if pattern is None:
                                 pattern = re.compile(rb"(?<![^\0])[^\0]*" + re.escape(basename) + rb"[^\0]*")
                             for arg in re.finditer(pattern, cmdline):
                                 if matches(arg.group()):
+                                    require(os.fstat(called.fileno()).st_uid == uid)
                                     return True
             if time.monotonic() >= deadline:
                 expired(None, None)

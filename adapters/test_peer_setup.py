@@ -660,6 +660,20 @@ class PeerSetupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.works()
 
+    def test_linux_process_scan_skips_owner_rechecks_for_similar_worker_names(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        args = [b"python\0other-spool-home/worker.py\0"] * 20
+        with patch.object(peer.sys, "platform", "linux"):
+            with patch.object(peer.os, "listdir", return_value=[str(pid) for pid in range(20)]):
+                with patch.object(peer.os, "fstat", return_value=info) as fstat:
+                    with patch("builtins.open", side_effect=[Cmdline(data) for data in args]):
+                        self.assertFalse(self.works())
+        self.assertEqual(fstat.call_count, len(args))
+
     def test_linux_process_scan_checks_the_owner_again_after_reading(self):
         class Cmdline(io.BytesIO):
             def fileno(self):
