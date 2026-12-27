@@ -1,5 +1,6 @@
 //! The smallest HTTP server that can carry the phone page. One request per
 //! connection, fixed limits, and anything unusual is refused, not interpreted.
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     io::{ErrorKind, Read, Write},
@@ -21,6 +22,8 @@ pub struct Request {
     /// Set by Tailscale Serve for requests from inside the private network.
     /// It removes a copy sent by the client.
     pub login: Option<String>,
+    /// The tags of the copies that the browser has already.
+    pub cached: Option<String>,
     /// Some proxy passed this request on, so it did not start on this computer.
     pub forwarded: bool,
     pub body: Vec<u8>,
@@ -140,6 +143,7 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
             "host" => once(&mut host)?,
             "origin" => once(&mut request.origin)?,
             "content-length" => once(&mut length)?,
+            "if-none-match" => once(&mut request.cached)?,
             "tailscale-user-login" => once(&mut request.login)?,
             "authorization" => {
                 let token = value.strip_prefix("Bearer ").ok_or(400u16)?;
@@ -178,9 +182,15 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
     Ok((request, length))
 }
 
+/// Names exactly this content, so a browser can ask whether its copy is current.
+pub fn tag(body: &[u8]) -> String {
+    format!("\"{:x}\"", Sha256::digest(body))
+}
+
 pub fn write(stream: &mut TcpStream, reply: &Reply) {
     let reason = match reply.status {
         200 => "OK",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -191,9 +201,15 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
         503 => "Service Unavailable",
         _ => "Refused",
     };
+    // The page's own files may stay on the phone. What a factory says never does.
+    let cache = if reply.kind == "application/json" {
+        "no-store".to_owned()
+    } else {
+        format!("no-cache\r\netag: {}", tag(&reply.body))
+    };
     let head = format!(
         "HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\
-         cache-control: no-store\r\nx-content-type-options: nosniff\r\nx-frame-options: DENY\r\n\
+         cache-control: {cache}\r\nx-content-type-options: nosniff\r\nx-frame-options: DENY\r\n\
          referrer-policy: no-referrer\r\ncross-origin-resource-policy: same-origin\r\n\
          content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; \
          img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
@@ -202,11 +218,12 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
         reply.kind,
         reply.body.len()
     );
+    let body: &[u8] = if reply.status == 304 { b"" } else { &reply.body };
     let _ = stream.set_write_timeout(Some(PATIENCE));
     // The phone may have gone away. There is nobody to tell.
     let _ = stream
         .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(&reply.body));
+        .and_then(|()| stream.write_all(body));
 }
 
 #[cfg(test)]

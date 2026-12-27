@@ -883,6 +883,36 @@ fn static_replies_do_not_copy_the_asset() {
 }
 
 #[test]
+fn a_page_file_that_a_phone_has_already_is_not_sent_again() {
+    let factory = Factory::new(&[]);
+    let fetch = |path: &str, extra: &str| {
+        let port = factory.port;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        (head.to_owned(), body.to_owned())
+    };
+    let mut again = 0;
+    for path in ["/", "/app.js", "/app.css", "/brands/claude.svg"] {
+        let (head, body) = fetch(path, "");
+        let tag = head.lines().find_map(|line| line.strip_prefix("etag: "));
+        let tag = tag.unwrap_or("\"none\"");
+        again += fetch(path, &format!("If-None-Match: {tag}\r\n")).1.len();
+        // A copy from an older Spool is replaced.
+        let (head, new) = fetch(path, "If-None-Match: \"old\"\r\n");
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        assert_eq!(new, body);
+    }
+    assert_eq!(again, 0, "sent {again} bytes that the phone had");
+    // What the factory says is never kept.
+    let (head, _) = fetch("/api/state", "");
+    assert!(head.contains("cache-control: no-store"), "{head}");
+}
+
+#[test]
 fn a_request_that_stalls_halfway_is_told_so() {
     let factory = Factory::new(&[]);
     // The signal is lost after the first byte of the body.
