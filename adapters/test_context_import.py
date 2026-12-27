@@ -1350,6 +1350,18 @@ class Import(unittest.TestCase):
         self.note.write_text("Service: https://example.invalid", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_connection_string_password_is_refused(self):
+        args = self.args("markdown", self.note)
+        for field in (";Pwd=PRIVATE;", "; PWD = {PRIVATE}"):
+            self.note.write_text("Database: Server=db.example.invalid;Uid=app" + field, encoding="utf-8")
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("The shell sets PWD=/srv/app before the check.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_protocol_relative_url_credentials_are_refused(self):
         args = self.args("markdown", self.note)
         for url in ("//user:PRIVATE@example.invalid", "//PRIVATE@example.invalid",
