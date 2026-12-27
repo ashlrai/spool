@@ -19,7 +19,11 @@ function readDashboard(source, account, labels, offers) {
     if (!texts.has(el)) texts.set(el, clean(el.innerText ?? ""));
     return texts.get(el);
   };
-  const fromControl = (el, line) => [...el.querySelectorAll(clickable)].some(c => text(c).includes(line));
+  const controlTexts = new Map();
+  const fromControl = (el, line) => {
+    if (!controlTexts.has(el)) controlTexts.set(el, [...el.querySelectorAll(clickable)].map(text));
+    return controlTexts.get(el).some(c => c.includes(line));
+  };
 
   // The page cannot change during one synchronous read. Check each node once,
   // caching both visible and hidden subtrees from the top down.

@@ -1261,6 +1261,19 @@ test("Claude usage rejects a reset supplied by a nested dialog", () => {
   assert.equal(run("claude", [p]), null);
 });
 
+test("Claude usage scans card controls once for label and reset", () => {
+  const p = panel();
+  const card = p.children[1];
+  let scans = 0;
+  const query = card.querySelectorAll;
+  card.querySelectorAll = function (selector) {
+    if (selector === 'button,a,[role="button"],[role="link"]') scans++;
+    return query.call(this, selector);
+  };
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(scans, 1);
+});
+
 test("Claude usage stops at containers shared with a deeper meter card", () => {
   const shallow = element("div", { role: "meter", "aria-valuetext": daily[1] });
   const unrequested = element("div", {}, [shallow], [daily[0], daily[2]].join("\n"));
