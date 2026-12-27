@@ -1205,6 +1205,16 @@ test("Claude usage ignores a dialog inside a progress bar", () => {
   assert.deepEqual(run("claude", [panel(), wrapped]), [week]);
 });
 
+test("Claude usage rejects a heading supplied by a control", () => {
+  const p = panel();
+  const control = button("Usage");
+  control.parentElement = p.children[0];
+  p.children[0].children.push(control);
+  assert.equal(run("claude", [p]), null);
+  control.innerText = "Details";
+  assert.deepEqual(run("claude", [p]), [week]);
+});
+
 test("Claude usage rejects a label supplied by a control", () => {
   const p = panel();
   const card = p.children[1];

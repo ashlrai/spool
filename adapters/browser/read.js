@@ -139,7 +139,8 @@ function readDashboard(source, account, labels, offers) {
         }
       }
       if (!nodes.some(h =>
-        h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage")) continue;
+        h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage" &&
+        !fromControl(h, "Usage"))) continue;
       if (!rendered(d)) continue;
       if (matches.push({ d, nodes, under, blocked }) > 1) return null;
     }
