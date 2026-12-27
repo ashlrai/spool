@@ -320,6 +320,16 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             self.assertEqual(m.model_servers(m.running()), expected)
 
+    def test_python_model_servers_accept_interpreter_options_with_values(self):
+        direct = "python3 -X utf8 -m vllm serve a"
+        self.assertEqual(m.model_servers([(m.GIB, 1, direct)]),
+                         [dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=1000)])
+        command = "python3 -W ignore -m mlx_lm.server"
+        text = f"1048576 0:01.00 {command}\n".encode()
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(m.model_servers(m.running()),
+                             [dict(name="MLX LM", memory_bytes=m.GIB, cpu_ms=1000)])
+
     def test_ollama_runner_processes_count_toward_ollama_memory(self):
         rows = [(2 * m.GIB, 1, "/tmp/ollama/ollama_llama_server --model a.gguf")]
         self.assertEqual(m.model_servers(rows),

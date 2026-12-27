@@ -35,7 +35,7 @@ SPOOL_VERSION = re.compile(
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
            "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio",
            "ollama_llama_server": "Ollama"}
-SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]*[ \t]+(?:-\S+[ \t]+)*(?:\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)"
+SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]*[ \t]+(?:(?:(?:-X|-W|--check-hash-based-pycs)[ \t]+[^- \t]\S*|-\S+)[ \t]+)*(?:\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)"
                     r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
 SERVER_BYTES = re.compile(SERVER.pattern.replace(r"\w", r"\S").encode("ascii"), re.I)
 PS_FIELDS = re.compile(rb"\s*(\S+)\s+(\S+)\s+")
