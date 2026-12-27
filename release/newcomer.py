@@ -144,7 +144,7 @@ def start(*argv, **options):
             code, note = 1, (b"\nIt took more than %d seconds. "
                              b"Check the command and output above for the cause of the delay, then run try again.") % SECONDS
         except OSError as error:
-            code, note = 1, f"{error}\n".encode("utf-8")
+            code, note = 1, (f"{error}\nFix the command error above, then run try again.\n").encode("utf-8")
         said.seek(0)
         complained.seek(0)
         out, err = said.read(), complained.read() + note

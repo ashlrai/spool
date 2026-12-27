@@ -1147,6 +1147,15 @@ class IssueTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_a_command_that_cannot_start_says_how_to_retry(self):
+        error = FileNotFoundError(2, "No such file or directory", "sh")
+        with patch.object(newcomer.subprocess, "run", side_effect=error), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code, out, log = newcomer.start("sh", "-c", "installer")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(str(error), log)
+        self.assertIn("Fix the command error above, then run try again.", log)
+
     def test_a_failed_prerequisite_command_says_how_to_retry(self):
         with patch.object(newcomer, "start", return_value=(1, "", "$ gh api\nNo such file or directory: gh\n")):
             with self.assertRaises(RuntimeError) as raised:
