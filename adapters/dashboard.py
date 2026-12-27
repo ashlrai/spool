@@ -455,16 +455,14 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         checked_rows = {}
         check = lru_cache(maxsize=32)(require_text)
         for row in rows:
+            checked = row
             if id(row) not in checked_rows:
                 checked = meter_row(row, check)
-                label = checked[0]
                 if isinstance(row, tuple):
                     if len(checked_rows) == 32:
                         del checked_rows[next(iter(checked_rows))]
                     checked_rows[id(row)] = row
-            else:
-                checked = row
-                label = checked[0]
+            label = checked[0]
             if label in mapped:
                 if label in by_label:
                     raise DuplicateMeter(label)
