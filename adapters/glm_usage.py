@@ -157,6 +157,8 @@ def fetch(connections=None, *, key=None):
     connection.set_debuglevel(0)
     try:
         if connections is not None:
+            if None in connections:
+                raise TimeoutError()  # The caller gave up before this connected.
             connections.append(connection)
             connection.connect()
             if None in connections:

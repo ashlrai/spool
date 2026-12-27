@@ -954,6 +954,25 @@ class GlmTests(unittest.TestCase):
             jobs[0]()
         self.connection.request.assert_not_called()
 
+    def test_abandoned_fetch_does_not_connect_after_caller_gives_up(self):
+        jobs = []
+
+        class Pending:
+            def result(self, timeout):
+                raise glm_usage.FutureTimeout(PRIVATE)
+
+        def start(work):
+            jobs.append(work)
+            return Pending()
+
+        with patch.object(glm_usage, "background", start):
+            with self.assertRaises(glm_usage.FutureTimeout):
+                glm_usage.windows_fetch(10)
+        with self.assertRaises(TimeoutError):
+            jobs[0]()
+        self.connection.connect.assert_not_called()
+        self.connection.request.assert_not_called()
+
     def test_failed_fetch_is_not_closed_again_by_its_wait(self):
         self.connection.request.side_effect = InterruptedError(PRIVATE)
         with ThreadPoolExecutor(1) as pool, patch.object(glm_usage, "background", pool.submit):
