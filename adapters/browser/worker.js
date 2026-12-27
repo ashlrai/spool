@@ -259,10 +259,12 @@ async function sample(profile, ticket) {
   }
 }
 
-async function display(ticket, enabled, results = []) {
+async function display(ticket, enabled, results = [], clicked = false) {
   if (ticket !== generation) return;
   const text = enabled === null || results.some(status => status !== "accepted") ? "!" : enabled ? "ON" : "OFF";
-  const head = enabled === null ? "unknown. The setting could not be read or saved. Click again." :
+  // Without a click the next alarm reads the setting again. A click then would stop a reader that is on.
+  const head = enabled === null ? "unknown. The setting could not be read or saved. " +
+    (clicked ? "Click again." : "It retries automatically. If it continues, restart Chrome.") :
     enabled ? "on. Click to stop." : "off. Click to start.";
   const lines = results.map((status, i) => SPOOL.profiles[i].source + ": " + status);
   const title = ["Spool usage " + head, ...lines].join("\n");
@@ -313,7 +315,7 @@ function configure(toggle) {
     return enabled;
   }).catch(async () => {
     // The alarm and the stored setting may disagree now. Do not leave an old ON or OFF.
-    await display(ticket, null);
+    await display(ticket, null, [], toggle);
     return toggle ? false : null;
   }).catch(() => toggle ? false : null);
   return settings.then(enabled => enabled && poll(ticket)).catch(() => {});

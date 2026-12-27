@@ -965,6 +965,27 @@ test("a poll that cannot read the setting shows unknown and recovers on the next
   assert.match(w.titles.at(-1), /Spool usage off/);
 });
 
+test("an unreadable setting asks for a click only after a failed click", async () => {
+  const w = worker();
+  await w.click();
+  const { get } = w.chrome.storage.local;
+  for (const wake of [w.tick, w.restart]) {
+    w.chrome.storage.local.get = async () => { throw Error("private"); };
+    await wake();
+    assert.equal(w.badges.at(-1), "!");
+    assert.match(w.titles.at(-1), /It retries automatically\. If it continues, restart Chrome\./);
+    assert.doesNotMatch(w.titles.at(-1), /Click again/);
+    w.chrome.storage.local.get = get;
+    await w.tick();
+    assert.equal(w.badges.at(-1), "ON");
+  }
+  w.chrome.storage.local.set = async () => { throw Error("private"); };
+  await w.click();
+  assert.equal(w.badges.at(-1), "!");
+  assert.match(w.titles.at(-1), /could not be read or saved\. Click again\./);
+  assert.doesNotMatch(w.titles.at(-1), /retries automatically/);
+});
+
 test("a slow offer capture reply within the host bounds is accepted", async () => {
   let waitForReply;
   const offer = { rows, weekly_reset: "", boost_until: "", claim_by: "" };
