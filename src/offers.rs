@@ -651,7 +651,7 @@ pub(crate) fn tracks_duet(pool: &Pool) -> bool {
 fn unread(p: &Panel, e: &Evidence, at: u64, current: bool) -> &'static str {
     if !e.matched {
         if !current {
-            "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree."
+            "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree. Check that Claude Code is signed in, then take new readings."
         } else {
             "The usage page and Claude Code show different numbers. Check that both use the same account, then take new readings."
         }

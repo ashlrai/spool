@@ -601,6 +601,20 @@ fn what_keeps_duet_from_being_read_is_remembered() {
 }
 
 #[test]
+fn a_missing_claude_code_balance_says_how_to_retry() {
+    let (p, _, view) = fixture();
+    let mut l = Ledger::default();
+    let key = hash(&p).unwrap();
+    let (e, current) = super::decide(&p, &key, &mut l, &view, 100, true).unwrap();
+    assert!(!e.matched);
+    assert!(!current);
+    assert_eq!(
+        unread(&view, &e, 100, current),
+        "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree. Check that Claude Code is signed in, then take new readings."
+    );
+}
+
+#[test]
 fn mismatched_claude_balances_say_how_to_retry() {
     let (p, mut l, mut view) = fixture();
     view.remaining_bps = 1000;
