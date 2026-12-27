@@ -492,6 +492,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
             rows, data["has_more"] = rows[:end], True
     receipts = []
     senders = {}
+    escaped_token = html.escape(token, quote=False)
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
         ts = row.get("ts")
@@ -518,7 +519,9 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
             continue
         item = proof(packet, row, True, senders, parent=parent, current=current)
         # Anyone can paste our token into the thread. Other jobs read local mail.
-        item["text"] = item["text"].replace(token, "[redacted]")
+        item["text"] = item["text"].replace(escaped_token, "[redacted]")
+        if escaped_token != token:
+            item["text"] = item["text"].replace(token, "[redacted]")
         receipts.append(item)
     metadata = data.get("response_metadata", {})
     check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)
