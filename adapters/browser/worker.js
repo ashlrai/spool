@@ -241,6 +241,7 @@ async function sample(profile, ticket) {
   const next = " Run spool browser status or spool browser register reader --extension-id ID. Use your reader folder and the Spool Usage ID from chrome://extensions.";
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
+    if (!reply || typeof reply !== "object" || typeof reply.ok !== "boolean") throw new Error();
     if (open) return note;
     if (lease.denied) return "dashboard unavailable. Site access is off. In chrome://extensions, open Spool Usage details and allow site access.";
     if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically. If it continues, restart Chrome.";
@@ -253,9 +254,6 @@ async function sample(profile, ticket) {
         // The reader also returns nothing when every credit is used up.
         (["openai", "anthropic"].includes(profile.source) ? " If no credit is left there, nothing needs fixing." : "") +
         " After editing browser.json, unregister the reader and prepare a new one in a new folder.";
-    }
-    if (!reply || typeof reply !== "object" || typeof reply.ok !== "boolean") {
-      return "native host unavailable." + next;
     }
     return reply.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json. After editing it, unregister the reader and prepare a new one in a new folder.";
   } catch {

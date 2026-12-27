@@ -937,6 +937,13 @@ test("host rejection and native host failure tooltips tell the user what to run"
     /claude: paused\. The dashboard tab was used or changed\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register reader --extension-id ID\./,
   );
   assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
+
+  const malformed = worker({
+    open: tab => { tab.url = "https://claude.ai/login"; },
+    send: () => ({ ok: "private" }),
+  });
+  await malformed.click();
+  assert.equal(malformed.titles.at(-1), pausedAndMissing.titles.at(-1));
 });
 
 test("incognito tabs are rejected without reading, closing, or reopening on alarms", async () => {
