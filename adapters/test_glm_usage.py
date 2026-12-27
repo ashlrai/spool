@@ -273,6 +273,18 @@ class GlmTests(unittest.TestCase):
         self.response.read.assert_not_called()
         self.assertEqual(self.connection.close.call_count, 3)
 
+    def test_malformed_http_status_line_says_to_retry(self):
+        self.connection.getresponse.side_effect = glm_usage.http.client.BadStatusLine(PRIVATE)
+        for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(
+                    envelope(SHORT),
+                    *args,
+                    reason="malformed HTTP response. Try again later.",
+                )
+        self.response.read.assert_not_called()
+        self.assertEqual(self.connection.close.call_count, 3)
+
     def test_deadline_while_connecting_does_not_try_the_next_address(self):
         tried = []
 

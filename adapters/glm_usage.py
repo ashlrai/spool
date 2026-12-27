@@ -456,6 +456,8 @@ def main(argv):
         reason = "Could not resolve api.z.ai. Check your network and DNS settings, then try again."
     except http.client.RemoteDisconnected:
         reason = "The quota server closed the connection before sending a response. Try again."
+    except http.client.BadStatusLine:
+        reason = "The quota server sent a malformed HTTP response. Try again later."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
