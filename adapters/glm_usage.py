@@ -321,7 +321,7 @@ def quota_period(unit, count):
     return {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
 
 
-def readings(rows, now, *, summary=False, states=None):
+def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
         require(isinstance(row, dict))
@@ -346,8 +346,6 @@ def readings(rows, now, *, summary=False, states=None):
         disabled = row.get("disabled", False)
         if disabled is True:
             windows[period] = {"state": "disabled"}
-            if states is not None:
-                states[period] = {"state": "disabled"}
             continue
         require(disabled is False)
         used = row["percentage"]
@@ -357,12 +355,8 @@ def readings(rows, now, *, summary=False, states=None):
         milliseconds = row.get("nextResetTime")
         reset = reset_time(milliseconds, now, period)
         windows[period] = {"remaining_bps": remaining_bps(used), "reset_at": reset}
-        if summary or (states is not None and reset is None):  # Only a refusal reads states.
-            state = summary_state(milliseconds, used, reset, now, period)
-            if states is not None:
-                states[period] = {"state": state}
-            if summary:
-                windows[period]["state"] = state
+        if summary or (mapped and reset is None):  # A mapped window needs a state only for its refusal.
+            windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again with --fetch.")
     if summary:
@@ -466,8 +460,7 @@ def observe(argv):
     now = time.time()  # A period that began this second ends within its last second.
     try:
         rows = limits(raw)
-        states = {period: {"state": "missing"} for period in DURATIONS} if mappings else None
-        windows = readings(rows, now, summary=args.summary, states=states)
+        windows = readings(rows, now, summary=args.summary, mapped=bool(mappings))
     except KeyError:
         raise QuotaError(MISSING_FIELD)
     sample = {"version": 1, "observed_at": int(now)}
@@ -475,15 +468,19 @@ def observe(argv):
         # Never use the ledger's windows field, even when both periods look complete.
         return dict(sample, source="glm-coding-plan", periods=windows)
     if mappings:
-        selected = {target: windows.get(period, {}) for period, target in mappings.items()}
-        refused = [p for p, target in mappings.items() if selected[target].get("reset_at") is None]
+        selected = {target: windows.get(period, {"state": "missing"}) for period, target in mappings.items()}
+        refused = {
+            period: selected[target]["state"]
+            for period, target in mappings.items()
+            if selected[target].get("reset_at") is None
+        }
         if refused:
             # Say what --summary would, so nobody has to fetch again to learn it.
-            found = " This reading: " + ", ".join(p + " " + states[p]["state"] for p in refused) + "."
-            if any(window.get("state") == "disabled" for window in selected.values()):
+            found = " This reading: " + ", ".join(period + " " + state for period, state in refused.items()) + "."
+            if "disabled" in refused.values():
                 raise QuotaError("A quota period is disabled. " + LOOK + found)
-            unused = any(states[p]["state"] == "unused" for p in refused)
-            elapsed = any(states[p]["state"] == "reset_elapsed" for p in refused)
+            unused = "unused" in refused.values()
+            elapsed = "reset_elapsed" in refused.values()
             raise QuotaError(
                 "A selected period or future reset is missing. " + LOOK
                 + (" An unused period has no reset yet: use the plan once, then try again." if unused else "")
