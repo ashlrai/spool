@@ -1651,6 +1651,22 @@ if (project() !== "") process.exit(1);
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_pagination_names_with_arrows_are_not_missed(self):
+        harness = r"""
+function project(value) {
+    const button = {value, tagName:"BUTTON", getAttribute:()=>null,
+        querySelector:()=>null, closest:()=>null};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [button]};
+    BODY
+    return JSON.stringify(accounts);
+}
+for (const name of ["Next ›", "Next page →", "Next >", "« Previous", "← Previous page", "Last »"])
+    if (project(name) !== "") process.exit(1);
+if (project("Selected Org ›") !== '["Selected Org ›"]') process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_rel_token_pagination_control_is_not_missed(self):
         harness = r"""
 function project() {
