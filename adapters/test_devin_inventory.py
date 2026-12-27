@@ -268,6 +268,18 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_uncertain_sign_in_lines_conflict_with_a_confirmed_sign_in(self):
+        for status in (
+            "Signed in: pending",
+            "Logged in: unknown",
+            "Signed in?",
+            "Status: Logged in maybe",
+            "Logged in-progress",
+        ):
+            text = f"Logged in\n{status}\nPlan: Max\n"
+            with self.subTest(status=status):
+                self.assertEqual(devin.parse_plan(text), "unknown")
+
     def test_plan_checks_each_status_line_once(self):
         lines = ["Workspace busy"] * 50 + ["Logged in", "Plan: Max"]
         calls = 0
