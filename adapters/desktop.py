@@ -151,10 +151,11 @@ def read_rows():
         raw = bytearray()
         monotonic = time.monotonic
         deadline = monotonic() + 15
-        # The reader's new session misses a SIGTERM sent to this adapter, so unwind and stop it.
-        previous = signal.getsignal(signal.SIGTERM)
-        if previous == signal.SIG_DFL:
-            signal.signal(signal.SIGTERM, exit_on_signal)
+        # The reader's new session misses a SIGTERM or SIGHUP sent to this adapter, so unwind and stop it.
+        stops = (signal.SIGTERM, signal.SIGHUP)
+        caught = [number for number in stops if signal.getsignal(number) == signal.SIG_DFL]
+        for number in caught:
+            signal.signal(number, exit_on_signal)
         try:
             try:
                 fd = child.stdout.fileno()
@@ -192,8 +193,8 @@ def read_rows():
                 pass
             raise
         finally:
-            if previous == signal.SIG_DFL:
-                signal.signal(signal.SIGTERM, previous)
+            for number in caught:
+                signal.signal(number, signal.SIG_DFL)
         if code < 0:
             raise Failure(
                 "No display reading. The macOS reader was terminated by a signal. "
