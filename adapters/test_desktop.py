@@ -1825,6 +1825,19 @@ class IncludedTests(unittest.TestCase):
         repeated = json.dumps(obj).replace('"version":', '"version":1,"version":', 1)
         self.read(repeated.encode(), "max", error=message)
 
+    def test_wrong_input_fields_are_named(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        missing = {key: value for key, value in obj.items() if key != "observed_at"}
+        for payload in ({}, missing, dict(obj, account=PRIVATE), dict(missing, observedAt=NOW)):
+            self.read(
+                payload, "max",
+                error=(
+                    "No reading. The input must have exactly version, plan, observed_at "
+                    "and included. Use the input format shown in --demo."
+                ),
+            )
+
     def test_unsupported_input_version_is_named(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))

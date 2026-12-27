@@ -275,7 +275,11 @@ def normalize(data, plan, now):
             "No reading. The input is already a normalized report. "
             "Send a fresh included balance in the input format shown in --demo."
         )
-    require(data.keys() == {"version", "plan", "observed_at", "included"})
+    if data.keys() != {"version", "plan", "observed_at", "included"}:
+        raise Failure(
+            "No reading. The input must have exactly version, plan, observed_at "
+            "and included. Use the input format shown in --demo."
+        )
     if type(data["version"]) is not int or data["version"] != 1:
         raise Failure(
             "No reading. The input version must be integer 1. "
