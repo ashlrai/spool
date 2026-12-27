@@ -684,11 +684,14 @@ def main(args):
         print(f"Integration inventory unavailable ({type(error).__name__}). {hint}", file=sys.stderr)
         return 1
     try:
+        # A closed stdout is None, and print then drops the report without an error.
+        if sys.stdout is None:
+            raise OSError()
         # A buffered write can fail as late as exit, so flush while it can be reported.
         print(report, flush=True)
     except OSError:
         # Closing drops the unsent text, so exit does not try to write it again.
-        with suppress(OSError):
+        with suppress(OSError, AttributeError):
             sys.stdout.close()
         print(
             "Integration inventory was not written. Check the output pipe or disk, "

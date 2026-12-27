@@ -1453,6 +1453,16 @@ class Integrations(unittest.TestCase):
             "then run integrations.py again.\n",
         )
 
+    def test_closed_output_is_reported_instead_of_succeeding(self):
+        err = io.StringIO()
+        with (
+            patch("integrations.inventory", return_value={}),
+            redirect_stderr(err),
+            redirect_stdout(None),
+        ):
+            self.assertEqual(scan.main([]), 1)
+        self.assertIn("Integration inventory was not written.", err.getvalue())
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Run python3 -I -S integrations.py to check local SDKs only."),
