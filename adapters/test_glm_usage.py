@@ -894,6 +894,13 @@ class GlmTests(unittest.TestCase):
             jobs[0]()
         self.connection.request.assert_not_called()
 
+    def test_failed_fetch_is_not_closed_again_by_its_wait(self):
+        self.connection.request.side_effect = InterruptedError(PRIVATE)
+        with ThreadPoolExecutor(1) as pool, patch.object(glm_usage, "background", pool.submit):
+            with self.assertRaises(InterruptedError):
+                glm_usage.windows_fetch(10)
+        self.connection.close.assert_called_once_with()
+
     def test_keyboard_interrupt_closes_a_connected_fetch(self):
         class Pending:
             def result(self, timeout):

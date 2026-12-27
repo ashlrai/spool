@@ -102,7 +102,15 @@ def windows_fetch(timeout):
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
     key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
-    pending = background(lambda: fetch(connections, key=key))
+
+    def work():
+        try:
+            return fetch(connections, key=key)
+        except BaseException:
+            connections.clear()  # A failed fetch has already closed its connection.
+            raise
+
+    pending = background(work)
     try:
         return pending.result(timeout=timeout)
     except BaseException as error:
