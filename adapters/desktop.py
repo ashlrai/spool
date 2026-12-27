@@ -52,6 +52,8 @@ class Failure(ValueError):
 TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
+TRY_OFFLINE = "Try again or use an offline mode listed in --help."
+RESTORE_OR_OFFLINE = "Restore the original file or use an offline mode listed in --help."
 TOOLS_READY = False
 ERROR_MAPS = {}
 
@@ -66,8 +68,7 @@ def error_map():
             mapping[process.CalledProcessError] = TOOLS_ERROR
             # The tools check or Swift helper never finished, so the panel may be fine.
             mapping[process.TimeoutExpired] = (
-                "No display reading. The macOS reader timed out. "
-                "Try again or use an offline mode listed in --help."
+                "No display reading. The macOS reader timed out. " + TRY_OFFLINE
             )
         ERROR_MAPS[process] = mapping
     return mapping
@@ -150,8 +151,7 @@ def read_rows():
         raise
     except OSError:
         raise Failure(
-            "No display reading. macOS did not let the reader start. "
-            "Try again or use an offline mode listed in --help."
+            "No display reading. macOS did not let the reader start. " + TRY_OFFLINE
         ) from None
     with reader as child:
         raw = bytearray()
@@ -198,8 +198,7 @@ def read_rows():
             if length(raw) > 512:
                 # Oversized helper output is a desktop.swift problem, not a panel problem.
                 raise Failure(
-                    "No display reading. desktop.swift printed more than 512 bytes. "
-                    "Restore the original file or use an offline mode listed in --help."
+                    "No display reading. desktop.swift printed more than 512 bytes. " + RESTORE_OR_OFFLINE
                 )
             remaining = deadline - monotonic()
             if remaining <= 0:
@@ -207,8 +206,7 @@ def read_rows():
             code = child.wait(timeout=remaining)
             if code < 0:
                 raise Failure(
-                    "No display reading. The macOS reader was terminated by a signal. "
-                    "Try again or use an offline mode listed in --help."
+                    "No display reading. The macOS reader was terminated by a signal. " + TRY_OFFLINE
                 )
         finally:
             try:
@@ -241,8 +239,7 @@ def read_rows():
                 raise
             except OSError:
                 raise Failure(
-                    "No display reading. The Apple developer tools check could not start. "
-                    "Try again or use an offline mode listed in --help."
+                    "No display reading. The Apple developer tools check could not start. " + TRY_OFFLINE
                 ) from None
         TOOLS_READY = True
         require(code == 0)
@@ -254,8 +251,7 @@ def report(rows, now, plan=None):
         isinstance(row, list) and len(row) == 3 for row in rows
     ):
         raise Failure(
-            "No display reading. desktop.swift did not print a list of quota rows. "
-            "Restore the original file or use an offline mode listed in --help."
+            "No display reading. desktop.swift did not print a list of quota rows. " + RESTORE_OR_OFFLINE
         )
     require(1 <= len(rows) <= 2)
     windows = {}
@@ -263,8 +259,7 @@ def report(rows, now, plan=None):
         label, value, hint = row
         if not all(isinstance(part, str) for part in row):
             raise Failure(
-                "No display reading. desktop.swift printed a quota row with a nontext value. "
-                "Restore the original file or use an offline mode listed in --help."
+                "No display reading. desktop.swift printed a quota row with a nontext value. " + RESTORE_OR_OFFLINE
             )
         # A failed lookup would carry unknown panel text in its KeyError.
         require(label in LABELS)
@@ -571,13 +566,11 @@ def main(argv):
                 rows = read_rows()
             except RecursionError:
                 raise Failure(
-                    "No display reading. desktop.swift printed JSON nested too deeply. "
-                    "Restore the original file or use an offline mode listed in --help."
+                    "No display reading. desktop.swift printed JSON nested too deeply. " + RESTORE_OR_OFFLINE
                 ) from None
             except (UnicodeDecodeError, json.JSONDecodeError):
                 raise Failure(
-                    "No display reading. desktop.swift did not print one UTF-8 JSON document. "
-                    "Restore the original file or use an offline mode listed in --help."
+                    "No display reading. desktop.swift did not print one UTF-8 JSON document. " + RESTORE_OR_OFFLINE
                 ) from None
             result = report(rows, int(time.time()), plan)
         if output is None:
