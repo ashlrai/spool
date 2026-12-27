@@ -454,6 +454,9 @@ def inspect(tool, deadline):
     args, version = COMMANDS[tool]
     group = args[0]
     with scratch() as temporary:
+        # Resolved once. A new folder inside it adds no link to follow.
+        root = Path(temporary).resolve()
+
         # Each command gets its own folder, so no probe sees another's files.
         def identity():
             st = exe.stat()
@@ -463,7 +466,7 @@ def inspect(tool, deadline):
 
         def command(*args):
             require(identity() == before)
-            folder = Path(tempfile.mkdtemp(dir=temporary)).resolve()
+            folder = root / os.path.basename(tempfile.mkdtemp(dir=root))
             code, text = run(exe, tool, args, folder, deadline)
             require(identity() == before)
             # Installed by its long name, it also calls itself that.

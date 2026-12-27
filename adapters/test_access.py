@@ -543,6 +543,18 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.inspect("codex", 100), told("codex", IN))
         self.assertEqual(seen, [[], [], [], []])
 
+    def test_inspect_resolves_its_scratch_folder_once(self):
+        self.stub("codex")
+        steps = [(0, VERSIONS["codex"]),
+                 (0, "Usage: codex\nCommands:\n  login  Sign in"),
+                 (0, "Usage: codex login\nCommands:\n  status  Show status"),
+                 (0, "Logged in using ChatGPT")]
+        with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve, \
+                patch.object(access, "run", side_effect=steps) as run:
+            self.assertEqual(access.inspect("codex", 100), told("codex", IN))
+        self.assertEqual(resolve.call_count, 1)
+        self.assertEqual(len({call.args[3] for call in run.call_args_list}), 4)
+
     def test_inspect_uses_an_absolute_folder_when_tmpdir_is_relative(self):
         self.stub("codex")
         steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
