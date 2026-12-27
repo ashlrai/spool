@@ -189,7 +189,7 @@ PRIVATE = re.compile(
     r"logon|account.?name|password|(?:api|private).?key|token|secret|product_serial|board_serial|chassis_serial|product_uuid",
     re.I)
 BLANK = re.compile(
-    r"^(to be filled by o\.?e\.?m\.?|default string|system manufacturer|system product name|not specified|not applicable|not available|"
+    r"^((to be filled by )?o\.?e\.?m\.?|default string|system manufacturer|system product name|not specified|not applicable|not available|"
     r"none|n/?a|unknown|null|0+)$",
     re.I)
 
@@ -296,8 +296,7 @@ def windows_identity(read=None):
     model = value(bios, "SystemProductName")
     maker = value(bios, "SystemManufacturer") if model else None
     processor = value(cpu, "ProcessorNameString")
-    if maker and model and maker.lower() not in model.lower() and maker.lower() not in (
-            "microsoft corporation", "o.e.m.", "to be filled by o.e.m."):
+    if maker and model and maker.lower() not in model.lower() and maker.lower() != "microsoft corporation":
         model = label(maker + " " + model) or model
     return dict(model=named(model, processor), processor=processor)
 

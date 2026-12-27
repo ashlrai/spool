@@ -2406,6 +2406,14 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_processor(raw), "Example board")
         self.assertEqual(checked.call_count, 2)
 
+    def test_a_bare_oem_maker_is_not_part_of_a_linux_model_name(self):
+        with tempfile.TemporaryDirectory() as root:
+            dmi = Path(root, "sys/class/dmi/id")
+            dmi.mkdir(parents=True)
+            (dmi / "product_name").write_text("PRIME B650\n")
+            (dmi / "sys_vendor").write_text("O.E.M.\n")
+            self.assertEqual(m.linux_identity(Path(root)), {"model": "PRIME B650", "processor": None})
+
     def test_a_placeholder_manufacturer_is_not_part_of_the_model_name(self):
         def read(_path, name):
             return {"SystemProductName": "PRIME B650", "SystemManufacturer": "System manufacturer"}.get(name)
