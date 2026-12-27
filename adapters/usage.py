@@ -549,8 +549,9 @@ def read_codex(child, *, want_models=True):
                     if level in ("ultra", "persistent"):
                         continue
                     require(isinstance(level, str))
-                    if level not in seen:
-                        seen.add(level)
+                    size = len(seen)
+                    seen.add(level)
+                    if len(seen) > size:
                         efforts.append(level)
                 named |= seen
                 uses["efforts"] = efforts
