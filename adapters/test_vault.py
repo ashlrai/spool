@@ -896,6 +896,25 @@ class VaultTests(unittest.TestCase):
             reply.begin()
             self.assertEqual((reply.status, b"upload" in reply.read()), (400, True))
 
+    def test_a_broken_upload_says_what_to_check_and_send_next(self):
+        for framing, body in (("Content-Length: 8", "half"), ("Transfer-Encoding: chunked", "z\r\n")):
+            with self.subTest(framing=framing):
+                with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+                    req = (
+                        f"POST /{self.host}/v1/x HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                        f"{framing}\r\n"
+                        f"Authorization: {TICKET}\r\n\r\n"
+                        f"{body}"
+                    )
+                    conn.sendall(req.encode())
+                    conn.shutdown(socket.SHUT_WR)
+                    reply = http.client.HTTPResponse(conn)
+                    reply.begin()
+                    error = json.loads(reply.read())["error"]
+                    self.assertEqual(reply.status, 400)
+                    self.assertIn("check whether it acted before sending the whole body again", error)
+
     def test_conflicting_body_lengths_are_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (

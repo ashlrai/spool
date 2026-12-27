@@ -506,8 +506,12 @@ class Door(BaseHTTPRequestHandler):
                         gone = True
 
             # The whole upload is still read, so the program can hear that answer.
-            for data in self.body(chunked):
-                send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+            try:
+                for data in self.body(chunked):
+                    send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+            except Refused as error:
+                why = f"{error}; the service may have received part of the request, so check whether it acted before sending the whole body again with a matching Content-Length or valid chunks"
+                raise Refused(error.status, why) from None
             if chunked:
                 send(b"0\r\n\r\n")
             try:
