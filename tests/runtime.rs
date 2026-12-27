@@ -74,7 +74,9 @@ fn queued_notes_keep_the_oldest_that_fit() {
     p.pool["resources"]["a"]["context_bytes"] = json!(1024);
     let request = p.root().join("request");
     p.pool["resources"]["a"]["command"] = json!([
-        "python3", "-I", "-c",
+        "python3",
+        "-I",
+        "-c",
         r#"import json,sys
 req=json.load(sys.stdin)
 open(sys.argv[1], 'w').write(req['goal'])
