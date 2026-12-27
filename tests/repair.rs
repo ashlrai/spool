@@ -527,14 +527,36 @@ fn missing_verifier_paths_outside_the_root_are_refused_before_checking() {
     for arg in ["../outside.txt", outside.to_str().unwrap()] {
         let refused = r.call(
             &[
-                "repair", "--root", "repo in space", "--write", "src/quota.py",
-                "--pin", "check script.py", "--failure-line", "FAIL",
-                "--resource", "rule", "--budget", "2", "--goal", "Fix quota",
-                "--", PYTHON, "-I", "-S", "check script.py", arg,
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "check script.py",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                "check script.py",
+                arg,
             ],
             2,
         );
-        assert!(refused["error"].as_str().unwrap().contains("inside the repair root"));
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("inside the repair root")
+        );
     }
     assert!(!r.root().join("count").exists());
 }

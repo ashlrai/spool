@@ -645,7 +645,9 @@ impl Options {
                     let path = Path::new(arg.as_str());
                     ensure!(
                         !path.is_absolute()
-                            && !path.components().any(|c| matches!(c, std::path::Component::ParentDir)),
+                            && !path
+                                .components()
+                                .any(|c| matches!(c, std::path::Component::ParentDir)),
                         "keep verifier arguments inside the repair root: {arg:?}"
                     );
                     missing.insert(arg.clone());
