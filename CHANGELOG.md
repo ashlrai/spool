@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.30 (2026-12-27)
+
+Spool explains why a frozen oversized job cannot start and whether other work can continue. Installation and documentation links use the canonical Spool website.
+
+### Repaired
+
+- Show the blocked context reason and keep other improvement areas available.
+- Use spoolsf.com consistently in installation and agent documentation.
+
 ## v0.1.29 (2026-12-27)
 
 - Delivery repair reservations recover after an interrupted publication, reconcile matching receipts through resource-pool changes, and never treat another mission as the missing repair.
