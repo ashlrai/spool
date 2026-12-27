@@ -249,10 +249,8 @@ const REPORT_FIELDS = [
   "permission_denials", "is_error", "tool_name", "tool_use_id", "task_id",
 ];
 
-function showsOnly(event) {
-  const { type } = event;
+function showsOnly(type, name) {
   const known = type === "system" ? SYSTEM_EVENTS : CHECKED_EVENTS;
-  const name = type === "system" ? event.subtype : type;
   return typeof name === "string" && name.length > 0 && !known.has(name);
 }
 
@@ -387,7 +385,9 @@ export async function collect(query, options, config) {
     };
     for await (const event of source) {
       if (closed) return;
-      if (showsOnly(event)) {
+      const type = event.type;
+      const name = type === "system" ? event.subtype : type;
+      if (showsOnly(type, name)) {
         const eventSession = event.session_id;
         if (eventSession != null) {
           check(typeof eventSession === "string" && eventSession.length);
@@ -404,8 +404,8 @@ export async function collect(query, options, config) {
         check(
           typeof eventSession === "string" &&
             eventSession.length &&
-            event.type === "system" &&
-            event.subtype === "init" &&
+            type === "system" &&
+            name === "init" &&
             none(event.tools) &&
             none(event.mcp_servers) &&
             Array.isArray(plugins) &&
@@ -420,7 +420,7 @@ export async function collect(query, options, config) {
         continue;
       }
       check(event.session_id === session);
-      if (event.type === "assistant") {
+      if (type === "assistant") {
         check(sent && !answered && !event.error && !event.parent_tool_use_id);
         answered = true;
         report = event.usage_report;
@@ -435,7 +435,7 @@ export async function collect(query, options, config) {
       }
       check(
         answered &&
-          event.type === "result" &&
+          type === "result" &&
           event.subtype === "success" &&
           event.local_command === "usage" &&
           event.is_error === false &&

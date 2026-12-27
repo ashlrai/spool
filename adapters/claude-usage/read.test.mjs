@@ -1369,6 +1369,26 @@ test("hooks, tools, tasks, persisted files and streamed replies are never skippe
   }
 });
 
+test("a hook or tool event cannot change into an expected event", async () => {
+  for (const [index, field, first] of [
+    [0, "subtype", "hook_started"],
+    [1, "type", "tool_progress"],
+    [2, "type", "tool_progress"],
+  ]) {
+    const data = events();
+    const expected = data[index][field];
+    let reads = 0;
+    Object.defineProperty(data[index], field, {
+      get() { return ++reads === 1 ? first : expected; },
+    });
+    await assert.rejects(
+      collect(mock([builtin], data, {}), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.equal(reads, 1);
+  }
+});
+
 test("read no subtype for non-system display events", async () => {
   let reads = 0;
   const other = {
