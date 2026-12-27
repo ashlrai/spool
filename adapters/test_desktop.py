@@ -456,6 +456,35 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.read.call_count, 513)
         self.assertEqual(length.call_count, 514)
 
+    def test_fragmented_helper_output_looks_up_len_once(self):
+        import dis
+
+        lookups = []
+        offsets = {
+            instruction.offset
+            for instruction in dis.get_instructions(desktop.read_rows)
+            if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+            and instruction.argval == "len"
+        }
+
+        def trace(frame, event, arg):
+            if frame.f_code is desktop.read_rows.__code__:
+                frame.f_trace_opcodes = True
+                if event == "opcode" and frame.f_lasti in offsets:
+                    lookups.append(True)
+                return trace
+            return None
+
+        payload = json.dumps([WEEK]).encode()
+        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
+        previous = sys.gettrace()
+        try:
+            sys.settrace(trace)
+            self.assertEqual(desktop.read_rows(), [WEEK])
+        finally:
+            sys.settrace(previous)
+        self.assertEqual(len(lookups), 1)
+
     def test_fragmented_helper_output_looks_up_stdout_fd_once(self):
         payload = json.dumps([WEEK]).encode()
         self.read.side_effect = [bytes([value]) for value in payload] + [b""]

@@ -174,9 +174,10 @@ def read_rows():
                 read = os.read
                 extend = raw.extend
                 wait_ready = select.select
+                length = len
                 fds = [fd]
                 empty = []
-                while (size := len(raw)) <= 512:
+                while (size := length(raw)) <= 512:
                     remaining = deadline - monotonic()
                     if remaining <= 0 or not wait_ready(fds, empty, empty, remaining)[0]:
                         raise subprocess.TimeoutExpired(child.args, 15)
@@ -188,7 +189,7 @@ def read_rows():
                 raise Failure(
                     "No display reading. The macOS reader's output could not be read. Try again."
                 )
-            if len(raw) > 512:
+            if length(raw) > 512:
                 # Oversized helper output is a desktop.swift problem, not a panel problem.
                 raise Failure(
                     "No display reading. desktop.swift printed more than 512 bytes. "
