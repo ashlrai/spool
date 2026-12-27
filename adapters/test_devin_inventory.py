@@ -282,6 +282,21 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(devin.parse_plan(text), "max")
         self.assertEqual((text.replacements, text.translations), (0, 1))
 
+    def test_plan_checks_error_codes_without_splitting_at_each_underscore(self):
+        class Counted(str):
+            def split(self, *args):
+                parts = super().split(*args)
+                self.pieces += len(parts)
+                return parts
+
+        text = Counted("Logged in\nPlan: Max\n" + "Workspace: my_team\n" * 100)
+        text.pieces = 0
+        self.assertEqual(devin.parse_plan(text), "max")
+        self.assertEqual(text.pieces, 0)
+        for code in ("token_expired", "login-required"):
+            with self.subTest(code=code):
+                self.assertEqual(devin.parse_plan(text + f"Error: {code}\n"), "unknown")
+
     def test_unfinished_terminal_string_cannot_hide_signout_evidence(self):
         for start in ("\x1b]0;devin", "\x1b_", "\x1bP", "\x9d0;devin", "\x90"):
             for end in ("", "\x1b[0m"):
