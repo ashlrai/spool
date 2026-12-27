@@ -1611,6 +1611,27 @@ class PeerSetupTests(unittest.TestCase):
             self.assertEqual(self.worker.read_bytes(), OLD)
             self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_a_disk_without_safe_renames_says_how_to_recover(self):
+        import ctypes
+        import errno
+
+        self.prior()
+        for code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+            def rename(*args):
+                ctypes.set_errno(code)
+                return -1
+
+            stream = io.StringIO()
+            with redirect_stderr(stream), patch.dict(peer.RENAME, {sys.platform: (None, rename, 1)}, clear=True):
+                self.call("unsafe", BEFORE, PAYLOAD)
+            self.assertEqual(stream.getvalue(),
+                             "the disk or system under ~/spool-home cannot rename without overwriting; "
+                             "use a local disk and a current system, then retry\n")
+            self.assertEqual(self.worker.read_bytes(), OLD)
+            self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_unremovable_stage_file_does_not_fail_a_completed_upgrade(self):
         self.prior()
         original = os.unlink

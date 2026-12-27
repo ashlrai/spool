@@ -167,6 +167,10 @@ def move(folder, source, target, exchange):
         code = c.get_errno()
         if code in (errno.EEXIST, errno.ENOENT):
             raise Changed()
+        if code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+            # Some network disks and old kernels have neither operation. A retry alone cannot help.
+            raise Unsafe(f"the disk or system under ~/{FOLDER} cannot rename without overwriting; "
+                         "use a local disk and a current system, then retry")
         raise OSError(code, os.strerror(code))
 
 
