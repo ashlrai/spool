@@ -109,19 +109,20 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
+        // On a lower line, an amount outside the label's column belongs to another label.
+        const paired = match && !match[1] && prior &&
+            r.right > prior.rect.left &&
+            r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
+            (r.top + r.height/2 < prior.rect.bottom ||
+             (r.left < prior.rect.right && r.right > prior.rect.left));
+        // An amount with no label of its own or above it needs no style read.
+        if (match && !match[1] && !paired) continue;
         if (hidden(el) || blank.get(el)) continue;
         if (!match) {
             previous = {text:label, el:el, rect:r};
             continue;
         }
         let name = match[1];
-        // On a lower line, an amount outside the label's column belongs to another label.
-        const paired = !name && prior &&
-            r.right > prior.rect.left &&
-            r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
-            (r.top + r.height/2 < prior.rect.bottom ||
-             (r.left < prior.rect.right && r.right > prior.rect.left));
-        if (!name && !paired) continue;
         if (document.elementFromPoint(r.left + r.width/2, r.top + r.height/2) !== el) continue;
         if (paired && document.elementFromPoint(prior.rect.left + prior.rect.width/2,
                 prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;

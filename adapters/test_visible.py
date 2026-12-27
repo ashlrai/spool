@@ -406,6 +406,40 @@ if (hits !== 2) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_misaligned_amounts_skip_style_checks(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let strays = 0, next = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    let current = null;
+    const node = (data, left, y, parentElement) => ({data, length:data.length, parentElement,
+        rects:[{left, top:y, right:left + 40, bottom:y + 16, width:40, height:16}]});
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        nodes.push(node("Paid credits " + i, 0, 0, root));
+        nodes.push(node("$" + (i + 1), 50, 20, {parentElement:root, stray:true, closest:()=>null}));
+    }
+    nodes.push(node("Promotional credits", 0, 50, root), node("$5", 0, 70, root));
+    const getComputedStyle = el => {
+        if (el.stray) strays++;
+        return {visibility:"visible", opacity:"1", color:"black"};
+    };
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
+        elementFromPoint:()=>root};
+    const result = BODY;
+    return {strays, result};
+}
+const {strays, result} = capture();
+if (result !== '[["Promotional credits","$5"]]') process.exit(1);
+if (strays !== 0) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_irrelevant_text_is_not_measured(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
