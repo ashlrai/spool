@@ -290,7 +290,7 @@ def help_fields(text, usage):
     require(usage_pattern(usage, WINDOWS).search(plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
-    last_line, last_match = None, None
+    matches = {}
     # Only a page naming a table can list commands: do not walk the others.
     named = re.search(r"(?i)(?:commands|sessions):", plain)
     for line in plain.splitlines() if named else ():
@@ -303,12 +303,12 @@ def help_fields(text, usage):
                 heading.rsplit(None, 1)[-1].lower() in ("commands:", "subcommands:")
                 or (usage == "devin" and heading.lower() == "sessions:"))
         if section and line and line[0].isspace() and not line[:5].isspace():
-            if line != last_line:
-                last_line = line
-                last_match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*(?:,\s*|\|))*[a-z][a-z0-9-]*)"
-                                      r"(?=\t|\s{2,}|\s+[\[<]|\s*$)", line, re.I)
-            if last_match:
-                commands.update(name.strip().lower() for name in last_match[1].replace("|", ",").split(","))
+            if line not in matches:
+                matches[line] = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*(?:,\s*|\|))*[a-z][a-z0-9-]*)"
+                                         r"(?=\t|\s{2,}|\s+[\[<]|\s*$)", line, re.I)
+            match = matches[line]
+            if match:
+                commands.update(name.strip().lower() for name in match[1].replace("|", ",").split(","))
     return flags, commands
 
 
