@@ -998,6 +998,15 @@ class IssueTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_a_failed_prerequisite_command_says_how_to_retry(self):
+        with patch.object(newcomer, "start", return_value=(1, "", "$ gh api\nNo such file or directory: gh\n")):
+            with self.assertRaises(RuntimeError) as raised:
+                newcomer.need("gh", "api")
+        message = str(raised.exception)
+        self.assertIn("Cannot get ready:", message)
+        self.assertIn("No such file or directory: gh", message)
+        self.assertIn("Fix the command error above, then run try again.", message)
+
     def test_a_timed_out_command_keeps_output_and_says_how_to_retry(self):
         def run(argv, **options):
             options["stdout"].write(b"download stalled\n")

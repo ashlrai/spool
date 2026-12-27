@@ -133,7 +133,7 @@ def start(*argv, **options):
 def need(*argv, **options):
     code, out, log = start(*argv, **options)
     if code:
-        raise RuntimeError(f"Cannot get ready: {log}")
+        raise RuntimeError(f"Cannot get ready: {log}\nFix the command error above, then run try again.")
     return out.strip()
 
 
