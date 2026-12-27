@@ -211,6 +211,16 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
   }
 });
 
+test("grant rows must start in the first column", () => {
+  const t = table();
+  for (const row of [t.tHead.rows[0], t.tBodies[0].rows[0]]) {
+    row.attrs["aria-colindex"] = "2";
+    assert.equal(run("openai", [button(), t]), null);
+    row.attrs["aria-colindex"] = "1";
+    assert.deepEqual(run("openai", [button(), t]), [credit]);
+  }
+});
+
 test("grant column indices must match their displayed positions", () => {
   for (const section of [t => t.tHead, t => t.tBodies[0]]) {
     const t = table();

@@ -336,6 +336,10 @@ function readDashboard(source, account, labels, offers) {
 
   function grantCell(cell, i) {
     const index = cell.getAttribute("aria-colindex");
+    if (i === 0) {
+      const start = cell.parentElement.getAttribute("aria-colindex");
+      if (start !== null && start !== "1") return false;
+    }
     return (index === null || index === String(i + 1)) &&
       rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1;
   }
