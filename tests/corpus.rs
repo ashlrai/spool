@@ -413,6 +413,18 @@ fn repeating_an_empty_segment_does_not_copy() {
 }
 
 #[test]
+fn oversized_repeats_fail_before_the_first_copy() {
+    let mut text = b"abc".to_vec();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        odd::repeat(&mut text, 0..2, usize::MAX, || panic!("copied"));
+    }));
+    let error = failed.expect_err("an oversized repeat was accepted");
+    let message = error.downcast_ref::<&str>().unwrap();
+    assert!(message.contains("reduce the repeat count"), "{message}");
+    assert_eq!(text, b"abc");
+}
+
+#[test]
 fn repeated_segments_take_fewer_copies() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;

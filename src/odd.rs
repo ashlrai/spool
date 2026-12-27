@@ -174,6 +174,10 @@ pub(crate) fn repeat(
     }
     let size = range.end - range.start;
     let start = text.len();
+    assert!(
+        count <= (isize::MAX as usize - start) / size,
+        "repeated text is too large; reduce the repeat count or segment length"
+    );
     text.extend_from_within(range);
     copied();
     let mut copies = 1;
