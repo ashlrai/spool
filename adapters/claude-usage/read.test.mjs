@@ -1878,6 +1878,35 @@ test("an event stream that hangs as it closes cannot make paid usage look late",
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("refuse API activity, file edits and model use without reading past the answer", async () => {
+  for (const activity of [
+    { total_api_duration_ms: 1 },
+    { total_lines_added: 1 },
+    { total_lines_removed: 1 },
+    { model_usage: { someModel: {} } },
+  ]) {
+    const [init, usage, result] = events();
+    Object.assign(usage.usage_report.session, activity);
+    let reads = 0;
+    function* data() {
+      yield init;
+      yield usage;
+      for (let i = 0; i < 256; i++) {
+        reads++;
+        yield { type: "system", subtype: "ui_invalidate", session_id: "s" };
+      }
+      yield result;
+    }
+    const state = {};
+    await assert.rejects(
+      collect(mock([builtin], data(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.equal(reads, 0);
+    assert.deepEqual(state, { sent: "/usage", closed: true });
+  }
+});
+
 test("refuse a session cost without reading any event after the answer", async () => {
   const [init, usage, result] = events();
   usage.usage_report.session.total_cost_usd = 0.01;

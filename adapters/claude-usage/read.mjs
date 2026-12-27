@@ -76,8 +76,7 @@ function refusePaid(extraEnabled) {
   }
 }
 
-export function observation(report, options, now) {
-  const { session, rate_limits: rates } = report;
+function checkSession(session) {
   check(
     session.total_cost_usd === 0 &&
       session.total_api_duration_ms === 0 &&
@@ -85,6 +84,11 @@ export function observation(report, options, now) {
       session.total_lines_removed === 0 &&
       empty(session.model_usage),
   );
+}
+
+export function observation(report, options, now) {
+  const { session, rate_limits: rates } = report;
+  checkSession(session);
   if (rates === null) throw told(NO_PLAN);
   check(rates);
   const extraEnabled = rates.extra_usage?.is_enabled;
@@ -407,7 +411,8 @@ export async function collect(query, options, config) {
         observed = Math.floor(Date.now() / 1000);
         // No result can make this safe. Without one, it would only look late.
         refusePaid(report?.rate_limits?.extra_usage?.is_enabled);
-        if (report?.session != null) check(report.session.total_cost_usd === 0);
+        const activity = report?.session;
+        if (activity != null) checkSession(activity);
         continue;
       }
       check(
