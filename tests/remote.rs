@@ -879,6 +879,33 @@ echo '{"Web":{"studio.tail1.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0
 }
 
 #[test]
+#[cfg(unix)]
+fn pairing_lists_none_of_the_other_devices_on_the_network() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    // Like Tailscale, it lists every other device unless told not to.
+    let script = r#"#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+  "serve status --json") echo '{}'; exit;;
+  *--peers=false*) ;;
+  *) for n in 1 2 3 4 5; do echo "$n" >> listed; done;;
+esac
+echo '{"Self":{"DNSName":"studio.tail1.ts.net."}}'
+"#;
+    let tool = factory.root().join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    for _ in 0..3 {
+        let pair = factory.json(&["remote", "pair"]);
+        assert_eq!(pair["address"], "https://studio.tail1.ts.net");
+    }
+    let listed = fs::read_to_string(factory.root().join("listed")).unwrap_or_default();
+    let listed = listed.lines().count();
+    assert_eq!(listed, 0, "3 pairings listed {listed} other devices");
+}
+
+#[test]
 fn a_port_that_a_browser_would_write_differently_is_refused() {
     let factory = Factory::new(&[]);
     for port in ["08443", "0443"] {
@@ -1671,7 +1698,7 @@ fn disconnecting_needs_a_readable_status_after_the_change() {
     let script = r#"#!/bin/sh
 cd "$(dirname "$0")"
 case "$*" in
-  "status --json") echo '{"Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "status --json --peers=false") echo '{"Self":{"DNSName":"studio.tail1.ts.net."}}';;
   "serve status --json")
     if [ -e changed ]; then
       echo '{'
@@ -1706,7 +1733,7 @@ fn connecting_uses_the_private_network_and_never_replaces_anything() {
     let script = r#"#!/bin/sh
 cd "$(dirname "$0")"
 case "$*" in
-  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"Studio.tail1.ts.net."}}';;
+  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"Studio.tail1.ts.net."}}';;
   "serve status --json") echo status >> statuses; cat serve.json;;
   *) echo "$*" >> asked
      if [ -e unapproved ]; then
@@ -2365,7 +2392,7 @@ fn tailscale_gets_the_accounts_real_home_when_home_is_overridden() {
 cd "$(dirname "$0")"
 printf '%s\n' "$HOME" >> homes
 case "$*" in
-  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
   "serve status --json") echo '{}';;
 esac
 "#;
@@ -2414,7 +2441,7 @@ fn an_account_name_with_shell_syntax_runs_nothing_in_the_home_lookup() {
     let root = factory.root();
     let script = r#"#!/bin/sh
 case "$*" in
-  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
   "serve status --json") echo '{}';;
 esac
 "#;

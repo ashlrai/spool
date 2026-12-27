@@ -333,7 +333,8 @@ fn first() -> &'static str {
 }
 
 fn private_name() -> Option<String> {
-    let (_, found) = tailscale(&["status", "--json"])?;
+    // Only the name of this computer counts, and a network can have thousands of others.
+    let (_, found) = tailscale(&["status", "--json", "--peers=false"])?;
     let name = found["Self"]["DNSName"].as_str()?;
     outside(&format!("https://{}", name.trim_end_matches('.'))).ok()
 }
