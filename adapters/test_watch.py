@@ -1283,6 +1283,25 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_other_permanent_spool_start_errors_are_explained(self):
+        # macOS reports 86 for a program built for another processor.
+        for number in (errno.EPERM, 86):
+            with self.subTest(number=number):
+                with patch.object(sys, "argv", self.command("--once")), patch.object(
+                    subprocess, "run", side_effect=OSError(number, "PRIVATE")
+                ):
+                    with self.assertRaises(watch.Refused) as raised:
+                        watch.main()
+                self.assertEqual(
+                    raised.exception.fields,
+                    dict(
+                        reason="not_executable",
+                        component="spool",
+                        action=watch.REFUSALS["not_executable"],
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_spool_start_non_directory_error_is_explained(self):
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
