@@ -1587,6 +1587,21 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(stdout.closed)
             self.assertTrue(stderr.closed)
 
+    def test_utf8_preview_writes_each_non_ascii_character_once(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        text = "\U0001f44b" * 100
+        empty = len(json.dumps({"state": "preview", "text": ""}) + "\n")
+        for encoding, written in [("utf-8", 100), ("ascii", 1200)]:
+            raw = io.BytesIO()
+            stdout = io.TextIOWrapper(raw, encoding=encoding, newline="\n")
+            with redirect_stdout(stdout), \
+                    patch.object(bus, "bridge", return_value=(0, {"state": "preview", "text": text})):
+                self.assertEqual(bus.main(cmd), 0)
+            output = raw.getvalue().decode(encoding)
+            self.assertEqual(json.loads(output)["text"], text)
+            self.assertEqual(len(output) - empty, written)
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]
