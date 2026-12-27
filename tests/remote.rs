@@ -2086,6 +2086,31 @@ fn a_record_cut_short_does_not_spoil_the_next_one() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_write_only_log_still_records_a_phone_action() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let path = factory.root().join(".spool/remote.log");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+    if fs::File::open(&path).is_ok() {
+        // A privileged test process can read despite the file mode.
+        return;
+    }
+    let body = json!({"action":"pause","id":null}).to_string();
+    let host = format!("127.0.0.1:{}", factory.port);
+    let mut stream = TcpStream::connect(("127.0.0.1", factory.port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(stream, "POST /api/queue HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let log = fs::read_to_string(&path).unwrap();
+    assert!(log.contains("\"action\":\"pause\""), "{log}");
+}
+
 #[test]
 fn words_in_place_of_an_inbox_id_or_kind_are_never_logged() {
     let factory = Factory::new(&[]);

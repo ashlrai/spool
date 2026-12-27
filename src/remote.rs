@@ -983,17 +983,15 @@ impl Server {
     /// What was done and by which phone. Never what was written.
     fn log(&self, device: &str, action: &str, job: Option<&str>) {
         let row = json!({"at":now(), "device":device, "action":action, "job":job});
-        if let Ok(mut file) = fs::File::options()
-            .read(true)
-            .create(true)
-            .append(true)
-            .open(self.state.join("remote.log"))
-        {
-            // An interrupted write leaves half a row. This one starts below it.
-            let mut last = *b"\n";
+        let path = self.state.join("remote.log");
+        // An interrupted write leaves half a row. This one starts below it.
+        let mut last = *b"\n";
+        if let Ok(mut file) = fs::File::open(&path) {
             let _ = file
                 .seek(SeekFrom::End(-1))
                 .and_then(|_| file.read_exact(&mut last));
+        }
+        if let Ok(mut file) = fs::File::options().create(true).append(true).open(&path) {
             let start = if last == *b"\n" { "" } else { "\n" };
             // In one piece, so two phones at once do not mix their rows.
             let _ = file.write_all(format!("{start}{row}\n").as_bytes());
