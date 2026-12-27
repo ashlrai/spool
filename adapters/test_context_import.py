@@ -351,6 +351,22 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "^archive_size$"):
             converter.archive_entries(io.BytesIO(archive([(f"{i}.md", "") for i in range(4097)])))
 
+    def test_small_commented_archive_directory_is_not_read_twice(self):
+        class Counted(io.BytesIO):
+            total = 0
+
+            def read(self, size=-1):
+                data = super().read(size)
+                self.total += len(data)
+                return data
+
+        for size in (1500, 2500):
+            raw = archive([(f"{i}.md", "") for i in range(size)])
+            stream = Counted(raw[:-2] + b"\x01\x00x")
+            with self.subTest(size=size):
+                self.assertEqual(converter.archive_entries(stream), size)
+                self.assertEqual(stream.total, 22 + 65536 + 22)
+
     def test_cut_off_archive_is_not_scanned_from_the_start(self):
         class Counted(io.BytesIO):
             total = 0

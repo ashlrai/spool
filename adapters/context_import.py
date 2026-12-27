@@ -267,6 +267,8 @@ def archive_entries(stream):
                         break
                     start = max(0, finish - directory)
                 span = finish - start
+                if span < 4097 * 46:
+                    return entries
                 if start >= base:
                     require(tail.count(b"PK\x01\x02", start - base, pos) <= 4096, "archive_size")
                     return entries
