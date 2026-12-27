@@ -523,12 +523,11 @@ def write_packet(path, packet):
         target = os.fdopen(fd, "wb")
         with target:
             view = memoryview(packet + b"\n")
-            written = 0
-            while written < len(view):
-                count = target.write(view[written:])
+            while view:
+                count = target.write(view)
                 if not count:
                     raise OSError("incomplete packet write")
-                written += count
+                view = view[count:]
             target.flush()
             os.fsync(target.fileno())
     except BaseException as exc:
