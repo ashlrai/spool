@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import tracemalloc
 import unittest
@@ -1486,6 +1487,30 @@ class Dashboard(unittest.TestCase):
                 mock.patch.object(D["sys"], "stdout", Binary()), \
                 self.assertRaises(D["ObservationUnwritten"]):
             D["main"]()
+
+    def test_closed_stdout_pipe_exits_once_with_only_the_explanation(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = Path(root) / "dashboard.py"
+            script.write_text(Path(__file__).with_name("dashboard.py").read_text())
+            script.with_name("visible.py").write_text(
+                "def capture_dashboard(*args):\n"
+                "    return [['Jan 1, 2020', 'Active', '$1 / $2', 'Jan 1, 2099']]\n"
+            )
+            reader, writer = os.pipe()
+            os.close(reader)
+            try:
+                result = subprocess.run(
+                    [
+                        D["sys"].executable, "-I", str(script), "openai", "--browser", "safari",
+                        "--account", "Example", "--timezone", "America/New_York", "--map", "credit=grant",
+                    ],
+                    stdout=writer, stderr=subprocess.PIPE, universal_newlines=True, timeout=30,
+                )
+            finally:
+                os.close(writer)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not be written to standard output", result.stderr)
+        self.assertNotIn("Exception ignored", result.stderr)
 
     def test_closed_stdout_is_never_reported_as_success(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]

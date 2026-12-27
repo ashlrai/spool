@@ -631,6 +631,9 @@ def main():
         require(sys.stdout.write(output) == len(output))
         sys.stdout.flush()
     except (AttributeError, OSError, TypeError, ValueError):
+        # Drop unsent text, or exit flushes it again, adds a traceback and changes the status.
+        with contextlib.suppress(AttributeError, OSError, TypeError, ValueError):
+            sys.stdout.close()
         raise ObservationUnwritten()
 
 
