@@ -338,13 +338,16 @@ class ChatTests(unittest.TestCase):
 
         text = Counted("<&>" * 1000)
         Counted.scanned = 0
-        wire, on = through((200, dict(ok=True)))
+        wire, on = through(*[(200, dict(ok=True))] * 4)
         bot = chat.Slack(SLACK)
         bot.room = "D1"
         with on:
             bot.send("D1", text, "")
         self.assertEqual(Counted.scanned, len(text))
-        self.assertEqual(wire.sent[0][3]["text"], "&lt;&amp;&gt;" * 1000)
+        sent = [row[3]["text"] for row in wire.sent]
+        self.assertEqual("".join(sent), "&lt;&amp;&gt;" * 1000)
+        self.assertTrue(all(len(part) <= 3500 for part in sent))
+        self.assertEqual(len(sent), 4)
 
     def test_slack_decodes_each_message_in_one_scan(self):
         class Counted(str):

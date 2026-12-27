@@ -158,12 +158,23 @@ def call(host, method, path, headers, body=None, timeout=20):
     return status, data
 
 
-def piece_spans(text, size):
+def piece_spans(text, size, width=None):
     start, end = 0, len(text)
-    while end - start > size:
-        cut = max(text.rfind("\n", start + size // 2, start + size),
-                  text.rfind(" ", start + size // 2, start + size))
-        cut = cut if cut > start else start + size
+    while start < end:
+        limit = start + size
+        if width is not None:
+            used, limit = 0, start
+            while limit < end:
+                step = width(text[limit])
+                if used + step > size and limit > start:
+                    break
+                used += step
+                limit += 1
+        if limit >= end:
+            break
+        cut = max(text.rfind("\n", start + (limit - start) // 2, limit),
+                  text.rfind(" ", start + (limit - start) // 2, limit))
+        cut = cut if cut > start else limit
         keep = cut
         while keep > start and text[keep - 1].isspace():
             keep -= 1
@@ -181,12 +192,12 @@ def pieces(text, size):
         yield part
 
 
-def post_pieces(text, size, post):
+def post_pieces(text, size, post, width=None):
     """Post each piece. A failure carries the text that was not sent yet."""
     rest = text.strip()
     if not rest:
         raise ValueError("empty reply")
-    for part, start in piece_spans(rest, size):
+    for part, start in piece_spans(rest, size, width):
         try:
             post(part)
         except Trouble as e:
@@ -506,7 +517,8 @@ class Slack:
             self.api("chat.postMessage", channel=chat, text=part, mrkdwn=False,
                      unfurl_links=False, unfurl_media=False)
 
-        post_pieces(text, 3500, post)
+        post_pieces(text, 3500, post,
+                    lambda char: len(self.escaped.get(ord(char), char)))
 
     def typing(self, _chat):
         pass
