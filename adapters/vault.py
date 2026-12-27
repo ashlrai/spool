@@ -376,14 +376,9 @@ class Door(BaseHTTPRequestHandler):
             yield from self.take(size)
             if self.rfile.readline(100) != b"\r\n":
                 raise Refused(400, "the chunked body is not valid")
-        while True:
-            line = self.rfile.readline(CHUNK)
-            if not line.endswith(b"\r\n"):
-                raise Refused(400, "the chunked body is not valid")
-            if line == b"\r\n":
-                break
+        while (line := self.rfile.readline(CHUNK)) != b"\r\n":
             name, separator, _ = line.partition(b":")
-            if not separator or not re.fullmatch(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
+            if not line.endswith(b"\r\n") or not separator or not re.fullmatch(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
                 raise Refused(400, "the chunked body is not valid")
 
     def say(self, status, why):
