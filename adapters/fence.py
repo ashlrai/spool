@@ -221,8 +221,9 @@ def wait_for_the_rest(status, ours):
         except (AttributeError, ValueError):
             first = None
         pidfd = None  # Opened while bubblewrap runs. Later, the number could belong to another process.
-        with suppress(AttributeError, OSError, OverflowError, TypeError):
-            pidfd = os.pidfd_open(first)
+        if type(first) is int and first > 0:
+            with suppress(AttributeError, OSError, OverflowError, TypeError):
+                pidfd = os.pidfd_open(first)
         while said.read(1 << 16):
             pass
     if type(first) is not int or first < 1:

@@ -1656,6 +1656,19 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(ended, [False])
         waiting.assert_called_once_with([17], [], [])
 
+    def test_an_invalid_child_pid_opens_no_process_handle(self):
+        for pid in True, False, 0, -1, "7", 7.5:
+            status = io.StringIO(json.dumps({"child-pid": pid}) + "\n{}\n")
+            with self.subTest(pid=pid), patch("builtins.open", return_value=status), patch("os.close"), \
+                    patch.object(os, "pidfd_open", return_value=17, create=True) as opened, \
+                    patch("select.select") as waiting, patch.object(Path, "read_text") as read, \
+                    patch.object(status, "read", wraps=status.read) as drain:
+                fence.wait_for_the_rest(10, 11)
+            opened.assert_not_called()
+            waiting.assert_not_called()
+            read.assert_not_called()
+            self.assertEqual(drain.call_count, 2)
+
     def test_a_child_pid_too_large_for_pidfd_falls_back_to_proc(self):
         status = io.StringIO('{"child-pid": 999999999999999999999}\n')
         with patch("builtins.open", return_value=status), patch("os.close"), \
