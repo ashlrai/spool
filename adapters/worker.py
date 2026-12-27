@@ -1700,18 +1700,19 @@ def common(event):
 def stream_reply(provider, output, reading=None):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    reading = reading or Reading()
     said = first = None
     finished, wrong, steps = False, {}, Steps()
     for line in output:
-        reading.stage = "stream_decode"
+        if reading is not None:
+            reading.stage = "stream_decode"
         if first is None:
             with suppress(ValueError):
                 first = json.loads(line)
             if not isinstance(first, dict) or not first.keys() & {"type", "method"}:
                 return None
         value = decode(line.decode())
-        reading.stage = "event_shape"
+        if reading is not None:
+            reading.stage = "event_shape"
         for event in common(value):
             with suppress(Exception):
                 steps.spend(event)
@@ -1728,7 +1729,8 @@ def stream_reply(provider, output, reading=None):
                 said = event["result"] if provider == "claude" else said or event.get("result")
             elif kind in ("turn.completed", "turn.failed"):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
-    reading.stage = "terminal"
+    if reading is not None:
+        reading.stage = "terminal"
     if first is None:
         return None
     if not finished:
