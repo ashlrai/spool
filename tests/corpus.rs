@@ -150,16 +150,34 @@ fn repeating_example_positions_need_no_table() {
     let total = distinct * 128;
     let runs = (0..total).map(|i| (i % distinct, i + 1)).collect();
     let positions = odd::Positions::from_runs(runs, distinct, total);
-    let kept = match &positions {
+    assert_eq!(position_bytes(&positions), 0);
+    for i in 0..total {
+        assert_eq!(positions.get_with(i, || {}), i % distinct);
+    }
+}
+
+fn position_bytes(positions: &odd::Positions) -> usize {
+    match positions {
         odd::Positions::Packed { table, .. } => table.capacity(),
         odd::Positions::Runs { runs, near, .. } => {
             (2 * runs.capacity() + near.capacity()) * std::mem::size_of::<usize>()
         }
         odd::Positions::Uniform(..) => 0,
-    };
-    assert_eq!(kept, 0);
+    }
+}
+
+#[test]
+fn repeating_examples_with_a_short_last_run_need_no_table() {
+    let distinct = 256;
+    let width = 4;
+    let total = distinct * width * 128 - 1;
+    let runs = (0..distinct * 128)
+        .map(|i| (i % distinct, ((i + 1) * width).min(total)))
+        .collect();
+    let positions = odd::Positions::from_runs(runs, distinct, total);
+    assert_eq!(position_bytes(&positions), 0);
     for i in 0..total {
-        assert_eq!(positions.get_with(i, || {}), i % distinct);
+        assert_eq!(positions.get_with(i, || {}), i / width % distinct);
     }
 }
 

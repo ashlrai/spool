@@ -778,13 +778,11 @@ pub(crate) enum Positions {
 impl Positions {
     pub(crate) fn from_runs(runs: Vec<(usize, usize)>, distinct: usize, total: usize) -> Self {
         if distinct > 1 {
-            // Equal runs cycling in first-seen order need only their width and period.
-            let width = total / runs.len();
-            if runs
-                .iter()
-                .enumerate()
-                .all(|(i, &(id, end))| id == i % distinct && end == (i + 1) * width)
-            {
+            // The list may end partway through the last run.
+            let width = runs[0].1;
+            if runs.iter().enumerate().all(|(i, &(id, end))| {
+                id == i % distinct && end == (i + 1).saturating_mul(width).min(total)
+            }) {
                 return Self::Uniform(width, distinct);
             }
             let bits = (usize::BITS - (distinct - 1).leading_zeros()) as usize;
