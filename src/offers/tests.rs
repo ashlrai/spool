@@ -3167,6 +3167,21 @@ fn reserve_rejects_a_receipt_linked_to_another_file() {
 }
 
 #[test]
+fn a_missing_reset_marker_skips_the_state_directory_check() {
+    let d = tempfile::tempdir().unwrap();
+    META_STATS.with(|count| count.set(0));
+    for _ in 0..20 {
+        assert!(!by_itself(d.path()));
+    }
+    assert_eq!(META_STATS.with(|count| count.get()), 20);
+
+    touch(d.path()).unwrap();
+    META_STATS.with(|count| count.set(0));
+    assert!(by_itself(d.path()));
+    assert_eq!(META_STATS.with(|count| count.get()), 2);
+}
+
+#[test]
 fn touching_the_reset_marker_stats_it_only_once() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join(OWN);
