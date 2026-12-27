@@ -770,6 +770,23 @@ fn a_full_weekly_balance_does_not_report_a_free_reset() {
 }
 
 #[test]
+fn a_full_week_without_a_boost_does_not_show_a_reset() {
+    let (p, mut l, mut view) = fixture();
+    view.remaining_bps = 10000;
+    view.boost_until = None;
+    view.holiday_weekly = false;
+    l.usage.observe(&p, WEEK, 10000, 12000, 100, 100).unwrap();
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert!(e.matched);
+    assert_eq!(e.state(100), "none");
+    let more = text(&json!({"as_of":100,"state":"unknown","offer":null,"more":[]}));
+    assert_eq!(
+        text(&json!({"as_of":100,"state":e.state(100),"offer":e,"more":[]})),
+        more
+    );
+}
+
+#[test]
 fn a_reader_that_closes_early_is_not_called_malformed() {
     for input in ["", "\n"] {
         assert_eq!(

@@ -342,7 +342,7 @@ impl Evidence {
             return "unmatched";
         }
         match self.weekly_expires_at {
-            Some(end) if end > at => {
+            Some(end) if end > at && self.remaining_bps < 10_000 => {
                 let live = end > at.saturating_add(25)
                     && (self.reset_at > at.saturating_add(300) || self.reset_at >= end);
                 match self.ready_since.filter(|&t| live && t <= self.observed_at) {
@@ -352,6 +352,7 @@ impl Evidence {
                 }
             }
             _ if self.boost_until.is_some_and(|t| t > at) => "boost",
+            Some(end) if end > at => "none",
             Some(_) => "expired",
             None => "none",
         }
