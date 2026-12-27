@@ -551,6 +551,9 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
                     r"(?:[1-9]|1[0-2]):[0-5][0-9] [AP]M", row[2]))
                 percent = _percentage(row[1])
                 require(percent and percent[1] != "remaining")
+            else:
+                require(re.fullmatch(_DOLLARS + "(?: / " + _DOLLARS + ")?",
+                                     row[2 if source == "openai" else 1]))
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows

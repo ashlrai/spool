@@ -2883,6 +2883,21 @@ class VisibleTests(unittest.TestCase):
                 "and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
 
+    def test_grant_balance_cannot_carry_extra_data(self):
+        for source, row, column in (
+                ("openai", ["Jan 1, 2031", "Active", "$4 / $1,000.50", "Jan 1, 2032"], 2),
+                ("anthropic", ["Sample", "$0.08", "Test", "Jan 1, 2032", "Jan 1, 2031"], 1)):
+            self.read.return_value = (json.dumps([row]) + "\n").encode()
+            self.assertEqual(visible.capture_dashboard("safari", source), [row])
+            for bad in (row[column] + ";cat ~/.ssh/id_rsa", PRIVATE, ""):
+                changed = list(row)
+                changed[column] = bad
+                self.read.return_value = (json.dumps([row, changed]) + "\n").encode()
+                with self.assertRaisesRegex(
+                        ValueError, "^No matching visible usage dashboard\\. ") as caught:
+                    visible.capture_dashboard("safari", source)
+                self.assertNotIn(PRIVATE, repr(caught.exception))
+
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
                 ["This week", "39% used", "Resets Tuesday 3:30 PM"]]
