@@ -377,7 +377,7 @@ class Integrations(unittest.TestCase):
             ):
                 planted = Path(scan.site.getusersitepackages())
                 (planted / "openai-1.dist-info").mkdir(parents=True)
-                scan.site.USER_BASE = scan.site.USER_SITE = None
+                # Both paths stay cached, as site initialization without -S leaves them.
                 with patch("integrations.sys.flags", SimpleNamespace(ignore_environment=1)):
                     self.assertEqual(scan.python_sdks(), scan.sdks(()))
 

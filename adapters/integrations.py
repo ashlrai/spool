@@ -300,6 +300,8 @@ def python_sdks():
     # -I and -E ignore Python's variables, but site still reads this one.
     if sys.flags.ignore_environment:
         os.environ.pop("PYTHONUSERBASE", None)
+        # Without -S, site has already cached the paths it read from it.
+        site.USER_BASE = site.USER_SITE = None
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
     roots = {
