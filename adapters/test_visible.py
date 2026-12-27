@@ -1560,6 +1560,43 @@ if (reads !== 33) process.exit(2);
 """
         self.node(harness, visible._METERS)
 
+    def test_shared_meter_ancestors_are_scanned_once(self):
+        harness = r"""
+function project() {
+    let scans = 0;
+    const all = e => [e, ...e.kids.flatMap(all)];
+    const node = (text, ...kids) => {
+        const self = {text, kids, innerText:'', querySelectorAll:() => all(self).filter(e => e.meter),
+            closest(s) {
+                if (s.includes('busy')) return null;
+                for (let e = self; e; e = e.parentElement) if (e.dialog) return e;
+                return null;
+            },
+            querySelector:() => null};
+        for (const kid of kids) kid.parentElement = self;
+        return self;
+    };
+    const cards = Array.from({length:20}, () =>
+        node('', Object.assign(node(''), {meter:true, getAttribute:() => '38% used'})));
+    const wrapper = node('', ...cards);
+    const heading = node('Usage');
+    const panel = node('', heading, wrapper);
+    panel.dialog = true;
+    const wrapperMeters = wrapper.querySelectorAll;
+    wrapper.querySelectorAll = () => { scans++; return wrapperMeters(); };
+    const meters = panel.querySelectorAll;
+    panel.querySelectorAll = s => s.startsWith('h1') ? [heading] : meters();
+    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    const document = {querySelectorAll:() => [panel]};
+    BODY
+    return {scans, count:rows.length};
+}
+const {scans, count} = project();
+if (count !== 0) process.exit(1);
+if (scans !== 1) process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
     def test_non_matching_dialogs_skip_visibility_checks(self):
         harness = r"""
 function project() {

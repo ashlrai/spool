@@ -247,6 +247,12 @@ _METERS = r"""
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
     if (dialog.closest('form,[aria-busy="true" i]') || dialog.querySelector('[aria-busy="true" i],form div[role="meter"]')) return '';
+    const meterCounts = new Map();
+    const countMeters = el => {
+        if (!meterCounts.has(el))
+            meterCounts.set(el, el.querySelectorAll('div[role="meter"]').length);
+        return meterCounts.get(el);
+    };
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
         if (meter.closest('[role="dialog"]') !== dialog) continue;
         if (!visible(meter)) return '';
@@ -255,7 +261,7 @@ _METERS = r"""
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
-            if (!p || p === dialog || p.querySelectorAll('div[role="meter"]').length !== 1 ||
+            if (!p || p === dialog || countMeters(p) !== 1 ||
                 p.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable]')) break;
             if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
