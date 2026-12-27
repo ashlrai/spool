@@ -249,12 +249,17 @@ def limits(raw):
     return rows
 
 
+@lru_cache(maxsize=8)
+def reset_seconds(milliseconds):
+    return milliseconds // 1000
+
+
 def reset_time(milliseconds, now, period):
     # nextResetTime is optional. Expire at the start of the reported
     # second and reject timestamps outside this plan window.
     if type(milliseconds) is int:
         if (now + 1) * 1000 <= milliseconds <= (now + DURATIONS[period]) * 1000:
-            return milliseconds // 1000
+            return reset_seconds(milliseconds)
 
 
 def summary_state(milliseconds, used, reset, now, period):
@@ -262,7 +267,7 @@ def summary_state(milliseconds, used, reset, now, period):
         return "exhausted" if used == 100 else "reported"
     if milliseconds is None:
         return "unused" if used == 0 else "reset_missing"
-    if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
+    if type(milliseconds) is int and now - DURATIONS[period] <= reset_seconds(milliseconds) <= now:
         return "reset_elapsed"
     return "reset_invalid"
 
