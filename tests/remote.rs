@@ -1002,6 +1002,19 @@ fn static_replies_do_not_copy_the_asset() {
 }
 
 #[test]
+fn a_page_file_is_hashed_once_however_often_it_is_asked_for() {
+    let icon: &'static [u8] = include_bytes!("../brand/spool-mark.svg");
+    // All are kept until the count, so each one that was made has its own place.
+    let tags: Vec<_> = (0..32).map(|_| http::tag(icon)).collect();
+    let mut made: Vec<_> = tags.iter().map(|tag| tag.as_ptr()).collect();
+    made.sort();
+    made.dedup();
+    assert_eq!(made.len(), 1, "32 requests made {} tags", made.len());
+    // Another file still has another tag.
+    assert_ne!(http::tag(b"another file"), tags[0]);
+}
+
+#[test]
 fn a_page_file_that_a_phone_has_already_is_not_sent_again() {
     let factory = Factory::new(&[]);
     let fetch = |path: &str, extra: &str| {

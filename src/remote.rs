@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::sync::OnceLock;
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write},
@@ -809,12 +810,13 @@ impl Server {
         }
         if !request.post
             && let Some(mut reply) = asset(&request.path)
+            && let Cow::Borrowed(file) = reply.body
         {
-            let tag = http::tag(&reply.body);
+            let tag = http::tag(file);
             if request
                 .cached
                 .as_ref()
-                .is_some_and(|c| c == "*" || c.contains(&tag))
+                .is_some_and(|c| c == "*" || c.contains(tag))
             {
                 reply.status = 304;
             }

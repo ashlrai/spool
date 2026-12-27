@@ -3,8 +3,10 @@
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     io::{ErrorKind, Read, Write},
     net::{Shutdown, TcpStream},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -190,8 +192,12 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
 }
 
 /// Names exactly this content, so a browser can ask whether its copy is current.
-pub fn tag(body: &[u8]) -> String {
-    format!("\"{:x}\"", Sha256::digest(body))
+/// A file of the page cannot change while this runs, so each is hashed once.
+pub fn tag(file: &'static [u8]) -> &'static str {
+    static TAGS: Mutex<BTreeMap<(usize, usize), &str>> = Mutex::new(BTreeMap::new());
+    let mut tags = TAGS.lock().expect("page tags");
+    tags.entry((file.as_ptr() as usize, file.len()))
+        .or_insert_with(|| format!("\"{:x}\"", Sha256::digest(file)).leak())
 }
 
 pub fn write(stream: &mut TcpStream, reply: &Reply) {
@@ -209,10 +215,9 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
         _ => "Refused",
     };
     // The page's own files may stay on the phone. What a factory says never does.
-    let cache = if reply.kind == "application/json" {
-        "no-store".to_owned()
-    } else {
-        format!("no-cache\r\netag: {}", tag(&reply.body))
+    let cache = match &reply.body {
+        Cow::Borrowed(file) => format!("no-cache\r\netag: {}", tag(file)),
+        Cow::Owned(_) => "no-store".to_owned(),
     };
     let head = format!(
         "HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\
