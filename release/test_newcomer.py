@@ -1150,6 +1150,14 @@ class MainTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Cannot inspect /spool"):
                     person.look("/spool")
 
+    def test_one_failed_origin_check_is_tried_again(self):
+        person = newcomer.Person.__new__(newcomer.Person)
+        person.inside = []
+        replies = [(1, "", "connection reset\n"), (0, "verified", "")]
+        with patch.object(newcomer, "start", side_effect=replies) as start:
+            self.assertEqual(person.verify("spool"), (0, "verified", ""))
+        self.assertEqual(start.call_args_list[0], start.call_args_list[1])
+
     def test_an_inspected_path_cannot_be_an_attestation_option(self):
         person = newcomer.Person.__new__(newcomer.Person)
         person.inside = []

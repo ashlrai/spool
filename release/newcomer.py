@@ -210,8 +210,11 @@ class Person:
                         "Fix the Docker error above, then run try again.\n")
                 return code, out, log
             path = copy
-        return start("gh", "attestation", "verify", os.path.abspath(path), "--repo", REPO, "--source-ref", "refs/heads/main",
-                     "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
+        argv = ("gh", "attestation", "verify", os.path.abspath(path), "--repo", REPO, "--source-ref", "refs/heads/main",
+                "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
+        checked = start(*argv)
+        # One dropped connection must not count this file as failing.
+        return start(*argv) if checked[0] else checked
 
 
 def proven(out):
