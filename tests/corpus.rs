@@ -509,6 +509,16 @@ fn repeating_one_byte_takes_one_copy() {
 }
 
 #[test]
+fn repeating_a_run_of_spaces_takes_one_copy() {
+    let mut text = b"a    b".to_vec();
+    let mut copies = 0;
+    odd::repeat(&mut text, 1..5, 200, || copies += 1);
+    assert_eq!(copies, 1);
+    assert_eq!(&text[..6], b"a    b");
+    assert_eq!(&text[6..], &[b' '; 800]);
+}
+
+#[test]
 fn repeated_segments_take_fewer_copies() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;
