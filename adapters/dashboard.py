@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 
 MONTHS = tuple("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())
 WEEKDAYS = tuple("Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split())
+WEEKDAY_NUMBERS = {text: i for i, name in enumerate(WEEKDAYS) for text in (name, name[:3])}
 
 
 def require(ok):
@@ -133,12 +134,12 @@ def next_reset(line, zone, now, *, today=None):
     clock = datetime(2000, 1, 1, clock_hour(hour, marker), int(minute)).time()
     if today is None:
         today = datetime.fromtimestamp(now, zone).date()
-    for offset in range(8):
+    offsets = range(8)
+    if day:
+        require(day in WEEKDAY_NUMBERS)
+        offsets = range((WEEKDAY_NUMBERS[day] - today.weekday()) % 7, 8, 7)
+    for offset in offsets:
         date = today + timedelta(days=offset)
-        if day:
-            name = WEEKDAYS[date.weekday()]
-            if day not in (name, name[:3]):
-                continue
         local = datetime.combine(date, clock)
         real = []
         if offset == 0:

@@ -258,6 +258,25 @@ class Dashboard(unittest.TestCase):
                 self.assertEqual(result, NOW + 3600 + minute * 60)
         self.assertEqual(reads, [])
 
+    def test_named_reset_days_build_only_the_matching_date(self):
+        additions = []
+
+        class CountedDate(datetime.date):
+            def __add__(self, other):
+                additions.append(other)
+                return super().__add__(other)
+
+        today = CountedDate(2030, 1, 1)
+        for minute in range(20):
+            day = ("Monday", "Mon")[minute % 2]
+            result = D["next_reset"](
+                f"Resets {day} 1:{minute:02d} PM", ZONE, NOW, today=today
+            )
+            self.assertEqual(result, NOW + 6 * 86400 + 3600 + minute * 60)
+        self.assertEqual(len(additions), 20)
+        with self.assertRaises(ValueError):
+            D["next_reset"]("Resets Someday 1:00 PM", ZONE, NOW, today=today)
+
     def test_ordinary_same_day_resets_convert_each_instant_once(self):
         calls = []
 
