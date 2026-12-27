@@ -2512,6 +2512,21 @@ test("an inherited Fable property is not a plan limit", () => {
   }
 });
 
+test("a weekly limit for an unknown model says what to do", async () => {
+  const data = events();
+  const other = { ...scoped, scope: { model: { display_name: "PRIVATE" }, surface: null } };
+  data[1].usage_report.rate_limits.limits = [week, other];
+  const end = await collect(mock([builtin], data, {}), {}, {}).catch((e) => e);
+  assert.deepEqual([end.constructor.name, end.exitCode], ["Told", undefined], String(end));
+  assert.equal(
+    end.message,
+    "Your plan has a weekly limit for a model that this version of Spool does not know. Run the " +
+      "install line on https://spoolsf.com again, then run spool usage --refresh. If that does not " +
+      "help, set a limit of your own: " +
+      "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own",
+  );
+});
+
 test("validate ignored Fable limits even without --fable", () => {
   const unused = { ...scoped, percent: 0, resets_at: null };
   assert.deepEqual(Object.keys(observation(report([week, unused]), {}, 1).windows), ["claude-week"]);

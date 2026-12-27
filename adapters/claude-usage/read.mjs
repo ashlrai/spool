@@ -14,13 +14,15 @@ const late = (why) => Object.assign(told(why), { exitCode: 75 });
 const UNKNOWN =
   "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
   "and the install line on https://spoolsf.com again.";
+const OWN_LIMIT =
+  "If that does not help, set a limit of your own: " +
+  "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
 // Signed out, too old, or signed in with something that shows no limits. Its
 // answer is the same.
 const NO_PLAN =
   "Claude Code names no limits of a plan. Sign in to your plan with claude auth login. Spool " +
-  "passes it no token or key from your terminal. If you are signed in, run claude update. If that " +
-  "does not help, set a limit of your own: " +
-  "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
+  "passes it no token or key from your terminal. If you are signed in, run claude update. " +
+  OWN_LIMIT;
 // Plan mismatches tell the operator how to start over.
 const RETRY =
   "Run spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.";
@@ -117,6 +119,15 @@ export function observation(report, options, now) {
       // The default CLI template is pinned to Sonnet. A separate Fable
       // action shares the account window and must also fit its own cap.
       id = "fable";
+    } else if (
+      kind === "weekly_scoped" &&
+      typeof scope?.model?.display_name === "string" &&
+      scope.surface == null
+    ) {
+      throw told(
+        "Your plan has a weekly limit for a model that this version of Spool does not know. Run the " +
+          "install line on https://spoolsf.com again, then run spool usage --refresh. " + OWN_LIMIT,
+      );
     } else {
       // Refuse unknown limits.
       throw new Error("Unmapped usage window");
