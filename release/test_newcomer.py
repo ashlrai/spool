@@ -92,6 +92,10 @@ class IssueTests(unittest.TestCase):
                                  ("PATCH", "issues/5", {"state": "closed", "state_reason": "duplicate"})])
         self.assertEqual(sum(scanned), 3 * len(line))
 
+    def test_a_state_line_copied_into_another_issue_does_not_make_it_ours(self):
+        rows = [{"number": 9, "body": "A release failed:\n<!-- newcomer {} -->", "comments": 0}]
+        self.assertEqual(newcomer.decide({}, newcomer.threads(rows, {}), LINK), [])
+
     def test_an_issue_about_something_else_is_left_alone(self):
         other = (2, ["A release failed.", "    <!-- newcomer {} -->"])
         self.assertEqual(self.decide(results(), other), [])

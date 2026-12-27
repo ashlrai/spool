@@ -454,7 +454,8 @@ def threads(rows, failing):
     """The first issue's thread, and only the state line of each extra."""
     first = True
     for row in rows:
-        match = STATE.search(row["body"])
+        # Ours starts with it. Further down it may be text that another job copied from outside.
+        match = STATE.match(row["body"])
         if not match:
             continue
         if type(row.get("number")) is not int or row["number"] < 1:
