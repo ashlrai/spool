@@ -851,7 +851,7 @@ impl Server {
         if request.post && request.path == "/api/pair" {
             return match self.join(request) {
                 Ok(value) => good(&value),
-                Err(err) => fail(403, &err.to_string()),
+                Err(err) => fail(403, &short(&err)),
             };
         }
         let Some(device) = known(request, &book) else {

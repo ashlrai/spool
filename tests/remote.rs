@@ -1610,6 +1610,38 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
 }
 
 #[test]
+fn a_stranger_who_pairs_hears_no_path_when_the_record_breaks() {
+    let factory = Factory::new(&[]);
+    let state = factory.root().join(".spool");
+    let record = state.join("remote.json");
+    for folder in [false, true] {
+        // The request finds a good record first, and then waits for its turn.
+        let lock = fs::File::create(state.join("remote.lock")).unwrap();
+        lock.lock().unwrap();
+        let (status, said) = thread::scope(|scope| {
+            let guess = json!({"code":"2222-2222","name":"Phone"});
+            let asked = scope.spawn(|| factory.post("/api/pair", "", guess));
+            thread::sleep(Duration::from_millis(500));
+            if folder {
+                fs::create_dir(&record).unwrap();
+            } else {
+                fs::write(&record, "{").unwrap();
+            }
+            drop(lock);
+            asked.join().unwrap()
+        });
+        if folder {
+            fs::remove_dir(&record).unwrap();
+        } else {
+            fs::remove_file(&record).unwrap();
+        }
+        assert!(matches!(status, 403 | 503), "{status}: {said}");
+        let said = said["error"].as_str().unwrap();
+        assert!(!said.contains(['/', '\\']), "{said}");
+    }
+}
+
+#[test]
 fn a_shift_from_a_phone_uses_only_a_pool_that_the_app_allowed() {
     let factory = Factory::new(&["--start", "--allowed-pool", "nobody-allowed-it.json"]);
     let token = factory.join();
