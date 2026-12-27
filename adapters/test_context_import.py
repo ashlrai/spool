@@ -2429,15 +2429,20 @@ class Import(unittest.TestCase):
                     self.convert(*self.args("claude-memory", bundle, "--member", member))
         self.assertEqual(read.call_count, 0)
 
-    def test_missing_or_file_output_parent_reports_output_path(self):
+    def test_missing_or_file_output_parent_reports_the_reason(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
-        for out in (self.root / "missing" / "packet.json", self.note / "packet.json"):
+        missing = self.root / "missing" / "packet.json"
+        for out, reason in ((missing, "output_folder_missing_choose_existing_folder"),
+                            (self.note / "packet.json", "output_path")):
             save = [*args, "--expect", key, "--out", str(out)]
             with self.subTest(out=str(out)):
-                with self.assertRaisesRegex(converter.Refused, "output_path"):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
                     self.convert(*save)
-                self.assertEqual(self.run_adapter(save, ok=False)["reason"], "output_path")
+                self.assertEqual(self.run_adapter(save, ok=False)["reason"], reason)
+        self.assertFalse(missing.parent.exists())
+        missing.parent.mkdir()
+        self.assertEqual(self.run_adapter([*args, "--expect", key, "--out", str(missing)])["status"], "written")
 
     def test_wrong_output_name_or_folder_reason_says_what_to_use(self):
         args = self.args("markdown", self.note, "--lines", "2-2")

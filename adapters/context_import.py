@@ -166,7 +166,8 @@ def resolve_exact(path, reason):
     try:
         require(path.resolve(strict=True) == path, hint)
     except FileNotFoundError:
-        raise Refused("source_path_missing_select_existing_file" if reason == "source_path" else reason)
+        raise Refused("source_path_missing_select_existing_file" if reason == "source_path"
+                      else "output_folder_missing_choose_existing_folder")
     except PermissionError:
         raise Refused(("source_not_readable" if reason == "source_path" else "output_not_writable")
                       + "_check_permissions")
