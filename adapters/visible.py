@@ -176,6 +176,7 @@ _TABLE = r"""
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
+    if (table.tFoot && table.tFoot.rows.length) return '';
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && !/^(?:[2-9]|[12][0-9]|3[0-3])$/.test(total)) return '';
     const bodies = Array.from(table.tBodies);
