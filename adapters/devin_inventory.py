@@ -345,18 +345,19 @@ def inventory(included_only=False):
                         "run `devin auth status` to check sign-in, check the connection and try again"
                     )
                 try:
+                    size = f.seek(0, 2)
                     f.seek(0)
                     # One large read would reserve all of LIMIT, even for a few bytes.
                     raw = bytearray()
-                    while chunk := f.read(min(65536, LIMIT + 1 - len(raw))):
+                    while size <= LIMIT and (chunk := f.read(min(65536, LIMIT + 1 - len(raw)))):
                         raw += chunk
                 except (OSError, ValueError):
                     raise FailedCommand(
                         "Could not read temporary storage for Devin output; "
                         "check the temporary directory and free disk space and try again"
                     ) from None
-                if not (0 < len(raw) <= LIMIT):
-                    reason = "produced no output" if not raw else "produced too much output"
+                if size > LIMIT or not (0 < len(raw) <= LIMIT):
+                    reason = "produced too much output" if size > LIMIT or raw else "produced no output"
                     raise failed(f"{reason}; check the Devin CLI installation and try again")
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 

@@ -1881,6 +1881,24 @@ class DevinCommandTests(unittest.TestCase):
             "`devin --help` produced too much output; check the Devin CLI installation and try again",
         )
 
+    def test_oversize_output_is_refused_before_any_of_it_is_read(self):
+        read = []
+
+        class Output(BytesIO):
+            def read(self, size=-1):
+                chunk = super().read(size)
+                read.append(len(chunk))
+                return chunk
+
+        with (
+            patch("devin_inventory.LIMIT", 8),
+            patch.object(devin.tempfile, "TemporaryFile", side_effect=lambda **_: Output()),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertIn("produced too much output", str(stopped.exception))
+        self.assertEqual(sum(read), 0)
+
     def test_oversize_catalog_names_the_failed_command(self):
         with (
             patch("devin_inventory.LIMIT", 128),
@@ -2089,7 +2107,7 @@ class DevinCommandTests(unittest.TestCase):
             def write(self, data):
                 return len(data)
 
-            def seek(self, offset):
+            def seek(self, offset, whence=0):
                 return 0
 
             def read(self, size=-1):
