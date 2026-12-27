@@ -500,17 +500,17 @@ class IssueTests(unittest.TestCase):
         row = {"system": FEDORA, "failed": {"demo": "no Python"}}
         scans, reads = 0, 0
         real_scandir = os.scandir
-        real_read_text = Path.read_text
+        real_open = Path.open
 
         def counted_scandir(*args, **kwargs):
             nonlocal scans
             scans += 1
             return real_scandir(*args, **kwargs)
 
-        def counted_read_text(path, *args, **kwargs):
+        def counted_open(path, *args, **kwargs):
             nonlocal reads
             reads += 1
-            return real_read_text(path, *args, **kwargs)
+            return real_open(path, *args, **kwargs)
 
         with tempfile.TemporaryDirectory() as room:
             folder = Path(room) / FEDORA
@@ -521,7 +521,7 @@ class IssueTests(unittest.TestCase):
                 nested.mkdir()
                 (nested / "result.json").write_text(json.dumps(row), encoding="utf-8")
             with patch.object(os, "scandir", counted_scandir), \
-                    patch.object(Path, "read_text", counted_read_text), \
+                    patch.object(Path, "open", counted_open), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(list(newcomer.received(room)), [row])
         self.assertEqual(scans, 0)
@@ -645,7 +645,7 @@ class IssueTests(unittest.TestCase):
             folder = Path(room) / "results" / FEDORA
             folder.mkdir(parents=True)
             os.link(outside, folder / "result.json")
-            with patch.object(Path, "read_text", side_effect=AssertionError("must not read another job")):
+            with patch.object(Path, "open", side_effect=AssertionError("must not read another job")):
                 self.assertEqual(list(newcomer.received(folder.parent)), [])
 
     def test_a_result_larger_than_any_that_try_writes_is_not_read(self):
@@ -660,6 +660,32 @@ class IssueTests(unittest.TestCase):
                 folder.mkdir()
                 (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
             self.assertEqual(list(newcomer.received(room, errors)), [largest])
+        self.assertEqual(list(errors), [FEDORA])
+        self.assertIn("larger than any result", errors[FEDORA])
+
+    def test_a_result_that_grows_after_lstat_is_rejected(self):
+        row = {"system": FEDORA, "failed": {}}
+        other = {"system": DEBIAN, "failed": {}}
+        errors = {}
+        limit = 12 * newcomer.MOST * len(newcomer.STEPS)
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            for result in (row, other):
+                folder = Path(room) / result["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
+            growing = Path(room) / FEDORA / "result.json"
+            real_lstat = Path.lstat
+
+            def lstat(path):
+                meta = real_lstat(path)
+                if path == growing:
+                    # Valid JSON still, but now larger than the metadata says.
+                    with path.open("ab") as file:
+                        file.write(b" " * (limit + 1))
+                return meta
+
+            with patch.object(Path, "lstat", lstat):
+                self.assertEqual(list(newcomer.received(room, errors)), [other])
         self.assertEqual(list(errors), [FEDORA])
         self.assertIn("larger than any result", errors[FEDORA])
 
@@ -690,11 +716,11 @@ class IssueTests(unittest.TestCase):
             os.mkfifo(folder / "result.json")
             reads = []
 
-            def read_text(path, *args, **kwargs):
+            def opening(path, *args, **kwargs):
                 reads.append(path)
                 raise OSError("read would block")
 
-            with patch.object(Path, "read_text", read_text):
+            with patch.object(Path, "open", opening):
                 self.assertEqual(list(newcomer.received(room)), [])
             self.assertEqual(reads, [])
 
@@ -1214,7 +1240,7 @@ class IssueTests(unittest.TestCase):
             folder = Path(room) / FEDORA
             folder.mkdir()
             (folder / "result.json").write_text("{}", encoding="utf-8")
-            with patch.object(Path, "read_text", side_effect=OSError(text)):
+            with patch.object(Path, "open", side_effect=OSError(text)):
                 self.assertEqual(list(newcomer.received(room)), [])
         out = log.getvalue()
         self.assertIn("error\n:\u200b:error:\u200b:bad", out)
@@ -1228,7 +1254,7 @@ class IssueTests(unittest.TestCase):
             folder = Path(room) / FEDORA
             folder.mkdir()
             (folder / "result.json").write_text("{}", encoding="utf-8")
-            with patch.object(Path, "read_text", side_effect=OSError("::error::bad\nx ##[add-mask]secret")):
+            with patch.object(Path, "open", side_effect=OSError("::error::bad\nx ##[add-mask]secret")):
                 self.assertEqual(list(newcomer.received(room)), [])
         out = log.getvalue()
         self.assertIn("Cannot read ", out)

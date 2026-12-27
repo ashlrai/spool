@@ -505,11 +505,17 @@ def received(folder, errors=None):
             if meta.st_nlink != 1:
                 raise ValueError("linked to another file")
             # `try` keeps no more than MOST characters of a log, and JSON needs at most 12 bytes for one.
-            if meta.st_size > 12 * MOST * len(STEPS):
+            limit = 12 * MOST * len(STEPS)
+            if meta.st_size > limit:
                 raise ValueError("larger than any result")
             if path.resolve() != root / system / "result.json":
                 raise ValueError("points to another file")
-            row = json.loads(path.read_text(encoding="utf-8"))
+            # The file may grow after lstat. Bound the read itself in bytes.
+            with path.open("rb") as file:
+                text = file.read(limit + 1)
+            if len(text) > limit:
+                raise ValueError("larger than any result")
+            row = json.loads(text.decode("utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("failed"), dict)
                     or row.get("system") != system
