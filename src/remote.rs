@@ -223,7 +223,7 @@ fn code() -> Result<String> {
 /// Accept the code however it was typed.
 fn tidy(code: &str) -> String {
     code.chars()
-        .filter(|c| !matches!(c, ' ' | '-'))
+        .filter(|c| !c.is_whitespace() && *c != '-')
         .map(|c| c.to_ascii_uppercase())
         .collect()
 }

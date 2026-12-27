@@ -630,6 +630,10 @@ fn a_code_works_once_and_dies_after_five_guesses() {
     assert_eq!(join(&code), 403);
 
     let code = factory.pair_code();
+    assert_eq!(join(&code.replace('-', "\u{a0}\n")), 200);
+    assert_eq!(join(&code), 403);
+
+    let code = factory.pair_code();
     for _ in 0..5 {
         assert_eq!(join("2222-2222"), 403);
     }
