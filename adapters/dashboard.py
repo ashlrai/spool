@@ -373,6 +373,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             scopes = grant_scopes(scope)
             if name != grant or "API" not in scopes:
                 continue
+            matched = True
         else:
             received, state, balance, expires = row
             left, total = cents(str.__str__(balance))
@@ -383,11 +384,9 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 if expires != "-":
                     end = when(expires)
                     require(start <= end and (state != "Expired" or end <= now))
-                matched = True
                 continue
             require(state == "Active")
             scopes = ("API",)
-        matched = True
         start = when(received)
         end = when(expires)
         require(start <= now and start <= end)
