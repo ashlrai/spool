@@ -426,7 +426,7 @@ def written(route, paginate=True):
 
 
 def thread(row):
-    """The body of an issue and the newest state in its comments."""
+    """The newest state that starts a comment, or else the body, if any does."""
     number, total = row["number"], row.get("comments")
     if total is not None and (type(total) is not int or total < 0):
         raise ValueError("GitHub returned an invalid comment count")
@@ -437,13 +437,13 @@ def thread(row):
             if match := STATE.match(text):
                 return [match.group(0)]
         match = STATE.match(said[0])
-        return [match.group(0)] if match else said
+        return [match.group(0)] if match else []
     for page in range((total + 99) // 100, 0, -1):
         for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
             if match := STATE.match(comment["body"]):
                 return [match.group(0)]
     match = STATE.match(row["body"])
-    return [match.group(0)] if match else [row["body"]]
+    return [match.group(0)] if match else []
 
 
 def received(folder, errors=None):

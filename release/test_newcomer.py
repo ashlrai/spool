@@ -806,7 +806,7 @@ class IssueTests(unittest.TestCase):
         self.assertLessEqual(10 * len(said), len(comments) + 1)
         with patch.object(newcomer, "written", return_value=[{"body": "No state here."}]):
             self.assertEqual(newcomer.thread({"number": 4, "body": "Other issue"}),
-                             ["Other issue", "No state here."])
+                             [])
 
     def test_a_thread_without_a_count_stops_checking_at_the_newest_state(self):
         marker = "<!-- newcomer {} -->"
@@ -850,6 +850,13 @@ class IssueTests(unittest.TestCase):
             rows = [{"number": 3, "body": body, "comments": count}]
             with self.subTest(count=count), patch.object(newcomer, "written", return_value=[]):
                 self.assertEqual(newcomer.decide(bad, newcomer.threads(rows, bad), LINK), [])
+
+    def test_an_issue_that_starts_with_no_state_has_none(self):
+        body = "A release failed:\n<!-- newcomer {} -->"
+        for count in (0, None):
+            issue = {"number": 3, "body": body, "comments": count}
+            with self.subTest(count=count), patch.object(newcomer, "written", return_value=[]):
+                self.assertIsNone(newcomer.latest(newcomer.thread(issue)))
 
     def test_a_completion_comment_is_not_posted_twice(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
