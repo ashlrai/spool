@@ -944,6 +944,12 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(chat.html_text(page), "status\nnow")
             self.assertEqual(box.parse(self.html(box, page))["text"], "status\nnow")
 
+    def test_html_table_cells_separate_words(self):
+        box = chat.Email(EMAIL)
+        page = ("<table><tr><th>pause</th><td>auth</td><td>now</td></tr>"
+                "<tr><td>done</td></tr></table>")
+        self.assertEqual(box.parse(self.html(box, page))["text"], "pause auth now\n\ndone")
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"

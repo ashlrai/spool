@@ -586,6 +586,8 @@ def html_text(raw):
                     or any(key == "hidden" for key, _ in attrs)
                     or self._invisible(attrs) or self._marked(attrs)):
                 self.hide(tag)
+            elif tag in ("td", "th"):
+                self.parts.append(" ")
             elif tag in self.blocks:
                 self.parts.append("\n")
 
