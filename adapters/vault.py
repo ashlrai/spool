@@ -113,6 +113,8 @@ class Whole:
 
     def __init__(self, entries):
         self.rank = {form: n for n, form in enumerate(dict.fromkeys(form for form, _ in entries))}
+        # A separator of answer headers must avoid these. Each answer used to search every form.
+        self.taken = frozenset(b"".join(form + label for form, label in entries))
         self.search = re.compile(
             b"(?=(" + b"|".join(re.escape(form) for form in self.rank) + b"))"
         ).finditer
@@ -605,7 +607,7 @@ class Door(BaseHTTPRequestHandler):
             joined = b"".join(raw)
             boundary = next(
                 (bytes((n,)) for n in range(256)
-                 if n not in joined and all(n not in form and n not in label for form, label in scrub.keys)),
+                 if n not in joined and n not in scrub.whole.taken),
                 None,
             )
         if boundary is None:

@@ -1593,6 +1593,32 @@ class VaultTests(unittest.TestCase):
             reply.read()
         self.assertEqual(n, 1)
 
+    def test_answers_do_not_search_every_key_form_for_a_separator(self):
+        class Form(bytes):
+            checks = 0
+
+            def __contains__(self, item):
+                type(self).checks += 1
+                return super().__contains__(item)
+
+        entries = tuple((Form(form), label) for form, label in vault.table((("KEY", SECRET),)))
+        handler = self.door.RequestHandlerClass.__new__(self.door.RequestHandlerClass)
+        handler.command, handler.request_version = "HEAD", "HTTP/1.1"
+        handler.send_response_only = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        answer = MagicMock()
+        answer.status, answer.reason = 200, "OK"
+        answer.headers.get_all.return_value = ()
+        answer.getheader.side_effect = lambda name, default=None: default
+        answer.getheaders.return_value = [("X-Note", SECRET)]
+        vault.passes.cache_clear()
+        with patch.object(vault, "table", return_value=entries):
+            for _ in range(10):
+                handler.back(answer, self.host)
+        self.assertEqual(Form.checks, 0)
+        handler.send_header.assert_called_with("X-Note", "[KEY]")
+
     def test_all_answer_headers_are_scrubbed_in_one_pass(self):
         calls = 0
         real = vault.Scrub.feed
