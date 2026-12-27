@@ -418,7 +418,10 @@ def linux_counters(raw, names, unit, size):
                 continue
             parts = [parts[0], *parts[1].split(None, len(unit) + 1)]
             if len(parts) > 1 and parts[1].isdigit() and parts[2:] == unit:
-                values[parts[0]] = int(parts[1])
+                value = optional(int, parts[1])
+                if value is None:
+                    continue
+                values[parts[0]] = value
                 if len(values) == len(names):
                     break
     except (OSError, ValueError):

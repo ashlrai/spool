@@ -1166,6 +1166,13 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.Path, "open", return_value=io.BytesIO(raw)):
             self.assertEqual(m.linux_memory(m.proc("meminfo")), expected)
 
+    def test_linux_memory_skips_digits_that_cannot_be_converted(self):
+        raw = ("MemTotal: ² kB\nMemTotal: 10 kB\nMemAvailable: 6 kB\n"
+               "SwapTotal: 4 kB\nSwapFree: 1 kB\n")
+        self.assertEqual(m.linux_memory(raw), dict(
+            ram_total_bytes=10240, ram_available_bytes=6144,
+            swap_total_bytes=4096, swap_used_bytes=3072))
+
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
         self.assertIsNone(short["ram_available_bytes"])
