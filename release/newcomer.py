@@ -184,7 +184,6 @@ class Person:
         self.shell = [shell, "-c"] if shell == "sh" else [shell, "-NoProfile", "-Command"]
         self.python = sys.executable
         self.inside = []
-        self.container = None
         # They have no account. A secret may have any name, so they only get what
         # the install line and its shell need.
         needed = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
