@@ -182,6 +182,28 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(result["imported"], 15)
         self.assertEqual(splits, replies)
 
+    def test_a_reply_page_checks_each_reply_timestamp_format_once(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        replies = [f"1700000000.0000{n:02d}" for n in range(2, 17)]
+        rows = [dict(ts=root, text=BODY)]
+        rows.extend(dict(ts=ts, thread_ts=root, text="answer") for ts in replies)
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}), \
+                patch.object(bus, "_matches", wraps=bus._matches) as matches:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(result["imported"], 15)
+        checked = [item.args[1] for item in matches.call_args_list
+                   if item.args[0] == bus.STAMP and item.args[1] in replies]
+        self.assertEqual(checked, replies)
+
     def test_replies_without_the_thread_parent_never_enter_local_mail(self):
         root, answer = (f"1700000000.00000{n}" for n in "12")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

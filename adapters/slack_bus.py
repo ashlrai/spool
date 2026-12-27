@@ -327,7 +327,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
         message = packet["text"]
     check(_valid_text(message))
     stamp = row.get("ts")
-    check(_matches(STAMP, stamp))
+    check(current or _matches(STAMP, stamp))  # `current` was parsed by stamp(), which checks it.
     thread = packet.get("thread")
     if reply:
         thread = packet["external_id"] if thread is None else thread
