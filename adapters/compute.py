@@ -911,6 +911,8 @@ def spool():
 
 
 def main(argv=()):
+    # With no error stream, print would put its words into the report.
+    sys.stderr = sys.stderr or io.StringIO()
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)

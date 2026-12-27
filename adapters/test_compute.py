@@ -1909,6 +1909,14 @@ class ComputeTests(unittest.TestCase):
                 patch.object(m, "collect", return_value={"version": 1}):
             self.assertEqual(m.main(), 1)
 
+    def test_a_missing_error_stream_never_adds_words_to_the_answer(self):
+        out = io.StringIO()
+        with patch.object(m.sys, "stderr", None), \
+                contextlib.redirect_stdout(out), \
+                patch.object(m, "collect", side_effect=OSError("private machine path")):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
         closed.close()
