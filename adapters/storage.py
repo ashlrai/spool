@@ -907,11 +907,17 @@ def main():
         if want is None or freed < want:
             kinds["leftovers"] = dict(NONE)
             held = set()  # Every model and every folder above one.
+            model_paths = set()
             for path in models.found:
+                if isinstance(path, str):
+                    model_paths.add(path)
                 while isinstance(path, str) and path not in held:
                     held.add(path)
                     path = os.path.dirname(path)
-            sweep(lambda: [row for row in storage.leftovers() if row.path not in held and not within(row.path, models.found)],
+            temp = os.path.realpath(GIVEN["TEMP"] or TEMPS[0])
+            inside_model = within(temp, model_paths)
+            rows = [] if inside_model else storage.leftovers()
+            sweep(lambda: [row for row in rows if row.path not in held],
                   args.leftovers)
     print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
                           busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),

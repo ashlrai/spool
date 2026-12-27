@@ -1038,6 +1038,27 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(report["kinds"]["leftovers"]["items"], 10)
         self.assertEqual(parent.call_args_list.count(((str(model),), {})), 1)
 
+    def test_leftovers_inside_a_model_are_not_measured(self):
+        model = self.root / "hub/models--org--name"
+        weights = self.file(model / "blobs/weights", BLOCK * 6)
+        for n in range(12):
+            self.file(weights.parent / f"part{n}/data", b"x")
+        self.given["TEMP"] = str(weights.parent)
+        measure = storage.Storage.measure
+        measured = []
+
+        def counting(told, row, path, busy, **more):
+            if row.kind == "leftovers":
+                measured.append(row.path)
+            return measure(told, row, path, busy, **more)
+
+        with patch.dict(os.environ, {"HF_HUB_CACHE": str(model.parent)}):
+            with patch.object(storage.Storage, "measure", counting):
+                report = self.sweep("--free", "all", "--leftovers")
+        self.assertEqual(measured, [])
+        self.assertNotIn("leftovers", report["kinds"])
+        self.assertTrue(weights.exists())
+
     def test_recently_read_leftovers_stay_until_they_are_idle(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         download = self.file(self.temp / "download/image.iso", BLOCK * 6)
