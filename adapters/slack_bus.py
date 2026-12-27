@@ -497,6 +497,8 @@ def receive(local, token, msg, after=None, replay=False, skip=None):
             boundary = current
             continue
         item = proof(packet, row, True, senders, parent=parent, current=current)
+        # Anyone can paste our token into the thread. Other jobs read local mail.
+        item["text"] = item["text"].replace(token, "[redacted]")
         boundary = current
         receipts.append(item)
     metadata = data.get("response_metadata", {})
