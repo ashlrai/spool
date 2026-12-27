@@ -1253,7 +1253,8 @@ class VaultTests(unittest.TestCase):
 
     def test_a_moved_page_that_names_the_door_is_refused(self):
         port = self.door.server_address[1]
-        for start in (f"http://127.0.0.1:{port}", f"//user@localhost:{port}"):
+        for start in (f"http://127.0.0.1:{port}", f"//user@localhost:{port}", f"http://127.1:{port}",
+                      f"http:\\\\127.0.0.1:{port}", f"http://127.0.0.2:{port}"):
             with self.subTest(start=start):
                 self.service.location = f"{start}/api.other.dev/v1/x"
                 reply = self.ask(f"/{self.host}/to-door", Authorization=TICKET)
