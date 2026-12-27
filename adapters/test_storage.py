@@ -1380,6 +1380,18 @@ class StorageTests(unittest.TestCase):
         opened.assert_not_called()
         self.assertEqual(lock.read_bytes(), b"x")
 
+    def test_look_tries_no_locks_of_a_folder_that_was_used_recently(self):
+        folder = self.target()
+        for n in range(4):
+            self.file(folder / f"debug/{n}/.cargo-lock", b"")
+        told = storage.Storage(60)
+        for hours, tried in ((0, 0), (24, 5)):
+            with self.subTest(hours=hours), self.later(hours), \
+                    patch.object(storage, "hold", wraps=storage.hold) as held:
+                row = told.look(storage.Row("caches", str(folder), storage.tagged, 3 * storage.HOUR))
+                self.assertEqual(row.idle, tried > 0)
+                self.assertEqual(held.call_count, tried)
+
     def test_look_stops_checking_locks_once_one_is_held(self):
         folder = self.target()
         locks = [folder / "debug/.cargo-lock", *(self.file(folder / f"debug/{n}/.cargo-lock", b"") for n in range(4))]

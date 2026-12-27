@@ -591,14 +591,15 @@ class Storage:
                 "was not measured in full, so it was left alone, check that it and everything inside belong to this user, "
                 "can be read and lie on one disk, and clean again")
             return None
-        for lock in [] if row.active or row.stays else row.locks:
+        age = time.time() - row.used
+        old = age > row.quiet if row.build and row.quiet else age >= row.quiet
+        # What was used too recently stays anyway, whoever holds its locks.
+        for lock in row.locks if old and not row.active and not row.stays else []:
             try:
                 os.close(hold(row.path + lock, row.path))
             except OSError:
                 row.active = True
                 break
-        age = time.time() - row.used
-        old = age > row.quiet if row.build and row.quiet else age >= row.quiet
         row.idle = not row.stays and not row.active and old
         return row
 
@@ -756,15 +757,14 @@ class Storage:
                     if (item.path not in held and not item.is_symlink()
                             and not ((item.name.startswith("spool-") or aside) and noted(item.path))
                             and not (aside and item.is_dir(follow_symlinks=False) and empty(item.path))):
-                        rows.append(Row("leftovers", item.path, quiet=12 * HOUR))
+                        rows.append(Row("leftovers", item.path, quiet=0 if aside else 12 * HOUR))
         except OSError as error:
             # What went before this still has to be reported.
             self.refuse(base, f"cannot be read ({error.strerror}), check that this temp folder exists and is yours")
             return
         with ThreadPoolExecutor(8) as pool:
             for row in filter(None, pool.map(self.look, rows)):
-                half = ASIDE.fullmatch(os.path.basename(row.path))
-                row.idle = not row.active if half else row.idle and row.bytes >= 100 * MB
+                row.idle = row.idle and (not row.quiet or row.bytes >= 100 * MB)
                 yield row
 
     def remove(self, row):
