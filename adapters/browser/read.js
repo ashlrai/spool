@@ -289,11 +289,9 @@ function readDashboard(source, account, labels, offers) {
         if (!pagingControl && !accountControl) continue;
         if (!rendered(b)) continue;
         if (pagingControl) return false;
-        if (accountControl) {
-          const hit = b.querySelector(barred) || b.closest(barred);
-          if (hit?.closest(busy) || (hit && b.querySelector(busy))) return null;
-          if (!hit && ++count > 1) return null;
-        }
+        const hit = b.querySelector(barred) || b.closest(barred);
+        if (hit?.closest(busy) || (hit && b.querySelector(busy))) return null;
+        if (!hit && ++count > 1) return null;
       } else if (table) {
         if (!owners.has(container)) {
           let owner = container.closest("form");
