@@ -339,12 +339,11 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
             values.append(joined[at:at + width])
             at += width + 1
 
-    for n, (name, _, scheme, basic) in enumerate(units):
-        value = values[n]
+    for (name, _, scheme, basic), value, key in zip(units, values, last):
         if basic:
             value = base64.b64encode(value.encode()).decode()
-            if last[n]:
-                pairs.append({**last[n], "secret": value})
+            if key:
+                pairs.append({**key, "secret": value})
             value = f"{scheme} {value}"
         out.append((name, value))
     if not used:
