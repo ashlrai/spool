@@ -511,6 +511,8 @@ def write_report(data):
                 sys.exit("cloud inventory could not write its report because the output device failed or its terminal closed; choose another output destination and run it again")
             elif error.errno == errno.EFBIG:
                 sys.exit("cloud inventory could not write its report; choose an output destination with a higher file size limit and run it again")
+            elif error.errno == getattr(errno, "EDQUOT", None):
+                sys.exit("cloud inventory could not write its report because the disk quota is exhausted; free space within your quota or ask for a higher quota, then run it again")
             sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
         # Windows can report a closed pipe as an invalid argument on flush.
         timed_out = isinstance(error, TimeoutError)

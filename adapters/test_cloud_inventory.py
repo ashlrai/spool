@@ -1096,7 +1096,7 @@ class InventoryTests(unittest.TestCase):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.EDQUOT, "PRIVATE_device")
         with patch.object(sys, "stdout", stdout):
-            with self.assertRaisesRegex(SystemExit, "free space on the output device and run it again") as error:
+            with self.assertRaisesRegex(SystemExit, "disk quota is exhausted; free space within your quota or ask for a higher quota, then run it again") as error:
                 cloud.write_report({})
         self.assertNotIn("PRIVATE", str(error.exception))
 
