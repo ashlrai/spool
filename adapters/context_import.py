@@ -269,13 +269,11 @@ def archive_entries(stream):
     zip64 = pos < 20 or tail.startswith(b"PK\x06\x07", pos - 20)
     if pos + 22 + comment == len(tail) and not zip64:
         finish = base + pos
+        start = max(0, finish - directory)
+        span = finish - start
         if offset + directory == finish:
             entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
             require(entries <= 4096, "archive_size")
-            start = offset
-        else:
-            start = max(0, finish - directory)
-        span = finish - start
         if span < 4097 * 46:
             return entries
     count(start, span)
