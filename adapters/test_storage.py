@@ -1819,6 +1819,14 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(model["bytes"], 70_000)
         self.assertEqual(model["ids"], [["Ollama", "plain:latest"]])
 
+    def test_ollama_models_that_share_layers_are_listed_once_they_are_large(self):
+        store = self.home / ".ollama/models"
+        self.pulled(store, "small:latest", ("weights", 9_000))
+        self.pulled(store, "tuned:latest", ("weights", 9_000), ("adapter", 2_000))
+        model = self.models()["small:latest"]
+        self.assertEqual(model["bytes"], 11_000)
+        self.assertEqual(model["ids"], [["Ollama", "small:latest"], ["Ollama", "tuned:latest"]])
+
     def test_an_ollama_scan_does_not_recheck_known_layers_for_every_model(self):
         models = storage.Models(str(self.home))
         store = self.home / ".ollama/models"

@@ -338,7 +338,7 @@ class Models:
     under which a server has one."""
 
     def __init__(self, home):
-        self.home, self.found, self.refused = home, {}, {}
+        self.home, self.found, self.refused, self.small = home, {}, {}, {}
         # oMLX comes last, because it links to what the others keep.
         for keeper, folder in ((self.ollama, ".ollama"), (self.lm_studio, ".lmstudio"),
                                (self.hugging_face, ".cache/huggingface"), (self.omlx, ".omlx")):
@@ -354,6 +354,8 @@ class Models:
         row.update(more)
         if size >= 10 * MB:
             self.found[path] = row
+        else:
+            self.small[id(row)] = path, row
         return row
 
     def ollama(self, base):
@@ -391,6 +393,8 @@ class Models:
                         if (id(row), name) not in aliases:  # Another name for the same weights.
                             row["ids"].append(("Ollama", name))
                         row["bytes"] += more
+                        if row["bytes"] >= 10 * MB and id(row) in self.small:
+                            self.found[self.small.pop(id(row))[0]] = row
                     aliases.add((id(row), name))
                     owner.update((digest, row) for digest in missing)
                     named[name] = row
