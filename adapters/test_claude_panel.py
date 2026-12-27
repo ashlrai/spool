@@ -1852,6 +1852,9 @@ let refreshedGrok = try refreshed(selected:{ grokTab }, prior:{ _ in
     return try? accountReading(.grok,"Example Plan",replacing:priorArea)
 }, pause:{ poll < 16 })
 precondition(poll == 12 && staleGrokReads == 0 && staleGrokAreas == 10)
+urlReads = 0
+precondition((try? accountReading(.grok,"Example Plan")) != nil)
+precondition(urlReads == 1)
 precondition(String(data:refreshedGrok,encoding:.utf8) == #"[["weekly","2% used","Resets Dec 28, 2026 (UTC)"]]"#)
 do {
     _ = try opened(target:grokTab, lookup:{ grokTab }, read:{ _ in
