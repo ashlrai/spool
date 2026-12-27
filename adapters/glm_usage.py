@@ -146,6 +146,7 @@ def refuse(status):
 def fetch(connections=None, *, key=None):
     if key is None:
         key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+    key = key.strip()  # A pasted key often brings a line break or a space along.
     if not key:
         raise QuotaError("ZAI_CODING_PLAN_KEY is not set. " + PLAN_KEY_GUIDANCE)
     if not (len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):

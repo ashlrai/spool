@@ -715,6 +715,23 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--fetch")
         self.https.assert_not_called()
 
+    def test_whitespace_around_the_plan_key_is_not_sent_or_refused(self):
+        for windows in (glm_usage.WINDOWS, True):
+            for key in (KEY + "\n", KEY + "\r\n", " " + KEY + " "):
+                with self.subTest(windows=windows, key=key), patch.object(
+                    glm_usage, "WINDOWS", windows
+                ):
+                    glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = key
+                    self.connection.request.reset_mock()
+                    self.invoke(
+                        envelope(SHORT),
+                        "--fetch",
+                        expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+                    )
+                    self.connection.request.assert_called_once_with(
+                        "GET", "/api/monitor/usage/quota/limit", headers={"Authorization": KEY}
+                    )
+
     def test_rejected_arguments_explain_the_input_modes(self):
         for args in (
             ("--fetsh", PRIVATE),
