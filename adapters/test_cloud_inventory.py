@@ -1513,6 +1513,18 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["cloud"])
         self.assertEqual(self.calls, [("--version",), ("--help",)])
 
+    def test_blank_line_under_a_heading_keeps_its_command_table(self):
+        for blank in ("\n", "   \n", "\n\n"):
+            with self.subTest(blank=blank):
+                top = f"Commands:\n{blank}  exec  Run\n\n  cloud  mentioned outside the table\n"
+                _, commands = cloud.help_fields("Usage: codex [OPTIONS]\n" + top, "codex")
+                self.assertEqual(commands, {"exec"})
+                row = self.inspect("codex", top, {
+                    ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+                })
+                self.assertTrue(row["local"])
+                self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+
     def test_piped_command_aliases_are_commands(self):
         row = self.inspect("claude", "Commands:\n  agents|ag [options]  Agents\n  remote-control|rc  Remote", {
             ("agents", "--help"): "Usage: claude agents|ag [options]\n  --json",

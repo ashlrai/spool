@@ -318,7 +318,9 @@ def cached_help_fields(text, usage, windows):
     named = re.search(r"(?im)^(?=\S).*(?:commands|sessions):[^\S\n]*$", plain)
     for line in plain.splitlines() if named else ():
         if section and (not line or line.isspace()):
-            section = False
+            section = not indented  # A blank line under the heading is not the end.
+            continue
+        indented = line[:1].isspace()
         if line and not line[0].isspace():
             # Cobra and the like qualify the table, e.g. "Available Commands:".
             heading = line.strip()
