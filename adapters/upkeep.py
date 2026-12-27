@@ -1685,6 +1685,8 @@ def parse(argv):
         help="Native Claude Code release channel (default: latest)",
     )
     args = parser.parse_args(argv)
+    if args.check and args.apply:
+        parser.exit(2, "Nothing was updated. Use --check and --apply separately.\n")
     if args.apply and len(args.tool or []) != 1:
         parser.exit(
             2, "Nothing was updated. Use --apply with exactly one --tool, such as --apply --tool codex.\n"
