@@ -463,6 +463,13 @@ def write_report(data):
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except (OSError, ValueError) as error:
+        if isinstance(error, OSError) and error.errno in (
+                errno.EACCES, errno.EPERM, errno.EROFS, errno.EFBIG,
+                errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+            try:
+                sys.stdout.close()  # Or shutdown retries the write and exits with 120.
+            except OSError:
+                pass
         if isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
             sys.exit("cloud inventory could not write its report; choose an output destination you can write to and run it again")
         if isinstance(error, OSError) and error.errno == errno.EFBIG:

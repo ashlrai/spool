@@ -398,6 +398,17 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(packet, dict(ts=root, text=BODY, edited={"ts": answer}))
 
+    def test_reply_attachments_are_ignored_but_post_attachments_still_hold(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        reply = dict(ts="1700000000.000002", thread_ts=packet["external_id"],
+                     text="answer", attachments=[{"text": "PRIVATE_PREVIEW"}])
+        receipt = bus.proof(packet, reply, True)
+        self.assertEqual(receipt["text"], "answer")
+        self.assertNotIn("PRIVATE_PREVIEW", json.dumps(receipt))
+        post = dict(ts=packet["external_id"], text=BODY, attachments=[{}])
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(packet, post)
+
     def test_receipt_senders_are_read_once_per_row(self):
         reads = []
 

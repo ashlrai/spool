@@ -839,7 +839,8 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(report["refused"], {
             str(self.work / "link"): f"is a link to {elsewhere}", str(self.root / "nothing"): "is not there, create it or list an existing folder instead",
             "~/away": f"is a link to {elsewhere}", str(self.root): "holds a whole home folder, list a smaller folder instead",
-            str(self.checks): f"is a link to {self.root / 'moved'}"})
+            str(self.checks): f"is a link to {self.root / 'moved'}, replace it with a real folder and clean again"})
+        self.assertIn("replace it with a real folder and clean again", report["refused"][str(self.checks)])
         self.assertEqual(report["kinds"], {})
         self.assertTrue((elsewhere / "cache/big").exists() and (self.root / "moved" / lost.name).exists())
 

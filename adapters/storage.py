@@ -595,7 +595,7 @@ class Storage:
         if not self.base or not os.path.lexists(self.base):
             return
         if os.path.realpath(self.base) != self.base:
-            self.refused[self.base] = "is a link to " + os.path.realpath(self.base)
+            self.refused[self.base] = "is a link to " + os.path.realpath(self.base) + ", replace it with a real folder and clean again"
             return
         for cache in folders(self.base):
             if ASIDE.fullmatch(cache.name):

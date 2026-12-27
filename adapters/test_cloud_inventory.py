@@ -2,6 +2,7 @@
 
 from concurrent.futures import TimeoutError as FutureTimeout
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -932,6 +933,20 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "free space on the output device and run it again") as error:
                 cloud.write_report({})
         self.assertNotIn("PRIVATE", str(error.exception))
+
+    def test_refused_report_is_not_written_again_at_exit(self):
+        class Full(io.RawIOBase):
+            def writable(self):
+                return True
+
+            def write(self, data):
+                raise OSError(errno.ENOSPC, "PRIVATE_device")
+
+        stdout = io.TextIOWrapper(io.BufferedWriter(Full()))
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "free space on the output device"):
+                cloud.write_report({})
+        self.assertTrue(stdout.closed)
 
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:

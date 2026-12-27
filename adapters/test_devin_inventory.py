@@ -1713,6 +1713,20 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(report["families"], devin.project(CATALOG, "max")["families"])
         self.assertLessEqual(max(asked), devin.LIMIT // 100)
 
+    def test_command_output_is_not_read_again_once_it_is_complete(self):
+        read = []
+
+        class Output(BytesIO):
+            def read(self, size=-1):
+                chunk = super().read(size)
+                read.append(len(chunk))
+                return chunk
+
+        with patch.object(devin.tempfile, "TemporaryFile", side_effect=lambda **_: Output()):
+            devin.inventory()
+        self.assertEqual(len(read), 3)
+        self.assertNotIn(0, read)
+
     def test_expired_inventory_command_is_reported_as_a_deadline(self):
         message = (
             "Devin did not answer within 20 seconds; check the connection and try again"
@@ -2144,7 +2158,7 @@ class DevinCommandTests(unittest.TestCase):
                 return len(data)
 
             def seek(self, offset, whence=0):
-                return 0
+                return 1
 
             def read(self, size=-1):
                 raise OSError(PRIVATE)

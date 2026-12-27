@@ -505,7 +505,7 @@ class Readiness(unittest.TestCase):
         for detail in ("keychain locked", "Error reading the keychain", "keychain access timed out",
                        "unable to read keychain",
                        "Token expired", "Token revoked", "Invalid token", "Unauthorized",
-                       "Forbidden", "Token unauthenticated"):
+                       "Forbidden", "Token unauthenticated", "network offline"):
             text = f"WARNING: could not create PATH; {detail}\nNot logged in"
             with self.assertRaises(access.Unavailable):
                 access.classify("codex", 1, text)

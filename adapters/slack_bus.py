@@ -320,7 +320,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
           # A reply also sent to the channel is still a reply in this thread.
           and (row.get("subtype") in (None, "bot_message")
                or reply and row.get("subtype") == "thread_broadcast")
-          and not row.get("files") and not row.get("attachments"))
+          and not row.get("files") and (reply or not row.get("attachments")))
     message = row.get("text")
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message != packet["text"] and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):

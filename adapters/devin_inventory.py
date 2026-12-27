@@ -356,7 +356,7 @@ def inventory(included_only=False):
                     f.seek(0)
                     # One large read would reserve all of LIMIT, even for a few bytes.
                     raw = bytearray()
-                    while size <= LIMIT and (chunk := f.read(min(65536, LIMIT + 1 - len(raw)))):
+                    while len(raw) < size <= LIMIT and (chunk := f.read(min(65536, LIMIT + 1 - len(raw)))):
                         raw += chunk
                 except (OSError, ValueError):
                     raise FailedCommand(
