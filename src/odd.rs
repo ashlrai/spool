@@ -29,7 +29,7 @@ const PIECES: [&str; 32] = [
     "/", "..", ".git", "?", "%00",
 ];
 /// At the limits of what fits, and past them.
-const NUMBERS: [&str; 15] = [
+const NUMBERS: [&str; 17] = [
     "0",
     "1",
     "-1",
@@ -37,6 +37,8 @@ const NUMBERS: [&str; 15] = [
     "1e999",
     "255",
     "256",
+    "65535",
+    "65536",
     "4294967295",
     "4294967296",
     "-9223372036854775809",

@@ -2375,6 +2375,7 @@ fn odd_text_has_numbers_at_each_limit_and_just_past_it() {
     }
     for limit in [
         u8::MAX as u128,
+        u16::MAX as u128,
         u32::MAX as u128,
         i64::MAX as u128,
         u64::MAX as u128,
