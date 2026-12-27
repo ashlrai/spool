@@ -2347,6 +2347,38 @@ print(json.dumps(%r))
         self.assertEqual(len(parsed), 64)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_read_codex_checks_model_names_with_one_pattern_call(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+            }
+            for i in range(80)
+        ]
+        checked = []
+        pattern = getattr(usage, "_MODELS", usage._MODEL)
+
+        class Models:
+            def fullmatch(self, value):
+                checked.append(value)
+                return pattern.fullmatch(value)
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        models_pattern = Models()
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ), patch.object(usage, "_MODEL", models_pattern), patch.object(
+            usage, "_MODELS", models_pattern, create=True
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 81)
+        self.assertEqual(len(checked), 1)
+        self.assertEqual(checked[0].count("\n"), len(rows) - 1)
+
     def test_read_codex_reuses_compiled_model_and_effort_patterns(self):
         rows = [
             {

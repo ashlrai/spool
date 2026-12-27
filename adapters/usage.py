@@ -485,6 +485,7 @@ def read_muse(child):
 
 
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+_MODELS = re.compile(_MODEL.pattern + r"(?:\n" + _MODEL.pattern + r")*")
 _EFFORT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 
 
@@ -510,6 +511,7 @@ def read_codex(child, *, want_models=True):
         # limits count without it.
         with suppress(Exception):
             found = {}
+            names = []
             named, checked = set(), None  # Models share a few effort names.
             # Spool's worker always goes to OpenAI, whatever the settings name.
             expired = []
@@ -530,8 +532,9 @@ def read_codex(child, *, want_models=True):
             for place, row in enumerate(rows):
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
-                require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
+                require(isinstance(model, str) and model != "default")
                 require(model not in found)
+                names.append(model)
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
@@ -559,6 +562,9 @@ def read_codex(child, *, want_models=True):
                 if default is True:
                     require("default" not in found)
                     found["default"] = uses
+            joined = "\n".join(names)
+            require(joined.count("\n") == len(names) - 1)
+            require(_MODELS.fullmatch(joined))
             require("default" in found)
             require(all(map(_EFFORT.fullmatch, named)))
             models = found
