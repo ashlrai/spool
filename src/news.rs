@@ -399,9 +399,8 @@ impl News {
                 // means a page was edited.
                 let row_at = row.at.map(|t| t.min(at));
                 // Adding a date to an entry kept only by id does not make it new.
-                let wanted = row_at.map_or(n < fresh, |t| {
-                    t >= since && !feed.undated.contains(&row.id)
-                });
+                let wanted =
+                    row_at.map_or(n < fresh, |t| t >= since && !feed.undated.contains(&row.id));
                 if row_at.is_none() && !wanted && n >= 64 {
                     continue;
                 }
