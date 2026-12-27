@@ -203,8 +203,9 @@ _TABLE = r"""
     ACCOUNT_CHECK
     if (accountControls === undefined && (
         document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length ||
-        Array.from(document.querySelectorAll('[role="button"],button,a[href]')).some(b =>
-            [text(b), clean(b.getAttribute('aria-label'))].some(v => PAGING.test(v))))) return '';
+        Array.from(document.querySelectorAll('[role="button"],button,input[type="button" i],input[type="submit" i],input[type="reset" i],a[href]')).some(b =>
+            [text(b), clean(b.getAttribute('aria-label')),
+             clean((b.tagName || '').toUpperCase() === 'INPUT' ? b.value : '')].some(v => PAGING.test(v))))) return '';
     for (const body of bodies) {
         for (const tr of Array.from(body.rows)) {
             // A partial table cannot prove which grant is first or depleted.
@@ -219,14 +220,15 @@ _TABLE = r"""
 """.replace("PAGING", _PAGING)
 
 _BUTTONS = r"""
-    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[href]'));
+    var accountControls = Array.from(document.querySelectorAll('button,input[type="button" i],input[type="submit" i],input[type="reset" i],[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[href]'));
     for (const b of accountControls) {
         const aria = b.getAttribute('aria-label') || '';
         if (/pagination/i.test(aria) ||
             ((b.tagName || '').toUpperCase() === 'A' &&
              /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        const paging = [name, aria && aria.trim().replace(/\s+/g, ' ')].some(v =>
+        const value = (b.tagName || '').toUpperCase() === 'INPUT' ? (b.value || '').trim().replace(/\s+/g, ' ') : '';
+        const paging = [name, aria && aria.trim().replace(/\s+/g, ' '), value].some(v =>
             PAGING.test(v));
         if (paging) return '';
         // An open menu offers other accounts. Only a button outside it can name this one.
