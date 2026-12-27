@@ -397,7 +397,7 @@ class Mission:
                     self.unstable_reason = "input_missing"
                     return None
                 try:
-                    stamp(self.missing)
+                    seen["rejected", self.missing] = stamp(self.missing)
                 except PermissionError:
                     raise
                 except (OSError, RuntimeError):

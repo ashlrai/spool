@@ -1550,6 +1550,17 @@ class WatchTests(unittest.TestCase):
             self.source.parent.chmod(0o700)
         self.assertEqual(mission.unstable_reason, "input_unreadable")
 
+    def test_restored_source_reuses_the_missing_file_probe(self):
+        self.source.unlink()
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(mission.missing, self.source)
+        self.source.write_text("restored")
+        with patch.object(watch, "stamp", wraps=watch.stamp) as stat:
+            self.assertIsNotNone(mission.sample({}))
+        # The missing-file probe supplies the pre-read stamp; fingerprint checks after reading.
+        self.assertEqual([c.args[0] for c in stat.call_args_list], [self.source] * 2)
+        self.assertIsNone(mission.missing)
+
     def test_missing_source_replaced_by_symlink_is_unstable(self):
         self.source.unlink()
         mission = watch.Mission(self.mission, watch.Pins(), {})
