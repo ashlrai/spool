@@ -185,7 +185,8 @@ def merge(known, record):
         ):
             # Multiple scopes may disagree. Never mix positive evidence from
             # distinct installations to invent a single working connection.
-            known[key] = Conflict(known[key])
+            if not isinstance(known[key], Conflict):
+                known[key] = Conflict(known[key])
             for field, value in record.items():
                 if known[key][field] != value:
                     known[key][field] = "unknown" if field == "auth" else None

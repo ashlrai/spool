@@ -887,6 +887,24 @@ class Integrations(unittest.TestCase):
         self.assertEqual(allocate.call_count, 0)
         self.assertEqual(known, {"github": scan.item("github")})
 
+    def test_conflicting_records_are_copied_once(self):
+        copies = []
+
+        class Counted(scan.Conflict):
+            def __init__(self, *args):
+                copies.append(1)
+                super().__init__(*args)
+
+        first = scan.item("github", enabled=True, callable=False)
+        known = {"github": first}
+        with patch("integrations.Conflict", Counted):
+            for _ in range(32):
+                row = scan.item("github", enabled=False, callable=False)
+                self.assertEqual(scan.merge(known, row), 0)
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(known, {"github": scan.item("github", callable=False)})
+        self.assertEqual(first, scan.item("github", enabled=True, callable=False))
+
     def test_conflicting_records_do_not_allocate_neutral_comparison_items(self):
         known = {"github": scan.item("github", enabled=True)}
         rows = [scan.item("github", enabled=False) for _ in range(32)]
