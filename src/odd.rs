@@ -750,7 +750,7 @@ fn pack_until<S: AsRef<[u8]>>(
             continue;
         }
         // An address can be used again for other text, so compare the bytes too.
-        let address = (text.as_ptr() as usize, text.len());
+        let address = (if text.is_empty() { 0 } else { text.as_ptr() as usize }, text.len());
         if let Some(&id) = addresses.get(&address)
             && &bytes[unique[id].0.clone()] == text
         {
