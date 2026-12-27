@@ -118,7 +118,7 @@ def date_time(value, zone):
                 shown,
             )
         )
-        key = getattr(zone, "key", str(zone))
+        key = getattr(zone, "key", None) or str(zone)
         raise TimeZoneMismatch(
             f"displayed time zone does not match --timezone {key!r}"
         )

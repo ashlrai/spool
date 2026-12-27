@@ -1329,6 +1329,19 @@ class Dashboard(unittest.TestCase):
             int(local.timestamp()),
         )
 
+    def test_time_zone_mismatch_uses_the_key_without_formatting_the_zone(self):
+        class NamedZone(ZoneInfo):
+            def __str__(self):
+                raise AssertionError("named zone should not be formatted")
+
+        zone = NamedZone("America/New_York")
+        with self.assertRaises(D["TimeZoneMismatch"]) as raised:
+            D["date_time"]("Jan 5, 2030, 2:23 PM GMT", zone)
+        self.assertEqual(
+            str(raised.exception),
+            "displayed time zone does not match --timezone 'America/New_York'",
+        )
+
     def test_command_says_when_the_displayed_time_zone_does_not_match(self):
         row = ["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030, 2:23 PM GMT"]
         argv = [
