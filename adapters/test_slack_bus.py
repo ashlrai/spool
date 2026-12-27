@@ -133,6 +133,15 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(json.loads(body), data)
         self.assertLess(len(body), 15 * 4096 + 1000)
 
+    def test_malformed_digests_hold_before_running_the_engine(self):
+        local = bus.Local.__new__(bus.Local)
+        local.argv = ["spool"]
+        for digest in ("", 0, False, 123, ["bad"], {"bad": 1}):
+            with self.subTest(digest=digest), patch.object(bus.subprocess, "run") as run:
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    local.call("deliver", "issue", digest)
+                run.assert_not_called()
+
     def test_a_reply_page_blocked_by_a_pending_post_says_to_reconcile_it(self):
         local = bus.Local.__new__(bus.Local)
         local.scope, local.argv, local.environment = "0" * 64, ["spool"], {}

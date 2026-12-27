@@ -266,8 +266,8 @@ class Local:
     def call(self, action, msg, digest=None, data=None, *, sender_sha256=None, service_time=None):
         check(re.fullmatch(NAME, msg))
         argv = [*self.argv, action, "--id", msg]
-        if digest:
-            check(re.fullmatch(SCOPE, digest))
+        if digest is not None:
+            check(_matches(SCOPE, digest))
             argv.extend(["--expect", digest])
         if sender_sha256 is not None:
             check(action == "claim" and re.fullmatch(SCOPE, sender_sha256))
