@@ -1604,6 +1604,19 @@ class Import(unittest.TestCase):
         self.note.write_text("<p>Run login <token name> before the check.</p>", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_secret_in_an_xml_cdata_block_is_refused(self):
+        args = self.args("markdown", self.note)
+        for line in ("<token><![CDATA[PRIVATE]]></token>",
+                     '<apiKey env="prod">\n  <![CDATA[PRIVATE<VALUE]]>\n</apiKey>'):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("<p>Run login <token> before <![CDATA[the check]]>.</p>", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_placeholder_inside_an_xml_paragraph_is_accepted(self):
         args = self.args("markdown", self.note)
         self.note.write_text("<p>Run login <token> before the check.</p>", encoding="utf-8")
