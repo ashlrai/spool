@@ -2554,7 +2554,9 @@ class ChatTests(unittest.TestCase):
 
     def test_slack_numeric_cursors_are_sent_in_timestamp_form(self):
         for cursor, want in (("1e3", "1000.000000"), (1000, "1000.000000"),
-                             ("1000.5", "1000.500000")):
+                             ("1000.5", "1000.500000"), ("1000.0000009", "1000.000000"),
+                             (1000.0000009, "1000.000000"),
+                             ("1700000000.000100", "1700000000.000100")):
             self.assertEqual(chat.Slack(dict(SLACK, cursor=cursor)).after, want)
 
     def test_slack_skips_bot_messages_but_stores_the_cursor(self):

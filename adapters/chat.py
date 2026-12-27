@@ -7,6 +7,7 @@ reply or stored cursor. It writes one JSON line for each message or change
 of state. A secret arrives on stdin alone, and no service error text is
 ever passed on.
 """
+from decimal import Decimal, ROUND_DOWN
 import email
 import email.policy
 from email.message import EmailMessage
@@ -420,8 +421,10 @@ class Slack:
                 raise ValueError("non-finite")
             if ts < 0:
                 raise ValueError("negative cursor")
-            self.after = f"{ts:.6f}"
-        except (TypeError, ValueError, OverflowError):
+            # Rounding up would skip messages just after the stored cursor.
+            exact = Decimal(str(cursor)).quantize(Decimal("0.000001"), ROUND_DOWN)
+            self.after = f"{exact:f}"
+        except (TypeError, ValueError, ArithmeticError):
             self.after = recent
 
     def api(self, method, get=False, **params):
