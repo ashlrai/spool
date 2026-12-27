@@ -598,6 +598,29 @@ fn repeated_segments_take_fewer_copies() {
 }
 
 #[test]
+fn copying_from_an_empty_example_only_searches_the_destination() {
+    let mut searches = 0;
+    let mut copies = 0;
+    for seed in 0..256 {
+        let mut probe = odd::Odd::new(seed);
+        probe.below(6);
+        probe.below(24);
+        if probe.below(10) < 6 {
+            continue;
+        }
+        let mut text = b"alpha".to_vec();
+        odd::Odd::new(seed).change_with(&mut text, b"", |bytes, at| {
+            searches += 1;
+            odd::word(bytes, at)
+        });
+        assert!(text.is_empty());
+        copies += 1;
+    }
+    assert!(copies > 0);
+    assert_eq!(searches, copies);
+}
+
+#[test]
 fn odd_change_scans_for_a_word_only_when_replacing_one() {
     let mut scanned = 0usize;
     let mut skipped = 0usize;

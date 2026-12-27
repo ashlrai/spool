@@ -178,7 +178,12 @@ impl Odd {
                     text.splice(word, self.pick(&NUMBERS).bytes());
                 } else {
                     let other = other();
-                    let from = find_word(other, self.below(other.len() + 1));
+                    let at = self.below(other.len() + 1);
+                    let from = if other.is_empty() {
+                        0..0
+                    } else {
+                        find_word(other, at)
+                    };
                     text.splice(word, other[from].iter().copied());
                 }
             }
