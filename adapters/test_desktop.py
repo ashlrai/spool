@@ -1945,6 +1945,14 @@ class IncludedTests(unittest.TestCase):
             ),
         )
 
+    def test_normalized_report_in_stdin_is_named(self):
+        message = (
+            "No reading. The input is already a normalized report. "
+            "Send a fresh included balance in the input format shown in --demo."
+        )
+        for plan in desktop.PLANS:
+            self.read(desktop.demo(plan)["output"], plan, error=message)
+
     def test_stale_reading_is_named(self):
         message = (
             "No reading. observed_at is not within the last 30 seconds. "

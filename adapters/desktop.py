@@ -262,6 +262,11 @@ def normalize(data, plan, now):
             "with rounded reset times. Send exact Unix reset_at seconds "
             "in the input format shown in --demo."
         )
+    if "windows" in data and "included" not in data:
+        raise Failure(
+            "No reading. The input is already a normalized report. "
+            "Send a fresh included balance in the input format shown in --demo."
+        )
     require(data.keys() == {"version", "plan", "observed_at", "included"})
     if type(data["version"]) is not int or data["version"] != 1:
         raise Failure(
