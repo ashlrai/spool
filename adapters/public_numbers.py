@@ -476,9 +476,15 @@ def star_picture(history, dark=False):
 
 
 
-def publish(files, now):
+def publish(files, now, repository):
     """One commit on top of the branch. The files of the clone stay as they are."""
     tree = "".join(f"100644 blob {git('hash-object', '-w', '--stdin', text=text)}\t{name}\n" for name, text in sorted(files.items()))
+    if repository == SPOOL_REPO:
+        # Our Vercel project has site as its root. This branch carries receipts,
+        # not the website, so its own configuration disables Git deployments.
+        config = git("hash-object", "-w", "--stdin", text='{"git":{"deploymentEnabled":false}}\n')
+        site = git("mktree", text=f"100644 blob {config}\tvercel.json\n")
+        tree += f"040000 tree {site}\tsite\n"
     last = git("for-each-ref", "--format=%(objectname)", f"refs/remotes/origin/{BRANCH}")
     who = {f"GIT_{role}_{part}": value for role in ("AUTHOR", "COMMITTER") for part, value in (("NAME", "Spool"), ("EMAIL", LOOP))}
     commit = git("commit-tree", git("mktree", text=tree), *(["-p", last] if last else []), "-m", f"Numbers of {stamp(now)}", env=os.environ | who)
@@ -511,7 +517,7 @@ def main():
             if "star_history" in numbers:
                 files |= {"stars.svg": star_picture(numbers["star_history"]),
                           "stars-dark.svg": star_picture(numbers["star_history"], True)}
-            publish(files, now)
+            publish(files, now, where[1])
             numbers["published"] = f"https://github.com/{where[1]}/tree/{BRANCH}"
         print(json.dumps(numbers))
     except Stop as stop:
