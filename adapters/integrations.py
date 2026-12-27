@@ -181,14 +181,19 @@ def finish(known, other):
     return dict(state="ok", items=[known[key] for key in sorted(known)], other=other)
 
 
-def collect(rows, project):
-    require(isinstance(rows, list) and len(rows) <= MAX_ROWS)
-    known, other = {}, 0
+def merge_rows(known, rows, project):
+    other = 0
     for row in rows:
         require(isinstance(row, dict))
         other += merge(known, project(row))
         require(len(known) <= MAX_ITEMS)
-    return finish(known, other)
+    return other
+
+
+def collect(rows, project):
+    require(isinstance(rows, list) and len(rows) <= MAX_ROWS)
+    known = {}
+    return finish(known, merge_rows(known, rows, project))
 
 
 def app(row):
@@ -264,10 +269,7 @@ def codex_plugins(result):
         return collect(markets[0]["plugins"] if markets else [], project)
     known, other = {}, 0
     for market in markets:
-        for row in market["plugins"]:
-            require(isinstance(row, dict))
-            other += merge(known, project(row))
-            require(len(known) <= MAX_ITEMS)
+        other += merge_rows(known, market["plugins"], project)
     return finish(known, other)
 
 
@@ -480,9 +482,7 @@ def server(child, found):
         total += len(page["data"])
         require(total <= MAX_ROWS)
         # One bad row fails the whole listing, so check before asking for more.
-        for row in page["data"]:
-            other += merge(known, mcp(row))
-            require(len(known) <= MAX_ITEMS)
+        other += merge_rows(known, page["data"], mcp)
         cursor = page["nextCursor"]
         if cursor is None:
             found["codex_mcp"] = finish(known, other)
