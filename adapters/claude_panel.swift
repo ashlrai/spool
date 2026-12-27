@@ -105,13 +105,15 @@ func windowList<Element>(_ windows: [Element]?) throws -> [Element] {
 func findAreas<Element>(_ windows: [Element], role: (Element) -> String,
                         permitted: (Element) -> Bool, children: (Element) throws -> [Element]) throws -> [Element] {
     var todo = windows, matches = [Element]()
-    for _ in 0..<3000 {
+    for visited in 0..<3000 {
         guard let n = todo.popLast() else { return matches }
         switch role(n) {
         case "AXWebArea":
             if permitted(n) { matches.append(n) }
         case "AXWindow", "AXGroup", "AXSplitGroup", "AXScrollArea", "AXTabGroup":
-            todo.append(contentsOf: try children(n))
+            let items = try children(n)
+            try check(visited + 1 + todo.count + items.count <= 3000)
+            todo.append(contentsOf: items)
         default: break
         }
     }

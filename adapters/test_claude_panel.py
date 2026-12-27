@@ -233,6 +233,13 @@ func areaSearch(_ count: Int) throws -> [Int] {
 }
 precondition((try? areaSearch(3000)) == [0])
 precondition((try? areaSearch(3001)) == nil)
+// Stop when the pending groups cannot fit in the remaining visits.
+var groupReads = 0
+let wideSearch = try? findAreas([0],role:{ _ in "AXGroup" },permitted:{ _ in false },children:{ _ in
+    groupReads += 1
+    return Array(repeating:0,count:512)
+})
+precondition(wideSearch == nil && groupReads == 6)
 do {
     _ = try oneChrome([7,8])
     preconditionFailure("Expected a second Chrome to be refused")
