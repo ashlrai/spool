@@ -184,7 +184,9 @@ class IssueTests(unittest.TestCase):
         rows = [row for row in results() if row["system"] != FEDORA]
         self.assertEqual(newcomer.trouble(rows), {FEDORA: {"result": ""}})
         ((_, _, issue),) = self.decide(rows)
-        self.assertIn(newcomer.STEPS["result"], issue["body"])
+        self.assertIn(f"### {FEDORA}\n\nNo usable result.json arrived.", issue["body"])
+        self.assertIn("If there are no details below, open the run log.", issue["body"])
+        self.assertIn("Fix the cause, then run the workflow again.", issue["body"])
 
     def test_a_log_is_only_text(self):
         log = ("\x1b[31mred\x1b[0m \x1b]8;;https://example.com\x07link\x1b]8;;\x07 \x9b1mbold\r\n```\n~~~\n</pre>\n"

@@ -87,7 +87,8 @@ STEPS = {
     "again": "The same line, run again, fails or changes the file.",
     "demo": "`spool up spool-demo` does not end with a proven change.",
     "app": "The line that also installs the app fails, or changes it when it runs again.",
-    "result": "It ended without a result. The run may say why.",
+    "result": ("No usable result.json arrived. If there are no details below, open the run log. "
+               "Fix the cause, then run the workflow again."),
 }
 TITLE = "What people install does not work on every system"
 # What an issue or a comment said last, for the next run to compare with. Nothing
