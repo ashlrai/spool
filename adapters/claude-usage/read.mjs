@@ -102,14 +102,14 @@ export function observation(report, options, now) {
   check(Array.isArray(limits) && limits.length <= 32);
   const windows = new Map();
   for (const row of limits) {
-    const scope = row.scope;
+    const { kind, scope } = row;
     let id;
-    if (row.kind === "weekly_all" && scope == null) {
+    if (kind === "weekly_all" && scope == null) {
       id = "claude-week";
-    } else if (row.kind === "session" && scope == null) {
+    } else if (kind === "session" && scope == null) {
       id = "claude-short";
     } else if (
-      row.kind === "weekly_scoped" &&
+      kind === "weekly_scoped" &&
       scope?.model?.display_name === "Fable" &&
       scope.surface == null
     ) {

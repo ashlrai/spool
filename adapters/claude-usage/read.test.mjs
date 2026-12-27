@@ -2223,6 +2223,20 @@ function weeklyReading(fields, now = 1) {
   return observation(report([{ ...week, ...fields }]), {}, now).windows["claude-week"];
 }
 
+test("read the kind of a usage limit only once", () => {
+  let reads = 0;
+  const row = {
+    ...scoped,
+    get kind() {
+      reads++;
+      return "weekly_scoped";
+    },
+  };
+  const sample = observation(report([week, row]), { fable: true }, 1);
+  assert.equal(sample.windows.fable.remaining_bps, 9000);
+  assert.equal(reads, 1);
+});
+
 test("read the percent and reset of a usage limit only once", () => {
   const reads = { percent: 0, resets_at: 0 };
   const row = {
