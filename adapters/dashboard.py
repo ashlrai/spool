@@ -699,11 +699,11 @@ if __name__ == "__main__":
                 MeterMissing: (
                     "The page was read, but no meter labeled {0} is visible. "
                     "Focus the provider's usage page, refresh it and let it finish loading, "
-                    "or correct the LABEL in --map. Then run again."
+                    "or, for claude, correct the LABEL in --map. Then run again."
                 ),
                 DuplicateMeter: (
                     "The page was read, but more than one meter labeled {0} is visible. "
-                    "Narrow the focused page or choose a unique LABEL in --map."
+                    "Narrow the focused page or, for claude, choose a unique LABEL in --map."
                 ),
                 UnclearDeadline: (
                     "The page was read, but a clock change makes a displayed deadline ambiguous. "

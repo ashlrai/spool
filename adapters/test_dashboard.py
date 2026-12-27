@@ -2661,6 +2661,27 @@ class Dashboard(unittest.TestCase):
             self.assertIn("correct --grant", raised.exception.code)
             self.assertNotIn("Check the focused page", raised.exception.code)
 
+    def test_grok_meter_errors_offer_another_label_only_for_claude(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "grok", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "weekly=plan",
+        ]
+        row = ["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]
+        for rows, remedy in (
+            ([], "for claude, correct the LABEL in --map"),
+            ([row, row], "for claude, choose a unique LABEL in --map"),
+        ):
+            visible = {"capture_dashboard": lambda *args, rows=rows: rows}
+            with self.subTest(remedy=remedy), \
+                    mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn(remedy, raised.exception.code)
+
     def test_command_names_a_duplicate_mapped_meter(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
