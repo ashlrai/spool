@@ -286,37 +286,43 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(bus.packet(self.args, "preview"), row)
         self.assertEqual(calls, ["\u00a0"])
 
+    def test_rejected_body_stops_checking_at_the_first_hidden_character(self):
+        calls = []
+
+        class Char(str):
+            def isascii(self):
+                calls.append(self)
+                return super().isascii()
+
+        class Body(str):
+            def __iter__(self):
+                return map(Char, str.__iter__(self))
+
+        row = dict(self.row, text=Body("\u200b" + "".join(chr(0xAC00 + index) for index in range(1000))))
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus.json, "loads", return_value=row):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                bus.packet(self.args, "preview")
+        self.assertEqual(calls, ["\u200b"])
+
     def test_category_checks_collect_only_non_ascii_characters(self):
         text = "".join(chr(index) for index in range(32, 127)) + "\u00a0" * 10
         data = json.dumps(dict(self.row, text=text)).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
-        collected = []
-
-        def counting_set(items=()):
-            kept = set(items)
-            collected.append(len(kept))
-            return kept
-
         with patch.object(bus.subprocess, "run", return_value=output), \
-                patch.object(bus, "set", counting_set, create=True):
+                patch.object(bus.unicodedata, "category", wraps=bus.unicodedata.category) as counted:
             self.assertEqual(bus.packet(self.args, "preview")["text"], text)
-        self.assertEqual(collected, [1])
+        self.assertEqual(counted.call_count, 1)
 
     def test_mixed_unicode_collects_only_nonprinting_characters(self):
         text = "".join(chr(0xAC00 + index) for index in range(1000)) + "\u00a0"
         data = json.dumps(dict(self.row, text=text)).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
-        collected = []
-
-        def counting_set(items=()):
-            kept = set(items)
-            collected.append(len(kept))
-            return kept
-
         with patch.object(bus.subprocess, "run", return_value=output), \
-                patch.object(bus, "set", counting_set, create=True):
+                patch.object(bus.unicodedata, "category", wraps=bus.unicodedata.category) as counted:
             self.assertEqual(bus.packet(self.args, "preview")["text"], text)
-        self.assertEqual(collected, [1])
+        self.assertEqual(counted.call_count, 1)
 
     def test_printable_non_ascii_text_skips_unicode_category_lookup(self):
         text = "".join(chr(0x400 + index) for index in range(64)) * 2
