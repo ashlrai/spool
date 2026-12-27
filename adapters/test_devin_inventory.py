@@ -309,6 +309,15 @@ class DevinCatalogTests(unittest.TestCase):
                 self.assertEqual(devin.parse_plan(f"Logged in\nPlan: Max\n{status}"), "unknown")
         self.assertEqual(devin.parse_plan("Logged\x1b[1Cin\nPlan:\x1b[9GMax"), "max")
 
+    def test_every_cursor_move_keeps_signout_words_apart(self):
+        for start in ("\x1b[", "\x9b"):
+            for final in "ABDEFHIZ`adef":
+                for status in (f"Signed{start}1{final}out", f"Session{start}1{final}expired"):
+                    with self.subTest(status=status):
+                        self.assertEqual(devin.parse_plan(f"Logged in\nPlan: Max\n{status}"), "unknown")
+        self.assertEqual(devin.parse_plan("Logged in\nPlan: Max\nNot\x1b[3;5Hsigned in"), "unknown")
+        self.assertEqual(devin.parse_plan("\x1b[2J\x1b[HLogged in\nPlan: Max"), "max")
+
     def test_plan_ignores_two_byte_terminal_codes(self):
         for code in ("\x1bC", "\x1bG"):
             with self.subTest(code=code):
