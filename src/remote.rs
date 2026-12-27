@@ -23,6 +23,8 @@ use http::{Reply, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::sync::OnceLock;
 use std::{
     collections::BTreeMap,
     fs,
@@ -265,12 +267,17 @@ const TAILSCALE: [&str; 2] = [
 /// macOS terminates the sandboxed Tailscale app when given another HOME.
 #[cfg(unix)]
 fn account_home() -> Option<String> {
-    let out = Command::new("/bin/sh")
-        .args(["-c", "u=$(id -un) && eval \"h=~$u\" && printf %s \"$h\""])
-        .output()
-        .ok()?;
-    let home = String::from_utf8(out.stdout).ok()?;
-    (out.status.success() && Path::new(&home).is_absolute()).then_some(home)
+    static ACCOUNT_HOME: OnceLock<Option<String>> = OnceLock::new();
+    ACCOUNT_HOME
+        .get_or_init(|| {
+            let out = Command::new("/bin/sh")
+                .args(["-c", "u=$(id -un) && eval \"h=~$u\" && printf %s \"$h\""])
+                .output()
+                .ok()?;
+            let home = String::from_utf8(out.stdout).ok()?;
+            (out.status.success() && Path::new(&home).is_absolute()).then_some(home)
+        })
+        .clone()
 }
 
 #[cfg(not(unix))]

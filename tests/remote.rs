@@ -1793,6 +1793,9 @@ esac
     let tool = root.join("tailscale");
     fs::write(&tool, script).unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = root.join("id");
+    fs::write(&id, "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho call >> ids\nexec /usr/bin/id \"$@\"\n").unwrap();
+    fs::set_permissions(&id, fs::Permissions::from_mode(0o700)).unwrap();
 
     let fake_home = root.join("fake-home");
     fs::create_dir(&fake_home).unwrap();
@@ -1804,6 +1807,8 @@ esac
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
 
+    let lookups = fs::read_to_string(root.join("ids")).unwrap();
+    assert_eq!(lookups.lines().count(), 1, "account home was looked up again");
     let homes = fs::read_to_string(root.join("homes")).unwrap();
     let seen: Vec<_> = homes.lines().collect();
     assert!(!seen.is_empty());
