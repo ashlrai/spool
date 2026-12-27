@@ -348,8 +348,8 @@ class Discord:
         # Retried until the person can be reached, so keep what does not change.
         if self.app is None:
             self.app = self.api("GET", "/applications/@me")["id"]
-        say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
-            dict(client_id=self.app, scope="bot", permissions=0)))
+            say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
+                dict(client_id=self.app, scope="bot", permissions=0)))
         if self.name is None:
             self.name = self.api("GET", "/users/@me")["username"]
         self.room = self.channel(

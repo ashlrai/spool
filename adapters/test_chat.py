@@ -1864,6 +1864,18 @@ class ChatTests(unittest.TestCase):
                          ["/api/v10/applications/@me", "/api/v10/users/@me"]
                          + ["/api/v10/users/@me/channels"] * 3)
 
+    def test_discord_says_its_invite_once_while_it_cannot_reach_you(self):
+        wire, on = through((200, dict(id="1")), (200, dict(username="spool")),
+                           *[(403, {})] * 10, (200, dict(id="55")))
+        bot = chat.Discord(DISCORD)
+        with on, patch.object(chat, "say") as said:
+            for _ in range(10):
+                self.trouble("cannot_reach_you", bot.open)
+            self.assertEqual(bot.open()["chat"], "55")
+        said.assert_called_once_with(
+            event="invite",
+            link="https://discord.com/oauth2/authorize?client_id=1&scope=bot&permissions=0")
+
     def test_slack_asks_who_it_is_once_while_it_cannot_reach_you(self):
         closed = (200, dict(ok=False, error="channel_not_found"))
         wire, on = through((200, dict(ok=True, user="spool", team_id="T1")), closed, closed,
