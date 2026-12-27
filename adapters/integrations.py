@@ -578,8 +578,12 @@ def scan(cli, binary, keys, deadline, path=None):
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)
             command = rb"app-server" if rpc else rb"(plugin(?:\|plugins)?|plugins)"
-            # Deeper lines are wrapped descriptions, not listed commands.
-            match = re.search(rb"(?m)^(?:\t| {1,4})" + command + rb"(?=\s|$)", help_text)
+            # A command is level with its section's first entry; wrapped text is deeper.
+            for section in re.split(rb"(?m)^(?=\S)", help_text):
+                entry = re.search(rb"(?m)^([ \t]+)\S", section)
+                match = entry and re.search(rb"(?m)^" + entry[1] + command + rb"(?=\s|$)", section)
+                if match:
+                    break
             if not match:
                 raise Unsupported()
             if rpc:
