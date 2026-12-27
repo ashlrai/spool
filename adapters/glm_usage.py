@@ -446,6 +446,10 @@ def show(line):
         print(line, flush=True)
     except (OSError, ValueError):
         try:
+            sys.stdout.close()  # Or exit flushes the line again and ends with status 120.
+        except (AttributeError, OSError, ValueError):
+            pass
+        try:
             print("Could not write the quota result to standard output.", file=sys.stderr)
         except (OSError, ValueError):
             pass

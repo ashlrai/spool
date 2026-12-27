@@ -1244,6 +1244,23 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_stdout_pipe_without_a_reader_exits_one_with_only_the_fixed_message(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        self.addCleanup(os.close, write_end)
+        child = subprocess.run(
+            [sys.executable, "-I", "-B", "-S", glm_usage.__file__],
+            input=json.dumps(envelope(SHORT)).encode(),
+            stdout=write_end,
+            stderr=subprocess.PIPE,
+            env={},
+            timeout=5,
+        )
+        self.assertEqual(child.returncode, 1, child.stderr)
+        self.assertEqual(
+            child.stderr.strip(), b"Could not write the quota result to standard output."
+        )
+
     def test_missing_stdout_is_reported_on_stderr_and_fails(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         err = io.StringIO()
