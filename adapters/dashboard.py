@@ -481,11 +481,9 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 _, checked = checked_rows.pop(key, (None, None))
                 if checked is None:
                     checked = meter_row(row, check)
-                    if isinstance(row, tuple):
-                        if len(checked_rows) == 32:
-                            del checked_rows[next(iter(checked_rows))]
-                        checked_rows[key] = row, checked
-                else:
+                if isinstance(row, tuple):
+                    if len(checked_rows) == 32:
+                        del checked_rows[next(iter(checked_rows))]
                     checked_rows[key] = row, checked
                 label = checked[0]
                 if label in mapped:
