@@ -1137,6 +1137,43 @@ class SlackTests(unittest.TestCase):
                                  [row["ts"] for row in thread])
                 self.assertEqual(packet["after"], None if extra else thread[-1]["ts"])
 
+    def test_ten_reply_pages_check_the_identity_once_and_the_channel_every_time(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        thread = [dict(ts=f"1700000000.{n:06d}", thread_ts=root, text=f"row-{n}")
+                  for n in range(2, 152)]
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        methods = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return dict(packet)
+            if data["rows"]:
+                packet["after"] = data["rows"][-1]["external_id"]
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        def service(token, method, args):
+            methods.append(method)
+            if method == "auth.test":
+                return {"team_id": ROUTE["workspace"], "user_id": USER}
+            if method == "conversations.info":
+                return {"channel": channel}
+            rows = [row for row in thread if row["ts"] > args.get("oldest", root)]
+            return {"messages": [dict(ts=root, text=BODY), *rows[:args["limit"]]],
+                    "has_more": len(rows) > args["limit"]}
+
+        local = SimpleNamespace(call=call)
+        with patch.object(bus, "api", side_effect=service):
+            result = bus.drain(local, TOKEN, "issue")
+            self.assertEqual((result["imported"], result["more"]), (150, False))
+            self.assertEqual(methods.count("auth.test"), 1)
+            self.assertEqual(methods.count("conversations.info"), 10)
+            self.assertEqual(methods.count("conversations.replies"), 10)
+            # The next run trusts nothing from this one.
+            self.assertEqual(bus.drain(local, TOKEN, "issue")["imported"], 0)
+        self.assertEqual(methods[-3:], ["auth.test", "conversations.info", "conversations.replies"])
+
     def test_a_hold_on_a_later_page_still_reports_the_saved_pages(self):
         page = dict(state="checked", matched=15, more=True, imported=15, replay=False,
                     after="1700000000.000016")

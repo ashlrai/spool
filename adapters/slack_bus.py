@@ -199,8 +199,8 @@ def identity(token, workspace, labels=None):
     return user
 
 
-def connected(token, workspace, target, labels=None, *, posting=False):
-    user = identity(token, workspace, labels)
+def connected(token, workspace, target, labels=None, *, posting=False, who=None):
+    user = (who or identity)(token, workspace, labels)
     response = api(token, "conversations.info", {"channel": target})
     info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target
@@ -439,7 +439,7 @@ def stamp(value):
     return tuple(map(int, value.split(".")))
 
 
-def receive(local, token, msg, after=None, replay=False, skip=None, packet=None):
+def receive(local, token, msg, after=None, replay=False, skip=None, packet=None, who=None):
     requested = stamp(after) if after is not None else None
     packet = packet or local.call("thread", msg)
     root = packet.get("external_id")
@@ -466,7 +466,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None)
         boundary = stamp(skip)
         args.update(oldest=skip, inclusive="false", limit=200)
     if skip is None:
-        connected(token, packet["workspace"], packet["target"])
+        connected(token, packet["workspace"], packet["target"], who=who)
     waited = None
     while True:
         try:
@@ -556,12 +556,15 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None)
 
 def drain(local, token, msg, after=None, replay=False):
     """Read up to ten pages in one run. Each page keeps its own checks and commit."""
-    total = receive(local, token, msg, after, replay)
+    # One token has one identity, so ask once in this run. Each page still checks its channel.
+    who = functools.lru_cache(maxsize=1)(identity)
+    total = receive(local, token, msg, after, replay, who=who)
     for _ in range(9):
         if not total["more"]:
             break
         try:
-            page = receive(local, token, msg, total["after"] if total["replay"] else None, total["replay"])
+            page = receive(local, token, msg, total["after"] if total["replay"] else None,
+                           total["replay"], who=who)
         except Hold:
             # Earlier pages are saved, so report them. The next run names a hold that lasts.
             break
