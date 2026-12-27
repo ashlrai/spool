@@ -122,6 +122,10 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
             return Err(400);
         }
         let value = value.trim_matches([' ', '\t']);
+        // A bare line feed can hide a header, and an escape can reach a terminal.
+        if value.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(400);
+        }
         let once = |slot: &mut Option<String>| {
             slot.replace(value.to_owned())
                 .map_or(Ok(()), |_| Err(400u16))

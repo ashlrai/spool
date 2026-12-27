@@ -693,6 +693,26 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
 }
 
 #[test]
+fn a_header_with_control_characters_is_refused_and_pairs_nobody() {
+    let factory = Factory::new(&[]);
+    let code = factory.pair_code();
+    let pair = |who: &str| {
+        let headers = format!(
+            "Host: phone.example.test\r\nOrigin: https://phone.example.test\r\n\
+             Tailscale-User-Login: {who}\r\n"
+        );
+        let body = json!({"code":code,"name":"Phone"});
+        factory.send("/api/pair", "", Some(body), &headers).0
+    };
+    for who in ["me\u{1b}[2J", "me\nX-Forwarded-For: 203.0.113.9"] {
+        assert_eq!(pair(who), 400, "{who:?}");
+    }
+    assert_eq!(factory.json(&["remote", "devices"])["devices"], json!([]));
+    // The code was not used up.
+    assert_eq!(pair("me@example.com"), 200);
+}
+
+#[test]
 fn a_phone_address_with_a_root_dot_can_pair() {
     let factory = Factory::new(&[]);
     for url in [
