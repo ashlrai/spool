@@ -578,6 +578,21 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
             self.assertEqual(substitute.call_count, 1)
 
+    def test_python_sdks_skip_regex_for_packages_sharing_a_first_word(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "google_genai-1.dist-info").mkdir()
+            for i in range(64):
+                (root / f"google_cloud_{i}-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.re.sub", wraps=scan.re.sub) as substitute,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["gemini"]))
+            self.assertEqual(substitute.call_count, 1)
+
     def test_python_sdks_copy_only_prefixes_for_unrelated_distributions(self):
         copied = []
 
