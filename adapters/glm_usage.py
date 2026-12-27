@@ -60,7 +60,7 @@ def isolated_trust(load=trust):
     with TRUST_LOCK:
         saved = {
             name: os.environ.pop(name)
-            for name in ("SSL_CERT_FILE", "SSL_CERT_DIR")
+            for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE")
             if name in os.environ
         }
         try:

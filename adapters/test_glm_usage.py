@@ -632,6 +632,22 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(glm_usage.os.environ["SSL_CERT_FILE"], PRIVATE)
         self.assertEqual(glm_usage.os.environ["SSL_CERT_DIR"], PRIVATE)
 
+    def test_fetch_ignores_tls_keylog_file_from_the_environment(self):
+        seen = {}
+
+        def certs():
+            if "SSLKEYLOGFILE" in glm_usage.os.environ:
+                seen["SSLKEYLOGFILE"] = glm_usage.os.environ["SSLKEYLOGFILE"]
+
+        self.tls.return_value.load_default_certs.side_effect = certs
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.assertEqual(seen, {})
+        self.assertEqual(glm_usage.os.environ["SSLKEYLOGFILE"], PRIVATE)
+
     def test_concurrent_tls_setup_ignores_certificate_locations(self):
         names = ("SSL_CERT_FILE", "SSL_CERT_DIR")
         calls, seen = [], []
