@@ -1350,6 +1350,20 @@ class CommandTests(unittest.TestCase):
         sleep.assert_called_once_with(0.001)
         self.assertEqual([call.args for call in close.call_args_list], [(11,), (1024,)])
 
+    def test_a_slow_last_process_is_not_read_every_millisecond(self):
+        slept = [0]
+
+        def sleep(seconds):
+            slept[0] += seconds
+
+        status = io.StringIO('{"child-pid": 7}\n')
+        with patch("builtins.open", return_value=status), patch("os.close"), \
+                patch.object(os, "pidfd_open", side_effect=OSError(errno.ENOSYS, "no pidfd"), create=True), \
+                patch.object(Path, "read_text", side_effect=lambda: "7 (sh) R 0" if slept[0] < 1 else "7 (sh) Z 0") as read, \
+                patch("time.sleep", side_effect=sleep):
+            fence.wait_for_the_rest(10, 11)
+        self.assertLess(read.call_count, 100)
+
     def test_a_failed_pidfd_select_falls_back_to_proc(self):
         status = io.StringIO('{"child-pid": 7}\n')
         with patch("builtins.open", return_value=status), patch("os.close") as close, \

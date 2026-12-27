@@ -225,8 +225,10 @@ def wait_for_the_rest(status, ours):
         finally:
             os.close(pidfd)
     with suppress(OSError):
+        pause = 0.001
         while Path(f"/proc/{first}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
-            time.sleep(0.001)
+            time.sleep(pause)
+            pause = min(2 * pause, 0.05)
 
 
 def find_bubblewrap(folders):
