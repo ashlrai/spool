@@ -1423,6 +1423,18 @@ class Import(unittest.TestCase):
         self.note.write_text('Read config["password"] from the keychain.', encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_escaped_quotes_cannot_hide_a_labeled_secret(self):
+        args = self.args("markdown", self.note)
+        for line in (r'curl -d "{\"password\": \"PRIVATE\"}"', r'{\"api_key\":\"PRIVATE\"}'):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text(r'Read \"password\" from the keychain.', encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_underscore_emphasis_cannot_hide_a_labeled_secret(self):
         args = self.args("markdown", self.note)
         for line in ("__Password__: PRIVATE", "_token_ = PRIVATE", "__Password__ is PRIVATE"):
