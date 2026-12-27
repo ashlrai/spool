@@ -2080,6 +2080,24 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(mission.previous)
         self.assertNotIn(target, pins.cache)
 
+    def test_source_root_symlink_race_during_sampling_is_rejected(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        real_stamp = watch.stamp
+
+        def swap(path):
+            if path == self.source and not self.source.parent.is_symlink():
+                self.source.parent.rename(self.root / "moved")
+                self.source.parent.symlink_to(outside)
+            return real_stamp(path)
+
+        with patch.object(watch, "stamp", swap):
+            pins = watch.Pins()
+            mission = watch.Mission(self.mission, pins, {})
+        self.assertIsNone(mission.previous)
+        self.assertNotIn(self.source, pins.cache)
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)

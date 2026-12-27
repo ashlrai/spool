@@ -384,7 +384,7 @@ class Mission:
         # Keep what was read even if a later file failed, or every tick reads it again.
         try:
             if updates:
-                for folder in self.dirs:
+                for folder in (self.root, *self.dirs):
                     require(stat.S_ISDIR(folder.lstat().st_mode))
                 self.cache.update(updates)
                 seen.update(updates)
