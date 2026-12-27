@@ -102,6 +102,8 @@ def path_listings(names=None):
             return name in folded or name in self.folded_other
 
     def entries(parent):
+        if parent in cache and cache[parent] is not PermissionError:
+            return cache[parent]
         with lock:
             if parent not in locks:
                 locks[parent] = Lock()

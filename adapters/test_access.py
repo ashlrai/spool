@@ -1185,6 +1185,9 @@ class Readiness(unittest.TestCase):
             listed = entries(self.root)
             acquired.clear()
             for _ in range(40):
+                self.assertIs(entries(self.root), listed)
+            self.assertEqual(len(acquired), 0)
+            for _ in range(40):
                 self.assertNotIn("codex", listed)
             self.assertEqual(len(acquired), 1)
             self.assertIn("other", listed)
