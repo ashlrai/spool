@@ -126,6 +126,13 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_brahmi_number_joiner_is_rejected_before_the_shortcut(self):
+        data = json.dumps(dict(self.row, text="approve\U0001107fnow")).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                bus.packet(self.args, "preview")
+
     def test_khitan_filler_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\U00016fe4now")).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
