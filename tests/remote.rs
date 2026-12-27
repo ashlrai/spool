@@ -750,6 +750,23 @@ fn a_fragmented_header_checks_each_position_once() {
 }
 
 #[test]
+fn static_replies_do_not_copy_the_asset() {
+    let icon: &'static [u8] = include_bytes!("../brand/spool-mark.svg");
+    let mut copied = 0;
+    for _ in 0..32 {
+        let reply = http::Reply {
+            status: 200,
+            kind: "image/svg+xml",
+            body: icon.into(),
+        };
+        if !std::ptr::eq(reply.body.as_ptr(), icon.as_ptr()) {
+            copied += icon.len();
+        }
+    }
+    assert_eq!(copied, 0, "static replies copied {copied} bytes");
+}
+
+#[test]
 fn a_request_that_stalls_halfway_is_told_so() {
     let factory = Factory::new(&[]);
     // The signal is lost after the first byte of the body.

@@ -712,14 +712,14 @@ fn fail(status: u16, message: &str) -> Reply {
     Reply {
         status,
         kind: "application/json",
-        body: json!({"error":message}).to_string().into_bytes(),
+        body: json!({"error":message}).to_string().into_bytes().into(),
     }
 }
 fn good(value: &Value) -> Reply {
     Reply {
         status: 200,
         kind: "application/json",
-        body: value.to_string().into_bytes(),
+        body: value.to_string().into_bytes().into(),
     }
 }
 
@@ -806,7 +806,7 @@ impl Server {
                     |body| Reply {
                         status: 200,
                         kind: "application/json",
-                        body,
+                        body: body.into(),
                     },
                 );
             }

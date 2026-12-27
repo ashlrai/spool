@@ -1,6 +1,7 @@
 //! The smallest HTTP server that can carry the phone page. One request per
 //! connection, fixed limits, and anything unusual is refused, not interpreted.
 use std::{
+    borrow::Cow,
     io::{ErrorKind, Read, Write},
     net::TcpStream,
     time::{Duration, Instant},
@@ -28,7 +29,7 @@ pub struct Request {
 pub struct Reply {
     pub status: u16,
     pub kind: &'static str,
-    pub body: Vec<u8>,
+    pub body: Cow<'static, [u8]>,
 }
 
 /// Search only positions that could not have been checked before.
