@@ -243,7 +243,7 @@ fn away(text: &str, page: &str) -> String {
         let get = |name: &str| html.rsplit_once(name)?.1.split('"').next();
         let (alt, file) = (get(" alt=\""), get(" src=\""));
         text = format!(
-            "{before}![{}](https://spool.ashlr.ai/docs/{}){after}",
+            "{before}![{}](https://spoolsf.com/docs/{}){after}",
             alt.unwrap_or_default(),
             file.unwrap_or_default()
         );
@@ -893,6 +893,7 @@ mod tests {
         for (typed, page) in [
             ("queue.md", &whole),
             ("docs/queue.md", &whole),
+            ("https://spoolsf.com/docs/queue", &whole),
             ("https://spool.ashlr.ai/docs/queue", &whole),
             ("queue.md#keep-it-running", &part),
             ("https://spool.ashlr.ai/docs/queue#keep-it-running", &part),
@@ -913,7 +914,7 @@ mod tests {
             "[a](queue.md#b) [c](usage.md#d) \
              [`e`](https://github.com/ashlrai/spool/blob/v{VERSION}/README.md) \
              [f](https://example.com) `[g](h)`\n\n\
-             ![A page](https://spool.ashlr.ai/docs/images/a.webp)\n"
+             ![A page](https://spoolsf.com/docs/images/a.webp)\n"
         );
         assert_eq!(away(text, "queue"), expected);
         // Those between the pages lead to a page and a part that exist.
