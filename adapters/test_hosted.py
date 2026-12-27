@@ -1875,6 +1875,18 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("does not recognize", said["why"])
         self.assertIn(hosted.PAGES["devin"], said["why"])
 
+    def test_a_look_without_a_status_is_explained(self):
+        for maker, args, replies in (
+            ("devin", self.DEVIN, [(200, {})]),
+            ("grok", ["grok"], [(200, dict(latestRunId="run-1")), (200, dict(git={}))]),
+        ):
+            with self.subTest(maker):
+                self.replies = replies
+                said = self.say(*args, "look")
+                self.assertEqual(said["state"], "unknown")
+                self.assertIn("status None, which Spool does not recognize", said.get("why", ""))
+                self.assertIn(hosted.PAGES[maker], said["why"])
+
     def test_look_handles_malformed_optional_fields(self):
         self.replies = [(200, dict(status="running", status_detail=123, pull_requests=456))]
         self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="working", pull_request=None))

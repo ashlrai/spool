@@ -482,7 +482,7 @@ def started(maker, session_id, link=None):
 
 
 def status_is_working(maker, now, working, ended):
-    found = now["status"]
+    found = now.get("status")
     if not isinstance(found, str) or found not in working + ended:
         raise InvalidReply(f"{maker} returned the session status {repr(found)[:80]}, which Spool does not "
                            f"recognize. Open {PAGES[maker]} to check the session.")
