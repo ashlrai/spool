@@ -1743,6 +1743,14 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row, cloud.empty("unrecognized"))
         self.assertNotIn("PRIVATE", json.dumps(row))
 
+    def test_windows_quoted_path_entry_is_searched(self):
+        from pathlib import PureWindowsPath
+
+        with patch("pathlib.Path", PureWindowsPath), patch.object(os, "pathsep", ";"), \
+                patch.dict(os.environ, PATH=r'"C:\Tools";C:\bin'):
+            loaded = runpy.run_path(cloud.__file__, {"READY": True, "WINDOWS": True})
+        self.assertEqual(loaded["SEARCH"], (PureWindowsPath(r"C:\Tools"), PureWindowsPath(r"C:\bin")))
+
     def test_search_path_ignores_double_slash_entries(self):
         with patch.dict(os.environ, PATH=os.pathsep.join(["//evil/share", str(self.root)])):
             loaded = runpy.run_path(cloud.__file__)
