@@ -2283,6 +2283,24 @@ class PeerSetupTests(unittest.TestCase):
         # Once to copy the old worker and once to verify the new one.
         self.assertEqual(reads.count("worker.py"), 2)
 
+    def test_a_missing_rename_operation_says_how_to_recover(self):
+        import ctypes
+
+        self.prior()
+        name = "renameatx_np" if sys.platform == "darwin" else "renameat2"
+        stream = io.StringIO()
+        with redirect_stderr(stream), patch.dict(peer.RENAME, clear=True), \
+                patch.object(ctypes, "CDLL", return_value=object()):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(stream.getvalue(),
+                         f"the system library lacks {name}, needed to rename without overwriting; "
+                         "use a current system with this operation, then retry\n")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_a_missing_rename_operation_is_a_value_error(self):
         import ctypes
         with patch.dict(peer.RENAME, clear=True), \

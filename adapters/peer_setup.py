@@ -159,7 +159,9 @@ def move(folder, source, target, exchange):
         require(sys.platform in ("darwin", "linux"))
         name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
         rename = getattr(libc, name, None)
-        require(rename is not None)
+        if rename is None:
+            raise Unsafe(f"the system library lacks {name}, needed to rename without overwriting; "
+                         "use a current system with this operation, then retry")
         rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
         RENAME[sys.platform] = (libc, rename, create)
     _, rename, create = RENAME[sys.platform]
