@@ -232,7 +232,7 @@ def open_on_linux():
                     files = stack.enter_context(os.scandir(f"/proc/{pid}/fd"))
                     names = chain(names, [f"/proc/{pid}/exe"], (file.path for file in files))
                 except OSError:
-                    continue  # Another user's, or it just ended.
+                    pass  # Its working directory may still be readable.
             with contextlib.suppress(OSError):
                 for name in names:
                     try:

@@ -1654,6 +1654,17 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(list(storage.open_on_linux()), [("42", (1, 2))])
         self.assertEqual(scanned.call_count, 0)
 
+    def test_a_linux_scan_keeps_the_working_directory_when_descriptors_are_unreadable(self):
+        def info(path):
+            return storage.argparse.Namespace(st_dev=1, st_ino=2 if path == "/proc/43/cwd" else 1)
+
+        with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", False), \
+                patch.object(storage.os, "getpid", return_value=42), \
+                patch.object(storage.os, "listdir", return_value=["43", "42"]), \
+                patch.object(storage.os, "scandir", side_effect=PermissionError(13, "Permission denied")), \
+                patch.object(storage.os, "stat", side_effect=info):
+            self.assertEqual(self.opened(), {(1, 2)})
+
     def test_a_linux_scan_continues_after_descriptor_reading_fails(self):
         info = storage.argparse.Namespace(st_dev=1, st_ino=2)
         closed = []
