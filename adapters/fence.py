@@ -53,6 +53,8 @@ RULES = """(version 1)
 (deny network-outbound (remote unix-socket))
 (allow network-outbound (literal "/private/var/run/mDNSResponder"))
 (deny mach-lookup (global-name (param "NAME")) (xpc-service-name-prefix ""))
+(deny mach-register)
+(allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/ptmx") (subpath "/dev/fd")
   (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
 """
