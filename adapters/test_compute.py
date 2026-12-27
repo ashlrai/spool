@@ -1728,6 +1728,31 @@ class ComputeTests(unittest.TestCase):
             with patch.object(m.Path, "home", return_value=Path(home)):
                 self.assertIsNone(m.optional(m.spool))
 
+    def test_the_spool_update_record_is_refused_when_swapped_for_a_symlink_before_open(self):
+        record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}}}
+        real = os.open
+        # Windows has no O_NOFOLLOW.
+        for flag in (contextlib.nullcontext(), patch.object(m.os, "O_NOFOLLOW", 0, create=True)):
+            with tempfile.TemporaryDirectory() as home:
+                folder = Path(home, ".local/share/spool/updates")
+                folder.mkdir(parents=True)
+                path, moved = folder / "auto.json", Path(home, "moved.json")
+                path.write_text(json.dumps(record))
+                try:
+                    os.symlink(path, Path(home, "probe"))
+                except (NotImplementedError, OSError):
+                    self.skipTest("symlinks are unavailable")
+
+                def swap(*args):
+                    os.replace(path, moved)
+                    os.symlink(moved, path)
+                    return real(*args)
+
+                with flag, patch.object(m.Path, "home", return_value=Path(home)), \
+                        patch.object(m.os, "open", side_effect=swap):
+                    self.assertIsNone(m.optional(m.spool))
+                self.assertTrue(path.is_symlink())
+
     def test_an_oversized_spool_update_record_is_left_out(self):
         record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}},
                   "padding": "x" * 70000}

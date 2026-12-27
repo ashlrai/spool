@@ -869,10 +869,13 @@ def spool():
     before = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(before.st_mode):
         raise ValueError
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(os.open(path, flags), "rb") as file:
         after = os.fstat(file.fileno())
-        if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after):
+        # Windows has no O_NOFOLLOW, so look at the path again.
+        now = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after) or not os.path.samestat(now, after):
             raise ValueError
         raw = file.read(64 * 1024 + 1)
     if len(raw) > 64 * 1024:
