@@ -856,6 +856,19 @@ class Integrations(unittest.TestCase):
         self.assertEqual(passes, [1])
         self.assertEqual(known, {"github": scan.item("github")})
 
+    def test_conflicting_records_do_not_allocate_temporary_sets(self):
+        known = {"github": scan.item(
+            "github", enabled=True, reachable=True, callable=False, auth="signed_in", tools=2
+        )}
+        conflict = scan.item(
+            "github", enabled=False, reachable=False, callable=True, auth="signed_out", tools=3
+        )
+        with patch("integrations.set", wraps=set, create=True) as allocate:
+            for _ in range(32):
+                self.assertEqual(scan.merge(known, conflict), 0)
+        self.assertEqual(allocate.call_count, 0)
+        self.assertEqual(known, {"github": scan.item("github")})
+
     def test_conflicting_records_do_not_allocate_neutral_comparison_items(self):
         known = {"github": scan.item("github", enabled=True)}
         rows = [scan.item("github", enabled=False) for _ in range(32)]
