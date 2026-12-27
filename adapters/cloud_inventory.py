@@ -307,9 +307,8 @@ def help_fields(text, usage):
                 last_line = line
                 last_match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*(?:,\s*|\|))*[a-z][a-z0-9-]*)"
                                       r"(?=\t|\s{2,}|\s+[\[<]|\s*$)", line, re.I)
-            match = last_match
-            if match:
-                commands.update(name.strip().lower() for name in match[1].replace("|", ",").split(","))
+            if last_match:
+                commands.update(name.strip().lower() for name in last_match[1].replace("|", ",").split(","))
     return flags, commands
 
 
