@@ -2541,6 +2541,20 @@ class StorageTests(unittest.TestCase):
         models.omlx(str(base))
         self.assertLessEqual(known.rows, 12)
 
+    def test_omlx_does_not_check_folders_above_known_models(self):
+        models = storage.Models(str(self.home))
+        base = self.home / ".omlx"
+        parents = set()
+        for n in range(12):
+            folder = base / f"models/{n}"
+            self.file(folder / "weights/model.safetensors")
+            models.add(str(folder / "weights"), str(n), "LM Studio", 10 * storage.MB)
+            parents.add(str(folder) + os.sep)
+        with patch.object(storage.os.path, "isdir", wraps=os.path.isdir) as checked:
+            models.omlx(str(base))
+        self.assertEqual(len(models.found), 12)
+        self.assertEqual(sum(path in parents for (path,), _ in checked.call_args_list), 0)
+
     def test_omlx_adds_models_without_shifting_known_paths(self):
         base = self.home / ".omlx"
         dirs = []

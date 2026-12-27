@@ -475,7 +475,7 @@ class Models:
                 row = hit[1] if hit else None
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
-                elif os.path.isdir(path) and path not in ancestors:
+                elif path not in ancestors and os.path.isdir(path):
                     row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
                     if self.found.get(path[:-1]) is row:
                         prefixes.setdefault(path, (len(self.found), row))
