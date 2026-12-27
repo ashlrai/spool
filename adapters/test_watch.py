@@ -657,8 +657,8 @@ class WatchTests(unittest.TestCase):
                     dict(
                         version=1,
                         event="refused",
-                        reason="invalid_options",
-                        action="run watch --help, correct the options, then restart watch",
+                        reason="duplicate_mission",
+                        action="remove duplicate --mission options, then restart watch",
                     ),
                 )
         self.assertFalse(self.calls.exists())

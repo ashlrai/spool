@@ -30,6 +30,7 @@ def require(ok):
 
 REFUSALS = {
     "invalid_options": "run watch --help, correct the options, then restart watch",
+    "duplicate_mission": "remove duplicate --mission options, then restart watch",
     "missing": "restore it or correct its path, then restart watch",
     "unreadable": "make it readable or correct its path, then restart watch",
     "invalid": "correct its JSON or version, then restart watch",
@@ -608,7 +609,7 @@ def main():
     seen = {}
     missions = [Mission(path, pins, seen) for path in app.mission]
     if len({pins.files[path][1][:2] for path in app.mission}) != len(missions):
-        cli.error("mission")
+        raise Refused("duplicate_mission")
     pins.contents.clear()
     while True:
         time.sleep(app.interval)
