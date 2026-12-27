@@ -531,7 +531,9 @@ def write_report(data):
                 if devnull != fd:
                     os.close(devnull)
         except (OSError, ValueError):
-            pass
+            try:
+                sys.stdout.close()  # Without a redirect, shutdown would retry the write here too.
+            except (OSError, ValueError): pass
         if isinstance(error, (ConnectionResetError, ConnectionAbortedError)):
             sys.exit("cloud inventory could not write its report because the output connection was lost; run it again when the connection is restored")
         if unreachable:
