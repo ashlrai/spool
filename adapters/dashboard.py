@@ -384,16 +384,16 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             left, total = cents(str.__str__(balance))
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.
-                start = when(received)
+                start = when(str.__str__(received))
                 require(start <= now)
                 if expires != "-":
-                    end = when(expires)
+                    end = when(str.__str__(expires))
                     require(start <= end and (state != "Expired" or end <= now))
                 continue
             require(state == "Active")
             scopes = ("API",)
-        start = when(received)
-        end = when(expires)
+        start = when(str.__str__(received))
+        end = when(str.__str__(expires))
         require(start <= now and start <= end)
         if end <= now:
             continue

@@ -2977,3 +2977,30 @@ class Dashboard(unittest.TestCase):
             ["Dec 1, 2029", "Active", Disguised("$54.00 / $120.00"), "Jan 4, 2030"],
         ]
         self.assertEqual(D["grants"]("openai", rows, ZONE, NOW, None)[0], 4500)
+
+    def test_grant_dates_never_borrow_another_rows_timestamp(self):
+        class Disguised(str):
+            def __hash__(self):
+                return 1
+
+            def __eq__(self, other):
+                return isinstance(other, Disguised)
+
+        rows = [
+            [
+                Disguised("Dec 1, 2029"),
+                "Active",
+                "$20 / $100",
+                Disguised("Jan 4, 2030"),
+            ],
+            [
+                Disguised("Dec 2, 2029"),
+                "Active",
+                "$40 / $100",
+                Disguised("Jan 5, 2030"),
+            ],
+        ]
+        self.assertEqual(
+            D["grants"]("openai", rows, ZONE, NOW, None),
+            (2000, int(datetime.datetime(2030, 1, 4, tzinfo=ZONE).timestamp())),
+        )
