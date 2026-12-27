@@ -407,6 +407,7 @@ class Slack:
         token = field(setup, "secret", r"xoxb-[A-Za-z0-9-]{20,200}", "bad_secret")
         self.person = field(setup, "person", r"[UW][A-Z0-9]{7,23}", "bad_person")
         self.headers = {"Authorization": "Bearer " + token}
+        self.identity = None
         recent = f"{int(time.time()) - 600}.000000"
         cursor = setup.get("cursor")
         try:
@@ -433,11 +434,15 @@ class Slack:
         return data
 
     def open(self):
-        me = self.api("auth.test")
+        # Retried until the person can be reached, so keep what does not change.
+        if self.identity is None:
+            me = self.api("auth.test")
+            self.identity = me["user"], me["team_id"]
+        name, team = self.identity
         self.room = self.api("conversations.open", users=self.person)["channel"]["id"]
         link = "https://slack.com/app_redirect?" + urlencode(
-            dict(team=me["team_id"], channel=self.room))
-        return dict(name=me["user"], chat=self.room, link=link)
+            dict(team=team, channel=self.room))
+        return dict(name=name, chat=self.room, link=link)
 
     def read(self):
         # The newest page comes back first. Read every page back to the cursor

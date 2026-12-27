@@ -1841,6 +1841,20 @@ class ChatTests(unittest.TestCase):
                          ["/api/v10/applications/@me", "/api/v10/users/@me"]
                          + ["/api/v10/users/@me/channels"] * 3)
 
+    def test_slack_asks_who_it_is_once_while_it_cannot_reach_you(self):
+        closed = (200, dict(ok=False, error="channel_not_found"))
+        wire, on = through((200, dict(ok=True, user="spool", team_id="T1")), closed, closed,
+                           (200, dict(ok=True, channel=dict(id="D1"))))
+        bot = chat.Slack(SLACK)
+        with on:
+            for _ in range(2):
+                self.trouble("cannot_reach_you", bot.open)
+            self.assertEqual(bot.open(), dict(
+                name="spool", chat="D1",
+                link="https://slack.com/app_redirect?team=T1&channel=D1"))
+        self.assertEqual([row[2] for row in wire.sent],
+                         ["/api/auth.test"] + ["/api/conversations.open"] * 3)
+
     def test_service_json_too_deep_to_parse_is_offline(self):
         _, on = through((200, b"[]"))
         with on, patch.object(chat.json, "loads", side_effect=RecursionError):
