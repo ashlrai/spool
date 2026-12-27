@@ -839,6 +839,23 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(len(calls), 63)
             self.assertEqual(sum(calls), len(names + suffix))
 
+    def test_non_ascii_shortcut_list_validation_copies_no_bytes(self):
+        class Counted(bytes):
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                if isinstance(key, slice):
+                    self.calls.append(len(value))
+                return value
+
+        name = "Spool iMessage - instinct"
+        names = Counted("é".encode() * 500000 + b"\n" + name.encode() + b"\n")
+        names.calls = []
+        listed = SimpleNamespace(returncode=0, stdout=names)
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.subprocess, "run", return_value=listed):
+            self.assertTrue(bus.available(name))
+        self.assertEqual(sum(names.calls), 0)
+
     def test_unmatched_shortcut_list_is_not_decoded(self):
         name = "Spool iMessage - instinct"
         other = "é\n".encode() * 20000

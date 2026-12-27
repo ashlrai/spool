@@ -111,8 +111,9 @@ def available(name):
     if not listed.stdout.isascii():
         try:
             decoder = codecs.getincrementaldecoder("utf-8")()
-            for offset in range(0, len(listed.stdout), 16384):
-                decoder.decode(listed.stdout[offset:offset + 16384])
+            view = memoryview(listed.stdout)
+            for offset in range(0, len(view), 16384):
+                decoder.decode(view[offset:offset + 16384])
             decoder.decode(b"", final=True)
         except UnicodeDecodeError:
             return False
