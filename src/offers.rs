@@ -372,6 +372,7 @@ thread_local! {
     static LEDGER_CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static USAGE_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_TRACKING_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -408,17 +409,27 @@ fn pool_hash(pool: &Pool) -> Result<String> {
 fn same_pool(pool: &Pool, sha256: &str) -> bool {
     pool_hash(pool).ok().as_deref() == Some(sha256)
 }
+/// Whether a report can have a current week at all.
+fn week_seen(pool: &Pool, l: &Ledger, at: u64) -> bool {
+    account(pool)
+        && !l.unavailable.contains(WEEK)
+        && l.usage
+            .observed_at(WEEK)
+            .and_then(|seen| at.checked_sub(seen))
+            .is_some_and(|ago| ago <= 90)
+}
 fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64, u64)> {
-    if !account(pool) || l.unavailable.contains(WEEK) {
-        return None;
-    }
-    if at.checked_sub(l.usage.observed_at(WEEK)?)? > 90 {
+    if !week_seen(pool, l, at) {
         return None;
     }
     #[cfg(test)]
     WEEK_REPORTS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    USAGE_REPORTS.with(|count| count.set(count.get() + 1));
     let data = l.usage.report(pool, at);
-    let row = &data[WEEK];
+    week_in(&data[WEEK], at)
+}
+fn week_in(row: &Value, at: u64) -> Option<(u64, u64, u64)> {
     let observed_at = row["observed_at"].as_u64()?;
     if !row["error"].is_null() || at.checked_sub(observed_at)? > 90 {
         return None;
@@ -774,19 +785,23 @@ fn recorded(pool: &Pool, l: &Ledger, e: &Evidence, p: &Panel, at: u64) -> bool {
             .as_ref()
             .is_none_or(|c| c.status == "observed" || c.requested_at <= at)
         && p.duet_valid(at)
-        && current_week(pool, l, at).is_some_and(|(reset_at, bps, _)| {
-            reset_at == p.reset_at && bps == u64::from(p.remaining_bps)
-        })
+        && week_seen(pool, l, at)
         && {
+            #[cfg(test)]
+            USAGE_REPORTS.with(|count| count.set(count.get() + 1));
             let data = l.usage.report(pool, at);
-            p.duet.iter().all(|(id, r)| {
-                let row = &data[id.as_str()];
-                !l.unavailable.contains(id)
-                    && row["error"].is_null()
-                    && row["observed_at"] == p.observed_at
-                    && row["observed_remaining_bps"] == r.remaining_bps
-                    && row["reset_at"] == r.reset_at
-            })
+            let coupled = week_in(&data[WEEK], at).is_some_and(|(reset_at, bps, _)| {
+                reset_at == p.reset_at && bps == u64::from(p.remaining_bps)
+            });
+            coupled
+                && p.duet.iter().all(|(id, r)| {
+                    let row = &data[id.as_str()];
+                    !l.unavailable.contains(id)
+                        && row["error"].is_null()
+                        && row["observed_at"] == p.observed_at
+                        && row["observed_remaining_bps"] == r.remaining_bps
+                        && row["reset_at"] == r.reset_at
+                })
         }
 }
 
