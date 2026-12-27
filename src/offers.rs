@@ -485,12 +485,14 @@ fn decide(
     });
     let mut claim = saved.and_then(|e| e.claim.clone());
     if let Some(c) = claim.as_mut() {
-        // The clock was set back since. Its hold must not last until that time returns.
-        c.requested_at = c.requested_at.min(at);
-        // A claim made under another pool still spends its offer, but can never
-        // restore a balance in this one.
-        if old.is_none() && c.status != "observed" {
-            c.status = "review".into()
+        if c.status != "observed" {
+            // The clock was set back since. Its hold must not last until that time returns.
+            c.requested_at = c.requested_at.min(at);
+            // A claim made under another pool still spends its offer, but can never
+            // restore a balance in this one.
+            if old.is_none() {
+                c.status = "review".into()
+            }
         }
         if native
             && c.status == "submitted"
@@ -742,7 +744,9 @@ fn recorded(pool: &Pool, l: &Ledger, e: &Evidence, p: &Panel, at: u64) -> bool {
     e.matched
         && e.duet
         && l.claude_page.is_none()
-        && e.claim.as_ref().is_none_or(|c| c.requested_at <= at)
+        && e.claim
+            .as_ref()
+            .is_none_or(|c| c.status == "observed" || c.requested_at <= at)
         && p.duet_valid(at)
         && current_week(pool, l, at).is_some_and(|(reset_at, bps, _)| {
             reset_at == p.reset_at && bps == u64::from(p.remaining_bps)

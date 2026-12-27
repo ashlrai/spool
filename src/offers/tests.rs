@@ -2208,6 +2208,81 @@ fn an_observed_reset_keeps_its_request_time_after_a_clock_rollback() {
 }
 
 #[test]
+fn a_new_reading_keeps_an_observed_reset_request_time_after_a_clock_rollback() {
+    let (p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    let ahead = l.claude_offer.as_mut().unwrap();
+    ahead.observed_at = 10_000;
+    let claim = ahead.claim.as_mut().unwrap();
+    claim.status = "observed".into();
+    claim.requested_at = 10_000;
+
+    view.observed_at = 140;
+    view.remaining_bps = 10000;
+    view.weekly_expires_at = None;
+    view.holiday_weekly = false;
+    l.usage.observe(&p, WEEK, 10000, 12000, 140, 140).unwrap();
+
+    let e = decide(&p, &mut l, &view, 140, true).unwrap();
+    assert_eq!(e.state(140), "observed");
+    assert_eq!(e.hold("claude", 140), None);
+    assert_eq!(e.claim.as_ref().unwrap().requested_at, 10_000);
+
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.duet.get_mut("duet-day").unwrap().reset_at = at + 9_000;
+    view.duet.get_mut("duet-week").unwrap().reset_at = at + 14_000;
+    store::change(dir.path(), |saved| {
+        saved
+            .usage
+            .observe(&p, WEEK, view.remaining_bps, view.reset_at, at, at)?;
+        saved.claude_offer = Some(Evidence {
+            pool_sha256: key.clone(),
+            observed_at: at,
+            remaining_bps: view.remaining_bps,
+            reset_at: view.reset_at,
+            weekly_expires_at: None,
+            boost_until: view.boost_until,
+            holiday_weekly: false,
+            matched: true,
+            duet: false,
+            source: "browser".into(),
+            ready_since: None,
+            claim: Some(Claim {
+                requested_at: at + 10_000,
+                expires_at: at + 1_200,
+                reset_at: view.reset_at,
+                prior_bps: 2000,
+                status: "observed".into(),
+            }),
+        });
+        Ok(())
+    })
+    .unwrap();
+    let payload = serde_json::to_vec(&view).unwrap();
+    let capture_opts = || Options {
+        refresh: false,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: true,
+        pool_sha256: Some(key.clone()),
+        all_in: false,
+    };
+    LEDGER_CHANGES.with(|count| count.set(0));
+    run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+    run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+    let saved = Ledger::load(dir.path()).unwrap().claude_offer.unwrap();
+    assert_eq!(saved.claim.unwrap().requested_at, at + 10_000);
+}
+
+#[test]
 fn a_reset_requested_on_a_fast_clock_does_not_hold_until_that_time_returns() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();
