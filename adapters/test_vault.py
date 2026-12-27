@@ -187,6 +187,14 @@ class Service(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if self.path == "/spaced-coding":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked ")
+            self.end_headers()
+            for part in (SECRET[:5].encode(), SECRET[5:].encode(), b""):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            self.close_connection = True
+            return
         if self.path == "/short-chunked":
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -1450,6 +1458,10 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 200)
         reply.read()
         self.assertNotIn("range", self.service.seen)
+
+    def test_a_chunked_coding_with_a_trailing_space_is_still_decoded(self):
+        reply = self.ask(f"/{self.host}/spaced-coding", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b"[KEY]"))
 
     def test_an_answer_that_was_cut_short_does_not_look_whole(self):
         reply = self.ask(f"/{self.host}/short", Authorization=TICKET)

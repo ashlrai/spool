@@ -588,6 +588,9 @@ class Door(BaseHTTPRequestHandler):
             )
         ):
             raise Refused(502, "the service sent a part of an answer, where a key could not be seen; configure the service to send the whole answer")
+        # http.client misses "chunked " with a space, and a key split by the chunk sizes would pass unseen.
+        if codings and not empty and not answer.chunked:
+            answer.chunked, answer.chunk_left = True, None
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
         stream = not empty and self.request_version != "HTTP/1.0"
         # Services share the door's host, so their cookies could reach other jobs.
