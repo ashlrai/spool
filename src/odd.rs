@@ -423,6 +423,11 @@ impl Drop for Reading {
     }
 }
 
+/// Whoever calls this decides what may still be used after a panic.
+fn caught<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+}
+
 // The panic hook runs before catch_unwind and may print the reader's input.
 fn hide_reader_panics() {
     thread_local! {
@@ -482,7 +487,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
 ) {
     // Stays set, so what the caller checks afterwards can still say why it failed.
     let before = REPORTING.with(|reporting| reporting.replace(true));
-    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let checked = caught(|| {
         assert!(
             !valid.is_empty(),
             "no valid examples were given; pass at least one valid example"
@@ -491,7 +496,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             !patience.is_zero(),
             "reader timeout is zero; pass a positive duration"
         );
-    }));
+    });
     if let Err(error) = checked {
         // No reader ran, so later panics here are no easier to trust than before.
         REPORTING.with(|reporting| reporting.set(before));
@@ -521,7 +526,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 outcome: None,
             });
         });
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = caught(|| {
             // An example may have replaced the hook before the next one is read.
             let valid = valid.into_iter().inspect(|_| hide_reader_panics());
             // So may the example or reader that ran just before a fingerprint.
@@ -588,7 +593,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             .take(MANY)
             .filter(|&took| took)
             .count())
-        }));
+        });
         let reason = match &result {
             Ok(Ok(_)) => "",
             Ok(Err(_)) => {
@@ -607,29 +612,26 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             Err(_) => "; the reader panicked; fix the reader and run again",
         };
         now.lock().unwrap().2 = Some(reason);
-        let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cleaned = caught(|| {
             hide_reader_panics();
-            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
+            let dropped = caught(|| drop(read));
             // Cleanup may have replaced it too, and what is dropped next may hold input.
             hide_reader_panics();
             drop(dropped);
-        }));
+        });
         // What that panicked with may panic when dropped as well, and lose the outcome.
         std::mem::forget(cleaned);
         // Dropping the cleanup panic payload may have replaced the hook too.
         hide_reader_panics();
-        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok())) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                // Dropping what that panicked with may panic again or leak input.
-                std::mem::forget(error);
-                None
-            }
-        };
+        let outcome = caught(|| result.ok()).unwrap_or_else(|error| {
+            // Dropping what that panicked with may panic again or leak input.
+            std::mem::forget(error);
+            None
+        });
         // Both the panic payload and fingerprint cleanup may replace the hook.
         hide_reader_panics();
         cleaning_fingerprint.store(true, Ordering::Release);
-        let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(fingerprint)));
+        let cleaned = caught(|| drop(fingerprint));
         cleaning_fingerprint.store(false, Ordering::Release);
         std::mem::forget(cleaned);
         hide_reader_panics();
@@ -706,14 +708,13 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                         );
                     }
                     if now.0 == 0 {
-                        if generating.load(Ordering::Acquire) {
-                            panic!(
-                                "example preparation did not finish within {limit}{}; make fingerprinting return for every example",
-                                supplied_example()
-                            );
-                        }
+                        let check = if generating.load(Ordering::Acquire) {
+                            "make fingerprinting return for every example"
+                        } else {
+                            "check how each example supplies its bytes"
+                        };
                         panic!(
-                            "example preparation did not finish within {limit}{}; check how each example supplies its bytes",
+                            "example preparation did not finish within {limit}{}; {check}",
                             supplied_example()
                         );
                     }
