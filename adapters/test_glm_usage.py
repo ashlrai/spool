@@ -910,6 +910,26 @@ class GlmTests(unittest.TestCase):
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
+    @unittest.skipIf(glm_usage.WINDOWS, "Windows has no signal timers.")
+    def test_inactive_interval_timer_does_not_force_a_threaded_fetch(self):
+        self.mock(
+            "glm_usage.signal.getitimer", create=True, return_value=(0.0, 4.0)
+        )
+        self.mock("glm_usage.signal.getsignal", return_value=glm_usage.signal.SIG_DFL)
+        self.mock(
+            "glm_usage.signal.pthread_sigmask", create=True, return_value=set()
+        )
+        alarm = self.mock("glm_usage.signal.alarm", create=True)
+        self.assertFalse(glm_usage.alarm_in_use())
+        with patch.object(glm_usage, "windows_fetch") as threaded:
+            self.invoke(
+                envelope(SHORT),
+                "--fetch",
+                expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+            )
+        threaded.assert_not_called()
+        alarm.assert_any_call(10)
+
     def test_fetch_does_not_displace_an_existing_alarm(self):
         self.mock(
             "glm_usage.signal.getitimer", create=True, return_value=(4.0, 0.0)
