@@ -918,7 +918,11 @@ def open_unfollowed(path):
     handle = kernel.CreateFileW(str(path), 0x80000000, 7, None, 3, 0x00200000, None)
     if handle == c.c_void_p(-1).value:
         raise OSError
-    return msvcrt.open_osfhandle(handle, flags)
+    try:
+        return msvcrt.open_osfhandle(handle, flags)
+    except OSError:
+        kernel.CloseHandle(c.c_void_p(handle))
+        raise
 
 
 def read_unfollowed(path, limit, seen=None):

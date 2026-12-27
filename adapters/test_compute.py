@@ -2264,6 +2264,19 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["memory_pressure"], "elevated")
         self.assertEqual(row["pressure"], "elevated")
 
+    def test_windows_closes_the_file_handle_when_descriptor_conversion_fails(self):
+        kernel = Mock()
+        kernel.CreateFileW.return_value = 12345
+        msvcrt = Mock()
+        msvcrt.open_osfhandle.side_effect = OSError("descriptor conversion failed")
+        with patch.object(m.os, "O_NOFOLLOW", 0, create=True), \
+                patch.object(m.c, "WinDLL", return_value=kernel, create=True), \
+                patch.dict(m.sys.modules, {"msvcrt": msvcrt}):
+            with self.assertRaises(OSError):
+                m.open_unfollowed(Path("product_name"))
+        kernel.CloseHandle.assert_called_once()
+        self.assertEqual(kernel.CloseHandle.call_args.args[0].value, 12345)
+
     def test_a_linked_hardware_label_never_reads_another_file(self):
         with tempfile.TemporaryDirectory() as root:
             base = Path(root)
