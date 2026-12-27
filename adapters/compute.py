@@ -573,7 +573,7 @@ def ask(argv):
             timer.start()
             reply = probe.stdout.read(64 * 1024 + 1)
             if len(reply) > 64 * 1024:
-                probe.kill()
+                kill()
                 raise ValueError
     finally:
         # A probe can close its output and go on. The limit covers the wait for its end.

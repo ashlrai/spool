@@ -664,6 +664,29 @@ class ComputeTests(unittest.TestCase):
                 m.ask([sys.executable, "-I", "-S", "-c", child])
         self.assertLess(time.monotonic() - start, 6)
 
+    @unittest.skipUnless(hasattr(os, "fork"), "process groups")
+    def test_an_oversized_system_probe_leaves_no_helper_running(self):
+        child = ("import os, sys, time\n"
+                 "os.open(sys.argv[1], os.O_WRONLY)\n"
+                 "if os.fork():\n"
+                 "    sys.stdout.buffer.write(b'x' * (4 * 1024 * 1024))\n"
+                 "else:\n"
+                 "    time.sleep(10)\n")
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "alive")
+            os.mkfifo(path)
+            reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                with self.assertRaises(ValueError):
+                    m.ask([sys.executable, "-I", "-S", "-c", child, path])
+                # The pipe ends once no process of the probe holds it.
+                os.set_blocking(reader, True)
+                start = time.monotonic()
+                self.assertEqual(os.read(reader, 1), b"")
+                self.assertLess(time.monotonic() - start, 4)
+            finally:
+                os.close(reader)
+
     def test_oversized_system_probe_replies_are_not_used(self):
         child = "import sys; sys.stdout.buffer.write(b'x' * (4 * 1024 * 1024))"
         tracemalloc.start()
