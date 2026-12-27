@@ -1606,6 +1606,19 @@ class Import(unittest.TestCase):
                 with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
                     self.convert(*args)
 
+    def test_placeholder_inside_a_tag_named_like_a_label_is_accepted(self):
+        args = self.args("markdown", self.note)
+        for tag in ("nottoken", "tokenizer"):
+            self.note.write_text("<" + tag + ">Run <token> here</" + tag + ">", encoding="utf-8")
+            with self.subTest(tag=tag):
+                self.assertEqual(self.convert(*args)["status"], "preview")
+        for line in ("<nottoken>PRIVATE</nottoken>", "<nottoken><token>PRIVATE</token></nottoken>",
+                     '<github_token type="api">PRIVATE</GitHub_Token >', "<my_token_>PRIVATE</my_token_>"):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+
     def test_netrc_password_is_refused(self):
         args = self.args("markdown", self.note)
         for gap in (" ", "\n  "):

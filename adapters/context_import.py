@@ -49,10 +49,11 @@ SENSITIVE = re.compile(
     r"|;[ \t]*pwd[ \t]*="
     r"|<password(?:\s[^>]*)?>"
     r"|(?<![a-z0-9])machine\s+\S+\s+login\s+\S+\s+password\s+\S"
-    r"|(?P<label>authorization|set.cookie|cookie|password|passwd|passphrase|credentials?|private[ _-]?key|"
+    r"|(?:<(?P<tag>[^<>]*?))?"
+    r"(?P<label>authorization|set.cookie|cookie|password|passwd|passphrase|credentials?|private[ _-]?key|"
     r"api[ _-]?key|(?:access|account)[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
     r"signing[ _-]?key|client[ _-]?secret|recovery[ _-]?codes?|seed[ _-]?phrase)"
-    r"""[\s"'*_\x60\\\]]*(?:[:=]|\bis\b|(?:\s[^<>]*)?>[^<]+</[^<>]*(?P=label))"""
+    r"""[\s"'*_\x60\\\]]*(?:[:=]|\bis\b|(?:\s[^<>]*)?>[^<]+</(?P=tag)(?P=label)_*(?![\w.:-]))"""
     r"|(?:^|\s)ssh-(?:rsa|ed25519)\s+[a-z0-9+/]+"
     r"|(?<![a-z0-9])[0-9a-f]{32,}(?![a-z0-9])",
     re.IGNORECASE,
