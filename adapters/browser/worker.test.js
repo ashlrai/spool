@@ -986,6 +986,26 @@ test("an unreadable setting asks for a click only after a failed click", async (
   assert.doesNotMatch(w.titles.at(-1), /retries automatically/);
 });
 
+test("a start that cannot read the setting promises only a scheduled retry", async () => {
+  const w = worker({ local: { enabled: true } });
+  const { get } = w.chrome.storage.local;
+  w.chrome.storage.local.get = async () => { throw Error("private"); };
+  await w.restart();
+  assert.match(w.titles.at(-1), /It retries automatically/);
+  assert.deepEqual(w.timer(), { name: "spool-usage", periodInMinutes: 2 });
+  w.chrome.storage.local.get = get;
+  await w.tick();
+  assert.equal(w.badges.at(-1), "ON");
+  assert.match(w.titles.at(-1), /claude: accepted/);
+
+  const stuck = worker({ local: { enabled: true } });
+  stuck.chrome.storage.local.get = async () => { throw Error("private"); };
+  stuck.chrome.alarms.create = async () => { throw Error("private"); };
+  await stuck.restart();
+  assert.match(stuck.titles.at(-1), /Click again\./);
+  assert.doesNotMatch(stuck.titles.at(-1), /retries automatically/);
+});
+
 test("a slow offer capture reply within the host bounds is accepted", async () => {
   let waitForReply;
   const offer = { rows, weekly_reset: "", boost_until: "", claim_by: "" };

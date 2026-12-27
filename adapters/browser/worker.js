@@ -315,7 +315,10 @@ function configure(toggle) {
     return enabled;
   }).catch(async () => {
     // The alarm and the stored setting may disagree now. Do not leave an old ON or OFF.
-    await display(ticket, null, [], toggle);
+    // A start may have no alarm. Promise a retry only when one is scheduled.
+    const unscheduled = toggle || await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval })
+      .then(() => false, () => true);
+    await display(ticket, null, [], unscheduled);
     return toggle ? false : null;
   }).catch(() => toggle ? false : null);
   return settings.then(enabled => enabled && poll(ticket)).catch(() => {});
