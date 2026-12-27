@@ -248,7 +248,12 @@ fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
     assert_eq!(act("resume", None).0, 200);
     assert_eq!(act("cancel", Some("job")).0, 200);
     assert_eq!(act("cancel", Some("../pool")).0, 409);
-    assert_eq!(act("work", None).0, 409);
+    let (status, said) = act("work", None);
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(
+        said["error"],
+        "Unknown action. Choose pause, resume, checkpoint, cancel or retry"
+    );
     // Without the operator's flags, a phone cannot start agents or talk to them.
     assert_eq!(
         factory.post("/api/start", &token, json!({"hours":0})).0,

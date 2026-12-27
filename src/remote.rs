@@ -1214,7 +1214,7 @@ impl Server {
             },
             "cancel" => queue::Command::Cancel { id: job()? },
             "retry" => queue::Command::Retry { id: job()? },
-            _ => bail!("Unknown action"),
+            _ => bail!("Unknown action. Choose pause, resume, checkpoint, cancel or retry"),
         };
         // Only an ID that was checked goes into the record.
         let target = match &command {
