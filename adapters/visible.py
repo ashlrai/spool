@@ -237,7 +237,10 @@ _BUTTONS = r"""
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && (name.length <= 128 || Array.from(name).length <= 128) &&
             !b.closest('form,table,[aria-busy="true" i],[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
-            !b.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable],[aria-busy="true" i],[aria-hidden="true" i]');
+            !b.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable],[aria-busy="true" i]') &&
+            // A decorative icon holds no text, so it cannot supply the name.
+            !(b.querySelector('[aria-hidden="true" i]') &&
+              Array.from(b.querySelectorAll('[aria-hidden="true" i]')).some(e => e.textContent.trim()));
         if (!candidate || !visible(b)) continue;
         accounts.push(name);
         if (accounts.length > 64) return '';

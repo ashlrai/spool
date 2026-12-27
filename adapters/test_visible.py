@@ -1628,18 +1628,22 @@ for (const tag of ["form", "iframe", "object", "embed"])
 """
         self.node(harness, visible._BUTTONS)
 
-    def test_account_buttons_with_aria_hidden_contents_are_ignored(self):
+    def test_account_buttons_with_aria_hidden_text_are_ignored(self):
         harness = r"""
-function project(hidden) {
+function project(...hidden) {
+    const matches = s => s.includes('[aria-hidden="true" i]') ? hidden.map(textContent => ({textContent})) : [];
     const button = {value:"Selected Org", getAttribute:()=>null, closest:()=>null,
-        querySelector:s => hidden && s.includes('[aria-hidden="true" i]') ? {} : null};
+        querySelector:s => matches(s)[0] || null, querySelectorAll:matches};
     const visible = () => true, text = b => b.value, accounts = [];
     const document = {querySelectorAll:() => [button]};
     const argv = ['safari', 'page', 'Selected Org'], label = argv[2];
     BODY
 }
-if (project(false) !== '[["ok"]]') process.exit(1);
-if (project(true) !== '') process.exit(2);
+if (project() !== '[["ok"]]') process.exit(1);
+if (project('Selected Org') !== '') process.exit(2);
+// An icon without text conceals nothing, but must not mask text after it.
+if (project(' \n ') !== '[["ok"]]') process.exit(3);
+if (project('', 'Selected Org') !== '') process.exit(4);
 """
         self.node(harness, visible._BUTTONS + '\nconst data = {rows:[["ok"]], accounts};\n' + visible._ROWS)
 
