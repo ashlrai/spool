@@ -203,6 +203,16 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_missing_source_folder_is_reported_as_missing(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/f"])))
+        (unstable,) = self.once(code=1)
+        self.assertEqual(unstable["reason"], "input_missing")
+        self.assertEqual(
+            unstable["action"], "restore missing source files, then run watch again"
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_unreadable_source_explains_the_next_step(self):
         self.source.chmod(0o000)
         try:

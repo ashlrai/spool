@@ -424,6 +424,9 @@ class Mission:
                     raise
         except PermissionError:
             marks, self.unstable_reason = None, "input_unreadable"
+        except FileNotFoundError:
+            # A removed parent folder fails check_dirs before any file is looked at.
+            marks, self.unstable_reason = None, "input_missing"
         except (OSError, ValueError, RuntimeError):
             marks = None
         # Keep what was read even if a later file failed, or every tick reads it again.
