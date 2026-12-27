@@ -1576,7 +1576,10 @@ fn fingerprint_panic_in_a_process_of_its_own() {
                 if first.replace(false) {
                     return [0, 0];
                 }
-                panic!("private-fingerprint-text: {}", String::from_utf8_lossy(text));
+                panic!(
+                    "private-fingerprint-text: {}",
+                    String::from_utf8_lossy(text)
+                );
             },
         );
     });
