@@ -2559,6 +2559,21 @@ class VaultTests(unittest.TestCase):
         self.assertIn("Spool vault: could not report its port", message)
         self.assertIn("check the output pipe and restart it", message)
 
+    def test_a_closed_stdout_at_startup_exits_with_a_clear_message(self):
+        with tempfile.TemporaryFile(mode="w+") as output:
+            output.close()
+            with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors, \
+                 patch.object(sys, "stdout", output), patch.object(vault, "serve"), \
+                 patch.object(vault.threading, "Thread"):
+                source.readline.return_value = '{"keys":[]}\n'
+                source.read.return_value = ""
+                with self.assertRaises(SystemExit) as stopped:
+                    vault.main()
+        self.assertEqual(stopped.exception.code, 1)
+        message = "".join(call.args[0] for call in errors.write.call_args_list)
+        self.assertIn("Spool vault: could not report its port", message)
+        self.assertIn("check the output pipe and restart it", message)
+
     def test_input_after_startup_is_discarded_in_bounded_chunks(self):
         with patch.object(sys, "stdin") as source, patch.object(sys, "stdout"), \
              patch.object(vault, "serve"), patch.object(vault.threading, "Thread"):

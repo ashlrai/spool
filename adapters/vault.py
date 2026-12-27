@@ -816,7 +816,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         print(server.server_address[1], flush=True)
-    except OSError:
+    except (OSError, ValueError):
         print("Spool vault: could not report its port; the vault stopped; check the output pipe and restart it", file=sys.stderr)
         raise SystemExit(1) from None
     try:
