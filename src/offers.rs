@@ -719,6 +719,29 @@ fn same_panel(e: &Evidence, key: &str, p: &Panel, native: bool) -> bool {
         && e.source == if native { "macos" } else { "browser" }
 }
 
+/// Whether the ledger already holds all that this accepted browser reading would record.
+fn recorded(pool: &Pool, l: &Ledger, e: &Evidence, p: &Panel, at: u64) -> bool {
+    e.matched
+        && e.duet
+        && l.claude_page.is_none()
+        && e.claim.as_ref().is_none_or(|c| c.requested_at <= at)
+        && p.duet_valid(at)
+        && current_week(pool, l, at).is_some_and(|(reset_at, bps, _)| {
+            reset_at == p.reset_at && bps == u64::from(p.remaining_bps)
+        })
+        && {
+            let data = l.usage.report(pool, at);
+            p.duet.iter().all(|(id, r)| {
+                let row = &data[id.as_str()];
+                !l.unavailable.contains(id)
+                    && row["error"].is_null()
+                    && row["observed_at"] == p.observed_at
+                    && row["observed_remaining_bps"] == r.remaining_bps
+                    && row["reset_at"] == r.reset_at
+            })
+        }
+}
+
 fn record_missed(state: &Path, at: u64, why: String) -> Result<()> {
     if same_missed(Ledger::load(state)?.claude_page.as_ref(), at, &why) {
         return Ok(());
@@ -1036,6 +1059,12 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             let at = now();
             check_reading(ledger.claude_offer.as_ref(), &p, at)?;
             if let Some(prev) = ledger.claude_offer.as_ref()
+                && !options.refresh
+                && same_panel(prev, &key, &p, false)
+                && recorded(pool, &ledger, prev, &p, at)
+            {
+                saved = Some(prev.clone());
+            } else if let Some(prev) = ledger.claude_offer.as_ref()
                 && same_panel(prev, &key, &p, options.refresh)
                 && !prev.duet
                 && (!duet

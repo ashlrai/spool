@@ -2996,6 +2996,55 @@ fn unchanged_captures_check_duet_tracking_once_each() {
 }
 
 #[test]
+fn repeated_accepted_duet_captures_change_the_ledger_once() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.get_mut("duet-day").unwrap().reset_at = at + 9_000;
+    view.duet.get_mut("duet-week").unwrap().reset_at = at + 14_000;
+    store::change(dir.path(), |ledger| {
+        ledger
+            .usage
+            .observe(&p, WEEK, view.remaining_bps, view.reset_at, at, at)?;
+        Ok(())
+    })
+    .unwrap();
+    let capture_view = |panel: &Panel| {
+        let payload = serde_json::to_vec(panel).unwrap();
+        run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some(key.clone()),
+                all_in: false,
+            },
+            payload.as_slice(),
+        )
+        .unwrap()
+    };
+
+    LEDGER_CHANGES.with(|count| count.set(0));
+    for _ in 0..20 {
+        assert_eq!(capture_view(&view)["offer"]["duet"], true);
+    }
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+
+    view.duet.get_mut("duet-day").unwrap().remaining_bps = 6000;
+    capture_view(&view);
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 2);
+}
+
+#[test]
 fn repeated_unchanged_captures_do_not_rewrite_the_ledger() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();
