@@ -191,7 +191,7 @@ def red():
 
 def newest_main():
     """Fetch main and go to its newest commit."""
-    run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
+    run("git", "fetch", "--quiet", "--tags", "--force", "origin", "main", timeout=300)
     try:
         run("git", "merge", "--quiet", "--ff-only", "origin/main")
     except (ReleaseError, subprocess.SubprocessError) as error:
@@ -741,8 +741,8 @@ def publish(given, every=0, at_once=False):
             # GitHub builds the newest commit there. Take along what came in.
             return publish(given, every, at_once)
     if not at and run("git", "tag", "--list", tag):
-        # An old publisher may have stopped before pushing. Its local ref would
-        # prevent the next fetch from receiving the public tag, even for a resumed draft.
+        # An old publisher may have stopped before pushing. Its local ref must not
+        # stay for a tag that GitHub does not have, even for a resumed draft.
         require(not tagged(tag), f"Another run put {tag} on GitHub. Run this again.")
         run("git", "tag", "-d", tag)
     if not release:

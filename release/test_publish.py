@@ -932,7 +932,7 @@ class PublishTests(unittest.TestCase):
                           for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
         self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
-                         ["git fetch --quiet --tags origin main",
+                         ["git fetch --quiet --tags --force origin main",
                           f"git commit --quiet -m Spool v{new} on the website -- {publish.SITE}",
                           "git push --quiet origin HEAD:main",
                           f"git commit --quiet -m Spool v{new} in Homebrew -- {publish.FORMULA}",
@@ -1067,6 +1067,21 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.brew(), publish.formula_text(tag, self.sums(tag)))
         self.since = ""
         self.assertIsNone(self.run_all())
+
+    def test_a_stale_local_tag_gives_way_to_the_one_on_github(self):
+        origin, repo = self.root / "origin", self.root / "repo"
+        origin.mkdir()
+        git(origin, "init", "--quiet", "-b", "main")
+        git(origin, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(self.root, "clone", "--quiet", str(origin), str(repo))
+        git(repo, "tag", "v0.1.0")
+        git(origin, "commit", "--quiet", "--allow-empty", "-m", "After")
+        git(origin, "tag", "v0.1.0")
+        head = git(origin, "rev-parse", "HEAD").strip()
+
+        with patch.object(publish, "run", lambda *argv, **_: git(repo, *argv[1:]).strip()):
+            self.assertEqual(publish.newest_main(), head)
+        self.assertEqual(git(repo, "rev-parse", "v0.1.0").strip(), head)
 
     def test_a_checkout_that_cannot_fast_forward_says_what_to_do(self):
         failures = (
