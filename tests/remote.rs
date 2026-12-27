@@ -1395,6 +1395,15 @@ fn looking_at_the_leader_while_it_answers_starts_no_process() {
     assert_eq!(leader["asking"], Value::Null);
     assert_eq!(leader["turns"][0]["message"], "And after that?");
     assert_eq!(leader["turns"][1]["message"], "What is next?");
+
+    // Later looks use that reading, even when a changed pool starts nothing.
+    fs::write(&path, reviewed.replace("\"limit\":30", "\"limit\":31")).unwrap();
+    let looks: Vec<_> = (0..20)
+        .map(|_| factory.get("/api/leader", &token))
+        .collect();
+    let starts = looks.iter().filter(|(status, _)| *status != 200).count();
+    assert_eq!(starts, 0, "20 looks needed {starts} processes");
+    fs::write(&path, reviewed).unwrap();
 }
 
 #[test]

@@ -638,6 +638,8 @@ struct Server {
     /// Whoever starts one now.
     shift: Mutex<()>,
     asking: Mutex<Option<Question>>,
+    /// The leader's turns as they were last read.
+    history: Mutex<Option<Value>>,
     /// The chat services that are connected now.
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
@@ -696,6 +698,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         cache: Mutex::new(None),
         shift: Mutex::new(()),
         asking: Mutex::new(None),
+        history: Mutex::new(None),
         lines: Default::default(),
         numbers: Default::default(),
         open: AtomicUsize::new(0),
@@ -1380,10 +1383,16 @@ impl Server {
         {
             return Ok(turns.clone());
         }
+        let mut history = self.history.lock().expect("remote history");
+        if let Some(turns) = &*history {
+            return Ok(turns.clone());
+        }
         let command = self.spool(&["lead", "--history", "--include-text", "--limit", "20"])?;
         let out = transport::run(command, b"", 10_000, 4 << 20)?;
         let report: Value = transport::object(&out.stdout).context("Leader history unavailable")?;
-        Ok(report["turns"].clone())
+        let turns = report["turns"].clone();
+        *history = Some(turns.clone());
+        Ok(turns)
     }
 
     fn leader(&self) -> Result<Value> {
@@ -1428,6 +1437,8 @@ impl Server {
             self.log(&device.id, "leader", None);
             self.answer(&id, &message, &earlier)
         });
+        // The answer changes what the next reading finds.
+        *self.history.lock().expect("remote history") = None;
         *self.asking.lock().expect("remote leader") = None;
         result?;
         Ok(id)
