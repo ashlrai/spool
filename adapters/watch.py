@@ -591,6 +591,8 @@ class Mission:
             raise Refused("invalid_reply", "spool") from None
         self.pending = None
         self.sent.add(contents)
+        # Spool works again. Older content must not wait out a delay from before.
+        self.hold = None
         self.settled = after
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
         return None, 0, None

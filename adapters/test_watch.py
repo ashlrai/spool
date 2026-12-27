@@ -1036,6 +1036,34 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["inspect_failed"]
         )
 
+    def test_accepted_edit_ends_the_delay_of_earlier_content(self):
+        real = subprocess.run
+        # Ticks 1, 2, 4 and 8 fail. The next call for this content would wait for tick 16.
+        failures = iter([subprocess.CompletedProcess([], 1, stdout=b"")] * 4)
+        edits = {9: "changed", 11: "PRIVATE text"}
+        ticks = iter(range(1, 13))
+
+        def edit(_):
+            count = next(ticks)
+            if count in edits:
+                self.source.write_text(edits[count])
+
+        def run(*args, **kwargs):
+            return next(failures, None) or real(*args, **kwargs)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=edit)), patch.object(
+                subprocess, "run", run
+            ):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["inspect_failed", "queued", "queued"],
+        )
+        self.assertEqual(self.calls.read_text().count("add"), 2)
+
     def test_backed_off_ticks_do_not_rehash_snapshot_contents(self):
         ticks = iter(range(100))
 
