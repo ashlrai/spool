@@ -17,9 +17,11 @@ if __name__ == "__main__" and sys.path[:1] == [""]:
             return info.st_dev, info.st_ino
 
         # A symlink can name the starting folder too, so compare what each path opens.
-        here = folder_id(".")
+        # Nor may any other folder that PYTHONPATH names supply a module.
+        named = posix.environ.get(b"PYTHONPATH", b"").split(b":")
+        refused = {None, folder_id("."), *map(folder_id, named)}
         sys.path[:] = [path for path in sys.path
-                       if path.startswith("/") and folder_id(path) not in (None, here)]
+                       if path.startswith("/") and folder_id(path) not in refused]
 
 from contextlib import ExitStack, suppress
 import errno
