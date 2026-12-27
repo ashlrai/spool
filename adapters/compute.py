@@ -372,8 +372,11 @@ def running():
                     clock = CPU_TIME.fullmatch(fields[2])
                     if not clock:
                         continue
+                    parts = clock[2].split(b":")
+                    if int(parts[-1].split(b".", 1)[0]) >= 60 or (len(parts) == 3 and int(parts[1]) >= 60):
+                        continue
                     seconds = 0
-                    for part in clock[2].split(b":"):
+                    for part in parts:
                         seconds = seconds * 60 + float(part)
                     seconds += int(clock[1] or 0) * 86400
                 except (ValueError, OverflowError):

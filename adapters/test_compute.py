@@ -560,6 +560,16 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
 
+    def test_running_rejects_out_of_range_clock_fields_without_hiding_valid_rows(self):
+        text = (b"1024 0:60 omlx-server\n"
+                b"1024 1:60:00 omlx-server\n"
+                b"1024 1-02:03:60.50 ollama serve\n"
+                b"1024 90:12.42 omlx-server\n"
+                b"1024 1:59:59 ollama serve\n")
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(list(m.running()), [(1024**2, 5412.42, "omlx-server"),
+                                                 (1024**2, 7199, "ollama")])
+
     def test_running_rejects_cpu_times_with_the_wrong_number_of_fields(self):
         text = (b"1024 123 omlx-server\n"
                 b"1024 1-02:03:04:05 omlx-server\n"
