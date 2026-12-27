@@ -1531,6 +1531,39 @@ test("Claude usage stops at containers shared with a deeper meter card", () => {
   assert.deepEqual(run("claude", [dialog]), [week]);
 });
 
+test("Claude usage looks once at each meter nobody asked for", () => {
+  let looks = 0;
+  const watch = node => {
+    const value = node.innerText;
+    Object.defineProperty(node, "innerText", { get() { looks++; return value; } });
+    Object.defineProperty(node, "css", { get() { looks++; return {}; } });
+    const measure = node.getBoundingClientRect;
+    node.getBoundingClientRect = function () {
+      looks++;
+      return measure.call(this);
+    };
+    return node;
+  };
+  const others = Array.from({ length: 31 }, (_, i) => {
+    let card = watch(element("div", { role: "meter", "aria-valuetext": "10% used" }));
+    for (let depth = 0; depth < 5; depth++) {
+      card = watch(element("div", {}, [card], ["Other " + i, week[2]].join("\n")));
+    }
+    return card;
+  });
+  const p = panel();
+  // An outer line may join the label with the text beside it.
+  const wrapper = element("div", {}, [p.children[1]], [week[0] + " Details", week[2]].join("\n"));
+  wrapper.parentElement = p;
+  p.children[1] = wrapper;
+  for (const card of others) {
+    card.parentElement = p;
+    p.children.push(card);
+  }
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(looks, others.length);
+});
+
 test("Claude usage checks only capped meters when verifying card wrappers", () => {
   const extra = Array.from({ length: 20 }, (_, i) => ["Other " + i, "10% used", week[2]]);
   const p = panel([week, ...extra]);

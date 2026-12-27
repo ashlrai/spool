@@ -184,8 +184,11 @@ function readDashboard(source, account, labels, offers) {
     // Count meters per ancestor once so unrequested cards do not rescan shared containers.
     const counts = new Map();
     const deep = [];
+    const wrappers = new Map();
     for (const bar of meters) {
       counts.set(bar, counts.has(bar) ? null : bar);
+      const chain = [];
+      wrappers.set(bar, chain);
       let p = bar, depth = 0;
       for (; depth < 5; depth++) {
         p = p.parentElement;
@@ -193,12 +196,25 @@ function readDashboard(source, account, labels, offers) {
         const seen = counts.get(p);
         if (seen === null) break;
         counts.set(p, seen ? null : bar);
+        chain.push(p);
       }
       if (depth === 5) deep.push(bar);
     }
+    // The outermost wrapper of one meter holds the text of all inner ones. Without
+    // a requested label there, nothing else about that meter needs measuring.
+    const asked = bar => {
+      let outer = null;
+      for (const p of wrappers.get(bar)) {
+        if (counts.get(p) !== bar) break;
+        outer = p;
+      }
+      if (!outer) return false;
+      const all = text(outer);
+      return !all || labels.some(label => all.includes(label));
+    };
     const found = new Map();
     for (const bar of meters) {
-      if (inside(bar, blocked) || !rendered(bar)) continue;
+      if (inside(bar, blocked) || !asked(bar) || !rendered(bar)) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
