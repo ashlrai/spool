@@ -2024,6 +2024,12 @@ class ServiceTests(unittest.TestCase):
                 self.replies = [reply]
                 self.assertEqual(self.say(*args, "start")["url"], hosted.PAGES[maker])
 
+    def test_a_maker_session_url_is_bounded_in_length(self):
+        long_url = "https://claude.ai/" + "a" * 4000
+        self.assertEqual(hosted.started("claude", "session_1", long_url)["url"], hosted.PAGES["claude"])
+        kept = "https://claude.ai/code/session_1"
+        self.assertEqual(hosted.started("claude", "session_1", kept)["url"], kept)
+
     def test_looks_without_pull_requests_do_not_scan_the_remote(self):
         self.replies = [(200, dict(status="running", pull_requests=[])), (200, dict(latestRunId="run-1")),
                         (200, dict(status="RUNNING", git=dict(branches=[])))]

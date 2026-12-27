@@ -509,7 +509,7 @@ def pull_request(items, field, remote):
 
 def started(maker, session_id, link=None):
     hosts = {"claude": r"claude\.ai", "devin": r"app\.devin\.ai", "grok": r"(?:cursor|grok)\.com"}
-    url = link if isinstance(link, str) and re.fullmatch(rf"https://{hosts[maker]}/[\x21-\x7e]*", link) else PAGES[maker]
+    url = link if isinstance(link, str) and re.fullmatch(rf"https://{hosts[maker]}/[\x21-\x7e]{{0,2048}}", link) else PAGES[maker]
     try:
         session_id = identity(session_id)
     except (TypeError, ValueError):
