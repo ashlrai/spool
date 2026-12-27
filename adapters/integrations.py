@@ -39,6 +39,7 @@ MAX_ROWS = 1024
 MAX_PAGES = 16
 LIVE_TIMEOUT = 72
 LOCAL_TIMEOUT = 18
+running = set()  # One kill function for each CLI still being read.
 
 # Only these literal labels may cross the boundary. Match complete public
 # names (including common runtime spellings), never substrings or free text.
@@ -541,6 +542,7 @@ def run_cli(command, cwd, env, deadline, found=None):
                 child.kill()
 
     exited = background(child.wait)
+    running.add(kill)
     job = background(read)
     try:
         # A helper can hold the output open after its CLI has answered and exited.
@@ -554,6 +556,7 @@ def run_cli(command, cwd, env, deadline, found=None):
                 exited.result(timeout=0.5)
         # Helpers can outlive a CLI that has answered and exited cleanly.
         kill()
+        running.discard(kill)
         exited.result(timeout=1)
         wait([job], timeout=0.25)
 
@@ -676,7 +679,13 @@ def inventory(refresh):
         else:
             sources.update({key: source("offline" if binary else "missing") for key in keys})
 
-    wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
+    try:
+        wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
+    except KeyboardInterrupt:
+        # A CLI has its own session, so Ctrl-C never reaches it.
+        for kill in list(running):
+            kill()
+        raise
     for keys, job in jobs.items():
         try:
             sources.update(job.result(timeout=0))

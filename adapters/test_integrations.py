@@ -2186,6 +2186,50 @@ class Integrations(unittest.TestCase):
                 self.assertEqual([v["id"] for v in row["items"]], [label])
             self.assertEqual(value["sources"]["node_sdks"]["state"], "missing")
 
+    def test_interrupted_inventory_stops_its_running_clis(self):
+        import threading
+
+        command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
+        real_wait, real_popen = scan.wait, subprocess.Popen
+        started, children = threading.Event(), []
+
+        def spawn(*args, **kwargs):
+            children.append(real_popen(*args, **kwargs))
+            return children[-1]
+
+        def linger(cli, binary, keys, deadline, path=None):
+            scan.run_cli(command, str(ROOT), {}, deadline)
+
+        def interrupt(jobs, **kwargs):
+            # run_cli waits on a list; inventory waits on its jobs.
+            if isinstance(jobs, list):
+                started.set()
+                return real_wait(jobs, **kwargs)
+            self.assertTrue(started.wait(5))
+            raise KeyboardInterrupt
+
+        with (
+            patch(
+                "integrations.executable",
+                side_effect=lambda name, path=None: sys.executable if name == "codex" else None,
+            ),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.scan", side_effect=linger),
+            patch("integrations.subprocess.Popen", side_effect=spawn),
+            patch("integrations.wait", side_effect=interrupt),
+        ):
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    scan.inventory(True)
+                try:
+                    children[0].wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.fail("the CLI kept running after the interrupt")
+            finally:
+                for child in children:
+                    child.kill()
+                    child.wait()
+
     def test_provider_wait_and_output_size_are_bounded(self):
         import time
 
