@@ -217,6 +217,8 @@ def eligible(report, uid, preview):
         family = None
         for entry in report["families"]:
             for tier, names in entry["tiers"].items():
+                if not isinstance(names, list):
+                    return False
                 matches = names.count(uid)
                 if matches:
                     if (

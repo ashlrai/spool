@@ -903,6 +903,13 @@ class DevinCatalogTests(unittest.TestCase):
                 self.assertEqual(devin.eligible(report, HIGH, None), expected)
                 self.assertEqual(names.reads, 0)
 
+    def test_eligible_rejects_string_tier_values_in_plain_dict_reports(self):
+        report = {
+            "plan": "max",
+            "families": [{"id": "swe", "tiers": {"free": f"wrapped {HIGH}"}}],
+        }
+        self.assertFalse(devin.eligible(report, HIGH, None))
+
     def test_eligible_rejects_duplicate_uids_in_plain_dict_reports(self):
         mixed = {
             "plan": "max",
