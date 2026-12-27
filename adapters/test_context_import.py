@@ -1348,6 +1348,17 @@ class Import(unittest.TestCase):
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
         self.assertFalse(self.output.exists())
 
+    def test_unicode_line_separators_cannot_hide_a_transcript(self):
+        args = self.args("markdown", self.note)
+        for separator in ("\u2028", "\u2029"):
+            self.note.write_text("User: PRIVATE_QUESTION" + separator + "Assistant: " + ANS,
+                                 encoding="utf-8")
+            with self.subTest(separator=repr(separator)):
+                with self.assertRaisesRegex(converter.Refused, "^control_characters$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
+        self.assertFalse(self.output.exists())
+
     def test_xml_password_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("<password>PRIVATE</password>", encoding="utf-8")

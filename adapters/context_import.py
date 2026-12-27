@@ -132,7 +132,7 @@ def safe_text(text):
         elif not text.translate({9: None, 10: None, 13: None}).isprintable():
             for c in dict.fromkeys(text):
                 if c not in "\t\n\r" and not " " <= c <= "~":
-                    require(unicodedata.category(c) not in ("Cc", "Cf", "Cs"), "control_characters")
+                    require(unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp"), "control_characters")
     require(text.strip(), "select_nonempty_note")
     require(ascii_only or len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
