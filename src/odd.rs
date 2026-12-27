@@ -725,7 +725,11 @@ pub(crate) fn pack<S: AsRef<[u8]>>(
     stopped: &AtomicBool,
     prepared: &AtomicUsize,
     example: &AtomicUsize,
-) -> (Vec<u8>, Vec<(Range<usize>, usize, [u64; 2])>, Vec<(usize, usize)>) {
+) -> (
+    Vec<u8>,
+    Vec<(Range<usize>, usize, [u64; 2])>,
+    Vec<(usize, usize)>,
+) {
     pack_until(valid, fingerprint, stopped, prepared, example)
 }
 
@@ -751,7 +755,11 @@ fn pack_until<S: AsRef<[u8]>>(
     stopped: &AtomicBool,
     prepared: &AtomicUsize,
     example: &AtomicUsize,
-) -> (Vec<u8>, Vec<(Range<usize>, usize, [u64; 2])>, Vec<(usize, usize)>) {
+) -> (
+    Vec<u8>,
+    Vec<(Range<usize>, usize, [u64; 2])>,
+    Vec<(usize, usize)>,
+) {
     let mut bytes = Vec::new();
     let mut unique: Vec<(Range<usize>, usize, [u64; 2])> = Vec::new();
     let mut runs: Vec<(usize, usize)> = Vec::new();
