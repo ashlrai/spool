@@ -1848,6 +1848,27 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(mission.sample(seen), mission.previous)
         self.assertEqual(seen.lookups, 1)
 
+    def test_alternating_sources_look_up_each_sample_once(self):
+        other = self.source.parent / "b"
+        other.write_text("ok")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b", "b"] * 50)))
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+
+        class CountingSeen(dict):
+            def __init__(self):
+                super().__init__()
+                self.lookups = 0
+
+            def get(self, key, default=None):
+                self.lookups += 1
+                return super().get(key, default)
+
+        seen = CountingSeen()
+        self.assertEqual(mission.sample(seen), mission.previous)
+        self.assertEqual(seen.lookups, 2)
+        self.assertEqual(len(mission.previous), 100)
+
     def test_duplicate_sources_construct_the_path_once(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, files=["a b"] * 100)))
