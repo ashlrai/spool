@@ -619,9 +619,9 @@ if __name__ == "__main__":
                  "Sign in and run access.py at the computer itself. "
                  "An unknown state means sign-in could not be verified. "
                  "Run the program's own sign-in status command to diagnose it. "
+                 "Unsupported evidence means access.py cannot verify that program as installed. "
                  "Use a listed program with a compatible CLI or extend access.py "
                  "before relying on it. "
-                 "Unsupported evidence means access.py cannot verify that program as installed. "
                  f"The commands are: {checks}.")
         if helping:
             write("usage", lambda: usage)

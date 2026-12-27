@@ -2111,8 +2111,8 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"An unknown state means sign-in could not be verified.", proc.stdout)
             self.assertIn(b"On Windows, .cmd and .bat shims are not used.", proc.stdout)
             self.assertIn(b"Install a native executable or put it first on PATH.", proc.stdout)
-            self.assertIn(b"Unsupported evidence means access.py cannot verify that program as installed.", proc.stdout)
-            self.assertIn(b"Use a listed program with a compatible CLI or extend access.py before relying on it.", proc.stdout)
+            self.assertIn(b"Unsupported evidence means access.py cannot verify that program as installed. "
+                          b"Use a listed program with a compatible CLI or extend access.py before relying on it.", proc.stdout)
             self.assertIn(b"An unknown state means sign-in could not be verified. "
                           b"Run the program's own sign-in status command to diagnose it.", proc.stdout)
             self.assertNotIn(b"Otherwise, run the program's own sign-in status command", proc.stdout)
