@@ -1642,7 +1642,7 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(
             str(stopped.exception),
             "Devin could not confirm an included plan; "
-            "sign in with a Pro, Max, or Team plan and try again",
+            "run `devin auth login`, sign in with a Pro, Max, or Team plan and try again",
         )
         self.assertEqual(
             self.args,

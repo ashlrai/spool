@@ -397,7 +397,7 @@ def inventory(included_only=False):
         require(
             not included_only or plan in INCLUDED_PLANS,
             "Devin could not confirm an included plan; "
-            "sign in with a Pro, Max, or Team plan and try again"
+            "run `devin auth login`, sign in with a Pro, Max, or Team plan and try again"
             if plan == "unknown"
             else f"Devin reports the {plan} plan, which is not an included plan; "
             "sign in with a Pro, Max, or Team plan and try again",
