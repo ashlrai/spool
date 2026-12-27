@@ -420,7 +420,7 @@ class Slack:
                 raise ValueError("non-finite")
             if ts < 0:
                 raise ValueError("negative cursor")
-            self.after = str(cursor)
+            self.after = f"{ts:.6f}"
         except (TypeError, ValueError, OverflowError):
             self.after = recent
 
