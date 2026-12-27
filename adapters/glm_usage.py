@@ -253,9 +253,8 @@ def reset_time(milliseconds, now, period):
     # nextResetTime is optional. Expire at the start of the reported
     # second and reject timestamps outside this plan window.
     if type(milliseconds) is int:
-        seconds = milliseconds // 1000
-        if now < seconds and milliseconds <= (now + DURATIONS[period]) * 1000:
-            return seconds
+        if (now + 1) * 1000 <= milliseconds <= (now + DURATIONS[period]) * 1000:
+            return milliseconds // 1000
 
 
 def summary_state(milliseconds, used, reset, now, period):
