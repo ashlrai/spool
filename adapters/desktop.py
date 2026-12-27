@@ -41,6 +41,9 @@ PLANS = {
 MAX_PERIOD = {"daily": 25 * 3600, "weekly": 169 * 3600}
 UNITS = {"day": 86400, "hour": 3600, "minute": 60}
 MAX_BYTES = 4096
+# Blank and byte order mark bytes may come before the byte that starts a JSON document.
+JSON_LEADING = b" \t\r\n\v\f\xef\xbb\xbf"
+JSON_STARTS = b'{["-0123456789tfn'
 USED_RE = re.compile(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used")
 RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,4}) (day|hour|minute)(s?)")
 
@@ -470,6 +473,7 @@ def main(argv):
                         try:
                             limit = MAX_BYTES + 1
                             size = 0
+                            head = b""
                             # A stop can arrive during the append, so check before each read too.
                             while not is_stopped():
                                 chunk = read(limit - size)
@@ -480,7 +484,9 @@ def main(argv):
                                 if chunk:
                                     extend(chunk)
                                     size = len(raw)
-                                if not chunk or size >= limit:
+                                    head = head or chunk.lstrip(JSON_LEADING)[:1]
+                                # No later byte can turn a wrong start into JSON, so wait for none.
+                                if not chunk or size >= limit or (head and head not in JSON_STARTS):
                                     outcome.append((monotonic(), None))
                                     break
                         except BaseException as exc:
