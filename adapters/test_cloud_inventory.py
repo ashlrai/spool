@@ -1197,8 +1197,10 @@ class InventoryTests(unittest.TestCase):
                 cloud.help_fields("Usage: other.exe [OPTIONS]\n", "codex")
 
     def test_windows_timeout_ignores_untrusted_systemroot(self):
+        from pathlib import PureWindowsPath
+
         real = subprocess.Popen
-        for bad in ("", "relative", r"\\evil\share"):
+        for bad in ("", "relative", r"\\evil\share", r"C:\Windows\evil"):
             started = []
 
             def popen(*args, **kw):
@@ -1206,6 +1208,8 @@ class InventoryTests(unittest.TestCase):
                 return started[-1]
 
             with patch.dict(os.environ, SystemRoot=bad), \
+                    patch.object(cloud, "Path", PureWindowsPath), \
+                    patch.object(cloud, "environment", return_value={}), \
                     patch.object(cloud, "WINDOWS", True), patch.object(cloud, "MAC", False), \
                     patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True), \
                     patch.object(subprocess, "Popen", popen), \
@@ -1215,7 +1219,8 @@ class InventoryTests(unittest.TestCase):
                               self.root, time.monotonic() + 0.2)
             child, = started
             self.assertNotEqual(child.wait(timeout=5), 0)
-            self.assertEqual(kill.call_args[0][0][0], str(Path(r"C:\Windows") / "System32/taskkill.exe"))
+            self.assertEqual(kill.call_args[0][0][0],
+                             str(PureWindowsPath(r"C:\Windows") / "System32/taskkill.exe"))
 
     def test_windows_systemroot_rejects_parent_traversal(self):
         from pathlib import PureWindowsPath

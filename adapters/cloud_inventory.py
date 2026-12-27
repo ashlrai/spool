@@ -246,8 +246,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
             try:
                 if WINDOWS:
                     # kill() alone ends a shim's cmd.exe but not its node child.
-                    root = validated_system_root(os.environ.get("SystemRoot", ""))
-                    taskkill = (root or Path(r"C:\Windows")) / "System32/taskkill.exe"
+                    taskkill = Path(r"C:\Windows") / "System32/taskkill.exe"
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
