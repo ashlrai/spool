@@ -389,10 +389,8 @@ def section(lines, title):
                 if start is not None and end is None and level <= depth:
                     end = i
                 if (label or None) == title:
-                    if start is None:
-                        start, depth = i, level
-                    else:
-                        raise Refused("select_one_heading")
+                    require(start is None, "select_one_heading")
+                    start, depth = i, level
         elif (i and start is not None and end is None and stripped.startswith(("=", "-"))
               and (1 if stripped[0] == "=" else 2) <= depth):
             # An underlined heading also ends a section, but has no selectable title.
