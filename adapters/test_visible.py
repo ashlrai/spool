@@ -1861,6 +1861,9 @@ loading = false;
 const hidden = card("24-hour limit", "Resets Monday 3:30 PM");
 hidden.kids[1].hidden = true;
 if (project(week(), hidden) !== "") process.exit(6);
+// Neither must a visible meter whose card is cut off by the window edge.
+const cut = Object.assign(card("24-hour limit", "Resets Monday 3:30 PM"), {hidden:true});
+if (project(week(), cut) !== "") process.exit(8);
 """
         self.node(harness, visible._METERS)
 

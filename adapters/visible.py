@@ -269,11 +269,12 @@ _METERS = r"""
             // An element around two meters does not say whose name and reset it shows.
             if (!p || p === dialog || countMeters(p) !== 1 ||
                 p.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable]')) break;
-            if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
+            // A known name counts even if its card is cut off, or its meter would go missing.
             if (names.length) known = true;
+            if (!visible(p)) continue;
             if (names.length === 1 && resets.length === 1) {
                 found = true;
                 if (!percent) return '';
