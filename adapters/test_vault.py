@@ -2344,6 +2344,12 @@ class VaultTests(unittest.TestCase):
         self.assertIn(f"127.0.0.1:{port}", error)
         self.assertIn(f"localhost:{port}", error)
 
+    def test_the_local_host_name_is_accepted_in_any_letter_case(self):
+        port = self.door.server_address[1]
+        reply = self.ask(Host=f"Localhost:{port}", Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+
     def test_it_ends_with_the_program_that_started_it(self):
         path = Path(vault.__file__)
         with subprocess.Popen(
