@@ -464,9 +464,6 @@ def setup(worker_sha256, expected, payload_hex):
                 os.fsync(folder)
             kept = lookup(folder, backup_name)
             unchanged(kept is not None and read(folder, backup_name) == backup)
-            current = lookup(folder, backup_name)
-            unchanged(current is not None and current.st_ctime_ns == kept.st_ctime_ns
-                      and kept is not None and stamp(kept) == backup[0])
         publish(folder, WORKER, payload, previous, guard)
         prune()
         return "upgraded" if old else "installed", worker_sha256, old

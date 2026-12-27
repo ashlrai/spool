@@ -1851,6 +1851,26 @@ class PeerSetupTests(unittest.TestCase):
         # Look for an earlier one, verify publication, then verify after syncing.
         self.assertEqual(reads.count(self.backup.name), 3)
 
+    def test_repeated_upgrades_do_not_lookup_a_verified_backup_again(self):
+        self.prior()
+        original = peer.lookup
+        lookups = []
+
+        def count(fd, name):
+            if name.endswith(".bak"):
+                lookups.append(name)
+            return original(fd, name)
+
+        current = BEFORE
+        upgrades = 10
+        with patch.object(peer, "lookup", count):
+            for step in range(upgrades):
+                data = f"raise RuntimeError('worker {step}')\n".encode()
+                sha = hashlib.sha256(data).hexdigest()
+                self.call("upgraded", current, data.hex(), current=sha, backup=current, sha=sha)
+                current = sha
+        self.assertEqual(len(lookups), 8 * upgrades)
+
     def test_the_fence_is_not_reread_while_the_backup_and_worker_are_published(self):
         self.prior()
         self.fence(b"old fence", b"old fence")
