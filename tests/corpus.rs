@@ -965,6 +965,33 @@ fn cleanup_panic_payload_drop_does_not_lose_the_count() {
 }
 
 #[test]
+fn nested_cleanup_panic_payloads_do_not_lose_the_count() {
+    struct Last;
+    impl Drop for Last {
+        fn drop(&mut self) {
+            panic!("last payload cleanup broke");
+        }
+    }
+    struct Payload;
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            std::panic::panic_any(Last);
+        }
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            std::panic::panic_any(Payload);
+        }
+    }
+    let guard = Guard;
+    odd::each(vec!["[1]".to_string()], move |_| {
+        let _ = &guard;
+        true
+    });
+}
+
+#[test]
 fn a_reader_that_hangs_while_cleaning_up_times_out() {
     use std::{
         sync::{

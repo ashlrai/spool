@@ -549,13 +549,15 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             Err(_) => "; the reader panicked; fix the reader and run again",
         };
         now.lock().unwrap().2 = Some(reason);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             hide_reader_panics();
             let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
             // Cleanup may have replaced it too, and what is dropped next may hold input.
             hide_reader_panics();
             drop(dropped);
         }));
+        // What that panicked with may panic when dropped as well, and lose the outcome.
+        std::mem::forget(cleaned);
         // Dropping the cleanup panic payload may have replaced the hook too.
         hide_reader_panics();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok()))
