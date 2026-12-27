@@ -110,9 +110,8 @@ def api(token, method, params):
                      "conversations.history", "conversations.replies"))
     if not (isinstance(token, str) and token and len(token) < 2048
             and token.isascii() and token.isprintable() and " " not in token):
-        cause = "missing_token" if not isinstance(token, str) or not token else "invalid_token"
-        raise Hold("missing_oauth", variable="SPOOL_SLACK_TOKEN",
-                   next="set_token", cause=cause)
+        raise Hold("missing_oauth", variable="SPOOL_SLACK_TOKEN", next="set_token",
+                   cause="missing_token" if not isinstance(token, str) or not token else "invalid_token")
     global _CONNECTION
     if method == "chat.postMessage" and _CONNECTION is not None:
         # A post never retries, so do not risk it on a connection that went stale.
