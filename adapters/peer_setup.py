@@ -269,8 +269,9 @@ def works():
                 # An unmounted /proc can be an empty folder. A real one lists this process.
                 raise FileNotFoundError()
             pattern = None
-            for number in numbers:
-                require(time.monotonic() < deadline)
+            for count, number in enumerate(numbers):
+                if count % 16 == 0:
+                    require(time.monotonic() < deadline)
                 with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                     owner = os.fstat(called.fileno()).st_uid
                     if owner == uid:

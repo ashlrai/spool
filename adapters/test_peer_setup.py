@@ -2094,6 +2094,22 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(stats, [home_id, folder_id])
 
+    def test_linux_process_scan_checks_the_clock_once_for_many_processes(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        pids = [str(pid) for pid in range(64)]
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=pids), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", side_effect=lambda *args, **kwargs: Cmdline(b"python\0other.py\0")), \
+                patch.object(peer.time, "monotonic", wraps=time.monotonic) as clock:
+            self.assertFalse(self.works())
+        self.assertEqual(clock.call_count, 6)
+        self.assertGreaterEqual(len(pids), 10 * clock.call_count)
+
     def test_linux_process_scan_checks_effective_uid_once(self):
         class Cmdline(io.BytesIO):
             def fileno(self):
