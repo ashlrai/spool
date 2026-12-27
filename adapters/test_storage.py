@@ -2172,6 +2172,16 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(cache.exists())
         self.assertTrue(kept.exists())
 
+    def test_an_interrupted_cache_removal_that_holds_a_model_stays(self):
+        aside = self.work / (".spool-removing-" + "0" * 32)
+        hub = aside / "hub"
+        kept = self.file(hub / "models--org--name/snapshots/1/model.safetensors")
+        cache = self.target()
+        with patch.dict(os.environ, {"HF_HUB_CACHE": str(hub)}):
+            self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertTrue(kept.exists())
+        self.assertFalse(cache.exists())
+
     def test_a_tagged_model_folder_is_never_taken(self):
         model = self.root / "cache/huggingface/hub/models--org--name"
         kept = self.file(model / "snapshots/1/model.safetensors")

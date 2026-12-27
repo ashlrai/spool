@@ -714,7 +714,7 @@ class Storage:
                 if not half and (path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path)):
                     continue
                 # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
-                if not half and TAG in names:
+                if half or TAG in names:
                     at = bisect.bisect_left(model_trees, marker + os.sep)
                     holds_model = at < len(model_trees) and model_trees[at].startswith(marker + os.sep)
                     if marker in model_paths or holds_model:
