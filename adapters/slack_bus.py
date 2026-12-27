@@ -438,6 +438,7 @@ def stamp(value):
 
 
 def receive(local, token, msg, after=None, replay=False, skip=None, packet=None):
+    requested = stamp(after) if after is not None else None
     packet = packet or local.call("thread", msg)
     root = packet.get("external_id")
     thread = packet.get("thread")
@@ -456,7 +457,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None)
         args.update(oldest=root, inclusive="false")
     if after is not None:
         previous = boundary
-        boundary = stamp(after)
+        boundary = requested or stamp(after)
         check(boundary > previous)
         args.update(oldest=after, inclusive="false")
     if skip is not None:

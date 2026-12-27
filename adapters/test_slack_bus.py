@@ -144,6 +144,14 @@ class SlackTests(unittest.TestCase):
                 local.call("receive-page", "issue", "2" * 64, {"rows": []})
         self.assertEqual(held.exception.details, {"id": "pending", "next": "reconcile"})
 
+    def test_malformed_after_is_rejected_before_reading_local_state(self):
+        for after in ("not-a-timestamp", "1700000000.12345", 1700000000):
+            local = Mock()
+            with self.subTest(after=after):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.drain(local, TOKEN, "issue", after=after)
+                local.call.assert_not_called()
+
     def test_reply_boundaries_are_parsed_once(self):
         root, after = "1700000000.000001", "1700000000.000002"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
