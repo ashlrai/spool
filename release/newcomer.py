@@ -398,7 +398,8 @@ def describe(failing, link):
             part = SEEN if log is None else shown.get(log)
             if part is None:
                 part = tail(log, most)
-                shown[log] = f"    The same log as for {names} above." if part else ""
+                # The heading above starts with this system and names the others.
+                shown[log] = f"    The same log as for {systems[0]} above." if part else ""
             if part:
                 parts.append(part)
     return "\n\n".join(parts)

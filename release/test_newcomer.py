@@ -262,6 +262,19 @@ class IssueTests(unittest.TestCase):
         for system in newcomer.SYSTEMS:
             self.assertIn(system, visible)
 
+    def test_a_reference_to_a_shared_log_names_one_system_of_its_group(self):
+        systems = list(newcomer.SYSTEMS)
+        alike, others = systems[:12], systems[12:]
+        failing = {system: {"demo": "the same failure log"} for system in alike}
+        failing.update({system: {"demo": "the same failure log", "install": f"only on {system}"}
+                        for system in others})
+        lines = newcomer.describe(failing, LINK).splitlines()
+        self.assertIn("### " + ", ".join(alike), lines)
+        references = [line for line in lines if "The same log as for" in line]
+        self.assertEqual(references, [f"    The same log as for {alike[0]} above."] * len(others))
+        named = sum(system in line for line in references for system in systems)
+        self.assertLessEqual(10 * named, len(alike) * len(others))
+
     def test_a_log_shared_by_different_steps_is_only_tailed_once(self):
         log = "the same failure log"
         failing = {FEDORA: {"install": log, "demo": log}}
