@@ -316,7 +316,9 @@ export async function collect(query, options, config) {
       }
       for (const alias of list ?? []) check(!namesUsage(alias));
     }
-    if (!usage) throw told(NO_PLAN);
+    if (!usage) {
+      throw told("Claude Code did not list its built-in /usage command. Run claude update, then run spool usage --refresh.");
+    }
     const names = options.names ? aliases(stream, () => closed) : undefined;
     approve(true);
     const allowed = new Set([

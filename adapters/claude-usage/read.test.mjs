@@ -1625,7 +1625,10 @@ test("a person reads why their plan has no reading and what to do", async () => 
     assert.ok(none.includes(step), none);
   }
   assert.equal(await why((e) => (e.usage_report.rate_limits = null)), none);
-  assert.equal(await why(() => {}, {}, []), none);
+  assert.equal(
+    await why(() => {}, {}, []),
+    "Claude Code did not list its built-in /usage command. Run claude update, then run spool usage --refresh.",
+  );
   assert.match(
     await why((e) => (e.usage_report.rate_limits.extra_usage.is_enabled = true)),
     /extra usage is switched on.*Switch it off.*run spool usage --refresh\./,
