@@ -174,6 +174,9 @@ def codex_limits(data, limit_id):
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
     require(buckets is None or isinstance(buckets, dict))
+    if default is None and buckets is None:
+        raise Reason("The Codex usage report has no rateLimits object. Check that Codex is "
+                     "signed in and up to date, or pipe a fresh account/rateLimits/read result.")
     key = limit_id
     if limit_id is None or buckets is None:
         require_codex_access(default)

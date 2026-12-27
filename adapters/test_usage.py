@@ -1549,6 +1549,14 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                 for limit in ({"limitId": PRIVATE}, {}):
                     self.assertEqual(self.reject({"rateLimits": limit}, *args, why=NO_BUCKET), 1)
 
+    def test_a_report_without_codex_limits_says_what_is_missing(self):
+        why = ("The Codex usage report has no rateLimits object. Check that Codex is "
+               "signed in and up to date, or pipe a fresh account/rateLimits/read result.")
+        for data in ({}, {"result": {}}, {"rate_limits": {}}):
+            for args in (CODEX, CODEX_INVENTORY):
+                with self.subTest(data=data, args=args):
+                    self.assertEqual(self.reject(data, *args, why=why), 1)
+
     def test_codex_rejects_invalid_limit_ids(self):
         window = {"usedPercent": 0, "resetsAt": RESET}
         for limit_id in (True, 0, 7, ""):
