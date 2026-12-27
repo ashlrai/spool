@@ -62,6 +62,28 @@ if (unique.result !== "$5" || unique.reads !== 20) process.exit(2);
 """
         self.node(harness, visible._MATCH)
 
+    def test_duplicate_accounts_stop_after_the_second_match(self):
+        harness = r"""
+function project(duplicate) {
+    let reads = 0;
+    const argv = ['safari', 'page', 'Org'], label = 'Org';
+    const accounts = Array.from({length:20}, () => 'Other');
+    for (let i = 0; i < accounts.length; i++)
+        Object.defineProperty(accounts, i, {get() {
+            reads++;
+            return duplicate || i === 0 ? label : 'Other';
+        }});
+    const data = {rows:[['ok']], accounts};
+    const result = (() => { BODY })();
+    return {reads, result};
+}
+const duplicate = project(true);
+if (duplicate.result !== '' || duplicate.reads !== 2) process.exit(1);
+const unique = project(false);
+if (unique.result !== '[["ok"]]' || unique.reads !== 20) process.exit(2);
+"""
+        self.node(harness, visible._ROWS)
+
     def test_shared_ancestors_are_styled_once(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

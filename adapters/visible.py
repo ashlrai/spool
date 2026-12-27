@@ -334,8 +334,13 @@ _MATCH = r"""
 """
 _ROWS = r"""
     if (!data || typeof data !== 'object' || !Array.isArray(data.rows)) return '';
-    if (argv.length === 3 && (!Array.isArray(data.accounts) ||
-        data.accounts.filter(name => name === label).length !== 1)) return '';
+    if (argv.length === 3) {
+        if (!Array.isArray(data.accounts)) return '';
+        let matches = 0;
+        for (const name of data.accounts)
+            if (name === label && ++matches > 1) return '';
+        if (matches !== 1) return '';
+    }
     return JSON.stringify(data.rows);
 """
 def _program(result, page, urls):
