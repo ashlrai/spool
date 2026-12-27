@@ -346,8 +346,7 @@ def absolute_entry(entry):
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(filter(absolute_entry, entries))
-    filtered = filtered or os.pathsep.join(
+    filtered = os.pathsep.join(filter(absolute_entry, entries)) or os.pathsep.join(
         filter(absolute_entry, dict.fromkeys(os.defpath.split(os.pathsep)))
     )
     require(filtered)
