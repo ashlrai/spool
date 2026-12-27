@@ -1093,6 +1093,15 @@ class Readiness(unittest.TestCase):
         self.assertEqual(len(checked), len(set(checked)))
         self.assertEqual(list(dict.fromkeys(path.parent for path in checked)), folders)
 
+    def test_repeated_folder_lookups_create_their_locks_once(self):
+        with patch.object(access, "Lock", wraps=threading.Lock) as lock, \
+                patch.object(access.os, "listdir", return_value=[]):
+            entries = access.path_listings()
+            listed = entries(self.root)
+            for _ in range(40):
+                self.assertIs(entries(self.root), listed)
+        self.assertEqual(lock.call_count, 3)
+
     def test_cached_directory_checks_take_the_listing_lock_once(self):
         acquired = []
 

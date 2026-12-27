@@ -102,7 +102,9 @@ def path_listings(names=None):
 
     def entries(parent):
         with lock:
-            parent_lock = locks.setdefault(parent, Lock())
+            if parent not in locks:
+                locks[parent] = Lock()
+            parent_lock = locks[parent]
         with parent_lock:
             if parent not in cache:
                 try:
