@@ -917,7 +917,7 @@ class InventoryTests(unittest.TestCase):
                 with patch.object(sys, "stdout", stdout), \
                         patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                         patch.object(os, "close"):
-                    with self.assertRaisesRegex(SystemExit, "open stdout") as error:
+                    with self.assertRaisesRegex(SystemExit, "output connection was lost.*connection is restored") as error:
                         cloud.write_report({})
                 redirect.assert_called_once_with(3, 1)
                 self.assertNotIn("PRIVATE", str(error.exception))

@@ -501,6 +501,8 @@ def write_report(data):
                     os.close(devnull)
         except (OSError, ValueError):
             pass
+        if isinstance(error, (ConnectionResetError, ConnectionAbortedError)):
+            sys.exit("cloud inventory could not write its report because the output connection was lost; run it again when the connection is restored")
         if unreachable:
             sys.exit("cloud inventory could not write its report because the output network was unreachable; run it again when the connection is restored")
         if timed_out:
