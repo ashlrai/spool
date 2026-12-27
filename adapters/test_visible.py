@@ -1490,6 +1490,24 @@ if (project('Selected Org', Array(65).fill('Other')) !== '[["ok"]]') process.exi
 """
         self.node(harness, visible._BUTTONS + '\nconst data = {rows:[["ok"]], accounts};\n' + visible._ROWS)
 
+    def test_links_with_a_button_role_count_as_account_buttons(self):
+        harness = r"""
+const control = (value, tagName, role = null) => ({value, tagName,
+    getAttribute:name => name === 'role' ? role : null,
+    querySelector:()=>null, closest:()=>null});
+function project(...controls) {
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:()=>controls};
+    const argv = ['safari', 'page', 'Selected Org'], label = argv[2];
+    BODY
+}
+const link = control('Selected Org', 'A', 'button');
+if (project(link) !== '[["ok"]]') process.exit(1);
+if (project(control('Selected Org', 'BUTTON'), link) !== '') process.exit(2);
+if (project(link, control('Next page', 'A', 'button')) !== '') process.exit(3);
+"""
+        self.node(harness, visible._BUTTONS + '\nconst data = {rows:[["ok"]], accounts};\n' + visible._ROWS)
+
     def test_pagination_link_without_rel_is_not_missed(self):
         harness = r"""
 function project() {

@@ -231,7 +231,7 @@ _BUTTONS = r"""
         const paging = [name, aria && aria.trim().replace(/\s+/g, ' '), value].some(v =>
             PAGING.test(v));
         if (paging) return '';
-        if ((b.tagName || '').toUpperCase() === 'A') continue;
+        if ((b.tagName || '').toUpperCase() === 'A' && b.getAttribute('role') !== 'button') continue;
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && (name.length <= 128 || Array.from(name).length <= 128) &&
             !b.closest('form,table,[aria-busy="true" i],[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
