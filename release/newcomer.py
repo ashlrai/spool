@@ -109,8 +109,9 @@ ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*(?:[@-~]|$)|(?:\x1b[\]PX^_]|[\
 PLAIN_ASCII = re.compile(r"[\n\t -~]*")
 
 # What is needed of what this workflow wrote, and how many comments an issue has.
+# Only the first line of a text can hold its state, so the logs below it stay behind.
 AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
-            '{number, body: (.body // ""), comments}')
+            '{number, body: ((.body // "") | split("\\n")[0] // ""), comments}')
 
 
 def visible(text):

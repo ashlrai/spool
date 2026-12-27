@@ -958,6 +958,35 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, 1)
         self.assertEqual(sent, ["issues/3/comments", "issues/3"])
 
+    def test_logs_in_issues_and_comments_are_not_read_back(self):
+        rows = results(Fedora={"demo": "x" * 2000})
+        body = newcomer.describe(newcomer.trouble(rows), LINK)
+        issue = {"number": 3, "body": body, "comments": 100}
+        read, sent = 0, []
+
+        def github(route, *options, **more):
+            nonlocal read
+            if "input" in more:
+                sent.append(route)
+                return ""
+            told = [issue] if route.startswith("issues?") else [issue] * 100
+            if 'split("\\n")[0]' in options[-1]:
+                told = [{**row, "body": row["body"].split("\n")[0]} for row in told]
+            text = "\n".join(map(json.dumps, told))
+            read += len(text)
+            return text
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in rows:
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            self.assertIsNone(newcomer.main(["report", room]))
+        self.assertEqual(sent, [])
+        self.assertGreater(read, 0)
+        self.assertLessEqual(10 * read, 101 * len(body))
+
     def test_pull_requests_are_not_read_as_issues(self):
         seen = []
 
