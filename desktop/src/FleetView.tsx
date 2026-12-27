@@ -46,7 +46,7 @@ export function FleetView({app}:Props){
     {page==='spend'&&<Spend {...shared} data={report.data as AnalyticsReport|null}
       days={days} onDays={setDays} onRefresh={()=>void report.load({op:'analytics',days})}/>}
     {page==='compute'&&<Compute {...shared} app={app} data={report.data as ComputeReport|null}
-      monitoring={monitoring} onRefresh={()=>void report.load({op:'compute',refresh:true})}
+      monitoring={monitoring} readFailed={!!report.error} onRefresh={()=>void report.load({op:'compute',refresh:true})}
       onCores={cores=>void report.load({op:'compute',refresh:false,cores})}/>}
     {page==='integrations'&&<Connections app={app} {...shared} data={report.data as ConnectionReport|null}
       onUpdates={()=>app.navigate('updates')} onRefresh={()=>void report.load({op:'integrations',refresh:true})}/>}
