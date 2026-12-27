@@ -217,7 +217,7 @@ def integer(text):
 Real = namedtuple("Real", "text")
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=32)
 def real(text):
     return Real(text)
 

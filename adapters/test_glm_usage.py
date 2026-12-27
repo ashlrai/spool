@@ -1243,7 +1243,20 @@ class GlmTests(unittest.TestCase):
                     item["usage"].text == "0.5" for item in rows[0]["usageDetails"]
                 ))
         self.assertEqual(make_real.call_count, 1)
-        self.assertEqual(glm_usage.real.cache_info().maxsize, 8)
+        self.assertEqual(glm_usage.real.cache_info().maxsize, 32)
+
+    def test_recurring_float_tokens_survive_larger_usage_details(self):
+        glm_usage.real.cache_clear()
+        self.addCleanup(glm_usage.real.cache_clear)
+        details = [{"usage": count + 0.5} for count in range(16)] * 100
+        raw = json.dumps(envelope(dict(MCP, usageDetails=details))).encode()
+        with patch.object(glm_usage, "Real", wraps=glm_usage.Real) as make_real:
+            rows = glm_usage.limits(raw)
+        self.assertEqual(
+            [item["usage"].text for item in rows[0]["usageDetails"]],
+            [str(count + 0.5) for count in range(16)] * 100,
+        )
+        self.assertEqual(make_real.call_count, 16)
 
     def test_oversized_unused_float_tokens_are_not_retained_in_cache(self):
         glm_usage.real.cache_clear()
