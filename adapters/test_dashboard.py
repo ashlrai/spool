@@ -50,6 +50,24 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(D["MeterMissing"]):
             D["normalize"]("claude", Rows(), ZONE, NOW, ["This week=main"])
 
+    def test_cached_tuple_rows_are_not_freed_while_reading(self):
+        freed = []
+        early = []
+
+        class Row(tuple):
+            def __del__(self):
+                freed.append(self[0])
+
+        class Rows(list):
+            def __iter__(self):
+                for label in ("Unused", "Other", "This week"):
+                    yield Row([label, "0% used", "Resets Thursday 6:00 PM"])
+                early.extend(freed)
+
+        result = D["normalize"]("claude", Rows(), ZONE, NOW, ["This week=main"])
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        self.assertEqual(early, [])
+
     def test_clock_hour_requires_a_12_hour_marker(self):
         for marker, expected in (("AM", 0), ("PM", 12)):
             self.assertEqual(D["clock_hour"]("12", marker), expected)
