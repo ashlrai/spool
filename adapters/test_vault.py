@@ -589,6 +589,10 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk&\"real'0123"}])
         self.assertEqual(scrub.feed(b"<p>sk&amp;&quot;real'0123</p>", True), b"<p>[KEY]</p>")
 
+    def test_an_html_key_with_decimal_quote_entities_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk&\"real'0123"}])
+        self.assertEqual(scrub.feed(b"<p>sk&amp;&#34;real&#39;0123</p>", True), b"<p>[KEY]</p>")
+
     def test_a_short_key_in_an_answer_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "short"}])
         self.assertEqual(scrub.feed(b"short", True), b"[KEY]")

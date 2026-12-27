@@ -94,6 +94,8 @@ def forms(secret):
              escaped_html.encode(),
              escaped_html.replace("&#x27;", "'").encode(),
              escaped_html.replace("&#x27;", "&#39;").encode(),
+             # Jinja and Go write both quotes as decimal numbers.
+             escaped_html.replace("&#x27;", "&#39;").replace("&quot;", "&#34;").encode(),
              escaped_html.replace("&#x27;", "&apos;").encode(),
              html.escape(text, quote=False).encode()}
     for ascii_only in (True, False):
