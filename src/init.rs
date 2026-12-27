@@ -117,6 +117,8 @@ try:
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
         mismatch()
     identity = (info.st_dev, info.st_ino)
+    # On Windows lstat can report creation time where fstat reports change time.
+    path_ctime = info.st_ctime_ns
     fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     try:
         info = os.fstat(fd)
@@ -139,7 +141,7 @@ try:
         info = os.lstat(path)
         if ((info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode)
                 or info.st_nlink != 1 or info.st_size != size
-                or info.st_mtime_ns != modified or info.st_ctime_ns != changed):
+                or info.st_mtime_ns != modified or info.st_ctime_ns != path_ctime):
             mismatch()
     finally:
         os.close(fd)
