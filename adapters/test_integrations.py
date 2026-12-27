@@ -1457,6 +1457,13 @@ class Integrations(unittest.TestCase):
             self.assertEqual(cli.call_args[0][0][1], word)
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_help_command_below_a_deeper_first_line_is_found(self):
+        text = b"Commands:\n      Run one of these:\n  plugin   Manage\n"
+        with patch("integrations.run_cli", return_value=text) as cli:
+            scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(cli.call_count, 2)
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_help_command_names_without_descriptions_are_supported(self):
         plugins = json.dumps([{"id": "canva@" + PRIVATE, "enabled": True}]).encode()
 
