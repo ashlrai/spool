@@ -658,13 +658,13 @@ def main(args):
         return 2
     try:
         report = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
-    except Exception:
+    except Exception as error:
         hint = (
             "Run python3 -I -S integrations.py to check local SDKs only."
             if args
             else "Check directory permissions and PATH, then run integrations.py again."
         )
-        print("Integration inventory unavailable. " + hint, file=sys.stderr)
+        print(f"Integration inventory unavailable ({type(error).__name__}). {hint}", file=sys.stderr)
         return 1
     try:
         # A buffered write can fail as late as exit, so flush while it can be reported.

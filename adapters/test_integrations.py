@@ -1403,7 +1403,7 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.main(args), 1)
             self.assertNotIn(PRIVATE, err.getvalue())
             self.assertEqual(
-                err.getvalue(), "Integration inventory unavailable. " + expected + "\n"
+                err.getvalue(), "Integration inventory unavailable (RuntimeError). " + expected + "\n"
             )
             self.assertEqual(out.getvalue(), "")
 
