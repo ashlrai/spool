@@ -201,9 +201,12 @@ def preview_uid(uid):
     return bool(
         len(uid) <= 127
         and NAME.fullmatch(uid)
-        and not re.match(r"swe(?:$|[._-])", uid)
-        and not re.search(
-            r"(?:^|[._-])(?:default|auto|latest)(?:[._-](?:low|medium|high|xhigh|max))?$", uid
+        and not (uid.startswith("swe") and (len(uid) == 3 or uid[3] in "._-"))
+        and not (
+            ("default" in uid or "auto" in uid or "latest" in uid)
+            and re.search(
+                r"(?:^|[._-])(?:default|auto|latest)(?:[._-](?:low|medium|high|xhigh|max))?$", uid
+            )
         )
     )
 

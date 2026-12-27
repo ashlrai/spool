@@ -106,6 +106,31 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertTrue(devin.preview_uid("a" * 127))
         self.assertEqual(calls, 1)
 
+    def test_preview_skips_regex_for_plain_non_swe_model_ids(self):
+        calls = 0
+        real_match, real_search = devin.re.match, devin.re.search
+
+        def match(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_match(*args, **kwargs)
+
+        def search(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_search(*args, **kwargs)
+
+        with (
+            patch.object(devin.re, "match", side_effect=match),
+            patch.object(devin.re, "search", side_effect=search),
+        ):
+            for i in range(100):
+                self.assertTrue(devin.preview_uid(f"glm-5.{i}"))
+            self.assertFalse(devin.preview_uid("swe-2-1-high"))
+            self.assertTrue(devin.preview_uid("sweep-1"))
+            self.assertFalse(devin.preview_uid("glm-latest"))
+        self.assertEqual(calls, 1)
+
     def test_plan_requires_one_recognized_line_and_discards_identity(self):
         self.assertEqual(devin.parse_plan("Logged in\n  Plan:              Max\n"), "max")
         self.assertEqual(devin.parse_plan("\x1b[32m✓\x1b[0m Logged in\nPlan: Pro\n"), "pro")
