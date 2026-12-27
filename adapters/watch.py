@@ -452,6 +452,8 @@ class Mission:
             marks, self.unstable_reason = None, "input_directory"
         except PermissionError:
             marks, self.unstable_reason = None, "input_unreadable"
+        except MemoryError:
+            marks, self.unstable_reason = None, "resource_limit"
         except (FileNotFoundError, NotADirectoryError):
             # A missing or non-directory parent fails before any file is looked at.
             marks, self.unstable_reason = None, "input_missing"

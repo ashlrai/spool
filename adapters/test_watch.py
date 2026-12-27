@@ -1116,6 +1116,14 @@ class WatchTests(unittest.TestCase):
         )
         self.assertEqual(second["event"], "queued")
 
+    def test_source_read_memory_error_is_reported_as_resource_limit(self):
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.source.write_text("changed")
+        failing = MemoryError("PRIVATE")
+        with patch.object(watch.os, "fdopen", side_effect=failing):
+            self.assertIsNone(mission.sample({}))
+        self.assertEqual(mission.unstable_reason, "resource_limit")
+
     def test_once_resource_limit_explains_what_to_free(self):
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
