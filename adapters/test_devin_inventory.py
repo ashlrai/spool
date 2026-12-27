@@ -2070,6 +2070,21 @@ class DevinCommandTests(unittest.TestCase):
             devin.inventory()
         self.assertIsNone(stopped.exception.__context__)
 
+    def test_unusable_catalog_without_a_confirmed_sign_in_says_to_sign_in(self):
+        self.catalog = f"Please sign in {PRIVATE}"
+        for self.account in ("Signed out\n", "Please sign in\n"):
+            with (
+                self.subTest(account=self.account),
+                patch.object(sys, "argv", [devin.__file__]),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(
+                stopped.exception.code,
+                "Devin returned an unusable model catalog and could not confirm the sign-in; "
+                "run `devin auth login` and try again, then update the Devin CLI if it still fails",
+            )
+
     def test_deeply_nested_catalog_is_reported_as_unusable(self):
         self.catalog = "[" * 500_000
         with self.assertRaises(devin.UnusableCatalog) as stopped:

@@ -399,7 +399,10 @@ def inventory(included_only=False):
             pass
         # Raised outside the handler: a parser error keeps the whole raw catalog.
         raise UnusableCatalog(
-            "Devin returned an unusable model catalog; "
+            "Devin returned an unusable model catalog and could not confirm the sign-in; "
+            "run `devin auth login` and try again, then update the Devin CLI if it still fails"
+            if plan == "unknown"
+            else "Devin returned an unusable model catalog; "
             "update the Devin CLI and try again"
         )
 
