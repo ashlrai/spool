@@ -162,7 +162,6 @@ function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
   const groups = new Map();
   const seen = new Map();
-  const invalid = new Set();
   const unmatched = new Set();
   const matches = Object.create(null);
   for (const row of rows) {
@@ -170,12 +169,8 @@ function inventory(rows) {
     check(typeof value === "string");
     const key = stripContext(value);
     const alias = MODEL_ALIASES.has(key);
-    if (invalid.has(key)) continue;
     const keyMatch = alias ? null : (matches[key] ??= (EXACT_MODEL.exec(key) || false));
-    if (!alias && !keyMatch) {
-      invalid.add(key);
-      continue;
-    }
+    if (!alias && !keyMatch) continue;
     const resolved = row.resolvedModel;
     check(resolved == null || typeof resolved === "string");
     const id = resolved == null ? key : stripContext(resolved);
