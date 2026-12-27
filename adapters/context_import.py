@@ -440,14 +440,17 @@ def section(lines, title):
             underline = len(line) - len(stripped) <= 3 and not stripped.rstrip(" \t").strip(stripped[0])
             text = (r" {0,3}(?!(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$"
                     r"|#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|`{3}|~{3})[^ \t]")
-            if underline and re.match(text, lines[i - 1]):
+            # Only the first line of a heading is limited to three spaces of indentation.
+            wrap = r"[ \t]*" + text
+            if underline and re.match(wrap, lines[i - 1]):
                 first = i - 1
-                while first and re.match(text, lines[first - 1]):
+                while first and lines[first - 1] and re.match(wrap, lines[first - 1]):
                     first -= 1
                 # Text that continues a list item or quote is no heading, so the line is a divider.
                 item = r" {0,3}(?:>|[-+*][ \t]|[0-9]{1,9}[.)][ \t])"
                 if not lines[first - 1] or not re.match(item + text, lines[first - 1]):
-                    end = first
+                    # Indented code before the text is not part of the heading.
+                    end = next((n for n in range(first, i) if re.match(text, lines[n])), None)
     require(start is not None, "select_one_heading")
     return lines[start:len(lines) if end is None else end]
 

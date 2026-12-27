@@ -697,6 +697,24 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_indented_wrap_does_not_hide_an_underlined_heading(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        start = "## Summary\n" + ANS
+        for chosen, rest in (
+            (start, "\n\nNext section\n    continues here\n---\nPRIVATE_BODY\n"),
+            (start, "\n\nNext section\n\tcontinues here\n===\nPRIVATE_BODY\n"),
+            (start + "\n\n    code", "\nNext section\n---\nPRIVATE_BODY\n"),
+            (start + "\n\n    code\n---\nStill in this section.", "\n## Other\nPRIVATE_OTHER\n"),
+            (start + "\n\n- First point\n      wrapped text\n---\nStill in this section.",
+             "\n## Other\nPRIVATE_OTHER\n"),
+            (start + "\n\n- First point\n    - Nested\n      wrapped text\n---\nStill in this section.",
+             "\n## Other\nPRIVATE_OTHER\n"),
+        ):
+            self.note.write_text(chosen + rest, encoding="utf-8")
+            with self.subTest(chosen=chosen, rest=rest):
+                self.assertEqual(self.convert(*args)["memories"][0]["sha256"],
+                                 converter.digest(chosen.encode()))
+
     def test_thematic_break_stays_before_the_underlined_heading(self):
         args = self.args("markdown", self.note, "--heading", "Summary")
         for mark in ("***", "___", "- - -"):
