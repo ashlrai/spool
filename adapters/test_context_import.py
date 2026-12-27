@@ -1583,6 +1583,16 @@ class Import(unittest.TestCase):
         self.note.write_text("Run login <token> before the check.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_placeholder_inside_an_xml_paragraph_is_accepted(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("<p>Run login <token> before the check.</p>", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+        for line in ("<p><token>PRIVATE</token></p>", "<p><github_Token>PRIVATE</github_token></p>"):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+
     def test_netrc_password_is_refused(self):
         args = self.args("markdown", self.note)
         for gap in (" ", "\n  "):
