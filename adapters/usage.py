@@ -415,10 +415,10 @@ def normalize(data, provider, mappings, limit_id, group, now, *,
         if provider == "agy" and source not in limits:
             raise Reason("The configured agy window is not in the usage report. "
                          f"{agy_inventory_step(fetched)} to list the group's windows.")
-        if limits.get(source) is None:
+        window = limits.get(source)
+        if window is None:
             raise Reason("The configured window is not in the usage report. Check the --map "
                          "source names.")
-        window = limits[source]
         require(isinstance(window, dict))
         if provider != "codex":  # codex_window checks its own.
             require("error" not in window)

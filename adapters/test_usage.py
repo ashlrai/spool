@@ -1261,6 +1261,26 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             with self.subTest(provider=args[0]):
                 self.assertEqual(self.reject(data, *args, why=why), 1)
 
+    def test_claude_reads_each_mapped_window_once(self):
+        reads = []
+
+        class Limits(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        for _ in range(64):
+            limits = Limits(five_hour={"used_percentage": 0, "resets_at": RESET})
+            result = usage.normalize({"rate_limits": limits}, "claude",
+                                     {"five_hour": "short"}, None, None, RESET - 1)
+            self.assertEqual(result["windows"]["short"],
+                             {"remaining_bps": 10000, "reset_at": RESET})
+        self.assertEqual(reads.count("five_hour"), 64)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
