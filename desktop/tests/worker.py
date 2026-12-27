@@ -69,6 +69,10 @@ else:
         # Only this call, so the next one can do the job.
         (root / "crash").unlink()
         sys.exit(3)
+    if (root / "stopped").exists():
+        # It surely ended without an answer, so the job waits.
+        print(json.dumps(dict(version=1, status="worker_stopped")))
+        sys.exit(68)
     if (root / "hold").exists():
         # Keep one call open while a test acts on the running job.
         (root / "holding").touch()

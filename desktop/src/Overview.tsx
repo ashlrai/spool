@@ -10,7 +10,7 @@ import type { App } from './useSpool'
 import { Bars } from './Bars'
 import { atWork, inventory, ownLimit, tally, type Row } from './inventory'
 import { Empty, JobName, JobWorkers, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark } from './ui'
-import { FleetMap } from './Topology'
+import { FleetMap, mapAccount } from './Topology'
 import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
 import { Leftovers } from './Leftovers'
@@ -128,7 +128,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const states=[working(agents,all.length),local.length&&rangeCount(local.length,'persistent agent')+' with owner-local activity reports',reported.length&&rangeCount(reported.length,'persistent agent')+' with reported evidence'].filter(Boolean)
   const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all} local={local}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
-    map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
+    map:(agents.length>0||s.accounts?.some(mapAccount))&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       <FleetMap app={app} s={s} outside={app.outside} onPick={pick} onQueue={queue}/></section>,
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
       <SpoolRack s={s} now={app.now}/></section>,

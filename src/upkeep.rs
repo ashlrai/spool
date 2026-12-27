@@ -10,6 +10,7 @@ mod hosts;
 mod keep;
 mod self_update;
 pub(crate) mod tools;
+pub(crate) mod vendor;
 
 use crate::{
     Permissions,
@@ -774,8 +775,10 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             let policy = Policy::load(state, pool)?;
             let machines =
                 fleet::parallel(&hosts, |host| tools::inventory(state, pool, host, false));
+            let vendor_handoffs = vendor::status(state, &machines);
             let mut out = json!({"version":1,"spool":keep::report(Some((pool, state))),
                 "as_of":now(),"pool_sha256":hash(pool)?,"policy":policy,"machines":machines,
+                "vendor_handoffs":vendor_handoffs,
                 "tools":tools::TOOLS,"current":self_update::VERSION,"next_at":null,"last":null,"policy_sha256":null,
                 "source_supported":cfg!(all(target_os="macos",target_arch="aarch64"))});
             if let Some(p) = &policy {
@@ -843,7 +846,88 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fleet::Snapshot;
     use crate::store::now;
+
+    #[test]
+    fn status_explains_why_known_vendor_updates_stay_manual() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let pool: Pool = serde_json::from_value(json!({
+            "version":1, "default":"solo",
+            "groups":{"account":{"billing":"local","slots":1}},
+            "resources":{"worker":{"group":"account","units":1,"context_bytes":100,"command":["unused"]}},
+            "actions":{"solo":{"writer":"worker"}}
+        }))?;
+        pool.validate()?;
+        let status = || run(&pool, state, Action::Status(Scope::default()));
+        assert_eq!(status()?["vendor_handoffs"], json!({}));
+
+        let at = now();
+        let row = |detail, available: Value, observed_at| json!({"state":"manual","detail":detail,"manager":"app","current":"1.0","available":available,"observed_at":observed_at});
+        let report: tools::Report = serde_json::from_value(json!({
+            "version":1, "observed_at":at, "platform":"macos",
+            "tools":{
+                "devin-desktop":row("use_app_updater",Value::Null,at),
+                "grok-bot":row("use_app_updater",json!("1.0"),at),
+                "ollama":row("use_vendor_updater",json!("2.0"),at.saturating_sub(3600)),
+                "cursor":row("use_app_updater",json!("2.0"),at),
+                "chrome":row("use_app_updater",Value::Null,0),
+                "lm-studio":row("unsupported_platform",json!("2.0"),at)
+            }
+        }))?;
+        report.store(state, &pool, LOCAL)?;
+        let got = status()?;
+        assert_eq!(got["machines"][LOCAL]["tools"]["ollama"]["state"], "manual");
+        assert_eq!(
+            got["vendor_handoffs"],
+            json!({"local":[
+                {"tool":"ollama","detail":"use_vendor_updater",
+                    "current":"1.0","available":"2.0","status":"unknown","blocker":"stale_inventory"},
+                {"tool":"devin-desktop","detail":"use_app_updater",
+                    "current":"1.0","available":null,"status":"blocked","blocker":"missing_exact_version"},
+                {"tool":"grok-bot","detail":"use_app_updater",
+                    "current":"1.0","available":"1.0","status":"blocked","blocker":"not_newer_version"},
+                {"tool":"chrome","detail":"use_app_updater",
+                    "current":"1.0","available":null,"status":"unknown","blocker":"stale_inventory"},
+                {"tool":"cursor","detail":"use_app_updater",
+                    "current":"1.0","available":"2.0","status":"unknown","blocker":"authorization_unverified"}
+            ]})
+        );
+        let expect_blocked = |reason: &str| -> Result<()> {
+            let got = status()?;
+            let rows = &got["vendor_handoffs"][LOCAL];
+            assert_eq!(rows[0]["blocker"], "stale_inventory");
+            assert_eq!(rows[4]["tool"], "cursor");
+            assert_eq!(rows[4]["status"], "blocked");
+            assert_eq!(rows[4]["blocker"], reason);
+            Ok(())
+        };
+        let lease = using_tools(state)?;
+        expect_blocked("active_jobs_or_session")?;
+        let machines = [("peer".into(), got["machines"][LOCAL].clone())].into();
+        let remote = vendor::status(state, &machines);
+        assert_eq!(json!(remote["peer"]), got["vendor_handoffs"][LOCAL]);
+        drop(lease);
+
+        let path = state.join("capacity.json");
+        let mut ledger = Ledger::default();
+        ledger.pending.insert(
+            "synthetic".into(),
+            serde_json::from_value(json!({"groups":[],"step":0,"role":"writer","total_units":1}))?,
+        );
+        save(&path, &ledger)?;
+        expect_blocked("active_jobs_or_session")?;
+        ledger.pending.clear();
+        ledger
+            .sessions
+            .insert("synthetic".into(), ("account".into(), now() + 60));
+        save(&path, &ledger)?;
+        expect_blocked("active_jobs_or_session")?;
+        save(&path, &json!("not a ledger"))?;
+        expect_blocked("activity_unavailable")?;
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

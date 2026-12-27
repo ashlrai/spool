@@ -169,6 +169,11 @@ spool upkeep self off
 `status` says whether everything is current, or what waits and why. The page **Updates** in
 the app begins with the same. `update` looks now, tries a version again that failed, and says
 yes to one that waits for you.
+
+The JSON from `spool upkeep --json status` also lists `vendor_handoffs` by computer for
+software whose own updater must do the work. It distinguishes old or undated readings,
+missing or not-newer versions, active work, and unconfirmed access. A handoff is a reading
+only: it does not start an updater or assert that access has been granted.
 `off` is for good, also for later versions, until you run `spool upkeep self on`. Once Spool
 starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 

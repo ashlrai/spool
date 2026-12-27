@@ -961,3 +961,74 @@ test('accounts and models on the fleet map have the same rich tooltips as the si
   await expect(tip).toContainText('id-of-Opus 5.6')
   await shot(page,'map-account-tip')
 })
+
+
+test('fleet map shows unrouted organization credit and persistent evidence without invented threads',async({page})=>{
+  await page.setViewportSize({width:1280,height:900})
+  const org={...credit,workers:[],limits:[{...credit.limits[0],dollars:200,dollars_left:124}]}
+  const stale={...openai,fix:undefined,limits:[{...credit.limits[0],id:'old-credit',state:'old' as const,read_at:now-2*hour,dollars:100,dollars_left:62}]}
+  const dot=bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI',{state:'working',seen_at:now-40,open:[pull(12,'Reported')],activity:{source:'owner_local',at:now-5,until:now+115}})
+  const past=bot('instinct','Instinct','instinct','Instinct',{state:'working',seen_at:now-2*day,open:[pull(13,'Old report')]})
+  const unknown=bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'unseen'},'devin')
+  const {snapshot,look}=await open(page,{accounts:[claude,org,stale,dot,past,unknown]})
+  const map=page.getByRole('region',{name:'Fleet map'}),unrouted=map.getByRole('region',{name:'Accounts without observed worker routes'})
+  const anth=unrouted.getByRole('button',{name:/^Anthropic organization,/})
+  await expect(anth).toContainText('$124')
+  await expect(anth.locator('img')).toHaveAttribute('data-brand','anthropic')
+  const old=unrouted.getByRole('button',{name:/^OpenAI organization,/})
+  await expect(old).toContainText('Last reading, not current')
+  await expect(old).not.toContainText('$62')
+  await expect(old).not.toHaveAccessibleName(/\$62/)
+  snapshot.accounts![2].limits[0]={...stale.limits[0],state:'current',read_at:now+3600}
+  await look()
+  await expect(old).toContainText('Reading clock ahead, not current')
+  await expect(old).not.toHaveAccessibleName(/\$62/)
+  const active=unrouted.getByRole('button',{name:/^OpenAI Dot,/})
+  await expect(active).toContainText('Owner-local activity report')
+  await expect(active).toHaveAccessibleName(/provider session unverified/)
+  await expect(unrouted.getByRole('button',{name:/^Instinct,/})).toHaveAccessibleName(/work unconfirmed/)
+  const devinCard=unrouted.getByRole('button',{name:/^Devin Bot,/})
+  await expect(devinCard).toHaveAccessibleName(/shared limit not read/)
+  snapshot.accounts!.push({...devin,workers:[],limits:[{...devin.limits[0],read_at:now+3600}]});await look()
+  await expect(devinCard).toContainText('Shared allowance: Reading clock ahead, not current')
+  await expect(devinCard).not.toHaveAccessibleName(/78%/)
+  await expect(map.locator('.tpBox').getByRole('button',{name:/^OpenAI Dot,/})).toHaveCount(0)
+  await anth.focus();await expect(anth).toBeFocused();await page.keyboard.press('ArrowRight')
+  await expect(unrouted.getByRole('button',{name:/^OpenAI organization,/})).toBeFocused()
+  await page.setViewportSize({width:790,height:800})
+  await expect(unrouted).toBeVisible()
+  const fits=await unrouted.locator('.tpAccount').evaluateAll(cards=>cards.every(c=>c.scrollWidth<=c.clientWidth+1))
+  expect(fits).toBe(true)
+  // When the organization has a routed worker, the graph already displays it.
+  snapshot.accounts![1].workers=['anthropic'];snapshot.workers.anthropic={...snapshot.workers.claude,account:org.name,group:'anthropic'}
+  await look()
+  await expect(unrouted.getByRole('button',{name:/^Anthropic organization,/})).toHaveCount(0)
+  await expect(map.locator('.tpBox').getByRole('button',{name:/^Anthropic organization,/})).toHaveCount(1)
+})
+
+test('account-only fleet map has no fictitious computer or model route',async({page})=>{
+  await open(page,{accounts:[{...credit,workers:[]},bot('instinct','Instinct','instinct','Instinct',{state:'idle'})]})
+  const map=page.getByRole('region',{name:'Fleet map'})
+  await expect(map.getByRole('region',{name:'Accounts without observed worker routes'}).getByRole('button')).toHaveCount(2)
+  await expect(map.locator('.tpSpot,.tpLive,.tpWire')).toHaveCount(0)
+  await expect(map.locator('.tpScroll')).toBeHidden()
+  const anth=map.getByRole('button',{name:/^Anthropic organization,/});await anth.press('Enter',{timeout:3000})
+  await expect(page.getByRole('button',{name:'Usage',exact:true})).toHaveAttribute('aria-current','page')
+})
+
+
+test('fleet map preserves account cards when route names collide',async({page})=>{
+  const named={...credit,id:'named',name:'collision',workers:[]}
+  const routed={...credit,id:'collision',name:'Actual credit',workers:['anthropic']}
+  const sameOne={...credit,id:'same-one',name:'Same name',workers:[]}
+  const sameTwo={...credit,id:'same-two',name:'Same name',workers:[]}
+  const {snapshot,look}=await open(page,{accounts:[named,routed,sameOne,sameTwo,claude],workers:{anthropic:{account:'collision'},claude:{account:'Same name'},'claude-fable':{account:'Same name'}}})
+  const map=page.getByRole('region',{name:'Fleet map'}),unrouted=map.getByRole('region',{name:'Accounts without observed worker routes'})
+  await expect(unrouted.locator('[data-map-account="named"]')).toHaveCount(1)
+  await expect(unrouted.locator('[data-map-account="collision"]')).toHaveCount(0)
+  await expect(unrouted.locator('[data-map-account^="same-"]')).toHaveCount(2)
+  // With no worker membership, the ID/name collision cannot be resolved safely.
+  snapshot.accounts![1].workers=[];await look()
+  await expect(unrouted.locator('[data-map-account="named"]')).toHaveCount(1)
+  await expect(unrouted.locator('[data-map-account="collision"]')).toHaveCount(1)
+})

@@ -28,6 +28,46 @@ fn disabled_windows_require_one_complete_unambiguous_zero_snapshot() -> Result<(
 }
 
 #[test]
+fn a_late_collector_cannot_roll_back_the_default_model() -> Result<()> {
+    let window = json!({"kind":"observed","limit":100,"max_age_seconds":60});
+    let pool: Pool = serde_json::from_value(json!({
+        "version":1,"groups":{},"resources":{},"actions":{},"default":"test",
+        "windows":{"week":window,"day":window}
+    }))?;
+    let read = |at: u64, id: &str, model: &str, effort: &str| {
+        let offer = json!({"model":model,"effort":effort});
+        serde_json::from_value::<Collected>(json!({
+            "version":1,"observed_at":at,"windows":{(id):{"remaining_bps":9900,"reset_at":200}},
+            "models":{"codex":{"default":offer,(model):offer}}
+        }))
+    };
+    let start = Ledger::default();
+    let mut ledger = start.clone();
+    let astra = "gpt-6.3-astra";
+    let terra = "gpt-6.1-terra";
+    read(101, "week", astra, "medium")?.apply(&pool, &mut ledger, 101, &start)?;
+    let current = ledger.clone();
+    // A poll of the same window in the same second, and an older one of another window.
+    for (at, id) in [(101, "week"), (100, "day")] {
+        read(at, id, terra, "low")?.apply(&pool, &mut ledger, 102, &start)?;
+        assert_eq!(ledger.listed, current.listed);
+        assert_eq!(ledger.usage.remaining(&pool, id, 102)?, 99);
+    }
+    // A poll that saw the list can replace it in the same second. A later
+    // observation wins even if its poll started before the others.
+    for (at, before, model, effort) in [
+        (101, &current, terra, "low"),
+        (102, &start, "gpt-6.2-sol", "high"),
+    ] {
+        let next = read(at, "week", model, effort)?;
+        let expected = next.models["codex"].clone();
+        next.apply(&pool, &mut ledger, 102, before)?;
+        assert_eq!(ledger.listed["codex"].models, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn same_second_recovery_requires_a_poll_started_after_a_collector_failure() -> Result<()> {
     let pool: Pool = serde_json::from_value(json!({
         "version":1,"groups":{},"resources":{},"actions":{},"default":"test",

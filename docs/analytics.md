@@ -29,8 +29,8 @@ charts, in **Insights → Analytics**.
 
 In a row:
 
-- **Runs** counts a job once, however many calls it took. A job that two workers had is
-  in both rows, so do not add rows up.
+- **Runs** counts a job once, however many calls it took, also one that still works or
+  waits. A job that two workers had is in both rows, so do not add rows up.
 - **Verified** goes only to the worker whose own change passed. **Checks** counts every
   try that was checked, also those that failed.
 - **Handoffs out** were given up by this worker, and **Handoffs in** taken over from

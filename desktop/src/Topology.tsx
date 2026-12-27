@@ -1,5 +1,6 @@
 import { memo, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Bot, Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Monitor, Server } from 'lucide-react'
+import { glance, lacks, mateAllowance, mateActive, mateWork, spoken, tightest, said, mood } from './accounts'
 import { Brand, brandKey } from './brands'
 import { freshCompute, type ComputeReport, type ComputeSample } from './Compute'
 import { bestMode, inventory, stateOf, tally, type Row } from './inventory'
@@ -8,7 +9,7 @@ import { outsideOf } from './Outside'
 import { AccountTip } from './Pool'
 import { bytes } from './Storage'
 import { useTip } from './Tip'
-import type { Outside, Snapshot } from './types'
+import type { Account, Limit, Outside, Snapshot } from './types'
 import { Dot, IconButton, Mark, useWidth, WorkerMark } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
@@ -120,7 +121,7 @@ function MapSpot({n,i,active,query,s,now,used,sample,reading,slim,at,faded,say,o
   const [first]=n.rows,own=first.kind==='local'
   const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
   const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
-  const account=n.column===1?s.accounts?.find(a=>a.name===first.account||a.id===first.account||a.workers.includes(first.worker!)):undefined
+  const account=n.column===1?accountFor(s,first):undefined
   const model=n.column===0?sample?.model:null
   const known=n.column===0&&!!sample&&!reading
   const os=known&&sample?systems[sample.platform]:null
@@ -141,9 +142,40 @@ function MapSpot({n,i,active,query,s,now,used,sample,reading,slim,at,faded,say,o
   </button>
 }
 
+/** A balance or a teammate can be known without a worker route. No invented wire. */
+export const mapAccount=(a:Account)=>['Organization','API credit','Persistent agent'].includes(a.kind)
+function accountFor(s:Snapshot,r:Row){
+  const all=s.accounts??[],owners=all.filter(a=>r.worker&&a.workers.includes(r.worker))
+  if(owners.length===1)return owners[0]
+  // An explicit ID can resolve multiple memberships; a display name cannot.
+  if(owners.length>1){const byId=owners.filter(a=>a.id===r.account);return byId.length===1?byId[0]:undefined}
+  // Some workers only provide an account name. Do not choose between duplicate
+  // names, or a name that collides with a different account's ID.
+  const named=all.filter(a=>r.account&&(a.id===r.account||a.name===r.account))
+  return named.length===1?named[0]:undefined
+}
+const readingWarning=(l:Limit|undefined,now:number)=>l&&(l.read_at!=null&&l.read_at>now?'Reading clock ahead, not current':l.state==='old'?'Last reading, not current':(l.resets_at??l.ends_at??Infinity)<=now&&l.state==='current'?'Reading expired':null)
+function UnroutedAccount({app,s,a}:{app:App;s:Snapshot;a:Account}){
+  const now=app.now,allowance=mateAllowance(a,s.accounts,false,now),l=tightest(a)
+  const {known,word}=glance(a,now,false,0,allowance)
+  const parent=s.accounts?.find(o=>o.id===a.uses),sharedWarning=readingWarning(parent&&tightest(parent),now)
+  const warning=readingWarning(l,now)??(!l&&sharedWarning?'Shared allowance: '+sharedWarning:undefined)
+  const balance=warning??(l?(l.state==='unread'?'Not read':said(l,false)):allowance?.says)
+  // Do not repeat an expired/future amount as if it were spendable in the accessible name.
+  const facts=warning?mateWork(a,now):spoken(a,now,false,allowance).replace(a.name+', ','')
+  const presence=a.kind==='Persistent agent'&&(mateActive(a,now)?'Owner-local activity report':mood(a,now))
+  const help=lacks(a)?.[0]
+  const detail=[presence||(warning?help:known||word), presence&&help, balance].filter(Boolean).join(', ')||'Not read'
+  const tip=useTip(()=><>{(warning||sharedWarning)&&<p className="warn">{warning??('Shared allowance: '+sharedWarning)}. Any amounts below for that reading are historical or unconfirmed.</p>}<AccountTip s={s} a={a} now={now} used={false}/></>)
+  return <button className="tpAccount" data-map-account={a.id} aria-label={[a.name,detail,facts,'No observed worker route. Show usage'].filter(Boolean).join(', ')} {...tip} onClick={()=>app.navigate('usage')}>
+    <Brand id={a.mark??'local'} size={20}/><span><b>{a.name}</b><small>{detail}</small></span>
+  </button>
+}
+
 type Props={app:App;s:Snapshot;outside:Outside[];query?:string;shown?:Set<string>;onPick:(query:string)=>void;onQueue:()=>void}
 export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPick,onQueue}:Props){
   const rows=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s])
+  const unrouted=useMemo(()=>{const routed=new Set(rows.map(r=>accountFor(s,r)?.id));return [...new Map((s.accounts??[]).filter(a=>mapAccount(a)&&!routed.has(a.id)).map(a=>[a.id,a])).values()]},[rows,s])
   const {spots,wires,shared,height}=useMemo(()=>draw(rows),[rows])
   /** By worker, what the person does with its account outside Spool. A session is on this computer only. */
   const yours=useMemo(()=>new Map(rows.filter(r=>r.host==='This computer').flatMap(r=>{
@@ -181,7 +213,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
     if(next>=0)box.current!.querySelector<HTMLElement>('[data-spot="'+next+'"]')?.focus()
   }
   return <div className="tpMap">
-    <div className="tpScroll" style={{maxHeight:open?undefined:tallest}}>
+    <div className="tpScroll" style={{maxHeight:open?undefined:tallest}} hidden={!rows.length}>
       <div className="tpBox" ref={box} style={{height}} role="group" aria-label="Fleet map. The arrow keys move between computers, tools and models." onKeyDown={keys} onPointerLeave={()=>setOver(null)}>
         <svg width={width} height={height} aria-hidden>
           {spots.filter(n=>n.column===0).map(n=><path key={n.key} className={'tpWire'+faded(n.rows)} d={'M58 '+mid+bend(58,mid,at(n).x,n.y)}/>)}
@@ -221,5 +253,11 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
       {rows.some(r=>r.left?.share!=null)&&<span>A thicker thread has more left.</span>}
       {height>tallest&&<><span className="push"/><IconButton icon={open?ChevronsDownUp:ChevronsUpDown} text={open?'Show less of the map':'Show the whole map'} run={()=>setOpen(!open)}/></>}
     </div>
+    {!!unrouted.length&&<section className="tpUnrouted" aria-label="Accounts without observed worker routes">
+      <header><b>Beyond worker routes</b><small>Credit and agent evidence, without an observed worker route.</small></header>
+      <div onKeyDown={e=>{const step=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!step)return
+        const list=[...e.currentTarget.querySelectorAll<HTMLButtonElement>('.tpAccount')],i=list.indexOf(e.target as HTMLButtonElement)
+        if(i<0)return;e.preventDefault();list[i+step]?.focus()}}>{unrouted.map(a=><UnroutedAccount key={a.id} app={app} s={s} a={a}/>)}</div>
+    </section>}
   </div>
 })
