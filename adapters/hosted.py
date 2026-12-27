@@ -491,10 +491,12 @@ def pull_request(items, field, remote):
         return
     base = "https://github.com/"
     expected = None
+    previous = None
     for item in items:
         link = item.get(field) if isinstance(item, dict) else None
-        if not isinstance(link, str) or not link.startswith(base):
+        if not isinstance(link, str) or not link.startswith(base) or link == previous:
             continue
+        previous = link
         if expected is None:
             expected = repository(remote).casefold() + "/pull/"
             end = len(base) + len(expected)
