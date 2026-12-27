@@ -390,6 +390,10 @@ def python_sdks():
                     ):
                         found.add(PYTHON[name])
                         markers.add(lower)
+                        # A first word with no SDK left to find needs no more parsing.
+                        prefixes = {
+                            name.split("_")[0] for name in PYTHON if PYTHON[name] not in found
+                        }
 
     return sdks(found)
 
