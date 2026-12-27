@@ -427,6 +427,21 @@ test("reads the banked weekly item and boost once, and only on an opted-in usage
   assert.equal(run("claude", [p], opts), null);
 });
 
+test("offer capture does not take promotion text from controls", () => {
+  const message = "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.";
+  for (const control of [button(message), element("a", {}, [], message),
+    element("div", { role: "button" }, [], message), element("div", { role: "link" }, [], message)]) {
+    const p = panel();
+    const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
+      [control], message);
+    gift.parentElement = p;
+    p.children.push(gift);
+    const offer = run("claude", [p], { offers: true }).offer;
+    assert.equal(offer.boost_until, "");
+    assert.equal(offer.claim_by, "");
+  }
+});
+
 test("Claude usage skips offer controls when offers are off", () => {
   const p = panel();
   let checks = 0;
