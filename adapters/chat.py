@@ -1016,9 +1016,8 @@ class Email:
             subject = "Re: " + subject
         m["Subject"], m["To"] = subject, chat
         m["From"], m["Reply-To"] = f"Spool <{self.me}>", f"Spool <{self.tagged}>"
-        letter_id = make_msgid("spool", self.me.partition("@")[2])
         # These stop this program, and other automatic ones, from answering.
-        m["Message-ID"], m["X-Spool"], m["Auto-Submitted"] = letter_id, "1", "auto-replied"
+        m["Message-ID"], m["X-Spool"], m["Auto-Submitted"] = make_msgid("spool", self.me.partition("@")[2]), "1", "auto-replied"
         if reply and re.fullmatch(r"<[!-;=?-~]{3,250}>", reply):
             m["In-Reply-To"] = m["References"] = reply
         m.set_content(text)
