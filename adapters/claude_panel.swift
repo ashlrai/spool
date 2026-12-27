@@ -72,8 +72,7 @@ func regexMatches(_ value: String, _ pattern: String, cache: inout [String:NSReg
 }
 func matches(_ value: String, _ pattern: String) -> Bool { regexMatches(value,pattern,cache:&knownPatterns) }
 func children(_ n: AXUIElement) throws -> [AXUIElement] {
-    let raw = try attr(n, "AXChildren").unwrap()
-    let nodes = try (raw as? [AXUIElement]).unwrap()
+    let nodes = try (attr(n, "AXChildren") as? [AXUIElement]).unwrap()
     try check(nodes.count <= 512)
     return nodes
 }
