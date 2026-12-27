@@ -682,6 +682,22 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.assertTrue(self.read.called)
 
+    def test_terminated_adapter_stops_swift_child_too(self):
+        previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+
+        def terminate(*args):
+            handler = signal.getsignal(signal.SIGTERM)
+            self.assertTrue(callable(handler))
+            handler(signal.SIGTERM, None)
+
+        self.select.side_effect = terminate
+        with self.assertRaises(SystemExit) as stopped:
+            desktop.read_rows()
+        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
     def test_timed_out_reader_that_already_exited_still_reports_timeout(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.killpg.side_effect = ProcessLookupError()

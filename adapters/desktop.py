@@ -117,6 +117,10 @@ def regular_file(path):
     return True
 
 
+def exit_on_signal(number, _frame):
+    raise SystemExit(128 + number)
+
+
 def read_rows():
     global TOOLS_READY
     import subprocess
@@ -147,6 +151,10 @@ def read_rows():
         raw = bytearray()
         monotonic = time.monotonic
         deadline = monotonic() + 15
+        # The reader's new session misses a SIGTERM sent to this adapter, so unwind and stop it.
+        previous = signal.getsignal(signal.SIGTERM)
+        if previous == signal.SIG_DFL:
+            signal.signal(signal.SIGTERM, exit_on_signal)
         try:
             try:
                 fd = child.stdout.fileno()
@@ -183,6 +191,9 @@ def read_rows():
             except (ProcessLookupError, PermissionError):
                 pass
             raise
+        finally:
+            if previous == signal.SIG_DFL:
+                signal.signal(signal.SIGTERM, previous)
         if code < 0:
             raise Failure(
                 "No display reading. The macOS reader was terminated by a signal. "
