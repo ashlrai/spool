@@ -413,6 +413,8 @@ class Mission:
                 try:
                     entry = entries.get(path) or seen.get(path) or updates.get(path)
                     if entry is None:
+                        if ("unreadable", path) in seen:
+                            raise PermissionError()
                         if ("missing", path) in seen:
                             raise FileNotFoundError()
                         mark = seen["rejected", path] if ("rejected", path) in seen else stamp(path)
@@ -438,6 +440,9 @@ class Mission:
                         raise ValueError()
                     marks.append(entry)
                     entries[path] = entry
+                except PermissionError:
+                    seen["unreadable", path] = True
+                    raise
                 except (FileNotFoundError, NotADirectoryError):
                     seen["missing", path] = True
                     self.missing = path

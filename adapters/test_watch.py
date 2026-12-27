@@ -1539,6 +1539,22 @@ class WatchTests(unittest.TestCase):
             [c.args[0] for c in stat.call_args_list].count(self.source), 1
         )
 
+    def test_shared_unreadable_source_is_read_once_per_tick(self):
+        pins = watch.Pins()
+        missions = [watch.Mission(self.mission, pins, {}) for _ in range(20)]
+        self.source.write_text("changed")
+        with patch.object(watch, "fingerprint", side_effect=PermissionError()) as read:
+            for tick in range(2):
+                seen = {}
+                for mission in missions:
+                    self.assertIsNone(mission.sample(seen))
+                    self.assertEqual(mission.unstable_reason, "input_unreadable")
+                self.assertEqual(read.call_count, tick + 1)
+        seen = {}
+        for mission in missions:
+            self.assertIsNotNone(mission.sample(seen))
+        self.assertFalse(self.calls.exists())
+
     def test_missions_sharing_an_oversized_source_stat_it_once_per_tick(self):
         self.source.write_bytes(b"x" * (watch.MAX + 1))
         pins = watch.Pins()
