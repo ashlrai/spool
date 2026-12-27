@@ -1539,6 +1539,17 @@ class DevinCommandTests(unittest.TestCase):
                 [["--help"], ["auth", "status", "--process-model", "in-process"]],
             )
 
+    def test_sign_in_request_never_fetches_the_model_catalog(self):
+        for status in ("Please sign in", "Please log in", "Sign-in required", "Login required"):
+            self.account = f"Signed in\nPlan: Max\n{status}\n"
+            self.args.clear()
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                devin.permit(HIGH)
+            self.assertEqual(
+                self.args,
+                [["--help"], ["auth", "status", "--process-model", "in-process"]],
+            )
+
     def test_sign_in_question_never_fetches_the_model_catalog(self):
         for status in (
             "Signed in?", "Status: Logged in ?", "Signed in: ?", "Status: Logged in : ?"
