@@ -520,6 +520,15 @@ export function executable(directories, windows, found = {}) {
   }
 }
 
+// Undefined for a path that is missing or cannot be looked at.
+function stats(path) {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 function windowsShim(directories) {
   const seen = new Set();
   for (const dir of directories) {
@@ -556,13 +565,7 @@ async function main() {
         "and include it in env for this collector in pool.json.",
     );
   }
-  const HOME = homes.find((dir) => {
-    try {
-      return statSync(dir).isDirectory();
-    } catch {
-      return false;
-    }
-  });
+  const HOME = homes.find((dir) => stats(dir)?.isDirectory());
   if (!HOME) {
     throw told(
       `Claude Code cannot find your sign-in because ${name} does not name an existing folder. ` +
@@ -581,14 +584,7 @@ async function main() {
           "and include PATH in env for this collector in pool.json.",
       );
     }
-    const denied = !windows && found.refused?.some((candidate) => {
-      try {
-        return statSync(candidate).isFile();
-      } catch {
-        return false;
-      }
-    });
-    if (denied) {
+    if (!windows && found.refused?.some((candidate) => stats(candidate)?.isFile())) {
       throw told(
         "Could not start claude because your user may not run its file on PATH. Run chmod +x on that " +
           "file or install Claude Code again, then run spool usage --refresh.",
