@@ -321,18 +321,25 @@ def setup(worker_sha256, expected, payload_hex):
         flags = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW
         parts = home.split("/")
         parent = None
+        unsafe = []
         try:
             for depth, part in enumerate(("/", *parts[1:-1])):
                 parent = os.open(part, flags, dir_fd=parent)
                 handles.callback(os.close, parent)
                 info = os.fstat(parent)
                 if info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022 and not info.st_mode & 0o1000:
-                    raise Unsafe(f"{'/'.join(parts[:depth + 1]) or '/'} is above HOME and must be owned by you or root, "
-                                 "and not writable by group or others unless sticky; fix it, then retry")
+                    unsafe.append(f"{'/'.join(parts[:depth + 1]) or '/'} is above HOME and must be owned by you or root, "
+                                  "and not writable by group or others unless sticky; fix it, then retry")
             root, root_id = directory("~", parts[-1], parent)
-        except FileNotFoundError:
-            require(lookup(None, home) is not None)
-            raise
+        except Unsafe as error:
+            unsafe.extend(error.args)
+        except OSError as error:
+            if not unsafe:
+                require(not isinstance(error, FileNotFoundError) or lookup(None, home) is not None)
+                raise
+        # Name them all at once, so that one repair is enough.
+        if unsafe:
+            raise Unsafe(*unsafe)
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
@@ -474,7 +481,8 @@ def main(worker_sha256, expected, payload_hex):
         status, installed, backup = "unsafe", None, None
         with suppress(OSError, ValueError):
             # A folder name can hold a newline or a terminal escape. Neither may reach a log.
-            print("".join(char if char.isprintable() else ascii(char)[1:-1] for char in str(error)), file=sys.stderr)
+            for line in error.args:
+                print("".join(char if char.isprintable() else ascii(char)[1:-1] for char in line), file=sys.stderr)
     except (OSError, ValueError, ImportError, AttributeError, NotImplementedError, subprocess.SubprocessError) as error:
         status, installed, backup = "unsafe", None, None
         if getattr(error, "errno", None) in (errno.ENOSPC, errno.EDQUOT):

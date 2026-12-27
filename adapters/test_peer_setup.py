@@ -781,6 +781,32 @@ class PeerSetupTests(unittest.TestCase):
             shared.chmod(0o700)
             self.call("missing")
 
+    def test_one_check_names_every_unsafe_folder_on_the_way_to_home(self):
+        shared = []
+        path = self.home
+        for step in range(10):
+            path = path / f"shared{step}"
+            path.mkdir()
+            path.chmod(0o777)
+            shared.append(path)
+        place = path / "place"
+        place.mkdir()
+        place.chmod(0o770)
+        above = [str(folder) for folder in shared]
+        # A HOME that is missing must not hide the folders above it.
+        for home, unsafe in ((path / "missing", above), (place, above + ["~"])):
+            stream = io.StringIO()
+            with patch.dict(os.environ, {"HOME": str(home)}), redirect_stderr(stream):
+                self.call("unsafe")
+            named = [line.partition(" is above ")[0].partition(" must be ")[0]
+                     for line in stream.getvalue().splitlines()]
+            self.assertEqual(named, unsafe)
+        self.assertEqual(list(place.iterdir()), [])
+        for folder in (*shared, place):
+            folder.chmod(0o700)
+        with patch.dict(os.environ, {"HOME": str(place)}):
+            self.call("missing")
+
     def test_a_folder_name_cannot_forge_a_line_or_control_a_terminal(self):
         shared = self.home / "shared\nforged\x1b[2J"
         place = shared / "place"
