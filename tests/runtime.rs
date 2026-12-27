@@ -221,6 +221,26 @@ print(json.dumps(dict(brief="proposal", edits=dict(code="new" if "wrong" in req[
 }
 
 #[test]
+fn repeated_failed_edit_does_not_repeat_the_check() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(3);
+    p.pool["resources"]["a"]["command"] = json!([
+        "printf", "%s", r#"{"brief":"same edit","edits":{"code":"wrong"}}"#
+    ]);
+    let count = p.root().join("checks");
+    fs::write(
+        p.root().join("check"),
+        format!("echo x >> '{}'\ngrep -qx new code", count.display()),
+    )
+    .unwrap();
+    let result = p.run(1);
+    assert_eq!(result["units"], 3);
+    assert_eq!(result["status"], "failed");
+    assert_eq!(fs::read_to_string(count).unwrap().lines().count(), 2);
+}
+
+#[test]
 fn failed_infrastructure_can_resume_without_a_second_worker_call() {
     let p = Project::new();
     let flag = p.root().join("offline");
