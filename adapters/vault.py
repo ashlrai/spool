@@ -514,17 +514,7 @@ class Door(BaseHTTPRequestHandler):
                 raise Refused(error.status, why) from None
             if chunked:
                 send(b"0\r\n\r\n")
-            try:
-                answer = upstream.getresponse()
-            except (ConnectionError, ssl.SSLEOFError):
-                # An idle connection can close just as it is used again. A read is safe to repeat.
-                if not reused or self.command not in ("GET", "HEAD", "OPTIONS") or chunked or any(map(int, lengths)):
-                    raise
-                upstream.close()
-                upstream = connect(host)
-                upstream.connect()
-                send_head(upstream)
-                answer = upstream.getresponse()
+            answer = upstream.getresponse()
             # A service may quote any key it knows, not only the one it was sent.
             try:
                 self.back(answer, host, pairs)

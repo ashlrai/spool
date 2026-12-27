@@ -1820,7 +1820,7 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 502)
         self.assertIn("check whether it acted before trying again", error)
 
-    def test_a_read_is_asked_again_when_a_reused_connection_gives_no_answer(self):
+    def test_a_read_without_an_answer_on_a_reused_connection_is_uncertain(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
         self.addCleanup(right.close)
@@ -1832,9 +1832,13 @@ class VaultTests(unittest.TestCase):
         stale = Stale(self.host, timeout=10)
         stale.sock = left
         self.door.pool[self.host] = [stale]
-        reply = self.ask(Authorization=TICKET)
-        self.assertEqual(reply.status, 200)
-        self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+        with patch.object(vault, "connect", wraps=vault.connect) as connect:
+            reply = self.ask(Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("check whether it acted before trying again", error)
+        self.assertIn(b"GET /v1/x?q=1 HTTP/1.1", right.recv(4096))
+        connect.assert_not_called()
         self.assertIsNone(stale.sock)
 
     def test_a_stale_pooled_connection_is_not_retried_for_a_post(self):
