@@ -13,6 +13,7 @@ const marker = source => "paused." + source;
 const incognitoMarker = source => "incognito." + source;
 const paused = "paused. The dashboard tab was used or changed. Check sign-in, then toggle off and on.";
 const pausedIncognito = "paused. Chrome opened an incognito tab. Open a normal Chrome window, then toggle off and on.";
+const retry = "It retries automatically. If it continues, restart Chrome.";
 const owned = new Map();
 const waiting = new Map();
 let generation = 0;
@@ -252,9 +253,8 @@ async function sample(profile, ticket) {
     if (!reply || typeof reply !== "object" || typeof reply.ok !== "boolean") throw new Error();
     if (open) return note;
     if (lease.denied) return "dashboard unavailable. Site access is off. In chrome://extensions, open Spool Usage details and allow site access.";
-    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically. If it continues, restart Chrome.";
-    if (lease.timedOut) return "dashboard unavailable. The page stayed unreadable or kept changing for 15 seconds. " +
-      "It retries automatically. If it continues, restart Chrome.";
+    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. " + retry;
+    if (lease.timedOut) return "dashboard unavailable. The page stayed unreadable or kept changing for 15 seconds. " + retry;
     if (!reading) {
       const setting = profile.source === "claude" ? "the time zone" :
         profile.source === "grok" ? "the account text" : "the account text and time zone";
@@ -276,7 +276,7 @@ async function display(ticket, enabled, results = [], clicked = false) {
   const text = enabled === null || results.some(status => status !== "accepted") ? "!" : enabled ? "ON" : "OFF";
   // Without a click the next alarm reads the setting again. A click then would stop a reader that is on.
   const head = enabled === null ? "unknown. The setting could not be read or saved. " +
-    (clicked ? "Click again." : "It retries automatically. If it continues, restart Chrome.") :
+    (clicked ? "Click again." : retry) :
     enabled ? "on. Click to stop." : "off. Click to start.";
   const lines = results.map((status, i) => SPOOL.profiles[i].source + ": " + status);
   const title = ["Spool usage " + head, ...lines].join("\n");
@@ -300,8 +300,7 @@ async function poll(ticket) {
       return;
     }
     const results = await Promise.all(SPOOL.profiles.map(profile =>
-      sample(profile, ticket).catch(() =>
-      "browser storage unavailable. It retries automatically. If it continues, restart Chrome.")));
+      sample(profile, ticket).catch(() => "browser storage unavailable. " + retry)));
     await display(ticket, true, results);
   } finally {
     if (polling === ticket) polling = null;
