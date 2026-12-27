@@ -680,6 +680,38 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(said["id"], "0199-synthetic")
         self.assertEqual(sum(read), path.stat().st_size)
 
+    def test_codex_start_copies_no_log_bytes_without_a_rare_line_end(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        translated, real = [], Path.open
+
+        class Counted(bytes):
+            def translate(self, table):
+                translated.append(len(self))
+                return super().translate(table)
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+                file.read = lambda *most: Counted(inner(*most))
+            return file
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write((b"x" * 4095 + b"\n") * 16)
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(Path, "open", opened):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+        self.assertEqual(translated, [])
+
     def test_codex_start_recognizes_a_rare_line_end_without_more_output(self):
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
         now = [0.0]

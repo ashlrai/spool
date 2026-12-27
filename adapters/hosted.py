@@ -266,7 +266,9 @@ def codex_start(args, job):
         while True:
             over, got = run.poll() is not None, False
             while True:
-                chunk = log.read(1 << 16).translate(NEWLINES)
+                chunk = log.read(1 << 16)
+                if RARE_ENDS.search(chunk):
+                    chunk = chunk.translate(NEWLINES)
                 if not chunk:
                     if not over:
                         over = run.poll() is not None
