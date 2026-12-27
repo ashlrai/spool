@@ -1343,6 +1343,12 @@ fn cleanup_timeout_after_preparation_panic_says_cleanup_hung() {
 }
 
 #[test]
+#[should_panic(expected = "reader timeout is zero; pass a positive duration")]
+fn a_zero_reader_timeout_names_the_limit_to_correct() {
+    odd::each_within(vec!["[1]"], |_| true, std::time::Duration::ZERO);
+}
+
+#[test]
 fn subsecond_timeout_reports_the_actual_limit_instead_of_zero_seconds() {
     use std::{
         sync::{Arc, Condvar, Mutex},

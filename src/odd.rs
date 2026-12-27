@@ -472,6 +472,10 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             !valid.is_empty(),
             "no valid examples were given; pass at least one valid example"
         );
+        assert!(
+            !patience.is_zero(),
+            "reader timeout is zero; pass a positive duration"
+        );
     }));
     if let Err(error) = checked {
         // No reader ran, so later panics here are no easier to trust than before.
