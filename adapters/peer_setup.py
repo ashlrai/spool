@@ -233,10 +233,13 @@ def publish(folder, name, payload, previous, guard):
         # A later writer can replace or edit either name. Keep its bytes.
         with suppress(Changed, OSError, ValueError):
             item = lookup(folder, stage)
-            # An empty file has no bytes to keep, and read refuses it.
-            if (cleanup and item and stamp(item) == cleanup[0]
-                    and (not item.st_size or read(folder, stage) == cleanup)):
-                os.unlink(stage, dir_fd=folder)
+            if cleanup and item:
+                # An empty file has no bytes to keep, and read refuses it.
+                if stamp(item) == cleanup[0] and (not item.st_size or read(folder, stage) == cleanup):
+                    os.unlink(stage, dir_fd=folder)
+                else:
+                    # Pruning removes stage names, so bytes that stay need another one.
+                    move(folder, stage, stage + ".changed", False)
 
 
 def works():

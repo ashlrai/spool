@@ -1699,8 +1699,24 @@ class PeerSetupTests(unittest.TestCase):
         finally:
             os.close(fd)
         self.assertFalse(self.worker.exists())
-        self.assertEqual(list(self.folder.iterdir()), stages)
-        self.assertEqual(stages[0].read_bytes(), edited)
+        kept = stages[0].with_name(stages[0].name + ".changed")
+        self.assertEqual(list(self.folder.iterdir()), [kept])
+        self.assertEqual(kept.read_bytes(), edited)
+
+    def test_a_late_edit_of_the_old_worker_survives_pruning(self):
+        self.prior()
+        original = os.fsync
+        folder = self.folder.stat()
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), folder) and self.worker.read_bytes() == NEW:
+                next(self.folder.glob(".worker-stage-*")).write_bytes(b"late edit")
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        kept = [path.read_bytes() for path in self.folder.glob(".worker-stage-*.changed")]
+        self.assertEqual(kept, [b"late edit"])
 
     def test_an_incomplete_stage_file_is_removed(self):
         self.prior()
