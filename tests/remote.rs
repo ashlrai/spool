@@ -694,6 +694,27 @@ fn a_code_works_once_and_dies_after_five_guesses() {
 }
 
 #[test]
+fn a_code_does_not_stay_open_after_the_clock_was_set_back() {
+    let factory = Factory::new(&[]);
+    let code = factory.pair_code();
+    // It was made while the clock ran a day ahead.
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    book["pairing"]["expires_at"] = json!(Chat::now() + 86_400);
+    fs::write(&path, book.to_string()).unwrap();
+
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
+    let body = json!({"code":code,"name":"Phone"});
+    let (status, said) = factory.post("/api/pair", "", body);
+    assert_eq!(status, 403, "{said}");
+    // A new code works.
+    factory.join();
+}
+
+#[test]
 fn a_code_is_accepted_with_any_dash_a_phone_puts_in_it() {
     let factory = Factory::new(&[]);
     // A non-breaking hyphen, an en dash and an em dash.

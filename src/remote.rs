@@ -153,6 +153,15 @@ struct Pairing {
     attempts: u8,
 }
 
+impl Pairing {
+    /// A clock that was set back must not keep a code open for longer. A small
+    /// correction does no harm.
+    fn valid(&self) -> bool {
+        let left = self.expires_at.saturating_sub(now());
+        self.attempts > 0 && (1..=2 * PAIR_SECONDS).contains(&left)
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Book {
@@ -589,9 +598,7 @@ fn devices(state: &Path) -> Result<Value> {
                 "paired_at":d.paired_at, "seen_at":d.seen_at})
         })
         .collect();
-    let pairing = book
-        .pairing
-        .filter(|p| p.expires_at > now() && p.attempts > 0);
+    let pairing = book.pairing.filter(Pairing::valid);
     let more = rows.is_empty().then_some("spool remote pair");
     Ok(json!({
         "version":1, "serving":serving(state), "devices":rows, "more":more,
@@ -984,7 +991,7 @@ impl Server {
             let Some(open) = &mut book.pairing else {
                 return Ok(false);
             };
-            if open.expires_at <= now() || open.attempts == 0 {
+            if !open.valid() {
                 book.pairing = None;
                 return Ok(false);
             }
