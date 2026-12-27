@@ -325,6 +325,7 @@ class Mission:
                 seen_dirs.add(parent)
             self.dirs.extend(reversed(chain))
         self.definition = self.last_error = self.settled = self.pending = None
+        self.missing = None
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
         self.cache = pins.cache
@@ -341,22 +342,32 @@ class Mission:
         """Only source files can be transiently absent during an editor save."""
         updates = {}
         try:
+            if self.missing is not None:
+                try:
+                    stamp(self.missing)
+                except (OSError, ValueError, RuntimeError):
+                    return None
+                self.missing = None
             self.check_dirs(seen)
             marks = []
             remaining = MAX
             for path in self.sources:
-                entry = seen.get(path) or updates.get(path)
-                if entry is None:
-                    mark = stamp(path)
-                    require(mark[2] <= remaining and mark[5] == 1)
-                    if (entry := self.cache.get(path)) is None or entry[0] != mark:
-                        entry = fingerprint(path, None, mark)
-                        updates[path] = entry
-                    else:
-                        seen[path] = entry
-                remaining -= entry[0][2]
-                require(remaining >= 0 and entry[0][5] == 1)
-                marks.append(entry)
+                try:
+                    entry = seen.get(path) or updates.get(path)
+                    if entry is None:
+                        mark = stamp(path)
+                        require(mark[2] <= remaining and mark[5] == 1)
+                        if (entry := self.cache.get(path)) is None or entry[0] != mark:
+                            entry = fingerprint(path, None, mark)
+                            updates[path] = entry
+                        else:
+                            seen[path] = entry
+                    remaining -= entry[0][2]
+                    require(remaining >= 0 and entry[0][5] == 1)
+                    marks.append(entry)
+                except (FileNotFoundError, NotADirectoryError):
+                    self.missing = path
+                    raise
         except (OSError, ValueError, RuntimeError):
             marks = None
         # Keep what was read even if a later file failed, or every tick reads it again.

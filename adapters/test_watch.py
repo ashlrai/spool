@@ -1286,6 +1286,18 @@ class WatchTests(unittest.TestCase):
                 self.assertIsNone(mission.sample({}))
         self.assertEqual(read.call_count, 1)
 
+    def test_missing_source_does_not_restat_the_others_every_tick(self):
+        other = self.source.parent / "b"
+        other.write_text("ok")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b", "b"])))
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+        other.unlink()
+        with patch.object(watch, "stamp", wraps=watch.stamp) as stat:
+            for _ in range(100):
+                self.assertIsNone(mission.sample({}))
+        self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.source), 1)
+
     def test_idle_ticks_do_not_rehash_settled_sources(self):
         ticks = iter(range(1, 6))
         clock = SimpleNamespace(sleep=lambda _: next(ticks))
