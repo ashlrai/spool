@@ -288,6 +288,20 @@ class DevinCatalogTests(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertEqual(devin.parse_plan(text), "unknown")
 
+    def test_completed_terminal_strings_cannot_hide_status_lines(self):
+        for start, end in (
+            ("\x1b]0;devin", "\x07"),
+            ("\x1b]0;devin", "\x1b\\"),
+            ("\x9d0;devin", "\x9c"),
+            ("\x1b_", "\x1b\\"),
+            ("\x1bP", "\x1b\\"),
+            ("\x90", "\x9c"),
+        ):
+            for newline in ("\n", "\r"):
+                text = f"Logged in\nPlan: Max\n{start}{newline}Signed out{end}"
+                with self.subTest(text=text):
+                    self.assertEqual(devin.parse_plan(text), "unknown")
+
     def test_cursor_moves_cannot_join_words_and_hide_signout_evidence(self):
         for status in ("Signed\x1b[1Cout", "Not\x1b[5Gsigned in", "Session\x9b2Cexpired"):
             with self.subTest(status=status):

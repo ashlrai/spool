@@ -73,7 +73,7 @@ def parse_plan(text):
         plain = re.sub(
             r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|((?=\x1b)|$))|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|((?=\x1b)|$))|\x1b[ -/]*[0-~]",
             # An unfinished string may hide sign-out evidence, so it must not just vanish.
-            lambda m: "\x00" if m.lastindex else " " if m[0].startswith(("\x1b[", "\x9b")) and m[0][-1] in "CG" else "",  # C and G move along the line.
+            lambda m: "\x00" if m.lastindex or "\n" in m[0] or "\r" in m[0] else " " if m[0].startswith(("\x1b[", "\x9b")) and m[0][-1] in "CG" else "",  # C and G move along the line.
             text,
         )
     if not plain.isascii() and not plain.translate(DROP_WHITESPACE).isprintable():
