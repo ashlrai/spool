@@ -880,6 +880,27 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(result["after"], rows[-1]["ts"])
         self.assertTrue(pages[1]["more"])
 
+    def test_a_reply_from_the_far_future_never_moves_the_saved_cursor(self):
+        root, future = "1700000000.000001", "999999999999.000000"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        for subtype in (None, "tombstone"):
+            calls = []
+
+            def call(action, msg, digest=None, data=None, calls=calls):
+                calls.append(action)
+                if action == "thread":
+                    return packet
+                return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+            rows = [dict(ts=root, text=BODY),
+                    dict(ts=future, thread_ts=root, text="answer", subtype=subtype)]
+            with self.subTest(subtype=subtype), patch.object(bus, "connected", return_value=USER), \
+                    patch.object(bus, "api", return_value={"messages": rows}):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+                self.assertEqual(calls, ["thread"])
+
     def test_action_replies_do_not_block_later_replies(self):
         root, action, answer = (f"1700000000.00000{n}" for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
