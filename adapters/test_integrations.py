@@ -1491,6 +1491,17 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.main([]), 1)
         self.assertIn("Integration inventory was not written.", err.getvalue())
 
+    def test_closed_error_stream_keeps_messages_off_the_report_output(self):
+        out = io.StringIO()
+        with (
+            patch("integrations.inventory", side_effect=RuntimeError(PRIVATE)),
+            redirect_stderr(None),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(scan.main([PRIVATE]), 2)
+            self.assertEqual(scan.main([]), 1)
+        self.assertEqual(out.getvalue(), "")
+
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
         for args, expected in [
             (["--refresh"], "Run python3 -I -S integrations.py to check local SDKs only."),

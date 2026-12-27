@@ -681,12 +681,15 @@ def inventory(refresh):
     return dict(version=1, observed_at=int(time.time()), refresh=refresh, sources=sources)
 
 
+def complain(message):
+    # print(file=None) writes to stdout, which carries only the report.
+    if sys.stderr is not None:
+        print(message, file=sys.stderr)
+
+
 def main(args):
     if args not in ([], ["--refresh"]):
-        print(
-            "Unknown arguments. Run integrations.py with no arguments or with --refresh.",
-            file=sys.stderr,
-        )
+        complain("Unknown arguments. Run integrations.py with no arguments or with --refresh.")
         return 2
     try:
         report = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
@@ -696,7 +699,7 @@ def main(args):
             if args
             else "Check directory permissions and PATH, then run integrations.py again."
         )
-        print(f"Integration inventory unavailable ({type(error).__name__}). {hint}", file=sys.stderr)
+        complain(f"Integration inventory unavailable ({type(error).__name__}). {hint}")
         return 1
     try:
         # A closed stdout is None, and print then drops the report without an error.
@@ -708,10 +711,9 @@ def main(args):
         # Closing drops the unsent text, so exit does not try to write it again.
         with suppress(OSError, AttributeError):
             sys.stdout.close()
-        print(
+        complain(
             "Integration inventory was not written. Check the output pipe or disk, "
-            "then run integrations.py again.",
-            file=sys.stderr,
+            "then run integrations.py again."
         )
         return 1
     return 0
