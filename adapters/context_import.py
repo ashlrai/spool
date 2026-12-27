@@ -93,13 +93,16 @@ def decode(raw, keep=None, message=None):
         elif match.lastindex == 2 and depth:
             depth -= 1
 
+    # Marked hidden, so message metadata of this shape can never pass as visible.
+    other = {"is_hidden": True}
+
     def unique(items):
         result = dict(items)
         require(len(result) == len(items), "duplicate_fields")
-        # Only the chosen conversation's messages are read. Free each other map once parsed.
-        if (keep is not None and isinstance(result.get("current_node"), str)
+        # Only the chosen conversation is read. All others share one placeholder once parsed.
+        if (keep is not None and "mapping" in result and isinstance(result.get("current_node"), str)
                 and keep not in (result.get("id"), result.get("conversation_id"))):
-            result.pop("mapping", None)
+            return other
         # The branch check needs only the id and parent of a node that was not chosen.
         if message is not None and "parent" in result and result.get("id") != message:
             result.pop("message", None)

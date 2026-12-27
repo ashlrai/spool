@@ -142,6 +142,37 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
         self.assertEqual(kept, [len(conversation()["mapping"])])
 
+    def test_chatgpt_keeps_one_placeholder_for_all_other_conversations(self):
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        real = converter.decode
+        kept = []
+
+        def counted(*args):
+            rows = real(*args)
+            # Count the fields of each distinct row once.
+            kept.append(sum(len(row) for row in {id(row): row for row in rows}.values()))
+            return rows
+
+        for size in (20, 200):
+            others = [dict(conversation(), id=f"other-{i}", conversation_id=f"other-{i}") for i in range(size)]
+            self.chat.write_bytes(converter.encode([*others, conversation()]))
+            kept.clear()
+            with self.subTest(size=size), mock.patch.object(converter, "decode", side_effect=counted):
+                result = self.convert(*args)
+                self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
+                self.assertEqual(kept, [len(conversation()) + 1])
+        # A conversation that is not kept is still checked.
+        raw = self.chat.read_bytes()
+        self.chat.write_bytes(raw.replace(b'"id":"other-0"', b'"id":"other-0","id":"other-0"', 1))
+        with self.assertRaisesRegex(converter.Refused, "^duplicate_fields$"):
+            self.convert(*args)
+        # Hidden metadata shaped like another conversation stays hidden.
+        row = conversation()
+        row["mapping"][MESSAGE]["message"]["metadata"] = dict(mapping={}, current_node="other", is_redacted=True)
+        self.chat.write_bytes(converter.encode([row]))
+        with self.assertRaisesRegex(converter.Refused, "^visible_text_only$"):
+            self.convert(*args)
+
     def test_chatgpt_keeps_only_the_chosen_message(self):
         args = self.args("chatgpt", self.chat, *SCOPE)
         real = converter.decode
