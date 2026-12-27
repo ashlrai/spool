@@ -2756,6 +2756,25 @@ print(json.dumps(%r))
             usage.agy_models("agy", ".", {})
         self.assertEqual(events, ["cancel", "join", "stop"])
 
+    def test_a_silent_codex_model_list_keeps_the_limits(self):
+        ended = threading.Event()
+        row = {"model": "gpt-6.3-astra", "isDefault": True, "defaultReasoningEffort": "medium"}
+
+        def ask(method, request_id, params):
+            if method != "model/list":
+                return {"rateLimits": {}}
+            if ended.wait(2):
+                raise ValueError()  # An ended CLI closes its output.
+            return {"data": [row]}
+
+        soon = lambda seconds, expire: threading.Timer(0.1, expire)
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.multiple(
+            usage, WINDOWS=True, Timer=soon,
+            rpc_client=Mock(return_value=(lambda *_: None, ask)),
+        ):
+            said = usage.read_codex(Mock(kill=Mock(side_effect=ended.set)))
+        self.assertEqual(said, ({"rateLimits": {}}, {}))
+
     def test_read_codex_stops_at_rows_that_cannot_fit_the_wire(self):
         rows = [
             {

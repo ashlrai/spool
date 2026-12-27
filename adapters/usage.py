@@ -488,6 +488,15 @@ _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 _EFFORT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 
 
+def kill_group(child):
+    # A read has no timeout of its own, so end the CLI instead.
+    with suppress(OSError):
+        if WINDOWS:
+            child.kill()
+        else:
+            os.killpg(child.pid, signal.SIGKILL)
+
+
 def read_codex(child, *, want_models=True):
     send, ask = rpc_client(
         child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
@@ -503,7 +512,13 @@ def read_codex(child, *, want_models=True):
             found = {}
             named, checked = set(), None  # Models share a few effort names.
             # Spool's worker always goes to OpenAI, whatever the settings name.
-            rows = ask("model/list", 3, {"modelProvider": "openai"})["data"]
+            timer = Timer(10, lambda: kill_group(child))
+            timer.start()
+            try:
+                rows = ask("model/list", 3, {"modelProvider": "openai"})["data"]
+            finally:
+                timer.cancel()
+                timer.join()
             require(isinstance(rows, list) and len(rows) <= 800)
             for place, row in enumerate(rows):
                 model = row["model"]
@@ -567,12 +582,7 @@ def agy_models(binary, cwd, env, timeout=10):
 
     def expire():
         expired.append(1)
-        # A read has no timeout of its own, so after ten seconds end the CLI instead.
-        with suppress(OSError):
-            if WINDOWS:
-                child.kill()
-            else:
-                os.killpg(child.pid, signal.SIGKILL)
+        kill_group(child)
 
     timer = Timer(timeout, expire)
     timer.start()
