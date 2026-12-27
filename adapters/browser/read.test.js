@@ -346,6 +346,40 @@ test("grant cells cannot carry text from a plain link", () => {
   assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
 });
 
+test("readings cannot carry text from controls that are not visible", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  for (const hide of [
+    node => { node.css = { opacity: "0" }; },
+    node => { node.attrs["aria-hidden"] = "true"; },
+  ]) {
+    const add = (parent, value) => {
+      const control = button(value);
+      hide(control);
+      control.parentElement = parent;
+      parent.children.push(control);
+      return control;
+    };
+    const row = ["Sample grant private note", ...promo.slice(1)];
+    const t = table([row], true);
+    const note = add(t.tBodies[0].rows[0].cells[0], "private note");
+    assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
+    note.innerText = "";
+    assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), [row]);
+
+    const p = panel();
+    add(p.children[1], week[2]);
+    assert.equal(run("claude", [p]), null);
+
+    const region = element("div", { role: "region", "aria-label": label }, [
+      element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+        "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+    ], "Weekly\n" + reset);
+    add(region, reset);
+    assert.equal(run("grok", [button(), region], { labels: ["weekly"] }), null);
+  }
+});
+
 test("reject grant names supplied by a custom text box", () => {
   const t = table([["private note", ...promo.slice(1)]], true);
   const name = t.tBodies[0].rows[0].cells[0];

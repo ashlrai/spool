@@ -184,7 +184,7 @@ function readDashboard(source, account, labels, offers) {
             !value.endsWith(" USD used") || balance(value.slice(0, -9), " / ") === null) return null;
         if (!/^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M$/.test(resets[0])) return null;
         if ([...p.querySelectorAll('button,a,[role="button"],[role="link"]')].some(control =>
-          rendered(control) && text(control).includes(resets[0]))) return null;
+          text(control).includes(resets[0]))) return null;
         found.set(keys[0], [keys[0], value, resets[0]]);
         break;
       }
@@ -280,7 +280,7 @@ function readDashboard(source, account, labels, offers) {
     const resets = section.innerText.split(/\r?\n/).map(clean).filter(line => /^Resets\b/.test(line));
     if (resets.length !== 1 || !/^Resets [A-Z][a-z]{2} \d{1,2}, \d{4} \(UTC\)$/.test(resets[0])) return null;
     if ([...section.querySelectorAll('button,a,[role="button"],[role="link"]')].some(control =>
-      rendered(control) && text(control).includes(resets[0]))) return null;
+      text(control).includes(resets[0]))) return null;
     return [["weekly", value, resets[0]]];
   }
 
@@ -341,8 +341,9 @@ function readDashboard(source, account, labels, offers) {
         if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
             !cells.every(c => rendered(c) && c.colSpan === 1 && c.rowSpan === 1)) return null;
         const row = cells.map(text);
+        // innerText keeps transparent and aria-hidden text, so check unseen controls too.
         if (cells.some((cell, i) => (controls.get(cell) || [])
-          .some(control => rendered(control) && text(control) && row[i].includes(text(control))))) return null;
+          .some(control => text(control) && row[i].includes(text(control))))) return null;
         const key = JSON.stringify(row);
         if (!row.every(valid) || row.some(v => /^(?:loading(?:\.\.\.|…)?|\.\.\.|…)$/i.test(v)) ||
             seen.has(key)) return null;
