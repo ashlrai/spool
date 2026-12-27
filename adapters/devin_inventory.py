@@ -72,9 +72,7 @@ def parse_plan(text):
             lambda m: "\x00" if m.lastindex else "",
             text,
         )
-    if not plain.isascii() and not all(
-        char.isprintable() or char in "\t\r\n" for char in plain
-    ):
+    if not plain.isascii() and not plain.replace("\t", "").replace("\r", "").replace("\n", "").isprintable():
         return "unknown"
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
