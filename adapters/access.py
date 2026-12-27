@@ -69,6 +69,7 @@ def path_listings(names=None):
     # A report looks up only these. Other names in a folder need not be kept.
     wanted = None if names is None else {name + end for name in names for end in ("", ".exe", ".cmd", ".bat")}
     lengths = set(map(len, wanted or ()))
+    firsts = {initial for name in wanted or () for initial in (name[:1], name[:1].upper())}
 
     class Listing:
         def __init__(self, entries):
@@ -112,7 +113,8 @@ def path_listings(names=None):
                     if wanted is not None:
                         # Folding keeps the length of an ASCII name, so another length cannot match.
                         found = [entry for entry in found
-                                 if (len(entry) in lengths or not entry.isascii()) and entry.casefold() in wanted]
+                                 if (not entry.isascii() or
+                                     (len(entry) in lengths and entry[:1] in firsts)) and entry.casefold() in wanted]
                     cache[parent] = Listing(found)
                 except (FileNotFoundError, NotADirectoryError):
                     cache[parent] = None

@@ -1220,6 +1220,25 @@ class Readiness(unittest.TestCase):
             access.observe(["codex"])
         self.assertEqual(folded, ["Codex"])
 
+    def test_a_report_casefolds_only_ascii_names_that_can_start_a_match(self):
+        folded = []
+
+        class Entry(str):
+            def casefold(self):
+                folded.append(self)
+                return super().casefold()
+
+        names = [Entry(f"z{i:04d}") for i in range(40)] + [Entry("Codex")]
+
+        def fake_inspect(tool, deadline):
+            access.PATH_LISTINGS.current(self.root)
+            return IN
+
+        with patch.object(access.os, "listdir", return_value=names), \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            access.observe(["codex"])
+        self.assertEqual(folded, ["Codex"])
+
     def test_observe_scans_path_folders_once_for_all_providers(self):
         folders = [self.root / f"folder{i}" for i in range(10)]
         for folder in folders:
