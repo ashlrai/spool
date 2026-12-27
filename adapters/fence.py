@@ -574,7 +574,7 @@ def serve(folders, room, bwrap=None):
                     else:
                         rest.append(bytearray(said) if len(said) < 512 else said)
                     continue
-                first, *lines, tail = parts
+                first, tail = parts[0], parts[-1]
                 if rest:
                     if rest_size + len(first) > LONGEST_LINE:
                         first = None
@@ -583,7 +583,9 @@ def serve(folders, room, bwrap=None):
                         first = b"".join(rest)
                     rest.clear()
                     rest_size = 0
-                for line in (first, *lines):
+                parts[0] = first
+                for at in range(len(parts) - 1):
+                    line = parts[at]
                     try:
                         if not line or len(line) > LONGEST_LINE:
                             raise ValueError(line)

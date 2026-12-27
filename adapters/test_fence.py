@@ -1016,6 +1016,30 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(scans, 1)
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {}})
 
+    def test_lines_in_a_chunk_are_not_copied_again(self):
+        scans = [0]
+
+        class Lines(list):
+            def __iter__(self):
+                for line in super().__iter__():
+                    scans[0] += 1
+                    yield line
+
+        class Counted(bytes):
+            def split(self, sep):
+                return Lines(super().split(sep))
+
+        lines = Counted(b"".join(
+            json.dumps(dict(id=number, method="ping")).encode() + b"\n"
+            for number in range(100)
+        ))
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(scans[0], 0)
+        self.assertEqual(len(said.getvalue().splitlines()), 100)
+
     def test_empty_lines_do_not_call_the_json_decoder(self):
         ping = json.dumps(dict(id=1, method="ping")).encode()
         said = io.StringIO()
