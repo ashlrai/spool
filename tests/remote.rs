@@ -643,6 +643,28 @@ fn a_code_works_once_and_dies_after_five_guesses() {
 }
 
 #[test]
+fn a_guess_without_an_open_code_does_not_write_the_record_again() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let path = factory.root().join(".spool/remote.json");
+    // Any write of the record loses these empty lines.
+    let marked = fs::read_to_string(&path).unwrap() + "\n\n\n";
+    let mut writes = 0;
+    for _ in 0..8 {
+        fs::write(&path, &marked).unwrap();
+        let guess = json!({"code":"2222-2222","name":"Phone"});
+        assert_eq!(factory.post("/api/pair", "", guess).0, 403);
+        writes += usize::from(fs::read_to_string(&path).unwrap() != marked);
+    }
+    assert_eq!(writes, 0, "wrote an unchanged record {writes} times");
+    // What does change is still kept.
+    let second = factory.join();
+    for token in [token, second] {
+        assert_eq!(factory.get("/api/state", &token).0, 200);
+    }
+}
+
+#[test]
 fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
     let factory = Factory::new(&[]);
     let token = factory.join();

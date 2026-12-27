@@ -187,8 +187,11 @@ fn edit<T>(state: &Path, f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
         }
     };
     let mut book = load(state)?;
+    let before = json!(book);
     let result = f(&mut book)?;
-    save(&state.join("remote.json"), &book)?;
+    if json!(book) != before {
+        save(&state.join("remote.json"), &book)?;
+    }
     Ok(result)
 }
 
