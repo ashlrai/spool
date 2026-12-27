@@ -444,7 +444,10 @@ def section(lines, title):
                 first = i - 1
                 while first and re.match(text, lines[first - 1]):
                     first -= 1
-                end = first
+                # Text that continues a list item or quote is no heading, so the line is a divider.
+                item = r" {0,3}(?:>|[-+*][ \t]|[0-9]{1,9}[.)][ \t])"
+                if not lines[first - 1] or not re.match(item + text, lines[first - 1]):
+                    end = first
     require(start is not None, "select_one_heading")
     return lines[start:len(lines) if end is None else end]
 

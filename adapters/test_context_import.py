@@ -711,6 +711,18 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_wrapped_item_before_a_divider_stays_in_the_section(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        for item in ("- First point\n  wrapped text", "1. First point\n   wrapped\n   text",
+                     "> Quoted line\nwrapped text"):
+            chosen = "## Summary\n" + ANS + "\n\n" + item + "\n---\nStill in this section."
+            for other in ("\n## Other\nPRIVATE_OTHER\n", "\n- item\n\nPRIVATE_OTHER\n---\nPRIVATE_BODY\n"):
+                self.note.write_text(chosen + other, encoding="utf-8")
+                expected = chosen + ("\n- item" if "- item" in other else "")
+                with self.subTest(item=item, other=other):
+                    self.assertEqual(self.convert(*args)["memories"][0]["sha256"],
+                                     converter.digest(expected.encode()))
+
     def test_heading_closing_marks_are_not_part_of_the_title(self):
         chosen = "## Summary ##\n" + ANS
         self.note.write_text(chosen + "\n## Other ##\nPRIVATE_OTHER\n", encoding="utf-8")
