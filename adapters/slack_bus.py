@@ -267,7 +267,7 @@ class Local:
         if service_time is not None:
             check(sender_sha256 and type(service_time) is int)
             argv.extend(["--service-time", str(service_time)])
-        body = json.dumps(data).encode("utf-8") if data else b""
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8") if data else b""
         try:
             completed = subprocess.run(argv, input=body, env=self.environment, stdout=subprocess.PIPE,
                                        stderr=subprocess.DEVNULL, timeout=10, check=False)

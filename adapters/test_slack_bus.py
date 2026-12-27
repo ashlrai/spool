@@ -112,6 +112,18 @@ class SlackTests(unittest.TestCase):
                          [dict(ROUTE, external_id=answer, thread=parent, text="answer")])
 
 
+    def test_reply_pages_reach_the_engine_without_unicode_escapes(self):
+        local = bus.Local.__new__(bus.Local)
+        local.scope, local.argv, local.environment = "0" * 64, ["spool"], {}
+        data = {"rows": [{"text": "π" * 2048}] * 15}
+        completed = SimpleNamespace(returncode=0, stdout=json.dumps(
+            {"version": 1, "pool_sha256": local.scope}).encode("utf8"))
+        with patch.object(bus.subprocess, "run", return_value=completed) as run:
+            local.call("receive-page", "issue", "2" * 64, data)
+        body = run.call_args.kwargs["input"]
+        self.assertEqual(json.loads(body), data)
+        self.assertLess(len(body), 15 * 4096 + 1000)
+
     def test_reply_boundaries_are_parsed_once(self):
         root, after = "1700000000.000001", "1700000000.000002"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
