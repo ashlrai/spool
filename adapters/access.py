@@ -584,6 +584,10 @@ if __name__ == "__main__":
             print(text(), flush=True)
         except BrokenPipeError:
             closed_pipe(kind)
+        except KeyboardInterrupt:
+            with suppress(OSError, ValueError):
+                print(f"access.py was interrupted before it wrote its {kind}. Run it again.", file=sys.stderr)
+            raise SystemExit(130)
         except ValueError:
             if not sys.stdout.closed:
                 raise
