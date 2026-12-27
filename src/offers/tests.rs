@@ -4216,3 +4216,41 @@ fn read_only_offer_checks_explain_when_the_state_directory_cannot_be_checked() {
         )
     );
 }
+
+#[test]
+fn a_busy_offer_lock_says_how_to_retry() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+    let lock_path = dir.path().join("offers.lock");
+    fs::write(&lock_path, "").unwrap();
+    let _guard = lock(&lock_path).unwrap();
+
+    let error = run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(key),
+            all_in: false,
+        },
+        payload.as_slice(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "offer check in progress; wait for it to finish and retry"
+    );
+}
+
