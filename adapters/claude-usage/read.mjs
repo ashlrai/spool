@@ -67,6 +67,15 @@ function reading(row, now) {
   return { remaining_bps: remainingBps(percent), reset_at: reset };
 }
 
+function refusePaid(extraEnabled) {
+  if (extraEnabled === true) {
+    throw told(
+      "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
+        "Claude account, then run spool usage --refresh.",
+    );
+  }
+}
+
 export function observation(report, options, now) {
   const { session, rate_limits: rates } = report;
   check(
@@ -79,12 +88,7 @@ export function observation(report, options, now) {
   if (rates === null) throw told(NO_PLAN);
   check(rates);
   const extraEnabled = rates.extra_usage?.is_enabled;
-  if (extraEnabled === true) {
-    throw told(
-      "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
-        "Claude account, then run spool usage --refresh.",
-    );
-  }
+  refusePaid(extraEnabled);
   check(extraEnabled === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
   const limits = rates.limits;
@@ -407,6 +411,8 @@ export async function collect(query, options, config) {
         report = event.usage_report;
         // The result can follow late. Date the reading by its own arrival.
         observed = Math.floor(Date.now() / 1000);
+        // No result can make this safe. Without one, it would only look late.
+        refusePaid(report?.rate_limits?.extra_usage?.is_enabled);
         continue;
       }
       check(

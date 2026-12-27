@@ -1685,6 +1685,28 @@ test("an event stream that hangs as it closes cannot make paid usage look late",
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("refuse paid usage without reading any event after the answer", async () => {
+  const [init, usage] = events();
+  usage.usage_report.rate_limits.extra_usage.is_enabled = true;
+  let reads = 0;
+  function* data() {
+    yield init;
+    yield usage;
+    for (let i = 0; i < 256; i++) {
+      reads++;
+      yield { type: "system", subtype: "ui_invalidate", session_id: "s" };
+    }
+    throw new Error("PRIVATE");
+  }
+  const state = {};
+  const end = await collect(mock([builtin], data(), state), {}, {}).catch((e) => e);
+  assert.equal(reads, 0);
+  // The last reading must not go on, as it would for a lost connection.
+  assert.deepEqual([end.constructor.name, end.exitCode], ["Told", undefined], String(end));
+  assert.match(end.message, /^Paid extra usage is switched on/);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("a client that fails as it closes still returns the reading", async () => {
   const state = {};
   const query = mock([builtin], events(), state);
