@@ -335,10 +335,16 @@ def codex_start(args, job):
 def codex_look(args, job):
     kept = {}  # Where the last piece ended, also when the mark cannot be written.
     logs = {}  # Opened once, however many pieces there are.
-    found = []  # Checked once, too. A log that grows meanwhile is for the next look.
+    path = codex_log(job)
+    try:
+        codex_check_folder(path.parent)
+        checked = codex_stat(path)  # Once, too. A log that grows meanwhile is for the next look.
+    except FileNotFoundError:
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed. "
+                           f"Open {PAGES['codex']} to check the session.") from None
     try:
         while True:
-            said = codex_step(job, kept, logs, found)
+            said = codex_step(path, checked, kept, logs)
             if said:
                 return said
     finally:
@@ -346,19 +352,10 @@ def codex_look(args, job):
             log.close()
 
 
-def codex_step(job, kept, logs, found):
+def codex_step(path, checked, kept, logs):
     # The log is only added to. An unfinished line is read again only when
     # its end arrives.
-    path = codex_log(job)
-    try:
-        if not found:
-            codex_check_folder(path.parent)
-            found.append(codex_stat(path))
-        checked = found[0]
-        size = checked.st_size
-    except FileNotFoundError:
-        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed. "
-                           f"Open {PAGES['codex']} to check the session.") from None
+    size = checked.st_size
     mark = codex_mark(path)
     try:
         old = kept or json.loads(codex_read_text(mark))
