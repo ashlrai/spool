@@ -295,6 +295,7 @@ def codex_start(args, job):
             if key:
                 last = last.replace(key, "[hidden]")
         last = re.sub(r"://[^/\s]*@", "://[hidden]@", last)
+        last = re.sub(r"(?<![^\s/])[^\s/:]+:[^\s/]*@", "[hidden]@", last)  # A proxy can be set without a scheme.
         path.unlink()
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
                       f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
