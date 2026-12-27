@@ -1952,6 +1952,30 @@ fn a_reader_panic_names_the_odd_text_after_duplicate_examples() {
 }
 
 #[test]
+fn a_failure_on_odd_text_names_the_reader_call_to_save() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let failed = std::panic::catch_unwind(move || {
+        odd::each_from(vec!["[1]", "[1]", "[2]"], move |text| {
+            count.fetch_add(1, Ordering::Relaxed);
+            assert!(text == b"[1]" || text == b"[2]", "broke");
+            true
+        });
+    });
+    let error = failed.expect_err("a panicking reader was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    let wanted = format!(
+        "save what the reader gets on call {})",
+        calls.load(Ordering::Relaxed)
+    );
+    assert!(error.contains(wanted.as_str()), "{error}");
+}
+
+#[test]
 fn reader_input_is_not_copied_into_a_panic_log() {
     let secret = "a-corpus-secret".to_string();
     let input = secret.clone();

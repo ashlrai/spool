@@ -539,7 +539,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         name.push_str(&supplied_example());
         if input > runs {
             name.push_str(&format!(
-                ", odd text {} (rerun with the same examples in the same order)",
+                ", odd text {} (rerun with the same examples in the same order and save what the reader gets on call {input})",
                 input - runs
             ));
         }
