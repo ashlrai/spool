@@ -371,6 +371,8 @@ class Mission:
                     return None
                 try:
                     stamp(self.missing)
+                except PermissionError:
+                    raise
                 except (OSError, ValueError, RuntimeError):
                     seen["missing", self.missing] = True
                     return None

@@ -1369,6 +1369,17 @@ class WatchTests(unittest.TestCase):
                 self.assertIsNone(mission.sample(seen))
         self.assertEqual(stat.call_count, 1)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX search permission")
+    def test_missing_source_that_turns_unreadable_is_named(self):
+        self.source.unlink()
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.source.parent.chmod(0o600)
+        try:
+            self.assertIsNone(mission.sample({}))
+        finally:
+            self.source.parent.chmod(0o700)
+        self.assertEqual(mission.unstable_reason, "input_unreadable")
+
     def test_missing_source_does_not_restat_the_others_every_tick(self):
         other = self.source.parent / "b"
         other.write_text("ok")
