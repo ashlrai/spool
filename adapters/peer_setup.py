@@ -246,8 +246,9 @@ def works():
 
         def matches(arg):
             if arg not in cached:
-                cached[arg] = os.path.normpath(arg)
-            return cached[arg] == name or cached[arg].endswith(suffix)
+                path = os.path.normpath(arg)
+                cached[arg] = path == name or path.endswith(suffix)
+            return cached[arg]
 
         if sys.platform != "linux":
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,

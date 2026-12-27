@@ -1912,6 +1912,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(normalize.call_count, 3)
         self.assertGreaterEqual(len(commands), 10 * normalize.call_count)
 
+    def test_ps_process_scan_compares_a_repeated_argument_once(self):
+        checked = []
+        original = os.path.normpath
+
+        class Normalized(bytes):
+            def endswith(self, suffix):
+                checked.append(bytes(self))
+                return super().endswith(suffix)
+
+        commands = [b"python other-spool-home/worker.py"] * 20
+        commands.append(b"python /home/me/spool-home/worker.py")
+        output = subprocess.CompletedProcess([], 0, b"\n".join(commands) + b"\n")
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=output), \
+                patch.object(peer.os.path, "normpath", side_effect=lambda arg: Normalized(original(arg))):
+            self.assertTrue(self.works())
+        self.assertEqual(len(checked), 2)
+        self.assertGreaterEqual(len(commands), 10 * len(checked))
+
     def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
         line = b"python " + b"x" * 200 + b" spool-home/worker.py\n"
 
