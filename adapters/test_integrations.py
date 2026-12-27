@@ -842,6 +842,19 @@ class Integrations(unittest.TestCase):
         self.assertEqual(scan.merge(known, scan.item("slack")), 0)
         self.assertEqual(known, {"slack": scan.item("slack", tools=1)})
 
+    def test_evidence_after_a_sparse_row_is_kept_until_a_real_conflict(self):
+        known = {}
+        self.assertEqual(scan.merge(known, scan.item("slack")), 0)
+        self.assertEqual(scan.merge(known, scan.item("slack", tools=1)), 0)
+        self.assertEqual(known, {"slack": scan.item("slack", tools=1)})
+        for row in (
+            scan.item("slack", tools=2),
+            scan.item("slack"),
+            scan.item("slack", tools=1),
+        ):
+            self.assertEqual(scan.merge(known, row), 0)
+            self.assertEqual(known, {"slack": scan.item("slack")})
+
     def test_neutral_records_skip_field_merge_passes(self):
         passes = []
 

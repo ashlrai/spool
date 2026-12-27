@@ -158,31 +158,39 @@ def source(state):
     return dict(state=state, items=[], other=0)
 
 
+class Conflict(dict):
+    """A record whose rows disagreed. Later rows must not restore what was cleared."""
+
+
 def merge(known, record):
     if not record or not record["id"]:
         return 1
     key = record["id"]
     if key not in known:
         known[key] = record
-    # A record with only neutral values left has nothing more to clear.
+    # A row without evidence has nothing to add or clear.
     elif known[key] != record and (
         record["enabled"] is not None
         or record["reachable"] is not None
         or record["callable"] is not None
         or record["auth"] != "unknown"
         or record["tools"] is not None
-    ) and (
-        known[key]["enabled"] is not None
-        or known[key]["reachable"] is not None
-        or known[key]["callable"] is not None
-        or known[key]["auth"] != "unknown"
-        or known[key]["tools"] is not None
     ):
-        # Multiple scopes may disagree. Never mix positive evidence from
-        # distinct installations to invent a single working connection.
-        for field, value in record.items():
-            if known[key][field] != value:
-                known[key][field] = "unknown" if field == "auth" else None
+        if (
+            known[key]["enabled"] is not None
+            or known[key]["reachable"] is not None
+            or known[key]["callable"] is not None
+            or known[key]["auth"] != "unknown"
+            or known[key]["tools"] is not None
+        ):
+            # Multiple scopes may disagree. Never mix positive evidence from
+            # distinct installations to invent a single working connection.
+            known[key] = Conflict(known[key])
+            for field, value in record.items():
+                if known[key][field] != value:
+                    known[key][field] = "unknown" if field == "auth" else None
+        elif not isinstance(known[key], Conflict):
+            known[key] = record
     return 0
 
 
