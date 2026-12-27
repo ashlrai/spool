@@ -436,13 +436,14 @@ def thread(row):
         for text in reversed(said[1:]):
             if match := STATE.match(text):
                 return [match.group(0)]
-        told = latest([said[0]])
-        return [f"<!-- newcomer {told} -->"] if told is not None else said
+        match = STATE.match(said[0])
+        return [match.group(0)] if match else said
     for page in range((total + 99) // 100, 0, -1):
         for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
             if match := STATE.match(comment["body"]):
                 return [match.group(0)]
-    return [row["body"]]
+    match = STATE.match(row["body"])
+    return [match.group(0)] if match else [row["body"]]
 
 
 def received(folder, errors=None):

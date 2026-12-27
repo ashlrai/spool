@@ -843,6 +843,14 @@ class IssueTests(unittest.TestCase):
             with self.subTest(count=count), patch.object(newcomer, "written", return_value=[comment]):
                 self.assertEqual(newcomer.latest(newcomer.thread(issue)), '{"real": []}')
 
+    def test_a_state_line_copied_further_down_an_issue_does_not_count(self):
+        bad = newcomer.trouble(results(Fedora={"demo": "no Python"}))
+        body = newcomer.describe(bad, LINK) + "\n\nQuoted from elsewhere:\n<!-- newcomer {} -->"
+        for count in (0, None):
+            rows = [{"number": 3, "body": body, "comments": count}]
+            with self.subTest(count=count), patch.object(newcomer, "written", return_value=[]):
+                self.assertEqual(newcomer.decide(bad, newcomer.threads(rows, bad), LINK), [])
+
     def test_a_completion_comment_is_not_posted_twice(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
         empty = newcomer.state({})
