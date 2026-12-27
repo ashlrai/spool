@@ -873,13 +873,17 @@ class Email:
             if self.tagged not in to:
                 return None
             # The provider writes the first ones, and may use one for each check.
-            # Those after its DMARC verdict may have come with the mail.
+            # Those after its DMARC verdict, or from another domain, may have come
+            # with the mail. A pass there proves nothing, so look on for a failure.
+            provider = None
             for key, value in m.raw_items():
                 if key.lower() == "authentication-results":
-                    verdict = str(value).lower()
+                    verdict = str(value).lower().lstrip()
+                    writer = re.match(r"[^\s;]*", verdict).group().split(".")[-2:]
+                    provider = provider or writer
                     if re.search(r"\bdmarc\s*=\s*fail\b", verdict):
                         return None
-                    if re.search(r"\bdmarc\s*=", verdict):
+                    if writer == provider and re.search(r"\bdmarc\s*=", verdict):
                         break
             if any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
