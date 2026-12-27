@@ -618,7 +618,8 @@ func grantRows<Element: Equatable>(
         try check(matches(data[openAI ? 0 : 4],date))
         if openAI { try check(["Active","Inactive","Expired"].contains(data[1])) }
         if !(openAI && data[1] != "Active" && data[3] == "-") {
-            try check(matches(data[3],date) && deadlines.insert([data[3]]).inserted)
+            let deadline = data[3].replacingOccurrences(of:#" 0(?=[1-9][,:])"#,with:" ",options:.regularExpression)
+            try check(matches(data[3],date) && deadlines.insert([deadline]).inserted)
         }
         result.append(data)
     }

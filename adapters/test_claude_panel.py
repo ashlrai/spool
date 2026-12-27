@@ -1340,6 +1340,12 @@ let sameEnd = row(openAI ? ["Jan 2, 2030","Active","$1.00 / $2.00","Feb 1, 2030"
                            ["Extra","$1.00 of $2.00","API","Feb 1, 2030","Jan 2, 2030"])
 table.items.append(sameEnd)
 precondition(capture() == nil)
+sameEnd.items[3].items[0].fields["AXValue"] = "Feb 01, 2030"
+precondition(capture() == nil)
+expiry.fields["AXValue"] = "Feb 1, 2030, 9:45 AM EST"
+sameEnd.items[3].items[0].fields["AXValue"] = "Feb 1, 2030, 09:45 AM EST"
+precondition(capture() == nil)
+expiry.fields["AXValue"] = first[3]
 table.items.removeLast()
 precondition(capture() == expected)
 if openAI {
