@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 
 MONTHS = tuple("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())
+MONTH_NUMBERS = {text: i + 1 for i, text in enumerate(MONTHS)}
 WEEKDAYS = tuple("Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split())
 WEEKDAY_NUMBERS = {text: i for i, name in enumerate(WEEKDAYS) for text in (name, name[:3])}
 
@@ -89,7 +90,7 @@ def date_time(value, zone):
     if parts:
         # If midnight is skipped or repeated, fold=0 is the date's first instant.
         month, day, year = parts.groups()
-        first = datetime(int(year), MONTHS.index(month) + 1, int(day))
+        first = datetime(int(year), MONTH_NUMBERS.get(month, 0), int(day))
         epoch = int(first.replace(tzinfo=zone, fold=0).timestamp())
         require(datetime.fromtimestamp(epoch, zone).date() == first.date())
         return epoch
@@ -102,7 +103,7 @@ def date_time(value, zone):
     month, day, year, hour, minute, marker = parts.groups()
     local = datetime(
         int(year),
-        MONTHS.index(month) + 1,
+        MONTH_NUMBERS.get(month, 0),
         int(day),
         clock_hour(hour, marker),
         int(minute),

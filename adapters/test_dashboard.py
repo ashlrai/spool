@@ -277,6 +277,23 @@ class Dashboard(unittest.TestCase):
                 self.assertEqual(result, NOW + 3600 + minute * 60)
         self.assertEqual(reads, [])
 
+    def test_month_names_are_not_scanned_for_each_date(self):
+        reads = []
+
+        class CountedMonths(tuple):
+            def index(self, value):
+                reads.append(value)
+                return super().index(value)
+
+        months = CountedMonths(D["MONTHS"])
+        with mock.patch.dict(D["date_time"].__globals__, {"MONTHS": months}):
+            for day in range(1, 21):
+                self.assertEqual(
+                    D["date_time"](f"Jan {day}, 2030, 12:00 PM EST", ZONE),
+                    int(datetime.datetime(2030, 1, day, 12, tzinfo=ZONE).timestamp()),
+                )
+        self.assertEqual(reads, [])
+
     def test_named_reset_days_build_only_the_matching_date(self):
         additions = []
 
