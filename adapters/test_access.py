@@ -2178,6 +2178,8 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"Install its CLI or add it to PATH, then run access.py again.", proc.stdout)
             self.assertIn(b"A signed_out state means the program reported no sign-in.", proc.stdout)
             self.assertIn(b"Run the program's sign-in command, then run access.py again.", proc.stdout)
+            self.assertIn(b"For Claude, ends_at is the renewal time in Unix seconds, "
+                          b"three days before sign-in expires. Sign in again before that time.", proc.stdout)
             self.assertIn(b"Probes ignore API keys and profile overrides from the environment.", proc.stdout)
             self.assertIn(b"Sign in to the CLI's default profile, then run access.py again.", proc.stdout)
             self.assertIn(b"Over SSH a keychain can be locked, so agy can report signed_out", proc.stdout)
