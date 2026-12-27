@@ -152,7 +152,7 @@ def read_rows():
         raise Failure(
             "No display reading. macOS did not let the reader start. "
             "Try again or use an offline mode listed in --help."
-        )
+        ) from None
     with reader as child:
         raw = bytearray()
         monotonic = time.monotonic
@@ -194,7 +194,7 @@ def read_rows():
             except (OSError, ValueError):
                 raise Failure(
                     "No display reading. The macOS reader's output could not be read. Try again."
-                )
+                ) from None
             if length(raw) > 512:
                 # Oversized helper output is a desktop.swift problem, not a panel problem.
                 raise Failure(
@@ -492,7 +492,7 @@ def main(argv):
                     raise Failure(
                         "No reading. Standard input could not be read. "
                         "Run again with it open and readable."
-                    )
+                    ) from None
                 if timed_out:
                     raise Failure(
                         "No reading. Standard input did not finish within 15 seconds. "

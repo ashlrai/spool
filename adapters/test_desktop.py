@@ -632,6 +632,31 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.killpg.assert_not_called()
 
+    def test_reader_failures_do_not_chain_system_error_details(self):
+        import traceback
+
+        failures = []
+        for step in (self.launch, self.select):
+            step.side_effect = PermissionError(PRIVATE)
+            with self.assertRaises(desktop.Failure) as stopped:
+                desktop.read_rows()
+            step.side_effect = None
+            failures.append(stopped.exception)
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(b"{}"))),
+            patch("threading.Thread.start", side_effect=RuntimeError(PRIVATE)),
+            patch("builtins.print", side_effect=lambda text, **kwargs: failures.append(text)),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(len(failures), 3)
+        for failure in failures:
+            with self.subTest(failure=str(failure)):
+                self.assertIsInstance(failure, desktop.Failure)
+                details = "".join(
+                    traceback.format_exception(type(failure), failure, failure.__traceback__)
+                )
+                self.assertNotIn(PRIVATE, details)
+
     def test_reader_wait_uses_time_left_in_deadline(self):
         self.monotonic.side_effect = [0, 0, 14, 14]
         self.read.side_effect = [json.dumps([WEEK]).encode(), b""]
