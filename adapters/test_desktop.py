@@ -1033,6 +1033,20 @@ class DesktopTests(unittest.TestCase):
             "Run again with it open and writable.\n",
         )
 
+    def test_missing_stdout_launches_no_reader(self):
+        err = io.StringIO()
+        with patch("desktop.sys.stdout", None), redirect_stderr(err):
+            for _ in range(10):
+                self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(self.launch.call_count, 0)
+        self.assertEqual(
+            err.getvalue(),
+            10 * (
+                "No output. The report could not be written to standard output. "
+                "Run again with it open and writable.\n"
+            ),
+        )
+
     def test_unlisted_command_is_named(self):
         def failure(argv):
             out, err = io.StringIO(), io.StringIO()

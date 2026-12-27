@@ -354,6 +354,9 @@ def main(argv):
             plan = argv[2]
         if output is not None:
             pass
+        elif sys.stdout is None:
+            # No report can be delivered, so launch no reader and consume no input.
+            output = ""
         elif len(argv) == 4:
             message = "No reading. Check the plan and fresh included limits against --demo."
             if argv[3] == "--demo":
