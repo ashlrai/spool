@@ -771,6 +771,18 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(environment["PATH"], "/bin")
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", environment)
 
+    def test_a_command_that_cannot_enter_the_fence_says_that_it_did_not_start(self):
+        said = io.StringIO()
+        with patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
+                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), patch("os.close"), \
+                patch("fence.enter", side_effect=OSError(errno.E2BIG, "Argument list too long")), \
+                patch("os._exit", side_effect=SystemExit(69)) as exit_process, redirect_stderr(said):
+            with self.assertRaises(SystemExit):
+                fence.Call(1, {}, ".", "true", 1)
+        exit_process.assert_called_once_with(69)
+        self.assertIn("The command did not start, so it changed nothing: ", said.getvalue())
+        self.assertIn("Argument list too long", said.getvalue())
+
     def test_a_file_descriptor_from_the_launcher_does_not_enter_the_fence(self):
         held = os.open(os.devnull, os.O_RDONLY)
         self.addCleanup(os.close, held)

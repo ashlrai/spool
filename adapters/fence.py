@@ -361,7 +361,7 @@ class Call:
                 environment = {key: os.environ[key] for key in inherit if key in os.environ}
                 enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True, environment=environment, bwrap=bwrap)
             except Exception as error:
-                print(error, file=sys.stderr, flush=True)
+                print(f"The command did not start, so it changed nothing: {error}", file=sys.stderr, flush=True)
             finally:
                 os._exit(69)
         os.close(theirs)
