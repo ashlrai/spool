@@ -1451,6 +1451,41 @@ fn a_timed_out_reader_does_not_keep_receiving_odd_text() {
 }
 
 #[test]
+fn a_timed_out_fingerprint_does_not_send_text_to_the_reader() {
+    use std::{cell::Cell, sync::mpsc, time::Duration};
+    let (go, wait) = mpsc::channel();
+    let (reading, calls) = mpsc::channel();
+    let (started, blocked) = mpsc::channel();
+    let first = Cell::new(true);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_with(
+            vec!["[1]"],
+            move |_| {
+                reading.send(()).unwrap();
+                true
+            },
+            Duration::from_millis(200),
+            move |_| {
+                if first.replace(false) {
+                    return [0, 0];
+                }
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                [1, 0]
+            },
+        );
+    }));
+    assert!(failed.is_err());
+    blocked.try_recv().unwrap();
+    go.send(()).unwrap();
+    calls.try_recv().unwrap();
+    assert_eq!(
+        calls.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
 fn idle_reader_checks_ten_times_per_second() {
     let checks = std::time::Duration::from_secs(1).as_millis() / odd::POLL.as_millis();
     assert_eq!(checks, 10);

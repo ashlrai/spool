@@ -540,7 +540,11 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     odd.fill_with(total, pick, &mut text);
                     hide_reader_panics();
-                    unseen(&mut known, fingerprint(&text), |_| call(&text))
+                    let key = fingerprint(&text);
+                    if stopped.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    unseen(&mut known, key, |_| call(&text))
                 })
             })
             .flatten()
