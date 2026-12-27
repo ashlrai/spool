@@ -1544,6 +1544,46 @@ fn reader_drops_the_panic_hook_in_a_process_of_its_own() {
 }
 
 #[test]
+fn fingerprint_panics_after_a_reader_drops_the_hook_stay_private() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "fingerprint_panic_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-fingerprint-text"));
+    assert!(log.contains("the reader panicked before answering input 1"));
+}
+
+#[test]
+#[ignore]
+fn fingerprint_panic_in_a_process_of_its_own() {
+    let failed = std::panic::catch_unwind(|| {
+        let first = std::cell::Cell::new(true);
+        odd::each_with(
+            vec!["[1]"],
+            |_| {
+                drop(std::panic::take_hook());
+                true
+            },
+            std::time::Duration::from_secs(60),
+            move |text| {
+                if first.replace(false) {
+                    return [0, 0];
+                }
+                panic!("private-fingerprint-text: {}", String::from_utf8_lossy(text));
+            },
+        );
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn a_failure_after_the_reader_finished_can_be_understood() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

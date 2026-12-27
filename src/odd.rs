@@ -539,6 +539,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
             Ok(std::iter::from_fn(|| {
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     odd.fill_with(total, pick, &mut text);
+                    hide_reader_panics();
                     unseen(&mut known, fingerprint(&text), |_| call(&text))
                 })
             })
