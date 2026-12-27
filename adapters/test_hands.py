@@ -131,6 +131,12 @@ class HandsTests(unittest.TestCase):
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
         self.assertEqual(self.git("log", "--format=%s").split(), ["First"])
 
+    def test_git_places_of_the_caller_do_not_follow_the_agent(self):
+        env = {"GIT_DIR": str(self.repo / ".git"), "GIT_WORK_TREE": str(self.repo)}
+        code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n')", env=env)
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        self.assertEqual((self.seen["changed"], self.seen["remotes"], self.seen["log"]), ("", "", "Start here"))
+
     def test_every_agent_stays_in_its_sandbox_without_connectors(self):
         wanted = {
             "grok": ["--sandbox workspace", "--deny MCPTool(*)"],

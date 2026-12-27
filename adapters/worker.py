@@ -2176,7 +2176,9 @@ def hands_request(args, request, tmp):
     scratch.mkdir()
     # What the operator's pool passed on, except keys. One of those could turn
     # a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k)}
+    # These would point its Git, and setup's, at another repository than the copy.
+    away = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and k not in away}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
