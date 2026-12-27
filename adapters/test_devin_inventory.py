@@ -1742,7 +1742,7 @@ class DevinCommandTests(unittest.TestCase):
             "Devin returned an unusable model catalog; "
             "update the Devin CLI and try again"
         )
-        for self.catalog in (PRIVATE, ""):
+        for self.catalog in (PRIVATE,):
             with (
                 patch.object(sys, "argv", [devin.__file__]),
                 self.assertRaises(SystemExit) as stopped,
@@ -1751,6 +1751,20 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(stopped.exception.code, message)
             self.assertEqual(self.args[-1][:3], ["models", "list", "--format"])
             self.assertNotIn(PRIVATE, str(stopped.exception.code))
+
+    def test_empty_catalog_names_the_command_and_explains_recovery(self):
+        self.catalog = ""
+        with (
+            patch.object(sys, "argv", [devin.__file__]),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(devin.__file__, run_name="__main__")
+        self.assertEqual(
+            stopped.exception.code,
+            "`devin models list` produced no output; "
+            "check the Devin CLI installation and try again",
+        )
+        self.assertEqual(len(self.args), 3)
 
     def test_unusable_catalog_error_does_not_keep_the_raw_output(self):
         self.catalog = PRIVATE

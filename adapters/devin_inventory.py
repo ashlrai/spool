@@ -360,7 +360,6 @@ def inventory(included_only=False):
                         "check the temporary directory and free disk space and try again"
                     ) from None
                 if not (0 < len(raw) <= LIMIT):
-                    require(stderr or bool(raw))
                     reason = "produced no output" if not raw else "produced too much output"
                     raise failed(f"{reason}; check the Devin CLI installation and try again")
                 return raw.decode("utf-8", "replace" if stderr else "strict")
