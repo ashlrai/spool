@@ -452,7 +452,12 @@ def _read(browser, script, url, limit, *extra):
 
             deadline = time.monotonic() + 5
             reader = threading.Thread(target=drain, args=(process.stdout,), daemon=True)
-            reader.start()
+            try:
+                reader.start()
+            except RuntimeError:  # Leaving Popen would wait for the child without a deadline.
+                stop()
+                raise _Problem("The computer could not start another thread, so the browser was not "
+                               "read. Close some programs and retry.") from None
 
             try:
                 status = process.wait(timeout=max(0, deadline - time.monotonic()))

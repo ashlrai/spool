@@ -2687,6 +2687,13 @@ class VisibleTests(unittest.TestCase):
         self.observe(error=READ_FAILED)
         self.child.kill.assert_called_once()
 
+    def test_reader_thread_that_cannot_start_stops_the_browser_process(self):
+        self.mock("visible.threading.Thread.start",
+                  side_effect=RuntimeError("can't start new thread"))
+        self.observe(error=("The computer could not start another thread, so the browser was not "
+                            "read. Close some programs and retry.\n"))
+        self.child.kill.assert_called_once()
+
     def test_osascript_launch_error_reports_browser_read_failure(self):
         self.spawn.side_effect = OSError("missing")
         self.observe(error=READ_FAILED)
