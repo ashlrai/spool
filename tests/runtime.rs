@@ -499,6 +499,20 @@ fn a_check_that_changes_a_file_is_told_which_one() {
 }
 
 #[test]
+fn a_check_that_replaces_a_file_with_a_directory_names_it() {
+    let p = Project::new();
+    fs::write(p.root().join("check"), "rm code; mkdir code; exit 1").unwrap();
+    let failed = p.run(2);
+    let error = failed["error"].as_str().unwrap();
+    assert!(
+        error.contains("verifier replaced its input with a directory: code"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(p.root().join("code")).unwrap(), "old");
+    assert!(!p.root().join(".spool/capacity.json").exists());
+}
+
+#[test]
 fn a_check_cannot_point_spool_at_another_file() {
     for (own, expected) in [
         (false, "verifier replaced its input with a link: code"),
