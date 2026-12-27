@@ -154,6 +154,7 @@ def read_rows():
         # The reader's new session misses a SIGTERM or SIGHUP sent to this adapter, so unwind and stop it.
         stops = (signal.SIGTERM, signal.SIGHUP)
         caught = []
+        code = None
         try:
             for number in stops:
                 if signal.getsignal(number) == signal.SIG_DFL:
@@ -198,18 +199,12 @@ def read_rows():
                     "No display reading. The macOS reader was terminated by a signal. "
                     "Try again or use an offline mode listed in --help."
                 )
-            if code > 0:
+        finally:
+            if code != 0:
                 try:
                     os.killpg(child.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass
-        except BaseException:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            raise
-        finally:
             for number in caught:
                 signal.signal(number, signal.SIG_DFL)
         if code != 0 and not TOOLS_READY:
