@@ -404,7 +404,7 @@ def section(lines, title):
         stripped = line.lstrip(" ")
         # A line left of its list item ends that item and the fence inside it.
         if fence is not None and inset:
-            wide = line.expandtabs(4)
+            wide = line.expandtabs(4) if "\t" in line else line
             if wide.strip(" ") and len(wide) - len(wide.lstrip(" ")) < inset:
                 fence = None
         marker = None

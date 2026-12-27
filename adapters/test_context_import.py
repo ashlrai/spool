@@ -663,6 +663,25 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.convert(*args)["memories"][0]["sha256"], converter.digest(chosen.encode()))
 
+    def test_list_fence_expands_only_lines_with_tabs(self):
+        class Text(str):
+            expansions = 0
+
+            def expandtabs(self, tabsize=8):
+                Text.expansions += 1
+                return str.expandtabs(self, tabsize)
+
+        for size in (20, 200):
+            chosen = ["# Summary", "- ```", *[Text("  code") for _ in range(size)], "  ```"]
+            Text.expansions = 0
+            with self.subTest(size=size):
+                self.assertEqual(converter.section([*chosen, "# Other"], "Summary"), chosen)
+                self.assertEqual(Text.expansions, 0)
+        chosen = ["# Summary", "- ```", Text("\tcode"), "  ```"]
+        Text.expansions = 0
+        self.assertEqual(converter.section([*chosen, "# Other"], "Summary"), chosen)
+        self.assertEqual(Text.expansions, 1)
+
     def test_underlined_heading_ends_the_selected_section(self):
         chosen = "## Summary\n" + ANS + "\n\n---\n- item\n---"
         args = self.args("markdown", self.note, "--heading", "Summary")
