@@ -267,11 +267,18 @@ def archive_entries(stream):
     offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
     comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
     zip64 = pos < 20 or tail.startswith(b"PK\x06\x07", pos - 20)
-    if pos + 22 + comment == len(tail) and not zip64:
+    # Trust a ZIP64 record only right before its locator, where every zipfile version reads it.
+    record = pos - 76
+    if pos + 22 + comment == len(tail) and (not zip64 or (
+            record >= 0 and tail.startswith(b"PK\x06\x06", record)
+            and int.from_bytes(tail[pos - 12:pos - 4], "little") == base + record)):
         finish = base + pos
+        if zip64:
+            finish = base + record
+            directory = int.from_bytes(tail[record + 40:record + 48], "little")
         start = max(0, finish - directory)
         span = finish - start
-        if offset + directory == finish:
+        if not zip64 and offset + directory == finish:
             entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
             require(entries <= 4096, "archive_size")
         if span < 4097 * 46:

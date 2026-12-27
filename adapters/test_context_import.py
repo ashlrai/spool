@@ -442,6 +442,33 @@ class Import(unittest.TestCase):
                         converter.archive_entries(stream)
                     self.assertEqual(stream.total, total)
 
+    def test_zip64_archive_is_not_scanned_from_the_start(self):
+        class Counted(io.BytesIO):
+            total = 0
+
+            def read(self, size=-1):
+                data = super().read(size)
+                self.total += len(data)
+                return data
+
+        for size in (1, 2):
+            raw = archive([("summary.md", ANS), (zipfile.ZipInfo("padding.bin"), bytes(size * 1024 * 1024))])
+            end = raw.rfind(b"PK\x05\x06")
+            length, offset = struct.unpack("<2L", raw[end + 12:end + 20])
+            head = (raw[:end] + struct.pack("<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 2, 2, length, offset)
+                    + struct.pack("<4sLQL", b"PK\x06\x07", 0, end, 1))
+            for comment in (b"", b"x"):
+                last = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 65535, 65535,
+                                   0xffffffff, 0xffffffff, len(comment))
+                data = head + last + comment
+                stream = Counted(data)
+                with self.subTest(size=size, comment=comment):
+                    converter.archive_entries(stream)
+                    # Only the last record's place and the widest comment before it.
+                    self.assertEqual(stream.total, 22 + 65536 + 22)
+                    self.assertEqual(converter.archive_member(io.BytesIO(data), "summary.md", converter.TEXT_LIMIT),
+                                     ANS.encode())
+
     def test_cut_off_archive_is_not_scanned_from_the_start(self):
         class Counted(io.BytesIO):
             total = 0
