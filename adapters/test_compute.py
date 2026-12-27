@@ -351,6 +351,14 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.model_servers(m.running()), expected)
         self.assertEqual(m.model_servers([(m.GIB, 1, "python3 -mpip install vllm")]), [])
 
+    def test_model_servers_run_by_a_free_threaded_python_are_counted(self):
+        command = "/usr/bin/python3.13t -m vllm serve a"
+        expected = [dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=1000)]
+        self.assertEqual(m.model_servers([(m.GIB, 1, command)]), expected)
+        text = f"1048576 0:01.00 {command}\n".encode()
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(m.model_servers(m.running()), expected)
+
     def test_ollama_runner_processes_count_toward_ollama_memory(self):
         rows = [(2 * m.GIB, 1, "/tmp/ollama/ollama_llama_server --model a.gguf")]
         self.assertEqual(m.model_servers(rows),
