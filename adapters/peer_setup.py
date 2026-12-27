@@ -255,6 +255,7 @@ def works():
             if not numbers:
                 # An unmounted /proc can be an empty folder. A real one lists this process.
                 raise FileNotFoundError()
+            pattern = None
             for number in numbers:
                 require(time.monotonic() < deadline)
                 with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
@@ -264,7 +265,9 @@ def works():
                         require(len(cmdline) <= LIMIT)
                         require(os.fstat(called.fileno()).st_uid == owner)
                         if basename in cmdline:
-                            for arg in re.finditer(rb"(?<![^\0])[^\0]*" + re.escape(basename) + rb"[^\0]*", cmdline):
+                            if pattern is None:
+                                pattern = re.compile(rb"(?<![^\0])[^\0]*" + re.escape(basename) + rb"[^\0]*")
+                            for arg in re.finditer(pattern, cmdline):
                                 if matches(arg.group()):
                                     return True
             require(time.monotonic() < deadline)

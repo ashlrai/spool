@@ -456,6 +456,23 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(normalize.call_count, 2)
         self.assertGreaterEqual(len(args), 10 * normalize.call_count)
 
+    def test_linux_process_scan_builds_the_argument_pattern_once(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        args = [b"python\0other-spool-home/worker.py\0"] * 20
+        args.append(b"python\0/home/me/spool-home/worker.py\0")
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=[str(pid) for pid in range(21)]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", side_effect=[Cmdline(data) for data in args]), \
+                patch.object(peer.re, "escape", wraps=peer.re.escape) as escape:
+            self.assertTrue(self.works())
+        self.assertEqual(escape.call_count, 1)
+        self.assertGreaterEqual(len(args), 10 * escape.call_count)
+
     def test_process_scans_do_not_copy_arguments_without_the_worker_name(self):
         copied = []
         original = peer.re.finditer
