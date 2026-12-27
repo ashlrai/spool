@@ -788,12 +788,7 @@ pub(in crate::queue) fn run(
             None => q.get(id)?.identity.pool_sha256,
         };
         let t = &campaign.templates[0];
-        campaign.pin = hash(&(
-            "repair-v1",
-            &t.mission,
-            &t.verifier,
-            &campaign.pool_sha256,
-        ))?;
+        campaign.pin = hash(&("repair-v1", &t.mission, &t.verifier, &campaign.pool_sha256))?;
         job = campaign.repair_job()?;
     }
     ensure!(
