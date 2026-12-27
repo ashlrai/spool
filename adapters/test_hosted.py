@@ -535,6 +535,12 @@ class CodexTests(unittest.TestCase):
             self.assertNotIn(secret, said["why"])
         self.assertIn("proxy.example:8080", said["why"])
 
+    def test_a_refused_codex_start_hides_all_of_a_key_that_begins_with_the_other(self):
+        self.env.update(OPENAI_API_KEY=KEY, CODEX_API_KEY=KEY + "-tail")
+        said = self.say(f"Key {KEY}-tail failed", "codex", "--environment", ENVIRONMENT, "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("It said: Key [hidden] failed.", said["why"])
+
     def test_a_refused_codex_start_does_not_pass_on_terminal_controls(self):
         said = self.say("\x1b[2KThe model does not exist.", "codex", "--environment", ENVIRONMENT, "start")
         self.assertEqual(said["state"], "refused")

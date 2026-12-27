@@ -289,9 +289,10 @@ def codex_start(args, job):
             time.sleep(min(delay, max(0, end - time.monotonic())))
             delay = min(5.0, delay * 2)
     if over:
-        for key in ("OPENAI_API_KEY", "CODEX_API_KEY"):
-            if env.get(key):
-                last = last.replace(env[key], "[hidden]")
+        # The longer first: one key can be the start of the other.
+        for key in sorted((env.get("OPENAI_API_KEY", ""), env.get("CODEX_API_KEY", "")), key=len, reverse=True):
+            if key:
+                last = last.replace(key, "[hidden]")
         last = re.sub(r"://[^/\s]*@", "://[hidden]@", last)
         path.unlink()
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
