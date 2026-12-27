@@ -205,11 +205,14 @@ class Pins:
         target = locate(path, kind)
         if expected is not None and target != expected:
             raise Refused("trusted_input_changed", kind)
-        if not target.is_file():
-            raise Refused("missing", kind)
+        try:
+            before = stamp(target)
+        except PermissionError:
+            raise Refused("unreadable", kind) from None
+        except (OSError, ValueError):
+            raise Refused("missing", kind) from None
         contents = bytearray() if kind == "mission" else None
         with refusing(kind, OSError, ValueError):
-            before = stamp(target)
             if kind == "mission" and before[2] > MAX:
                 raise Refused(
                     "invalid", "mission",

@@ -2520,6 +2520,18 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(read_bytes, 0)
         self.assertFalse(self.calls.exists())
 
+    def test_pinning_does_not_probe_a_regular_file_before_reading_it(self):
+        real_is_file = Path.is_file
+        probes = []
+
+        def count(path):
+            probes.append(path)
+            return real_is_file(path)
+
+        with patch.object(Path, "is_file", count):
+            watch.Pins().pin(self.pool, "pool")
+        self.assertEqual(probes, [])
+
     def test_mission_is_read_once_at_startup(self):
         mission_size = len(self.mission.read_bytes())
         mission = self.mission.resolve()
