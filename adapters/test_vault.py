@@ -885,6 +885,18 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(out, [("Authorization", f"Basic {secret}")] * 20)
         self.assertEqual(pairs, [{**key, "secret": secret}] * 20)
 
+    def test_repeated_basic_credentials_are_encoded_once(self):
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
+               "hosts": [self.host], "mark": str(self.mark)}
+        pair = base64.b64encode(f"git:{TICKET}".encode()).decode()
+        secret = base64.b64encode(f"git:{SECRET}".encode()).decode()
+        headers = [("Authorization", f"Basic {pair}")] * 20
+        with patch.object(vault.base64, "b64encode", wraps=base64.b64encode) as encode:
+            out, pairs = vault.unlock([key], self.host, headers)
+        self.assertEqual(encode.call_count, 1)
+        self.assertEqual(out, [("Authorization", f"Basic {secret}")] * 20)
+        self.assertEqual(pairs, [{**key, "secret": secret}] * 20)
+
     def test_repeated_basic_credentials_are_checked_once(self):
         key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
                "hosts": [self.host], "mark": str(self.mark)}
