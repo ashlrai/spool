@@ -324,6 +324,13 @@ def works():
         raise Unsafe("/bin/ps failed while scanning for running workers; check that /bin/ps works for this account, then retry") from None
     except subprocess.TimeoutExpired:
         raise Unsafe("timed out scanning for running workers with /bin/ps; retry when the computer responds") from None
+    except PermissionError:
+        if sys.platform == "linux":
+            # With hidepid=1, processes of other accounts are listed but cannot be opened.
+            raise Unsafe("access to a process in /proc was denied while scanning for running workers; "
+                         "if /proc is mounted with hidepid=1, remount it with hidepid=0, then retry") from None
+        raise Unsafe("access to /bin/ps was denied while scanning for running workers; "
+                     "let this account run /bin/ps, then retry") from None
     except FileNotFoundError:
         if sys.platform == "linux":
             raise Unsafe("cannot scan for running workers without /proc; mount /proc, then retry")

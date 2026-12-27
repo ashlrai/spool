@@ -785,6 +785,28 @@ class PeerSetupTests(unittest.TestCase):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertFalse(self.folder.exists())
 
+    def test_a_denied_process_scan_says_how_to_recover(self):
+        self.prior()
+        denied = PermissionError("private diagnostic")
+        for platform, message in (
+                ("linux", "access to a process in /proc was denied while scanning for running workers; "
+                          "if /proc is mounted with hidepid=1, remount it with hidepid=0, then retry\n"),
+                ("darwin", "access to /bin/ps was denied while scanning for running workers; "
+                           "let this account run /bin/ps, then retry\n")):
+            stream = io.StringIO()
+            with self.subTest(platform=platform), redirect_stderr(stream), \
+                    patch.object(peer, "works", self.works), \
+                    patch.object(peer.sys, "platform", platform), \
+                    patch.object(peer.os, "listdir", return_value=["1"]), \
+                    patch.object(peer.subprocess, "run", side_effect=denied), \
+                    patch("builtins.open", side_effect=denied):
+                self.call("unsafe", BEFORE, PAYLOAD)
+            self.assertEqual(stream.getvalue(), message)
+            self.assertEqual(self.worker.read_bytes(), OLD)
+            self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_payload_hex_is_not_encoded_again_to_validate_it(self):
         encoded = []
         data = NEW * 100
