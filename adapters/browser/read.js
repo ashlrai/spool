@@ -342,7 +342,9 @@ function readDashboard(source, account, labels, offers) {
     if (columns !== null && columns !== String(headers.length)) return null;
     const index = table.tHead.rows[0].getAttribute("aria-rowindex");
     if (index !== null && index !== "1") return null;
-    if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
+    const count = [...table.tBodies].reduce((total, body) => total + body.rows.length, 0);
+    const total = table.getAttribute("aria-rowcount");
+    if (count > 32 || (total !== null && total !== String(count + 1))) return null;
     const tableControls = scanAccountControls(table);
     if (!tableControls || table.closest(busy + "," + clickable) || table.querySelector(barred)) return null;
     const controls = new Map();
@@ -388,8 +390,6 @@ function readDashboard(source, account, labels, offers) {
         rows.push(row);
       }
     }
-    const total = table.getAttribute("aria-rowcount");
-    if (total !== null && total !== String(rows.length + 1)) return null;
     return positive ? rows : null;
   }
 
