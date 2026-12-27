@@ -515,15 +515,15 @@ class Linux:
                 kind = told(supply, "type")
                 if kind is None:
                     unknown = True
-                if kind != "Battery" or told(supply, "scope") == "Device":
-                    continue
-                if told(supply, "present") == "0":
+                if kind != "Battery":
                     continue
                 status = told(supply, "status")
+                if (status in ("Charging", "Full", "Not charging") or told(supply, "scope") == "Device"
+                        or told(supply, "present") == "0"):
+                    continue
                 if status == "Discharging":
                     return True
-                if status not in ("Charging", "Full", "Not charging"):
-                    unknown = True
+                unknown = True
         except FileNotFoundError:
             return False
         return None if unknown else False

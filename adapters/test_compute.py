@@ -905,6 +905,23 @@ class ComputeTests(unittest.TestCase):
             self.assertIs(host.on_battery(), True)
         self.assertEqual(visited, [0])
 
+    def test_linux_reads_only_type_and_status_of_batteries_that_do_not_discharge(self):
+        reads = []
+
+        def read(path):
+            reads.append(path.name)
+            return {"type": "Battery\n", "scope": "System\n", "present": "1\n", "status": status + "\n"}[path.name]
+
+        host = m.Linux.__new__(m.Linux)
+        host.supplies = Mock()
+        host.supplies.iterdir.return_value = [Path("BAT" + str(number)) for number in range(100)]
+        for status in ("Charging", "Full", "Not charging"):
+            with self.subTest(status=status):
+                reads.clear()
+                with patch.object(m.Path, "read_text", read):
+                    self.assertIs(host.on_battery(), False)
+                self.assertEqual(reads, ["type", "status"] * 100)
+
     def test_a_missing_power_supply_directory_is_not_on_battery(self):
         host = m.Linux.__new__(m.Linux)
         with tempfile.TemporaryDirectory() as root:
