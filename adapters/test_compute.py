@@ -351,6 +351,17 @@ class ComputeTests(unittest.TestCase):
         row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
         self.assertEqual(row["model_servers"], [])
 
+    def test_model_server_names_accept_tab_separated_arguments(self):
+        for command in ("vllm\tserve", "python3 -m mlx_lm.server\t--port 1"):
+            with self.subTest(command=command):
+                expected = m.model_servers([(m.GIB, 1, command.replace("\t", " "))])
+                self.assertTrue(expected)
+                self.assertEqual(m.model_servers([(m.GIB, 1, command)]), expected)
+                text = f"1048576 0:01.00 {command}\n".encode()
+                with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+                    self.assertEqual(m.model_servers(m.running()), expected)
+        self.assertEqual(m.model_servers([(m.GIB, 1, "python3 vllm.py\tserve")]), [])
+
     def test_python_model_servers_accept_extra_argument_spacing(self):
         command = "python3  -m  vllm serve a"
         expected = [dict(name="vLLM", memory_bytes=m.GIB, cpu_ms=1000)]
