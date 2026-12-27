@@ -2350,8 +2350,14 @@ fn a_panic_while_fingerprinting_an_example_names_the_step() {
     })
     .expect_err("a panicking fingerprint was accepted");
     let message = error.downcast_ref::<String>().unwrap();
-    assert!(message.contains("example 2 in the supplied list"), "{message}");
-    assert!(message.contains("check fingerprinting and run again"), "{message}");
+    assert!(
+        message.contains("example 2 in the supplied list"),
+        "{message}"
+    );
+    assert!(
+        message.contains("check fingerprinting and run again"),
+        "{message}"
+    );
     assert!(!message.contains("supplies its bytes"), "{message}");
 }
 
