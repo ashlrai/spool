@@ -661,7 +661,7 @@ def main():
                     "input_directory": "replace source directories with regular files",
                     "input_hardlinked": "remove extra hard links to source files",
                     "input_unreadable": "make source files readable",
-                    "input_too_large": f"reduce source files to {MAX} bytes or fewer",
+                    "input_too_large": f"reduce total listed source size to {MAX} bytes or fewer",
                     "input_unstable": "check source files",
                     "spool_timeout": "check that spool responds",
                 }.get(reason)

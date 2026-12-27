@@ -281,10 +281,25 @@ class WatchTests(unittest.TestCase):
                 mission=1,
                 code=1,
                 reason="input_too_large",
-                action="reduce source files to 2097152 bytes or fewer, then run watch again",
+                action="reduce total listed source size to 2097152 bytes or fewer, then run watch again",
             ),
         )
         self.assertFalse(self.calls.exists())
+
+    def test_combined_source_size_explains_the_total_limit(self):
+        self.source.write_bytes(b"x" * watch.MAX)
+        (self.source.parent / "b").write_bytes(b"x")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b", "b"])))
+        (unstable,) = self.once(code=1)
+        self.assertEqual(unstable["reason"], "input_too_large")
+        self.assertEqual(
+            unstable["action"],
+            "reduce total listed source size to 2097152 bytes or fewer, then run watch again",
+        )
+        self.assertFalse(self.calls.exists())
+        (self.source.parent / "b").write_bytes(b"")
+        self.assertEqual(self.once()[0]["event"], "queued")
 
     def test_unstable_source_explains_automatic_retry(self):
         self.source.unlink()
