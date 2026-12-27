@@ -365,6 +365,8 @@ def inventory(included_only=False):
                         "Could not start the Devin CLI; "
                         "check that it is installed and executable and try again"
                     ) from None
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(TIMEOUT_MESSAGE)
                 # An old version can end its help with an error. That is no reason to stop.
                 if result.returncode < 0:
                     raise failed(
