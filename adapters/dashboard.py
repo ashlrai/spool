@@ -653,7 +653,13 @@ def main():
         # print() silently does nothing when standard output was closed at startup.
         require(sys.stdout is not None)
         output = observation + "\n"
-        require(sys.stdout.write(output) == len(output))
+        written = sys.stdout.write(output)
+        while 0 <= written < len(output):
+            more = sys.stdout.write(output[written:])
+            if more <= 0:
+                break
+            written += more
+        require(written == len(output))
         sys.stdout.flush()
     except (AttributeError, OSError, TypeError, ValueError):
         # Drop unsent text, or exit flushes it again, adds a traceback and changes the status.

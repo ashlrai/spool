@@ -1590,6 +1590,38 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(D["ObservationUnwritten"]):
             D["main"]()
 
+    def test_stdout_write_is_finished_after_a_single_short_write(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        class SplitWrite:
+            def __init__(self):
+                self.written = ""
+                self.short = True
+
+            def write(self, text):
+                count = len(text) - 1 if self.short else len(text)
+                self.short = False
+                self.written += text[:count]
+                return count
+
+            def flush(self):
+                pass
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        visible = {"capture_dashboard": lambda *args: rows}
+        output = SplitWrite()
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch.object(D["sys"], "stdout", output):
+            D["main"]()
+        self.assertTrue(output.written.endswith("\n"))
+        result = json.loads(output.written)
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
     def test_short_stdout_write_is_never_reported_as_success(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
 
