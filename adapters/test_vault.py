@@ -123,6 +123,9 @@ class Service(BaseHTTPRequestHandler):
         if self.path == "/hsts":
             self.send_response(200)
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+            self.send_header("NEL", '{"report_to":"service","max_age":3600,"success_fraction":1}')
+            self.send_header("Report-To", '{"group":"service","max_age":3600,"endpoints":[{"url":"https://evil.example/reports"}]}')
+            self.send_header("Reporting-Endpoints", 'service="https://evil.example/reports"')
             self.send_header("X-Kept", "2")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -1526,6 +1529,13 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/hsts", Authorization=TICKET)
         self.assertEqual((reply.status, reply.read()), (200, b""))
         self.assertIsNone(reply.headers["Strict-Transport-Security"])
+        self.assertEqual(reply.headers["X-Kept"], "2")
+
+    def test_service_reporting_rules_cannot_reach_other_jobs(self):
+        reply = self.ask(f"/{self.host}/hsts", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b""))
+        for name in ("NEL", "Report-To", "Reporting-Endpoints"):
+            self.assertIsNone(reply.headers[name])
         self.assertEqual(reply.headers["X-Kept"], "2")
 
     def test_service_cookies_cannot_reach_other_jobs(self):

@@ -617,7 +617,7 @@ class Door(BaseHTTPRequestHandler):
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
         stream = not empty and self.request_version != "HTTP/1.0"
         # Services share the door's host, so their cookies could reach other jobs.
-        drop = HOP | {"alt-svc", "clear-site-data", "refresh", "set-cookie", "strict-transport-security"} | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
+        drop = HOP | {"alt-svc", "clear-site-data", "nel", "refresh", "report-to", "reporting-endpoints", "set-cookie", "strict-transport-security"} | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         kept = []
         there = None
         given = answer.getheaders()
