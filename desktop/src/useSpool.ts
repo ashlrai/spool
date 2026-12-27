@@ -377,11 +377,11 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     if(!requireTrust())return
     try{await call({op:'leftovers',yes});if(yes)close()}finally{await pull()}
   })
-  async function work(jobs:number,duration:number,keep:boolean){
+  async function work(jobs:number|null,duration:number,keep:boolean){
     if(!requireTrust()||workingRef.current)return
     setError('');close();setWorking(true);workingRef.current=true
     try{
-      const op=call<{finished:number}>({op:'work',jobs,seconds:duration,keep})
+      const op=call<{finished:number}>({op:'work',...(jobs===null?{}:{jobs}),seconds:duration,keep})
       void pull()
       const result=await op
       tell(keep?'The queue runs until you stop it.':'Queue stopped, '+result.finished+' finished')
