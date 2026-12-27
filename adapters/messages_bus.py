@@ -61,7 +61,8 @@ def packet(args, action, reviewed=None):
         completed = run(cmd, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
         raise Hold("engine_unavailable") from None
-    check(completed.returncode >= 0, "engine_unavailable")
+    # A Rust panic exits 101. It is a crash, not a refusal, and a claim may already be written.
+    check(completed.returncode >= 0 and completed.returncode != 101, "engine_unavailable")
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
     try:

@@ -1804,6 +1804,23 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "local_hold"):
                     bus.bridge(self.args)
 
+    def test_engine_panic_during_claim_is_uncertain_not_refused(self):
+        self.args.__dict__.update(action="submit", confirm="instinct",
+                                  spool=Path("/trusted/spool"), pool=Path("/trusted/pool.json"))
+        info = SimpleNamespace(st_mode=0o100700, st_uid=0)
+        outputs = [SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode()),
+                   SimpleNamespace(returncode=101, stdout=b"")]
+        with patch.object(bus.os, "lstat", return_value=info), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus, "available", return_value=True), \
+                patch.object(bus.subprocess, "run", side_effect=outputs) as runner:
+            try:
+                code, result = bus.bridge(self.args)
+            except bus.Hold as reason:
+                self.fail("engine panic was reported as " + str(reason))
+        self.assertEqual((code, result["state"]), (2, "claim_uncertain"))
+        self.assertEqual(runner.call_count, 2)
+
     def test_unconfirmed_submit_skips_path_checks(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
