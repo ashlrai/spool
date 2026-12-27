@@ -940,6 +940,9 @@ class SlackTests(unittest.TestCase):
                 patch.object(bus.time, "time", return_value=1700000000.9):
             result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
             self.assertEqual((result["imported"], result["after"]), (1, near))
+            rows[1]["ts"] = "1700086400.900000"
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+            self.assertEqual((result["imported"], result["after"]), (1, rows[1]["ts"]))
             rows[1]["ts"] = far
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
