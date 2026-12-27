@@ -2336,6 +2336,26 @@ fn preparation_failure_names_the_supplied_example() {
 }
 
 #[test]
+fn a_panic_while_fingerprinting_an_example_names_the_step() {
+    let error = std::panic::catch_unwind(|| {
+        odd::each_with(
+            vec!["[1]", "[2]"],
+            |_| true,
+            std::time::Duration::from_secs(60),
+            |text| {
+                assert_ne!(text, b"[2]");
+                [0, 0]
+            },
+        );
+    })
+    .expect_err("a panicking fingerprint was accepted");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(message.contains("example 2 in the supplied list"), "{message}");
+    assert!(message.contains("check fingerprinting and run again"), "{message}");
+    assert!(!message.contains("supplies its bytes"), "{message}");
+}
+
+#[test]
 fn nested_preparation_panic_payloads_do_not_blame_the_reader() {
     struct Last;
     impl Drop for Last {

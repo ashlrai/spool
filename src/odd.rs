@@ -529,8 +529,14 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 hide_reader_panics();
                 fingerprint(text)
             };
+            let example_key = |text: &[u8]| {
+                making_text.store(true, Ordering::Release);
+                let key = fingerprint(text);
+                making_text.store(false, Ordering::Release);
+                key
+            };
             let (bytes, unique, runs) =
-                pack_until(valid, &fingerprint, &stopped, &preparing, &reading_example);
+                pack_until(valid, example_key, &stopped, &preparing, &reading_example);
             if stopped.load(Ordering::Acquire) {
                 return Err(0);
             }
@@ -587,7 +593,11 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 "; an example is no longer valid; broaden the reader or correct the example"
             }
             Err(_) if now.lock().unwrap().0 == 0 => {
-                "; panic while preparing examples; check how each example supplies its bytes and run again"
+                if making_text.load(Ordering::Acquire) {
+                    "; panic while preparing examples; check fingerprinting and run again"
+                } else {
+                    "; panic while preparing examples; check how each example supplies its bytes and run again"
+                }
             }
             Err(_) if making_text.load(Ordering::Acquire) => {
                 "; panic while making odd text; check text generation and fingerprinting and run again"
@@ -694,6 +704,12 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                         );
                     }
                     if now.0 == 0 {
+                        if generating.load(Ordering::Acquire) {
+                            panic!(
+                                "example preparation did not finish within {limit}{}; make fingerprinting return for every example",
+                                supplied_example()
+                            );
+                        }
                         panic!(
                             "example preparation did not finish within {limit}{}; check how each example supplies its bytes",
                             supplied_example()
@@ -711,10 +727,17 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                     );
                 }
             }
-            Ok(None) | Err(_) if given.lock().unwrap().0 == 0 => panic!(
-                "panic while preparing examples{}; check how each example supplies its bytes and run again",
-                supplied_example()
-            ),
+            Ok(None) | Err(_) if given.lock().unwrap().0 == 0 => {
+                let check = if generating.load(Ordering::Acquire) {
+                    "fingerprinting"
+                } else {
+                    "how each example supplies its bytes"
+                };
+                panic!(
+                    "panic while preparing examples{}; check {check} and run again",
+                    supplied_example()
+                )
+            }
             Ok(None) | Err(_) if generating.load(Ordering::Acquire) => {
                 let input = given.lock().unwrap().0;
                 panic!(
