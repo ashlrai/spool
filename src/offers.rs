@@ -230,8 +230,14 @@ fn touch_with(
                 state.display()
             )
         })?
-        .persist(path)
-        .map_err(|err| err.error)?;
+        .persist(&path)
+        .map_err(|err| err.error)
+        .with_context(|| {
+            format!(
+                "could not save reset marker {}; check the marker path and retry",
+                path.display()
+            )
+        })?;
     Ok(())
 }
 

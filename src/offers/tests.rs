@@ -2245,6 +2245,25 @@ fn touch_explains_when_the_marker_cannot_be_checked() {
 }
 
 #[test]
+fn touch_explains_when_the_marker_path_changes_before_saving() {
+    let d = tempfile::tempdir().unwrap();
+    let marker = d.path().join(OWN);
+    let error = touch_with(d.path(), |path| {
+        fs::create_dir(path)?;
+        Ok(None)
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not save reset marker {}; check the marker path and retry",
+            marker.display()
+        )
+    );
+    assert!(!by_itself(d.path()));
+}
+
+#[test]
 fn touch_reports_a_missing_state_directory() {
     let d = tempfile::tempdir().unwrap();
     let state = d.path().join("missing");
