@@ -425,6 +425,21 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(row), expected=unknown)
         self.invoke(envelope(row), "--map", "5h=short", reason="future reset")
 
+    def test_reset_of_a_period_that_began_this_second_is_admitted(self):
+        end = NOW + 5 * 3600
+        short = {"remaining_bps": 8765, "reset_at": end}
+        row = dict(SHORT, nextResetTime=end * 1000 + 500)
+        with patch.object(glm_usage.time, "time", return_value=NOW + 0.9):
+            self.invoke(envelope(row), expected={"5h": short})
+            self.invoke(envelope(row), "--map", "5h=short", expected={"short": short})
+            self.invoke(
+                envelope(row),
+                "--summary",
+                expected={"5h": dict(short, state="reported"), "weekly": {"state": "missing"}},
+            )
+            late = dict(SHORT, nextResetTime=end * 1000 + 950)
+            self.invoke(envelope(late), "--map", "5h=short", reason="5h reset_invalid")
+
     def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
         for reset in (

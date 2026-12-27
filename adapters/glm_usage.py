@@ -294,7 +294,7 @@ def reset_time(milliseconds, now, period):
     # nextResetTime is optional. Expire at the start of the reported
     # second and reject timestamps outside this plan window.
     if type(milliseconds) is int:
-        if (now + 1) * 1000 <= milliseconds <= (now + DURATIONS[period]) * 1000:
+        if (int(now) + 1) * 1000 <= milliseconds <= (now + DURATIONS[period]) * 1000:
             return reset_seconds(milliseconds)
 
 
@@ -303,7 +303,7 @@ def summary_state(milliseconds, used, reset, now, period):
         return "exhausted" if used == 100 else "reported"
     if milliseconds is None:
         return "unused" if used == 0 else "reset_missing"
-    if type(milliseconds) is int and (now - DURATIONS[period]) * 1000 <= milliseconds < (now + 1) * 1000:
+    if type(milliseconds) is int and (now - DURATIONS[period]) * 1000 <= milliseconds < (int(now) + 1) * 1000:
         return "reset_elapsed"
     return "reset_invalid"
 
@@ -457,14 +457,14 @@ def observe(argv):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
             raise QuotaError(problem + suffix)
-    now = int(time.time())
+    now = time.time()  # A period that began this second ends within its last second.
     try:
         rows = limits(raw)
         states = {period: {"state": "missing"} for period in DURATIONS} if mappings else None
         windows = readings(rows, now, summary=args.summary, states=states)
     except KeyError:
         raise QuotaError(MISSING_FIELD)
-    sample = {"version": 1, "observed_at": now}
+    sample = {"version": 1, "observed_at": int(now)}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.
         return dict(sample, source="glm-coding-plan", periods=windows)
