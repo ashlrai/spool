@@ -1158,10 +1158,10 @@ class ComputeTests(unittest.TestCase):
                 return parts
 
         raw = [Line("unused 1 2 3 4 5\n") for _ in range(100)]
-        raw.extend(["pswpin 4\n", "pswpout 12\n"])
+        raw.extend([Line("pswpin 4\n"), Line("pswpout 12\n")])
         self.assertEqual(m.linux_counters(raw, ("pswpin", "pswpout"), [], 4096),
                          [16384, 49152])
-        self.assertEqual(fields, [2] * 100)
+        self.assertEqual(fields, [2, 2])
 
     def test_linux_counters_bound_splitting_of_malformed_wanted_rows(self):
         fields = []
