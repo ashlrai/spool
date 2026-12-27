@@ -145,6 +145,32 @@ fn equally_long_example_runs_need_no_search() {
 }
 
 #[test]
+fn uneven_example_runs_need_about_one_search_step() {
+    let distinct = 16_384;
+    let mut total = 0;
+    let runs: Vec<(usize, usize)> = (0..distinct)
+        .map(|id| {
+            total += 1 + id * 7_919 % 64;
+            (id, total)
+        })
+        .collect();
+    let positions = odd::Positions::from_runs(runs.clone(), distinct, total);
+    let mut searched = 0usize;
+    let mut start = 0;
+    for (id, end) in runs {
+        for i in start..end {
+            assert_eq!(positions.get_with(i, || searched += 1), id);
+        }
+        start = end;
+    }
+    // Searching all the runs takes 15 steps for each position. Allow a tenth.
+    assert!(
+        searched * 2 <= total * 3,
+        "searched {searched} steps for {total} positions"
+    );
+}
+
+#[test]
 fn unique_example_positions_need_no_search() {
     let examples = 40_000;
     let positions = odd::Positions::from_runs(

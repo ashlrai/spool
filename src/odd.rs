@@ -680,7 +680,11 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
 pub(crate) enum Positions {
     Identity,
     Uniform(usize),
-    Runs(Vec<(usize, usize)>),
+    Runs {
+        runs: Vec<(usize, usize)>,
+        near: Vec<usize>,
+        width: usize,
+    },
     Packed {
         table: Vec<u8>,
         bits: usize,
@@ -736,7 +740,14 @@ impl Positions {
                 }
             }
         }
-        Self::Runs(runs)
+        // Keep the run at the start of each equal part. A search then stays within
+        // one part, where one run ends on average.
+        let width = total.div_ceil(runs.len());
+        let mut near = Vec::with_capacity(runs.len());
+        for (run, &(_, end)) in runs.iter().enumerate() {
+            near.resize(end.div_ceil(width), run);
+        }
+        Self::Runs { runs, near, width }
     }
 
     fn get(&self, i: usize) -> usize {
@@ -747,13 +758,15 @@ impl Positions {
         match self {
             Self::Identity => i,
             Self::Uniform(width) => i / *width,
-            Self::Runs(runs) if runs.len() == 1 && i < runs[0].1 => runs[0].0,
-            Self::Runs(runs) => {
-                let run = runs.partition_point(|&(_, end)| {
+            Self::Runs { runs, near, width } => {
+                let part = i / width;
+                let from = near[part];
+                let to = *near.get(part + 1).unwrap_or(&(runs.len() - 1));
+                let run = runs[from..to].partition_point(|&(_, end)| {
                     searched();
                     end <= i
                 });
-                runs[run].0
+                runs[from + run].0
             }
             Self::Packed { table, bits, mask } => {
                 let bit = i * bits;
