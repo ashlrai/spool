@@ -693,6 +693,16 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
 }
 
 #[test]
+fn a_query_cannot_hide_a_forwarded_header() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let pause = json!({"action":"pause","id":null});
+    let path = "/api/queue?x=1\nX-Forwarded-For:203.0.113.9";
+    assert_eq!(factory.post(path, &token, pause).0, 400);
+    assert_eq!(factory.get("/api/state", &token).1["queue"]["paused"], false);
+}
+
+#[test]
 fn a_header_with_control_characters_is_refused_and_pairs_nobody() {
     let factory = Factory::new(&[]);
     let code = factory.pair_code();

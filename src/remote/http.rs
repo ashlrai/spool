@@ -110,6 +110,9 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
     else {
         return Err(400);
     };
+    if target.chars().any(char::is_control) {
+        return Err(400);
+    }
     let mut request = Request {
         post: match method {
             "GET" => false,
