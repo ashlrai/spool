@@ -417,6 +417,8 @@ class Mission:
                             raise PermissionError()
                         if ("missing", path) in seen:
                             raise FileNotFoundError()
+                        if ("changing", path) in seen:
+                            raise ValueError()
                         mark = seen["rejected", path] if ("rejected", path) in seen else stamp(path)
                         if mark[2] > remaining:
                             seen["rejected", path] = mark
@@ -427,7 +429,11 @@ class Mission:
                             self.unstable_reason = "input_hardlinked"
                             raise ValueError()
                         if (entry := self.cache.get(path)) is None or entry[0] != mark:
-                            entry = fingerprint(path, None, mark)
+                            try:
+                                entry = fingerprint(path, None, mark)
+                            except ValueError:
+                                seen["changing", path] = True
+                                raise
                             updates[path] = entry
                         else:
                             seen[path] = entry

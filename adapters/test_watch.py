@@ -1619,6 +1619,32 @@ class WatchTests(unittest.TestCase):
             self.assertIsNotNone(mission.sample(seen))
         self.assertFalse(self.calls.exists())
 
+    def test_shared_source_saved_during_read_is_read_once_per_tick(self):
+        pins = watch.Pins()
+        missions = [watch.Mission(self.mission, pins, {}) for _ in range(20)]
+        self.source.write_text("changed")
+        real_open = os.open
+        reads = []
+
+        def save_during_read(path, flags):
+            fd = real_open(path, flags)
+            reads.append(path)
+            with open(path, "a") as source:
+                source.write("more")
+            return fd
+
+        with patch.object(watch.os, "open", save_during_read):
+            for tick in range(2):
+                seen = {}
+                for mission in missions:
+                    self.assertIsNone(mission.sample(seen))
+                    self.assertEqual(mission.unstable_reason, "input_unstable")
+                self.assertEqual(reads, [self.source] * (tick + 1))
+        seen = {}
+        for mission in missions:
+            self.assertIsNotNone(mission.sample(seen))
+        self.assertFalse(self.calls.exists())
+
     def test_missions_sharing_an_oversized_source_stat_it_once_per_tick(self):
         self.source.write_bytes(b"x" * (watch.MAX + 1))
         pins = watch.Pins()
