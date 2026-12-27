@@ -428,7 +428,7 @@ def stamp(value):
     return tuple(map(int, value.split(".")))
 
 
-def receive(local, token, msg, after=None, replay=False):
+def receive(local, token, msg, after=None, replay=False, skip=None):
     packet = local.call("thread", msg)
     root = packet.get("external_id")
     thread = packet.get("thread")
@@ -450,6 +450,9 @@ def receive(local, token, msg, after=None, replay=False):
         boundary = stamp(after)
         check(boundary > previous)
         args.update(oldest=after, inclusive="false")
+    if skip is not None:
+        boundary = stamp(skip)
+        args.update(oldest=skip, inclusive="false")
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)
     rows = data.get("messages")
@@ -489,6 +492,9 @@ def receive(local, token, msg, after=None, replay=False):
           and isinstance(data.get("has_more", False), bool))
     more = bool(data.get("has_more") or metadata.get("next_cursor")
                 or (len(rows) >= 15 and "has_more" not in data and "next_cursor" not in metadata))
+    # A page of only deleted replies has nothing to save as a cursor, so read past it now.
+    if more and not receipts and rows and rows[-1].get("subtype") == "tombstone" and rows[-1].get("ts") != thread:
+        return receive(local, token, msg, after if replay else None, replay, rows[-1]["ts"])
     # Never advertise a next page that would just request this page again.
     check(len(receipts) <= 15 and (not more or receipts))
     # One engine transaction also checks the previous private cursor. A lost

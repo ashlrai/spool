@@ -421,6 +421,31 @@ class SlackTests(unittest.TestCase):
             result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual((result["imported"], result["after"]), (1, answer))
 
+    def test_a_page_of_only_deleted_replies_does_not_block_later_replies(self):
+        root, answer = "1700000000.000001", "1700000000.000016"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        deleted = [dict(ts=f"1700000000.0000{n:02d}", thread_ts=root, subtype="tombstone")
+                   for n in range(2, 16)]
+        parent = dict(ts=root, text=BODY)
+        responses = [{"messages": [parent, *deleted], "has_more": True},
+                     {"messages": [parent, dict(ts=answer, thread_ts=root, text="answer")],
+                      "has_more": False}]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", side_effect=responses) as api:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"], result["replay"]), (1, answer, False))
+        self.assertEqual(api.call_args.args[2]["oldest"], deleted[-1]["ts"])
+        self.assertEqual([(page["after"], page["replay"]) for page in pages], [(None, False)])
+
     def test_an_edited_reply_is_received_while_an_edited_post_still_holds_the_page(self):
         root, answer, later = (f"1700000000.00000{n}" for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
