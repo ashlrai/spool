@@ -261,7 +261,7 @@ def proven(out):
     try:
         told = json.loads(out)
         return told["status"] == "verified" and told["promoted"] is True
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return False
 
 

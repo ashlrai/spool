@@ -1462,6 +1462,15 @@ class MainTests(unittest.TestCase):
         person.verify.return_value = (0, "", "")
         self.assertEqual(newcomer.attempt(person, "v9.8.7"), {"app": "disk full\n"})
 
+    def test_a_demo_with_json_nested_too_deep_keeps_the_other_failures(self):
+        person = unittest.mock.Mock(app=None)
+        person.install.return_value = (0, ["spool"], "")
+        person.spool.side_effect = [(0, "spool 9.8.6", ""), (0, "[" * 10**6, "demo log\n")]
+        person.verify.return_value = (0, "", "")
+        failed = newcomer.attempt(person, "v9.8.7")
+        self.assertEqual(list(failed), ["version", "demo"])
+        self.assertIn("demo log\nIt exited 0, without JSON", failed["demo"])
+
     def test_a_repeat_install_says_what_it_changed_and_what_it_has_to_do(self):
         first = ["/spool", 1, "digest", 493, 2]
         for second, did in ((["/spool", 1, "digest", 448, 2], "changed the file's mode"),
