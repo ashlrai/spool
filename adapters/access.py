@@ -194,6 +194,8 @@ def executable(name):
         if listed is None or folded in listed:
             candidate = parent / program
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                # A local folder can hold a link to a program on another computer's share.
+                require(not WINDOWS or not os.path.realpath(candidate).startswith("\\\\"))
                 return candidate
         if WINDOWS and any((listed is None or folded_script in listed)
                            and os.path.isfile(parent / script) for script, folded_script in scripts):

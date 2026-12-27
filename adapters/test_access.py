@@ -1486,6 +1486,14 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.inspect("codex", 100), UNSUPPORTED)
             run.assert_not_called()
 
+    def test_a_windows_program_link_to_a_unc_share_is_refused(self):
+        with patch.object(access, "WINDOWS", True):
+            exe = self.stub("codex")
+            self.assertEqual(access.executable("codex"), exe)
+            with patch.object(os.path, "realpath", return_value=r"\\server\share\codex.exe"):
+                with self.assertRaises(access.Unavailable):
+                    access.executable("codex")
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()
