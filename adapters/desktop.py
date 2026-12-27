@@ -204,13 +204,19 @@ def read_rows():
                     "Try again or use an offline mode listed in --help."
                 )
         finally:
-            if code != 0:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-            for number in caught:
-                signal.signal(number, signal.SIG_DFL)
+            try:
+                if code != 0:
+                    # Even a first signal must not interrupt stopping a failed reader's group.
+                    for number in caught:
+                        signal.signal(number, signal.SIG_IGN)
+            finally:
+                if code != 0:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                for number in caught:
+                    signal.signal(number, signal.SIG_DFL)
         if code != 0 and not TOOLS_READY:
             try:
                 subprocess.run(

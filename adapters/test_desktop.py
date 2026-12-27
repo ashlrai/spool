@@ -731,6 +731,28 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
         self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
 
+    def test_first_signal_during_failed_reader_cleanup_still_stops_group(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))
+        stopped_groups = []
+
+        def stop_group(pid, _number):
+            signal.raise_signal(signal.SIGTERM)
+            signal.raise_signal(signal.SIGHUP)
+            stopped_groups.append(pid)
+
+        self.killpg.side_effect = stop_group
+        self.child.wait.return_value = 1
+        for ready, failure in (([], subprocess.TimeoutExpired), ([1], ValueError)):
+            with self.subTest(failure=failure.__name__):
+                stopped_groups.clear()
+                self.select.return_value = (ready, [], [])
+                with self.assertRaises(failure):
+                    desktop.read_rows()
+                self.assertEqual(stopped_groups, [self.child.pid])
+                self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+                self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
+
     def test_hung_up_adapter_stops_swift_child_too(self):
         previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
         self.addCleanup(signal.signal, signal.SIGHUP, previous)
