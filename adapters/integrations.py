@@ -706,7 +706,7 @@ def complain(message):
     if sys.stderr is not None:
         try:
             print(message, file=sys.stderr, flush=True)
-        except OSError:
+        except (OSError, ValueError):
             # The exit status still tells the caller. Closing stops a retry at exit.
             with suppress(OSError):
                 sys.stderr.close()

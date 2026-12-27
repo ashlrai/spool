@@ -1561,6 +1561,18 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.main([]), 1)
         self.assertEqual(out.getvalue(), "")
 
+    def test_closed_error_object_keeps_the_exit_status(self):
+        out, err = io.StringIO(), io.StringIO()
+        err.close()
+        with (
+            patch("integrations.inventory", side_effect=RuntimeError(PRIVATE)),
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(scan.main([PRIVATE]), 2)
+            self.assertEqual(scan.main([]), 1)
+        self.assertEqual(out.getvalue(), "")
+
     def test_unwritable_error_stream_keeps_the_exit_status(self):
         class Broken(io.StringIO):
             def write(self, text):
