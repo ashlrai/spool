@@ -92,7 +92,7 @@ def parse_plan(text):
         plain = re.sub(
             r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|((?=\x1b)|$))|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|((?=\x1b)|$))|\x1b[ -/]*[0-~]",
             # An unfinished string or a move to another line may hide sign-out evidence, so it must not just vanish.
-            lambda m: "\x00" if m.lastindex or m[0] in ("\x1bD", "\x1bE", "\x1bM") or "\n" in m[0] or "\r" in m[0] else " " if m[0] == "\x1b8" or m[0].startswith(("\x1b[", "\x9b")) and m[0][-1] in "ABCDEFGHIZ`adefu" else "",  # These move the cursor.
+            lambda m: "\x00" if m.lastindex or m[0] in ("\x1bD", "\x1bE", "\x1bM") or m[0].startswith(("\x1b[", "\x9b")) and m[0][-1] in "EF" or "\n" in m[0] or "\r" in m[0] else " " if m[0] == "\x1b8" or m[0].startswith(("\x1b[", "\x9b")) and m[0][-1] in "ABCDGHIZ`adefu" else "",  # These move the cursor.
             text,
         )
     if not plain.isascii() and not plain.translate(DROP_WHITESPACE).isprintable():

@@ -331,6 +331,14 @@ class DevinCatalogTests(unittest.TestCase):
                 with self.subTest(status=status):
                     self.assertEqual(devin.parse_plan(f"Logged in\nPlan: Max\n{status}"), "unknown")
 
+    def test_moves_to_the_start_of_another_line_cannot_hide_a_plan(self):
+        for start in ("\x1b[", "\x9b"):
+            for move in ("E", "1E", "F", "2F"):
+                code = start + move
+                for status in (f"Workspace: acme{code}Plan: Free", f"Signed{code}out"):
+                    with self.subTest(status=status):
+                        self.assertEqual(devin.parse_plan(f"Logged in\nPlan: Max\n{status}"), "unknown")
+
     def test_plan_ignores_two_byte_terminal_codes(self):
         for code in ("\x1bC", "\x1bG"):
             with self.subTest(code=code):
