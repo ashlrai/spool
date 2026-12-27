@@ -397,6 +397,8 @@ def observe(argv):
                     problem = "No quota response arrived on stdin. The read timed out."
                 else:
                     problem = None if raw else "No quota response arrived on stdin."
+        except InterruptedError:
+            raise
         except (AttributeError, OSError, ValueError):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:

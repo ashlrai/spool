@@ -1252,6 +1252,13 @@ class GlmTests(unittest.TestCase):
                 self.invoke(b"", *args, reason="standard input")
         self.https.assert_not_called()
 
+    def test_interrupted_stdin_read_names_the_interruption(self):
+        self.stdin.buffer.read.side_effect = InterruptedError(PRIVATE)
+        for args in ((), ("--summary",), MAPS):
+            with self.subTest(args=args):
+                self.invoke(b"", *args, reason="interrupted. Try again.")
+        self.https.assert_not_called()
+
     def test_closed_stdin_reports_standard_input_error(self):
         self.stdin.isatty.side_effect = ValueError(PRIVATE)
         for args in ((), ("--summary",), MAPS):
