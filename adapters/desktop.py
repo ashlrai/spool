@@ -186,6 +186,11 @@ def read_rows():
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(child.args, 15)
             code = child.wait(timeout=remaining)
+            if code < 0:
+                raise Failure(
+                    "No display reading. The macOS reader was terminated by a signal. "
+                    "Try again or use an offline mode listed in --help."
+                )
         except BaseException:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
@@ -195,11 +200,6 @@ def read_rows():
         finally:
             for number in caught:
                 signal.signal(number, signal.SIG_DFL)
-        if code < 0:
-            raise Failure(
-                "No display reading. The macOS reader was terminated by a signal. "
-                "Try again or use an offline mode listed in --help."
-            )
         if code != 0 and not TOOLS_READY:
             try:
                 subprocess.run(

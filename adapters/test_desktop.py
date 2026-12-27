@@ -174,6 +174,13 @@ class DesktopTests(unittest.TestCase):
                 )
         self.tools.assert_not_called()
 
+    def test_terminated_reader_stops_swift_child_too(self):
+        self.child.wait.return_value = -signal.SIGTERM
+        self.read.side_effect = [b""]
+        with self.assertRaisesRegex(desktop.Failure, "terminated by a signal"):
+            desktop.read_rows()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_panel_row_order_does_not_reach_report_bytes(self):
         outputs = []
         for rows in ([DAY, WEEK], [WEEK, DAY]):
