@@ -282,7 +282,11 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
         if id(key) not in checked:
             if host not in key["hosts"] and host.lower() not in (h.lower() for h in key["hosts"]):
                 allowed = ", ".join(sorted(key["hosts"]))
-                why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
+                why = (
+                    f"{key['name']} may only go to {allowed}, not {host}, so nothing was sent; send its stand-in only on a path that starts with an allowed host"
+                    if allowed
+                    else f"{key['name']} has no allowed hosts, so nothing was sent; ask the operator to allow {host} for it and restart the vault"
+                )
                 raise Refused(403, why)
             checked.add(id(key))
             used.append(key)

@@ -2127,6 +2127,13 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 403)
         self.assertIn("KEY", error)
         self.assertIn(self.host, error)
+        self.assertIn("nothing was sent; send its stand-in only on a path that starts with an allowed host", error)
+
+    def test_a_key_with_no_allowed_hosts_says_what_to_do(self):
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET, "hosts": [], "mark": str(self.mark)}
+        with self.assertRaises(vault.Refused) as refused:
+            vault.unlock([key], "api.other.dev", [("X-Key", TICKET)])
+        self.assertIn("nothing was sent; ask the operator to allow api.other.dev for it", str(refused.exception))
 
     def test_a_missing_stand_in_names_the_keys_for_that_host(self):
         reply = self.ask()
