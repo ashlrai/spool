@@ -866,7 +866,8 @@ impl Server {
             (true, "/api/leave") => edit(&self.state, |book| {
                 book.devices.retain(|d| d.id != device.id);
                 Ok(json!({"left":true}))
-            }),
+            })
+            .inspect(|_| self.log(&device.id, "leave", None)),
             _ => return fail(404, "Not found"),
         };
         if request.post {

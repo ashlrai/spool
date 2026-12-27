@@ -2169,6 +2169,23 @@ fn an_action_that_was_refused_is_not_recorded_as_done() {
 }
 
 #[test]
+fn a_phone_that_removes_itself_is_recorded() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let id = factory.json(&["remote", "devices"])["devices"][0]["id"].clone();
+    let left = factory.post("/api/leave", &token, json!({}));
+    assert_eq!(left, (200, json!({"left":true})));
+    assert_eq!(factory.get("/api/state", &token).0, 401);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    let row: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (&row["action"], &row["device"]),
+        (&json!("leave"), &id),
+        "{log}"
+    );
+}
+
+#[test]
 fn a_record_cut_short_does_not_spoil_the_next_one() {
     let factory = Factory::new(&[]);
     let token = factory.join();
