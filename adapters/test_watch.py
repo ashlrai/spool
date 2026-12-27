@@ -2938,6 +2938,23 @@ class WatchTests(unittest.TestCase):
         events = self.once("--mission", second)
         self.assertEqual([e["event"] for e in events], ["queued", "queued"])
 
+    def test_reused_mission_closes_descriptor_if_fdopen_fails(self):
+        pins = watch.Pins()
+        pins.pin(self.mission, "verify_file")
+        descriptors = []
+
+        def fail(fd, mode):
+            descriptors.append(fd)
+            raise OSError(errno.EMFILE, "PRIVATE")
+
+        with patch.object(watch.os, "fdopen", fail):
+            with self.assertRaises(watch.Refused):
+                watch.Mission(self.mission, pins, {})
+        self.assertEqual(len(descriptors), 1)
+        with self.assertRaises(OSError) as raised:
+            os.fstat(descriptors[0])
+        self.assertEqual(raised.exception.errno, errno.EBADF)
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())

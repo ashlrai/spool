@@ -300,7 +300,12 @@ class Mission:
         with refusing("mission", OSError, ValueError, RuntimeError):
             if raw is None:
                 fd = os.open(self.path, open_flags())
-                with os.fdopen(fd, "rb") as stream:
+                try:
+                    stream = os.fdopen(fd, "rb")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with stream:
                     info = os.fstat(fd)
                     require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
                     raw = stream.read(MAX + 1)
