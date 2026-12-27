@@ -366,7 +366,8 @@ def parse_arguments(argv):
         ):
             raise QuotaError(
                 "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
-                "with each period and window once. Name windows with 1 to 96 letters, digits, "
+                "with each period once and window names that differ by more than letter case. "
+                "Name windows with 1 to 96 letters, digits, "
                 "underscores or hyphens, not starting with a hyphen or naming a Windows device."
             )
         mappings[period] = target

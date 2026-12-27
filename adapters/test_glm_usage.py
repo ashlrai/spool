@@ -1733,6 +1733,18 @@ class GlmTests(unittest.TestCase):
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
+    def test_map_error_explains_window_names_differ_despite_letter_case(self):
+        self.invoke(
+            envelope(SHORT, WEEK),
+            "--map",
+            "5h=Plan",
+            "--map",
+            "weekly=plan",
+            reason="differ by more than letter case",
+        )
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
+
     def test_map_rejects_window_names_that_collide_or_name_devices(self):
         for first, second in (
             ("5h=Plan", "weekly=plan"),
