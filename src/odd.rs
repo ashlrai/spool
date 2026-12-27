@@ -807,9 +807,12 @@ impl Positions {
                 return Self::Uniform(width, distinct);
             }
             // Equal runs need one entry each, even when their order changes.
-            let width = if width > 1 && runs.iter().enumerate().all(|(i, &(_, end))| {
-                end == (i + 1).saturating_mul(width).min(total)
-            }) {
+            let width = if width > 1
+                && runs
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &(_, end))| end == (i + 1).saturating_mul(width).min(total))
+            {
                 width
             } else {
                 1
