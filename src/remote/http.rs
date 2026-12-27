@@ -33,11 +33,10 @@ pub struct Reply {
 
 /// Search only positions that could not have been checked before.
 pub fn head_end(raw: &[u8], checked: &mut usize) -> Option<usize> {
-    let start = *checked;
-    let found = raw[start..]
+    let found = raw[*checked..]
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .map(|at| start + at);
+        .map(|at| *checked + at);
     *checked = found.map_or(raw.len().saturating_sub(3), |at| at + 1);
     found
 }
