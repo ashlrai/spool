@@ -350,7 +350,8 @@ function readDashboard(source, account, labels, offers) {
     if (index !== null && index !== "1") return null;
     const count = [...table.tBodies].reduce((total, body) => total + body.rows.length, 0);
     const total = table.getAttribute("aria-rowcount");
-    if (count > 32 || (total !== null && total !== String(count + 1))) return null;
+    if (count > 32 || table.rows.length !== count + 1 ||
+        (total !== null && total !== String(count + 1))) return null;
     const tableControls = scanAccountControls(table);
     if (!tableControls || table.closest(busy + "," + clickable) || table.querySelector(barred)) return null;
     const controls = new Map();

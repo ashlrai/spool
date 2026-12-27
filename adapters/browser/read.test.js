@@ -88,7 +88,11 @@ function table(rows = [credit], anthropic = false) {
   const body = element("tbody", {}, rows.map(row));
   head.rows = head.children;
   body.rows = body.children;
-  return Object.assign(element("table", {}, [head, body]), { tHead: head, tBodies: [body] });
+  const t = Object.assign(element("table", {}, [head, body]), { tHead: head, tBodies: [body] });
+  Object.defineProperty(t, "rows", {
+    get() { return this.children.flatMap(c => c.tag === "tr" ? [c] : c.rows || []); },
+  });
+  return t;
 }
 
 function panel(rows = [week], heading = "Usage") {
@@ -215,6 +219,14 @@ test("grant column indices must match their displayed positions", () => {
     balance.attrs["aria-colindex"] = "3";
     assert.deepEqual(run("openai", [button(), t]), [credit]);
   }
+});
+
+test("reject grant rows directly under the table", () => {
+  const t = table();
+  const row = table().tBodies[0].rows[0];
+  row.parentElement = t;
+  t.children.push(row);
+  assert.equal(run("openai", [button(), t]), null);
 });
 
 test("reject grant tables with footer rows", () => {
