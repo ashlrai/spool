@@ -2920,11 +2920,12 @@ def dispatch(args):
     task = task_text(request, render=not (args.provider in CLI and args.project))
     # Stop before the job's own limit, or Spool has to and nobody hears how the call went.
     args.timeout = min(args.timeout, max(1, request.get("timeout_ms", 4_000_000) * 9 // 10_000))
-    alarm(args.timeout)
+    left = args.timeout - (time.monotonic() - started)
+    if left <= 0:
+        deadline()
+    alarm(max(1, round(left)))
     if WINDOWS:
-        args.timeout -= time.monotonic() - started
-        if args.timeout <= 0:
-            deadline()
+        args.timeout = left
     args.reading.stage = "transport"
     said = answer(args, request, task)
     try:

@@ -472,6 +472,20 @@ pathlib.Path('new.py').write_text('x')
                 self.assertLess(step["end"] - step["at"], seconds * 1000 + 4000)
                 self.assertTrue(self.gone("shell") and self.gone("helper"))
 
+    def test_the_job_limit_counts_the_wait_for_the_request(self):
+        request = dict(version=1, role="writer", goal="Fix it. DO:passEND", files={"sum.py": "a - b\n"},
+                       briefs=[], writable=["sum.py"], feedback="", timeout_ms=2000)
+        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", LC_SPOOL_TRACE="1")
+        argv = [sys.executable, "-I", WORKER, "grok", "--allow-remote", "--project", self.repo]
+        with subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+            # The first step says that the worker runs and waits.
+            self.assertEqual(json.loads(worker.stderr.readline())["kind"], "waiting")
+            time.sleep(2.5)
+            out, err = worker.communicate(json.dumps(request), timeout=30)
+        self.assertEqual((worker.returncode, out), (68, '{"version":1,"status":"worker_stopped","stage":"deadline"}'))
+        self.assertEqual(err.splitlines()[-1], "worker deadline exceeded")
+        self.assertFalse((self.home / "seen.json").exists())
+
     def test_nothing_setup_started_outlives_it(self):
         leave = """pwd > "$HOME/pwd"; sh -c 'trap "" TERM HUP; sleep 1; echo late > sum.py; sleep 60' & echo $! > "$HOME/helper" """
         code, reply = self.work("import time; time.sleep(1.5); pathlib.Path('new.py').write_text('x')", options=("--setup", leave))
