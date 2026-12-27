@@ -122,8 +122,8 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const blocked=later.some(w=>w.route),stalled=blocked&&!active&&!mates.length&&!countAtWork(s)
   const waitsHere=<Waiting key="waiting" app={app} groups={later} home/>
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
-  const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=agents.length-here.length
-  const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' in the cloud']
+  const here=agents.filter(r=>!s.workers[r.worker!].target),computer=agents.filter(r=>s.workers[r.worker!].target?.kind==='computer').length,cloud=agents.length-here.length-computer
+  const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' configured for cloud execution',computer&&rangeCount(computer,'agent')+' with a computer use target']
   const reported=mates.filter(a=>!local.includes(a))
   const states=[working(agents,all.length),local.length&&rangeCount(local.length,'persistent agent')+' with owner-local activity reports',reported.length&&rangeCount(reported.length,'persistent agent')+' with reported evidence'].filter(Boolean)
   const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all} local={local}/>,out=<Summary app={app} left={left}/>

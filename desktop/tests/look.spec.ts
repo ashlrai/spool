@@ -369,7 +369,7 @@ test('a session in the cloud goes on without the queue, and one that has nothing
   snapshot.queue.away=[]
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await expect(page.getByRole('heading',{name:'All at rest',level:1})).toBeVisible()
-  await expect(page.getByText('4 agents on 1 computer and 1 agent in the cloud. 4 ready, 1 not checked.')).toBeVisible()
+  await expect(page.getByText('4 agents on 1 computer and 1 agent configured for cloud execution. 4 ready, 1 not checked.')).toBeVisible()
 })
 
 test('without an agent Home says once how to start',async({page})=>{
