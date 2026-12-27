@@ -473,9 +473,8 @@ class Slack:
                 if not isinstance(text, str):
                     raise TypeError("bad text")
                 if "&" in text:
-                    text = re.sub(r"&lt;|&gt;|&amp;", lambda match: {
-                        "&lt;": "<", "&gt;": ">", "&amp;": "&"
-                    }[match.group()], text)
+                    text = re.sub(r"&(lt|gt|amp);", lambda match:
+                                  {"lt": "<", "gt": ">", "amp": "&"}[match.group(1)], text)
                 found.append(dict(
                     id=m["ts"], sender=self.person, chat=self.room,
                     at=int(ts), text=text, cursor=latest))
