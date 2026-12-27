@@ -464,6 +464,45 @@ class ChatTests(unittest.TestCase):
                 self.trouble("offline", lambda: list(bot.read()))
             self.assertEqual(bot.after, "1000.000000")
 
+    def test_slack_reads_each_page_once_when_every_page_is_refused_first(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        refused, read, got = set(), [], []
+
+        def api(_method, get, **query):
+            page = int(query.get("cursor", 0))
+            if page not in refused:
+                refused.add(page)
+                raise chat.Trouble("slow_down" if page % 2 else "offline", 0)
+            read.append(page)
+            return dict(messages=[dict(ts=f"{1020 - page}.000001", user=SLACK["person"],
+                                       text=f"m{page}")],
+                        response_metadata=dict(next_cursor=str(page + 1) if page < 19 else ""))
+
+        with patch.object(bot, "api", side_effect=api):
+            while not got:
+                try:
+                    got = list(bot.read())
+                except chat.Trouble:
+                    self.assertEqual(bot.after, "1000.000000")
+        self.assertEqual([m["text"] for m in got], [f"m{page}" for page in range(19, -1, -1)])
+        self.assertEqual(read, list(range(20)))
+        self.assertEqual(bot.after, "1020.000001")
+
+    def test_slack_starts_over_when_a_page_cursor_is_refused(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        row = dict(ts="1001.000001", user=SLACK["person"], text="status")
+        first = dict(messages=[row], response_metadata=dict(next_cursor="PAGE2"))
+        with patch.object(bot, "api", side_effect=[
+                first, chat.Trouble("slow_down"), chat.Trouble("refused"),
+                dict(messages=[row])]) as api:
+            self.trouble("slow_down", lambda: list(bot.read()))
+            self.trouble("refused", lambda: list(bot.read()))
+            self.assertEqual([m["text"] for m in bot.read()], ["status"])
+        self.assertEqual([call.kwargs.get("cursor") for call in api.call_args_list],
+                         [None, "PAGE2", "PAGE2", None])
+
     def test_slack_converts_each_timestamp_once(self):
         now = int(time.time())
         rows = [dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=f"m{i}")

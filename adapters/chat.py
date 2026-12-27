@@ -431,7 +431,7 @@ class Slack:
         token = field(setup, "secret", r"xoxb-[A-Za-z0-9-]{20,200}", "bad_secret")
         self.person = field(setup, "person", r"[UW][A-Z0-9]{7,23}", "bad_person")
         self.headers = {"Authorization": "Bearer " + token}
-        self.identity = None
+        self.identity = self.pages = None
         recent = f"{int(time.time()) - 600}.000000"
         cursor = setup.get("cursor")
         try:
@@ -474,13 +474,21 @@ class Slack:
         # The newest page comes back first. Read every page back to the cursor
         # before delivering, or a long pause keeps the latest page and loses
         # the older ones.
-        rows, cursor, seen = [], "", set()
+        rows, cursor, seen = self.pages or ([], "", set())
+        self.pages = None
         while cursor not in seen:
-            seen.add(cursor)
             query = dict(channel=self.room, oldest=self.after, limit=500)
             if cursor:
                 query["cursor"] = cursor
-            data = self.api("conversations.history", get=True, **query)
+            try:
+                data = self.api("conversations.history", get=True, **query)
+            except Trouble as e:
+                # Go on from this page next time. Any other state may mean the
+                # page cursor itself is no good, so that starts over.
+                if str(e) in ("offline", "slow_down"):
+                    self.pages = rows, cursor, seen
+                raise
+            seen.add(cursor)
             rows.extend(data["messages"])
             meta = data.get("response_metadata") or {}
             cursor = str(meta.get("next_cursor") or "")
