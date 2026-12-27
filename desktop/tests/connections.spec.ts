@@ -110,6 +110,36 @@ test('one computer needs no column for it, and what was not read is said',async(
   expect(errors).toEqual([])
 })
 
+test('a reading of a day or more does not show that a tool works now',async({page})=>{
+  const aged=(age:number)=>{const host=machine();host.connectors!.observed_at=now-age;return host}
+  const {view,errors,calls}=await connections(page,{local:aged(600),studio:aged(3*86400)})
+  // The oldest reading counts, so that studio does not look as new as this computer.
+  await expect(view.locator('.intro')).toContainText('read 3d 0h ago')
+  const github=page.locator('.cnEntry').filter({hasText:'GitHub'})
+  await expect(github).toHaveText([/This computer.*Ready$/,/studio.*ReadyOlder reading$/])
+  await expect(github.locator('.status')).toHaveClass(['status good','status dim'])
+  // A fault is not forgotten because it is old.
+  await expect(view.getByRole('region',{name:'Needs you'}).locator('.status')).toHaveClass(['status warn','status warn'])
+  await github.filter({hasText:'studio'}).click()
+  await expect(page.getByRole('dialog')).toContainText('This was read more than a day ago. This is an older reading.')
+  await page.getByRole('dialog').getByRole('button',{name:/This computer/}).click()
+  await expect(page.getByRole('dialog').locator('.hint')).toHaveCount(0)
+  await expect(page.getByRole('dialog').getByRole('button',{name:/studio/})).toContainText('studio, older reading')
+  expect(calls.filter(r=>'refresh' in r&&r.refresh)).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('when every reading is old, nothing is said to be fine now',async({page})=>{
+  const local=machine()
+  local.connectors!.observed_at=now-86400
+  local.connectors!.sources.codex_mcp.items=[]
+  const {view,errors}=await connections(page,{local})
+  await expect(view.locator('.lead')).toHaveText('No current tool reading')
+  await expect(view.locator('.intro')).toContainText('read 1d 0h ago')
+  await expect(view.locator('.cnEntry .status')).toHaveClass(['status dim','status dim'])
+  expect(errors).toEqual([])
+})
+
 test('before the first check each view asks for it once, and the tabs keep the focus',async({page})=>{
   const {view,errors,calls}=await connections(page,{local:unread,studio:unread})
   await expect(view.locator('.empty')).toHaveText(/^No tools were read yet.*A check can start the MCP servers/)

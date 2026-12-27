@@ -55,7 +55,7 @@ const fallback = (value:boolean|null) => value==null ? 'Unknown' : value ? 'Yes'
 type Signal = {label:string; tone:string; attention?:boolean}
 type Entry = {
   key:string; host:string; id:string; kind:Kind; name:string; origin:string; provider?:string
-  mark:string; signal:Signal; observed:number; cached:boolean; note?:string
+  mark:string; signal:Signal; observed:number; failed:boolean; old:boolean; note?:string
   item:Item
 }
 type Node = {
@@ -73,11 +73,16 @@ function signal(item:Item):Signal {
   if(item.auth==='signed_in')return {label:'Signed in',tone:'blue'}
   return {label:'Installed',tone:'dim'}
 }
+// What worked then does not show that it works now. A fault stays until a check clears it.
+const past=(found:Signal):Signal=>found.attention?found:{...found,tone:'dim'}
+
+// The map calls a reading stale after a day, too.
+const lasts=86400
 
 // Keep evidence attached to the exact source and computer. Installing a
 // plugin in two agents is two observations, even if the label is identical.
 // Program versions live on Updates, which already compares them with the newest release.
-function inventory(data:ConnectionReport):Node[] {
+function inventory(data:ConnectionReport,now:number):Node[] {
   const hosts=Object.keys(data.machines).sort((a,b)=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
   return hosts.map(host=>{
     const {connectors,scan_failed}=data.machines[host]
@@ -94,9 +99,10 @@ function inventory(data:ConnectionReport):Node[] {
         continue
       }
       hidden+=summary.other
+      const old=scan_failed||now-connectors!.observed_at>=lasts
       for(const item of summary.items)entries.push({
         key:[host,source,item.id].join('/'), id:item.id, host, kind, origin:title, provider, item,
-        name:nameOf(item.id),mark:item.id, signal:signal(item), observed:connectors!.observed_at, cached:scan_failed,
+        name:nameOf(item.id),mark:item.id, signal:old?past(signal(item)):signal(item), observed:connectors!.observed_at, failed:scan_failed, old,
         note:item.tools==null?undefined:count(item.tools,'tool'),
       })
     }
@@ -126,7 +132,7 @@ function matches(row:Entry,{host,status,query}:Filters) {
 function lines(rows:Entry[]) {
   const same=new Map<string,Entry[]>()
   for(const row of rows) {
-    const key=[row.origin,row.id,row.signal.label,row.cached,row.item.tools].join('/')
+    const key=[row.origin,row.id,row.signal.label,row.old,row.item.tools].join('/')
     same.set(key,[...same.get(key)??[],row])
   }
   return [...same.values()]
@@ -183,7 +189,7 @@ function Listings({nodes,snapshot,found,filtered,onWorker}:Pick<Props,'snapshot'
         <span className="cnTitle"><strong title={row.name}>{row.name}</strong>{row.note&&<small>{row.note}</small>}</span>
         <span className="cnOrigin">{row.origin}</span>
         {many&&<span className="cnLocation" title={where}>{line.length>1&&line.length===nodes.length?'All computers':where}</span>}
-        <span className="cnSignal"><Result row={row}/>{row.cached&&<small>Older reading</small>}</span>
+        <span className="cnSignal"><Result row={row}/>{row.old&&<small>Older reading</small>}</span>
         <ChevronRight className="cnChevron" size={16}/>
       </button>
     })}
@@ -240,7 +246,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
       </div>
       <div className="body" ref={body}>
         <div className="between"><Host name={row.host==='local'?null:row.host}/><Result row={row}/></div>
-        {row.cached&&<p className="hint">The last check failed. This is an older reading.</p>}
+        {row.old&&<p className="hint">{row.failed?'The last check failed.':'This was read more than a day ago.'} This is an older reading.</p>}
         <div>
           <Detail label="Source">{row.origin}</Detail>
           <Detail label="Read">{absolute(row.observed)}</Detail>
@@ -256,7 +262,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
         {related.length>0&&<section className="cnRelated">
           <h3>{row.name} elsewhere</h3>
           {related.map(other=><button key={other.key} onClick={()=>select(other.key)}>
-            <span>{other.origin}<small>{hostName(other.host)}</small></span>
+            <span>{other.origin}<small>{hostName(other.host)}{other.old&&', older reading'}</small></span>
             <Result row={other}/><ChevronRight size={14}/>
           </button>)}
         </section>}
@@ -272,10 +278,13 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
   const makers=['devin','grok'].filter(id=>[...Object.values(snapshot.workers),...Object.values(snapshot.disabled_workers)].some(w=>w.provider===id))
   const lists=useReport<ProviderReport>(app,tab==='models'?{op:'providers',refresh:false}:null)
   const access=useReport<AccessReport>(app,tab==='access'?{op:'accessReport',refresh:false}:null,30000)
-  const nodes=useMemo(()=>data?inventory(data):[],[data])
+  const now=data?Math.max(app.now,data.as_of,snapshot.as_of):app.now
+  const nodes=useMemo(()=>data?inventory(data,now):[],[data,now])
   const read=nodes.some(n=>n.connectors||n.issues.length), tools=tab==='tools', join=tab==='agents'
   const all=nodes.flatMap(n=>n.entries), waits=lines(all.filter(row=>row.signal.attention)).length
-  const last=Math.max(...nodes.map(n=>n.connectors?.observed_at??0),0)
+  // The oldest reading, so that no computer looks newer than it is.
+  const times=nodes.flatMap(n=>n.connectors?[n.connectors.observed_at]:[]), since=times.length?Math.min(...times):0
+  const outdated=all.length>0&&all.every(row=>row.old)
   const change=(update:Partial<Filters>)=>setFilters(f=>({...f,...update}))
   const filtered=!!(filters.host||filters.query||filters.status!=='all'), found=lines(all.filter(row=>matches(row,filters)))
   const check=(name:string,busy:boolean,run:()=>void,title:string)=><button className="btn" onClick={run} disabled={busy} aria-busy={busy} title={title}>
@@ -285,8 +294,8 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
     <h1>Connections</h1>
     <div className="intro">
       {tools?read&&<div>
-        <p className="lead">{waits?count(waits,'tool')+(waits===1?' needs you':' need you'):'No tool needs you'}</p>
-        <p>{count(lines(all).length,'tool')}{nodes.length>1&&' on '+nodes.length+' computers'}{last>0&&<>, <span title={absolute(last)}>read {elapsed(last,Math.max(data!.as_of,snapshot.as_of))}</span></>}. {starts}</p>
+        <p className="lead">{waits?count(waits,'tool')+(waits===1?' needs you':' need you'):outdated?'No current tool reading':'No tool needs you'}</p>
+        <p>{count(lines(all).length,'tool')}{nodes.length>1&&' on '+nodes.length+' computers'}{since>0&&<>, <span title={absolute(since)}>read {elapsed(since,now)}</span></>}. {starts}</p>
         <Unread nodes={nodes}/>
       </div>:join?<div><p className="lead">Who can join</p><p>Copy the command or the steps. One that is not here can join, too.</p></div>:signIns&&<div><p className="lead">{signIns.lead}</p><p>{signIns.text}</p></div>}
       <div className="cnActions">
