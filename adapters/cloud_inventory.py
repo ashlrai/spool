@@ -32,7 +32,7 @@ MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
 IDENTITIES = {
-    "codex": rf"codex-cli {VERSION}",
+    "codex": rf"codex-cli {VERSION}(?:-[0-9A-Za-z.-]{{1,40}})?",
     "claude": rf"{VERSION} \(Claude Code\)",
     "devin": rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",

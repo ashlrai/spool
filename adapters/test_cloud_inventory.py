@@ -347,6 +347,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row, {**cloud.empty("unrecognized"), "cli_version": "2.1.354"})
         self.assertEqual(self.calls, [("--version",), ("--help",)])
 
+    def test_prerelease_codex_keeps_its_capabilities(self):
+        row = self.inspect("codex", "Commands:\n  exec   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        }, "codex-cli 0.180.0-alpha.3")
+        self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.180.0", "local": True,
+                               "evidence": ["codex_exec", "codex_json"]})
+
     def test_unrecognized_help_keeps_the_validated_cli_version(self):
         row = self.inspect("codex", "", additional={("--help",): "Usage: other\n  --cloud"})
         self.assertEqual(row, {**cloud.empty("unrecognized"), "cli_version": "0.179.0"})
