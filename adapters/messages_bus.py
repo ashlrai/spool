@@ -207,7 +207,7 @@ def main(argv=None):
                                 "Run preview again, then pass its expect digest as --expect "
                                 "and its target as --confirm after submit."),
             "preview_changed": ("The queued message no longer matches --expect, so this run %s. Run preview "
-                                "again, review the current message, and submit with the new expect digest."),
+                                "again, review the current message, and pass the new expect digest as --expect after submit."),
             "shortcuts_unavailable": ("The Shortcut could not be verified before claiming, so no claim was "
                                       "written and nothing was sent. This bridge requires macOS. Confirm "
                                       "that /usr/bin/shortcuts list completes and prints exactly one line "

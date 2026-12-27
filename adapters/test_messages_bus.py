@@ -1039,6 +1039,19 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(runner.call_count, 1)
             self.assertIn("preview", runner.call_args[0][0])
 
+    def test_changed_preview_guidance_places_expect_after_submit(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "submit",
+               "--expect", "b" * 64, "--confirm", "instinct"]
+        stdout = io.StringIO()
+        with patch.object(bus, "bridge", side_effect=bus.Hold("preview_changed")), \
+                redirect_stdout(stdout):
+            self.assertEqual(bus.main(cmd), 2)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["reason"], "preview_changed")
+        self.assertIn("review the current message", result["next"])
+        self.assertIn("new expect digest as --expect after submit", result["next"])
+
     def test_changed_route_says_nothing_was_sent_and_how_to_retry(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
