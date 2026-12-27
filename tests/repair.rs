@@ -187,6 +187,31 @@ fn submit_restores_a_lost_grant_without_repeating_verified_work() {
 }
 
 #[test]
+fn resubmitting_a_queued_repair_after_a_pool_change_reports_duplicate() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    let checks = r.read("count").lines().count();
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    pool["groups"]["cpu"]["limit"] = json!(3);
+    r.write("pool.json", &pool.to_string());
+    let again = r.repair(&submit, 0);
+    assert_eq!(again["state"], "duplicate");
+    assert_eq!(again["job"], job);
+    assert_eq!(again["status"], "queued");
+    assert_eq!(again["granted_units"], 2);
+    // Any other changed input is still refused.
+    r.write("private.txt", "changed\n");
+    let refused = r.repair(&submit, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("changed since preview"), "{error}");
+    assert_eq!(r.read("count").lines().count(), checks);
+    assert_eq!(r.call(&["status"], 0)["counts"], json!({"queued":1}));
+}
+
+#[test]
 fn preview_locks_inputs_pins_pool_goal_permissions_and_argv_before_invoking_checker() {
     let r = Repo::new();
     let plan = r.repair(&[], 0);

@@ -777,8 +777,25 @@ pub(in crate::queue) fn run(
     let state = q.dir.canonicalize().ok();
     let pool_file = pool_path.canonicalize().ok();
     let mission = opts.mission(pool, state.as_deref(), pool_file.as_deref())?;
-    let campaign = Campaign::repair(&mission, pool)?;
-    let job = campaign.repair_job()?;
+    let mut campaign = Campaign::repair(&mission, pool)?;
+    let mut job = campaign.repair_job()?;
+    // The pool can change after a submit. The job's name holds the one it began with.
+    if let Some(id) = submit.as_ref().filter(|id| **id != job && reserved(id))
+        && q.path(id).try_exists()?
+    {
+        campaign.pool_sha256 = match terms::first(q, &format!("repair-{}", &id[5..]))? {
+            Some(first) => hash(&first)?,
+            None => q.get(id)?.identity.pool_sha256,
+        };
+        let t = &campaign.templates[0];
+        campaign.pin = hash(&(
+            "repair-v1",
+            &t.mission,
+            &t.verifier,
+            &campaign.pool_sha256,
+        ))?;
+        job = campaign.repair_job()?;
+    }
     ensure!(
         submit.as_ref().is_none_or(|id| id == &job),
         "repair inputs changed since preview; run without --submit to preview the current job"
@@ -793,8 +810,11 @@ pub(in crate::queue) fn run(
     // A known job needs only its own receipt, not a scan of the whole queue.
     if q.path(&job).try_exists()? {
         let e = q.get(&job)?;
+        // It can be in a later pool now.
+        let mut found = e.identity.clone();
+        found.pool_sha256.clone_from(&campaign.pool_sha256);
         ensure!(
-            e.identity == campaign.snapshot(0)?.identity,
+            found == campaign.snapshot(0)?.identity,
             "discovery receipt changed"
         );
         let grant_path = q.path(&job).join("grant.json");
