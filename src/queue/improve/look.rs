@@ -9,6 +9,7 @@ use crate::rests::UNREAD_MS;
 /// What a judge fills in.
 pub const FAULTS: &str = "faults.json";
 const FORM: &str = "faults.json needs exactly read, with the name of each .diff file and one exact line from it of at least 8 characters, and faults, a list whose items have change (the name of a .diff file), input and wrong, each of 8 to 600 characters.";
+const TRUNCATED: &str = "\n[The rest is left out here.]";
 /// A judge is asked about at most so many changes, and as soon as there are that
 /// many or the first has waited so many seconds.
 const MANY: usize = 20;
@@ -42,7 +43,7 @@ fn heard(raw: &[u8], files: &Map<String>) -> Option<Map<String>> {
     let shows = |(name, line): &(String, String)| {
         let line = line.trim();
         line.chars().count() >= 8
-            && diff(name).is_some_and(|diff| diff.lines().any(|l| l.contains(line)))
+            && diff(name).is_some_and(|diff| content(diff).lines().any(|l| l.contains(line)))
     };
     let read = said.read.into_iter().filter(shows);
     let mut read: Map<String> = read.map(|(name, _)| (name, String::new())).collect();
@@ -153,14 +154,37 @@ pub fn ask(p: &mut Round) -> Result<bool> {
 /// One call that reads these changes, or as many of them as each judge has
 /// room for, sized against the full serialized request envelope.
 fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
-    let Some(limit) = judges
+    let public = p.public();
+    let judges: Vec<_> = judges
+        .into_iter()
+        .filter(|id| {
+            let resource = &p.pool.resources[id];
+            (!p.pool.groups[&resource.group].shared || public) && resource.units <= 2
+        })
+        .collect();
+    let limits: BTreeSet<_> = judges
         .iter()
         .map(|id| p.pool.resources[id].input_limit())
-        .min()
-        .filter(|&n| n > 0)
-    else {
-        return Ok(false);
-    };
+        .collect();
+    for limit in limits {
+        let fitting = judges
+            .iter()
+            .filter(|id| p.pool.resources[*id].input_limit() >= limit)
+            .cloned()
+            .collect();
+        if send_with_limit(p, pile, fitting, limit)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn send_with_limit(
+    p: &mut Round,
+    pile: &[usize],
+    judges: Vec<String>,
+    limit: usize,
+) -> Result<bool> {
     let goal = format!(
         "{}Each .diff file is a change that has landed in this project, with its own words first. Its own tests pass. You wrote none of them. Read all of them and look for what is really wrong.\n\n\
          A fault is an input, a state or an order of events with which the code now breaks a promise: what its comments, documentation, messages or tests say, or what it rightly did before. It is also a fault when a test can no longer fail or no longer runs, when a change that was only meant to say the same in less code behaves differently, also in its errors, limits or order, and when a change leaves out something that its .request.txt asks for.\n\n\
@@ -172,7 +196,6 @@ fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
     let writable = [FAULTS.to_owned()];
     let feedback = pack::baseline_feedback(FORM);
     let timeout_ms = p.program.timeout_ms;
-    let job = p.id("judge", "landed");
     let mut files = Map::from([(FAULTS.to_owned(), "{\"status\":\"pending\"}\n".to_owned())]);
     let base = pack::request_bytes(&goal, &files, &writable, &feedback, timeout_ms)?;
     if base > limit {
@@ -180,7 +203,7 @@ fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
     }
     // Leave a quarter of the window for retry feedback when the envelope fits.
     let room = (limit / 4 * 3).max(base).min(limit);
-    let mut count = 0usize;
+    let mut included = Vec::new();
     for &index in pile {
         let change = &p.progress.log[index];
         let diff_name = change.file();
@@ -197,15 +220,14 @@ fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
         }
         let bytes = pack::request_bytes(&goal, &files, &writable, &feedback, timeout_ms)?;
         if bytes <= room {
-            count += 1;
-            p.progress.log[index].judge = Some(job.clone());
+            included.push(index);
             continue;
         }
         files.remove(&diff_name);
         if let Some(name) = &req_name {
             files.remove(name);
         }
-        if count == 0 {
+        if included.is_empty() {
             diff_text = shown(&p.tree, change, "-U3")?;
             let cap = if pile.len() > 1 {
                 base + room.saturating_sub(base) / 2
@@ -217,7 +239,7 @@ fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
                     target,
                     &mut diff_text,
                     req_text.as_mut(),
-                    "\n[The rest is left out here.]",
+                    TRUNCATED,
                     |a, b| {
                         files.insert(diff_name.clone(), a.to_owned());
                         if let (Some(name), Some(text)) = (&req_name, b) {
@@ -232,19 +254,27 @@ fn send(p: &mut Round, pile: &[usize], judges: Vec<String>) -> Result<bool> {
             if let Some(name) = &req_name {
                 files.remove(name);
             }
-            if !fitted {
+            let evidence = content(&diff_text);
+            if !fitted
+                || !evidence
+                    .lines()
+                    .any(|line| line.trim().chars().count() >= 8)
+            {
                 continue;
             }
             files.insert(diff_name, diff_text);
             if let (Some(name), Some(text)) = (req_name, req_text) {
                 files.insert(name, text);
             }
-            count += 1;
-            p.progress.log[index].judge = Some(job.clone());
+            included.push(index);
         }
     }
-    if count == 0 {
+    if included.is_empty() {
         return Ok(false);
+    }
+    let job = p.id("judge", "landed");
+    for index in included {
+        p.progress.log[index].judge = Some(job.clone());
     }
     files.remove(FAULTS);
     p.question(job, "review", goal, files, (FAULTS, FORM), judges)?;
@@ -265,10 +295,14 @@ fn shown(tree: &Tree, change: &Change, around: &str) -> Result<String> {
     Ok(format!("{aim}{said}\n\n{diff}"))
 }
 
+fn content(diff: &str) -> &str {
+    diff.strip_suffix(TRUNCATED).unwrap_or(diff)
+}
+
 fn cut(text: &mut String, most: usize) {
     if text.len() > most {
         ship::shorten(text, most);
-        text.push_str("\n[The rest is left out here.]");
+        text.push_str(TRUNCATED);
     }
 }
 
@@ -424,6 +458,20 @@ pub fn undo(p: &Round, undo: &Change) -> Result<(Vec<u8>, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_truncation_marker_is_not_evidence_of_reading_a_diff() {
+        let files = Map::from([(
+            "1.diff".into(),
+            "Return one\n\n+    return 1\n[The rest is left out here.]".into(),
+        )]);
+        let says = |quote| {
+            let raw = json!({"read":{"1.diff":quote},"faults":[]}).to_string();
+            heard(raw.as_bytes(), &files)
+        };
+        assert!(says("[The rest is left out here.]").is_none());
+        assert!(says("return 1").is_some());
+    }
 
     #[test]
     fn a_judge_shows_what_it_read_before_its_word_counts() {

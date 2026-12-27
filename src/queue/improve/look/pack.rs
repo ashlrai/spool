@@ -67,9 +67,8 @@ fn truncate(text: &str, max_bytes: usize, suffix: &str) -> String {
     out
 }
 
-/// Shrink one or two text payloads via binary search until the full serialized
-/// request envelope fits within `limit` bytes. Returns `Ok(false)` without
-/// mutating inputs if even the minimal suffix-only envelope exceeds `limit`.
+/// Shrink one or two text payloads until the full serialized request fits.
+/// Returns `Ok(false)` without mutating inputs if no candidate fits.
 pub(in crate::queue::improve) fn fit_texts(
     limit: usize,
     first: &mut String,
@@ -82,36 +81,39 @@ pub(in crate::queue::improve) fn fit_texts(
         return Ok(true);
     }
     let total = first.len() + second_str.map_or(0, str::len);
-    let (mut lo, mut hi) = (0usize, total);
+    // At the first full payload its suffix disappears. Search both monotone
+    // ranges, preferring the higher one; total was already measured above.
+    let split = second_str.map_or(total, |b| {
+        if first.len() < b.len() {
+            first.len() * 2
+        } else {
+            (b.len() * 2).saturating_sub(1)
+        }
+    });
     let mut best: Option<(String, Option<String>)> = None;
     let first_orig = first.clone();
     let second_orig = second_str.map(str::to_owned);
-    while lo <= hi {
-        let mid = lo + (hi - lo) / 2;
-        let (a_cap, b_cap) = match &second_orig {
-            None => (mid, 0),
-            Some(b) => {
-                // Split budget evenly, giving any unused share of the shorter
-                // string to the longer one.
-                let half = mid / 2;
-                if first_orig.len() < half {
-                    (first_orig.len(), mid - first_orig.len())
-                } else if b.len() < half {
-                    (mid - b.len(), b.len())
-                } else {
-                    (half, mid - half)
+    for (mut lo, mut hi) in [(split, total), (0, split)] {
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let (a_cap, b_cap) = match &second_orig {
+                None => (mid, 0),
+                Some(b) => {
+                    let a_cap = (mid / 2).clamp(mid.saturating_sub(b.len()), first_orig.len());
+                    (a_cap, mid - a_cap)
                 }
+            };
+            let a = truncate(&first_orig, a_cap, suffix);
+            let b = second_orig.as_deref().map(|s| truncate(s, b_cap, suffix));
+            if measure(&a, b.as_deref())? <= limit {
+                best = Some((a, b));
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
-        };
-        let a = truncate(&first_orig, a_cap, suffix);
-        let b = second_orig.as_deref().map(|s| truncate(s, b_cap, suffix));
-        if measure(&a, b.as_deref())? <= limit {
-            best = Some((a, b));
-            lo = mid + 1;
-        } else if mid == 0 {
+        }
+        if best.is_some() {
             break;
-        } else {
-            hi = mid - 1;
         }
     }
     let Some((a, b)) = best else {
@@ -131,6 +133,50 @@ mod tests {
     use serde_json::json;
 
     const WRITER_192_KIB: usize = 192 * 1024;
+
+    #[test]
+    fn both_payload_boundaries_preserve_full_text_when_its_suffix_costs_more() {
+        let suffix = "\n[truncated]\n";
+        let writable = ["repair.diff".to_owned()];
+        let short = "é".repeat(6);
+        let long = "界".repeat(9) + "x";
+        let measure = |a: &str, b: Option<&str>| {
+            let files = Map::from([
+                ("delivery.diff".into(), a.into()),
+                ("checks.txt".into(), b.unwrap().into()),
+                ("repair.diff".into(), String::new()),
+            ]);
+            let bytes = request_bytes("Repair", &files, &writable, "", 1000)?;
+            let wire = serde_json::to_vec(&Request {
+                version: 1,
+                role: "writer",
+                goal: "Repair",
+                files: &files,
+                writable: &writable,
+                briefs: &[],
+                feedback: "",
+                timeout_ms: 1000,
+            })?;
+            assert_eq!(bytes, wire.len());
+            assert!(std::str::from_utf8(&wire).is_ok());
+            Ok(bytes)
+        };
+        for (short_first, originals) in [(true, (&short, &long)), (false, (&long, &short))] {
+            let full = measure(originals.0, Some(originals.1)).unwrap();
+            for cap in [full + 1, full, full - 1] {
+                let (mut a, mut b) = (originals.0.clone(), originals.1.clone());
+                assert!(fit_texts(cap, &mut a, Some(&mut b), suffix, measure).unwrap());
+                assert!(measure(&a, Some(&b)).unwrap() <= cap);
+                let (still_full, trimmed) = if short_first { (&a, &b) } else { (&b, &a) };
+                assert_eq!(still_full, &short, "cap={cap}, short_first={short_first}");
+                if cap < full {
+                    assert_eq!(trimmed.strip_suffix(suffix), Some(&long[..12]));
+                } else {
+                    assert_eq!(trimmed, &long);
+                }
+            }
+        }
+    }
 
     #[test]
     fn writer_limit_ignores_disabled_shared_and_oversized_reader_routes() {

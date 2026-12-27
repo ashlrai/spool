@@ -28,6 +28,10 @@ pub(super) struct Request {
 }
 
 impl Request {
+    pub(super) fn queued(&self) -> bool {
+        self.job.is_some()
+    }
+
     pub(super) fn new(hub: &Hub<'_>, sent: &str, head: &str, bad: &[&Value]) -> Result<Self> {
         Ok(Self {
             sent: sent.into(),
@@ -275,6 +279,11 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
     p.progress.granted += u64::from(budget);
     p.save()?;
     p.q.publish(job, 10, snapshot)?;
+    let d = &mut p.progress.delivery;
+    let red = d.red.as_mut().expect("recorded failed checks");
+    red.repair.as_mut().expect("queued repair").why = None;
+    d.why = red.repair_status();
+    p.save()?;
     Ok(true)
 }
 
