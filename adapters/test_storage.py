@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from unittest.mock import patch
 
@@ -2350,6 +2351,20 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage.http.client, "HTTPConnection") as server:
             server.return_value.getresponse.return_value.read.return_value = b'{"models": null}'
             self.assertEqual(self.ask(11435, "ps"), [])
+
+    def test_an_lsof_answer_is_not_kept_as_a_copy_of_every_line(self):
+        rows = b"p1000\nD1\n" + b"".join(b"i%d\n" % n for n in range(20000))
+        run = storage.subprocess.CompletedProcess([], 0, stdout=rows)
+        with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", True), \
+                patch.object(storage.subprocess, "run", return_value=run):
+            tracemalloc.start()
+            try:
+                count = sum(1 for _ in storage.open_on_mac())
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        self.assertEqual(count, 20000)
+        self.assertLess(peak, len(rows) // 10)
 
     @unittest.skipUnless(POSIX, "folder locks")
     def test_the_engine_sends_it_as_text_and_only_one_cleans_at_a_time(self):

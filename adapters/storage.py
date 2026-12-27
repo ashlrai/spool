@@ -15,6 +15,7 @@ import contextlib
 import glob
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -197,12 +198,13 @@ def open_on_mac():
                             timeout=60)
     result.check_returncode()
     pid = disk = None
-    for line in result.stdout.decode("ascii", "replace").splitlines():
-        if line.startswith("p"):
-            pid = line[1:]
-        elif line.startswith("D"):
+    for line in io.BytesIO(result.stdout):
+        line = line.rstrip(b"\r\n")
+        if line.startswith(b"p"):
+            pid = line[1:].decode("ascii", "replace")
+        elif line.startswith(b"D"):
             disk = int(line[1:], 16)
-        elif line.startswith("i") and line[1:].isdigit():
+        elif line.startswith(b"i") and line[1:].isdigit():
             yield pid, (disk, int(line[1:]))
 
 
