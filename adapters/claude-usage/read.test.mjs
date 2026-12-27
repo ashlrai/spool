@@ -1356,6 +1356,17 @@ test("an init session that changes cannot join another session", async () => {
   assert.equal(reads, 1);
 });
 
+test("null cache token counts are not evidence of zero usage", async () => {
+  for (const field of ["cache_creation_input_tokens", "cache_read_input_tokens"]) {
+    const data = events();
+    data[2].usage[field] = null;
+    await assert.rejects(
+      collect(mock([builtin], data, {}), {}, {}),
+      (err) => err.constructor === Error,
+    );
+  }
+});
+
 test("read the usage of a result only once", async () => {
   const data = events();
   const counted = {
