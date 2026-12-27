@@ -226,7 +226,9 @@ fn repeated_failed_edit_does_not_repeat_the_check() {
     p.mission["attempts"] = json!(3);
     p.mission["budget"] = json!(3);
     p.pool["resources"]["a"]["command"] = json!([
-        "printf", "%s", r#"{"brief":"same edit","edits":{"code":"wrong"}}"#
+        "printf",
+        "%s",
+        r#"{"brief":"same edit","edits":{"code":"wrong"}}"#
     ]);
     let count = p.root().join("checks");
     fs::write(

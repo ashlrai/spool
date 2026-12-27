@@ -2411,15 +2411,20 @@ impl Engine<'_> {
             let revision = self.mission.revision.as_ref();
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
-            let prior = rec.events.iter().rev().find(|e| {
-                e["event"] == "check"
-                    && e["detail"]["changed"] == true
-                    && e["detail"]["passed"] == false
-                    && e["detail"]["snapshot_sha256"].as_str() == Some(sha.as_str())
-            }).map(|e| {
-                let step = e["detail"]["step"].as_u64().unwrap_or(0) as u8;
-                rec.hint_ids.get(&step).cloned().unwrap_or_default()
-            });
+            let prior = rec
+                .events
+                .iter()
+                .rev()
+                .find(|e| {
+                    e["event"] == "check"
+                        && e["detail"]["changed"] == true
+                        && e["detail"]["passed"] == false
+                        && e["detail"]["snapshot_sha256"].as_str() == Some(sha.as_str())
+                })
+                .map(|e| {
+                    let step = e["detail"]["step"].as_u64().unwrap_or(0) as u8;
+                    rec.hint_ids.get(&step).cloned().unwrap_or_default()
+                });
             let check = || self.assess(&files);
             let Verdict {
                 passed,
