@@ -330,7 +330,11 @@ def normalize(data, plan, now):
         row = included[period]
         require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
         remaining, reset = row["remaining_bps"], row["reset_at"]
-        require(type(remaining) is int and 0 <= remaining <= 10_000)
+        if type(remaining) is not int or not 0 <= remaining <= 10_000:
+            raise Failure(
+                f"No reading. The {period} remaining_bps must be an integer from 0 to 10000. "
+                "Send basis points, where 6300 means 63% remaining, as shown in --demo."
+            )
         if type(reset) is not int:
             raise Failure(
                 f"No reading. The {period} reset_at must be integer Unix seconds. "

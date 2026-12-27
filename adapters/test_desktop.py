@@ -2205,6 +2205,21 @@ class IncludedTests(unittest.TestCase):
         ):
             self.read(dict(reading, included=included), "pro", error=message)
 
+    def test_invalid_remaining_bps_is_named(self):
+        good = dict(remaining_bps=6300, reset_at=NOW + 3600)
+        for period in ("daily", "weekly"):
+            for remaining in (-1, 10001, 6300.0, "6300", True, None):
+                with self.subTest(period=period, remaining=remaining):
+                    included = dict(daily=good, weekly=good)
+                    included[period] = dict(good, remaining_bps=remaining)
+                    self.read(
+                        dict(version=1, plan="pro", observed_at=NOW, included=included),
+                        error=(
+                            f"No reading. The {period} remaining_bps must be an integer from 0 to 10000. "
+                            "Send basis points, where 6300 means 63% remaining, as shown in --demo."
+                        ),
+                    )
+
     def test_noninteger_reset_is_named(self):
         for reset in (str(NOW + 3600), float(NOW + 3600), True, None):
             with self.subTest(reset=reset):
@@ -2270,7 +2285,7 @@ class IncludedTests(unittest.TestCase):
         )
         self.read(pro, "pro", error=message)
         for bad_week in (
-            dict(week, remaining_bps=-1),
+            dict(week, extra=0),
             None,
         ):
             self.read(dict(pro, included=dict(daily=day, weekly=bad_week)), "pro", error=general)
