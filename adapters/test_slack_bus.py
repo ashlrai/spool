@@ -1379,6 +1379,28 @@ class SlackTests(unittest.TestCase):
                 sender.assert_not_called()
                 api.assert_not_called()
 
+    def test_reconcile_parses_the_post_and_thread_timestamps_once(self):
+        splits = []
+
+        class Text(str):
+            def split(self, *args, **kwargs):
+                splits.append(str(self))
+                return super().split(*args, **kwargs)
+
+        root = Text("1700000000.000001")
+        posted = Text("1700000000.000002")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=None, thread=root)
+        sent = dict(ts=posted, user=USER, text=BODY, thread_ts=root)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None:
+                                data if action == "deliver" else packet)
+        with patch.object(bus, "pending_sender", return_value=USER):
+            with patch.object(bus, "api", return_value={"messages": [sent]}):
+                receipt = bus.reconcile(local, TOKEN, "issue", packet["expect"], posted, USER)
+        self.assertEqual(receipt["external_id"], posted)
+        self.assertEqual(splits.count(str(root)), 1)
+        self.assertEqual(splits.count(str(posted)), 1)
+
     def test_reconcile_falls_back_to_submitted_when_service_time_is_null(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
                       submitted=1700000000, service_time=None, thread=None)
