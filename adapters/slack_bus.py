@@ -330,8 +330,9 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
           and (reply or not row.get("files") and not row.get("attachments")))
     message = row.get("text")
     # A shared file or attachment is never imported, but it must not hold the replies after it.
-    if reply and (row.get("files") or row.get("attachments") or row.get("subtype") == "file_share") and (message in (None, "") or isinstance(message, str) and message.isspace()):
-        message = "[file not imported]" if row.get("files") or row.get("subtype") == "file_share" else "[attachment not imported]"
+    shared = row.get("files") or row.get("subtype") == "file_share"
+    if reply and (shared or row.get("attachments")) and (message in (None, "") or isinstance(message, str) and message.isspace()):
+        message = "[file not imported]" if shared else "[attachment not imported]"
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message != packet["text"] and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
@@ -354,12 +355,10 @@ def proof(packet, row, reply=False, senders=None, escaped=None, parent=None, cur
     user = row.get("user")
     if user is not None:
         check(_matches(r"[UW][A-Z0-9]{7,23}", user))
-        key = senders.get(user) if senders is not None and isinstance(user, str) else None
-        if key is None:
-            key = sender_key(packet, user)
-            if senders is not None:
-                senders[user] = key
-        item["sender_sha256"] = key
+        senders = {} if senders is None else senders
+        if senders.get(user) is None:
+            senders[user] = sender_key(packet, user)
+        item["sender_sha256"] = senders[user]
     return item
 
 
