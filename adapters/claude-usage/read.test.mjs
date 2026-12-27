@@ -529,6 +529,14 @@ test("drop relative and empty PATH entries before passing PATH to Claude Code", 
   writeFileSync(join(sdk, "read.mjs"), `
     export function query({prompt, options}) {
       if (options.env.PATH !== ${JSON.stringify(want)}) throw new Error("unsafe path");
+      Object.prototype.ANTHROPIC_API_KEY = "PRIVATE";
+      try {
+        for (const key in options.env) {
+          if (key === "ANTHROPIC_API_KEY") throw new Error("inherited key");
+        }
+      } finally {
+        delete Object.prototype.ANTHROPIC_API_KEY;
+      }
       return {
         async supportedCommands() { return ${JSON.stringify([builtin])} },
         async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },

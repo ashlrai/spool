@@ -595,7 +595,7 @@ async function main() {
         `Set ${name}, and include it in env for this collector in pool.json.`,
     );
   }
-  const env = { HOME, PATH: directories.join(delimiter), USER: username };
+  const env = { __proto__: null, HOME, PATH: directories.join(delimiter), USER: username };
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(
