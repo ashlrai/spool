@@ -274,11 +274,11 @@ class Mission:
         before = pins.files[path][1]
         raw = pins.contents.pop(path, None)
         with refusing("mission", OSError, ValueError, RuntimeError):
-            fd = os.open(self.path, open_flags())
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(fd)
-                require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
-                if raw is None:
+            if raw is None:
+                fd = os.open(self.path, open_flags())
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(fd)
+                    require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
                     raw = stream.read(MAX + 1)
             require(stamp(self.path) == before)
         try:

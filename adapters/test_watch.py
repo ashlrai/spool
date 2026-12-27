@@ -2475,10 +2475,13 @@ class WatchTests(unittest.TestCase):
         real_fdopen = os.fdopen
         watched = set()
         reads = []
+        opens = 0
 
         def open_counting(path, flags, *args, **kwargs):
+            nonlocal opens
             fd = real_open(path, flags, *args, **kwargs)
             if Path(path) == mission:
+                opens += 1
                 watched.add(fd)
             return fd
 
@@ -2510,6 +2513,7 @@ class WatchTests(unittest.TestCase):
                 watch.os, "fdopen", fdopen_counting
             ):
                 self.assertEqual(watch.main(), 0)
+        self.assertEqual(opens, 1)
         self.assertEqual(sum(reads), mission_size)
 
     def test_loaded_missions_release_collected_json(self):
