@@ -624,7 +624,11 @@ class SlackTests(unittest.TestCase):
                     files=[{"name": "PRIVATE_FILE"}])
         for extra, text in (({"text": "see this"}, "see this"),
                             ({"text": "see this", "subtype": "file_share"}, "see this"),
-                            ({"text": "", "subtype": "file_share"}, "[file not imported]")):
+                            ({"text": "", "subtype": "file_share"}, "[file not imported]"),
+                            ({}, "[file not imported]"),
+                            ({"subtype": "file_share"}, "[file not imported]"),
+                            ({"text": None}, "[file not imported]"),
+                            ({"text": None, "subtype": "file_share"}, "[file not imported]")):
             with self.subTest(extra=extra):
                 receipt = bus.proof(packet, dict(base, **extra), True)
                 self.assertEqual(receipt["text"], text)
