@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
 import { card } from './card.mjs'
 import { NOTHING, draw, line, tell } from './numbers.mjs'
-import { starSnapshot } from './star-count.mjs'
+import { starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
 import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
@@ -201,8 +201,8 @@ const facts = {
     ? `Spool builds itself, with people steering. <a href="/numbers" data-latest-total>${numbers.verified.toLocaleString('en-US')} of ${numbers.changes.toLocaleString('en-US')} changes passed their checks before landing</a> in the count of <time data-latest-at datetime="${safe(numbers.read_at)}">${long(numbers.read_at)} at ${new Date(numbers.read_at).toISOString().slice(11, 16)} UTC</time>. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`
     : `Spool builds itself, with people steering. This build has no count. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`,
   proven: numbers ? line(numbers) : '<a href="/numbers">What a check has proven</a>',
-  'star total': stars ? `<span class="star-total">${stars.count.toLocaleString('en-US')} ${stars.count === 1 ? 'star' : 'stars'}</span>` : '',
-  'star date': stars ? `Counted <time datetime="${safe(stars.at)}">${long(stars.at)} at ${new Date(stars.at).toISOString().slice(11, 16)} UTC</time>` : 'Star count unavailable.',
+  'star total': `<span class="star-total" data-latest-star-total${stars ? '' : ' hidden'}>${stars ? stars.count.toLocaleString('en-US') + (stars.count === 1 ? ' star' : ' stars') : ''}</span>`,
+  'star date': stars ? `Counted <time datetime="${safe(stars.observed_at)}">${long(stars.observed_at)} at ${new Date(stars.observed_at).toISOString().slice(11, 16)} UTC</time>` : 'Star count unavailable.',
 }
 
 const made = { '@type': 'Organization', '@id': `${SITE}/#maker`, name: 'Ashlr', url: 'https://ashlr.ai/', sameAs: ['https://github.com/ashlrai'] }
@@ -293,7 +293,8 @@ function attachLatest(name) {
   const receipt = { version: numbers.version, repository: numbers.repository, branch: numbers.branch,
     commit: numbers.commit, started_at: numbers.started_at, read_at: numbers.read_at, changes: numbers.changes, verified: numbers.verified,
     history: numbers.history && { step: numbers.history.step, rows: numbers.history.rows.map(([at,all,verified]) => [at,all,verified,null]) },
-    pace: numbers.pace && { bucket_seconds: numbers.pace.bucket_seconds, rows: numbers.pace.rows } }
+    pace: numbers.pace && { bucket_seconds: numbers.pace.bucket_seconds, rows: numbers.pace.rows },
+    ...(stars && { star: stars }) }
   const html = readFileSync(join(OUT, name+'.html'), 'utf8')
   write(name+'.html', html.replace('</body>', () => `<div hidden data-latest-receipt>${safe(JSON.stringify(receipt))}</div><script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
 }

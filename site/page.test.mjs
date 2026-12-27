@@ -11,7 +11,7 @@ import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { persistentReceipts } from './persistent-receipts.mjs'
-import { starSnapshot } from './star-count.mjs'
+import { starSnapshot } from './latest-numbers.mjs'
 import './pace.test.mjs'
 import './stars.test.mjs'
 
@@ -40,12 +40,14 @@ for (const name of readdirSync(out).filter(name => name.endsWith('.css'))) {
   writeFileSync(join(out, name), `@font-face {font-family: Text; font-weight: 100 900; src: url(/text.woff2)}\n${css}`)
 }
 test('A star count needs a dated receipt for this repository', () => {
-  const reading = { repository:'ashlrai/spool', stars:8, read_at:'2026-12-27T16:41:02Z' }
-  assert.deepEqual(starSnapshot(reading), { count:8, at:reading.read_at })
-  assert.deepEqual(starSnapshot({ ...reading, stars:0 }), { count:0, at:reading.read_at })
-  const history = { kind:'observed_github_counts', count:8, observed_at:'2026-12-27T16:40:02Z' }
-  assert.deepEqual(starSnapshot({ ...reading, star_history:history }), { count:8, at:history.observed_at })
-  assert.deepEqual(starSnapshot({ ...reading, star_history:{ ...history, count:9 } }), { count:8, at:reading.read_at })
+  const reading = { repository:'ashlrai/spool', stars:8, started_at:'2026-12-01T00:00:00Z', read_at:'2026-12-27T16:41:02Z' }
+  assert.deepEqual(starSnapshot(reading), { count:8, observed_at:reading.read_at })
+  assert.deepEqual(starSnapshot({ ...reading, stars:0 }), { count:0, observed_at:reading.read_at })
+  const history = { kind:'observed_github_counts', count:8, observed_at:'2026-12-27T16:41:05Z' }
+  assert.deepEqual(starSnapshot({ ...reading, star_history:history }), { count:8, observed_at:history.observed_at })
+  assert.equal(starSnapshot({ ...reading, star_history:{ ...history, count:9 } }), null)
+  assert.equal(starSnapshot({ ...reading, star_history:{ ...history, observed_at:'2026-12-27T16:40:02Z' } }), null)
+  assert.equal(starSnapshot({ ...reading, star_history:{ ...history, observed_at:'2026-12-27T17:01:03Z' } }), null)
   for (const bad of [null, {}, { ...reading, repository:'other/spool' }, { ...reading, stars:-1 }, { ...reading, stars:'8' }, { ...reading, stars:1.5 }, { ...reading, stars:Infinity }, { ...reading, read_at:'2026-02-30T00:00:00Z' }, { ...reading, read_at:'<bad>' }]) {
     assert.equal(starSnapshot(bad), null)
   }
