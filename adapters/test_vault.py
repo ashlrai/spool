@@ -729,6 +729,16 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(whole.sub(names.__getitem__, b"ab"), b"[K0]")
         self.assertIsNotNone(part.search(b"a"))
 
+    def test_repeated_name_and_password_answers_sort_the_key_forms_once(self):
+        keys = [{"name": "KEY", "secret": SECRET}]
+        extra = [{"name": "KEY", "secret": "Z2l0OnNr"}]
+        vault.Scrub(keys, extra)
+        with patch("builtins.sorted", wraps=sorted) as sort:
+            for _ in range(10):
+                scrub = vault.Scrub(keys, extra)
+        self.assertEqual(sort.call_count, 0)
+        self.assertEqual(scrub.feed(b"Z2l0OnNr " + SECRET.encode(), True), b"[KEY] [KEY]")
+
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
         self.assertEqual(self.service.seen["x-api-key"], SECRET)

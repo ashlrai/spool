@@ -108,6 +108,12 @@ def table(pairs):
     return tuple(entries)
 
 
+@functools.lru_cache(maxsize=128)
+def merged(entries, more):
+    """Both tables, longest form first. Each name and password request used to sort them again."""
+    return tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
+
+
 class Whole:
     """Replace overlapping forms longest first."""
 
@@ -197,7 +203,7 @@ class Scrub:
         entries = table(tuple((k["name"], k["secret"]) for k in keys))
         if extra:
             more = table(tuple((k["name"], k["secret"]) for k in extra))
-            entries = tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
+            entries = merged(entries, more)
         self.keys = entries
         self.whole, self.part, self.names = passes(entries)
         # No ending longer than the longest form minus one can start a form.
