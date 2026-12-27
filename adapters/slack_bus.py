@@ -178,12 +178,13 @@ def api(token, method, params):
         raise
 
 
-def _label(labels, key, value):
+def _label(labels, key, value, secret=None):
     # Names are private display hints from the two checks we already make.
     # Keep arbitrary formatting, links and service error text out of reviews.
     if (labels is not None and isinstance(value, str) and 0 < len(value) <= 80
             and value == value.strip() and any(c.isalnum() for c in value)
-            and all(c.isalnum() or c in " ._-" for c in value)):
+            and all(c.isalnum() or c in " ._-" for c in value)
+            and (not secret or secret not in value)):
         labels[key] = value
 
 
@@ -192,8 +193,8 @@ def identity(token, workspace, labels=None):
     check(auth.get("team_id") == workspace, "different_workspace")
     user = auth.get("user_id")
     check(_matches(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
-    _label(labels, "workspace_name", auth.get("team"))
-    _label(labels, "sender_name", auth.get("user"))
+    _label(labels, "workspace_name", auth.get("team"), token)
+    _label(labels, "sender_name", auth.get("user"), token)
     return user
 
 
@@ -215,7 +216,7 @@ def connected(token, workspace, target, labels=None, *, posting=False):
     if info.get("is_member") is False:
         raise Hold("channel_not_approved", next="join_channel")
     check(info.get("is_member") is True, "channel_not_approved")
-    _label(labels, "channel_name", info.get("name"))
+    _label(labels, "channel_name", info.get("name"), token)
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
         # one local transaction. A missing Date never blocks read-only sync.

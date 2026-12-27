@@ -56,6 +56,15 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(labels, {"channel_name": "développement_42"})
 
 
+    def test_display_names_holding_the_slack_token_are_not_written_to_logs(self):
+        labels = {}
+        auth = {"team_id": ROUTE["workspace"], "user_id": USER,
+                "team": "ops " + TOKEN, "user": "operator"}
+        with patch.object(bus, "api", return_value=auth):
+            self.assertEqual(bus.identity(TOKEN, ROUTE["workspace"], labels), USER)
+        self.assertEqual(labels, {"sender_name": "operator"})
+
+
     def test_clock_mismatch_names_missing_time_or_skew_and_the_next_step(self):
         channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
         cases = [(None, {"cause": "missing_service_time", "next": "retry"}),
