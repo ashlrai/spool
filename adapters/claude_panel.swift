@@ -476,8 +476,8 @@ func grantRows<Element: Equatable>(
     func count(_ node: Element, _ key: String, _ expected: Int) throws {
         if let value = field(node,key) { try check(value == String(expected)) }
     }
-    func verifyCell(_ cell: Element, _ row: Int, _ column: Int) throws {
-        try check(field(cell,"AXRole") == "AXCell")
+    func verifyCell(_ cell: Element, _ row: Int, _ column: Int, roleChecked: Bool = false) throws {
+        try check(roleChecked || field(cell,"AXRole") == "AXCell")
         try count(cell,"AXRowIndexRange",row)
         try count(cell,"AXColumnIndexRange",column)
         try count(cell,"AXARIARowIndex",row+1)
@@ -544,7 +544,7 @@ func grantRows<Element: Equatable>(
         // A matching first column with a changed layout is ambiguous.
         try check(cells.count == headings.count)
         for (index,cell) in cells.enumerated() {
-            try verifyCell(cell,0,index)
+            try verifyCell(cell,0,index,roleChecked:index == 0)
             var leaves = firstLeaves
             if index != 0 { leaves = try items(cell) }
             if !openAI && index == 2 {
