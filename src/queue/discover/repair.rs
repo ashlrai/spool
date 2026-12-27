@@ -614,6 +614,7 @@ impl Options {
             }
         }
         let mut unpinned = BTreeSet::new();
+        let mut empty_dirs = BTreeSet::new();
         let mut missing = BTreeSet::new();
         let mut resolved = std::collections::BTreeMap::<String, String>::new();
         for arg in &mut self.verify[1..] {
@@ -673,9 +674,7 @@ impl Options {
                 anyhow::bail!("keep verifier directories inside the repair root: {arg:?}");
             } else if path.is_dir() && !files.iter().any(|file| root.join(file).starts_with(&path))
             {
-                anyhow::bail!(
-                    "verifier directory {arg:?} has no worker files; list the needed files with --write or --context"
-                );
+                empty_dirs.insert(arg.clone());
             } else if let Ok(rel) = path.strip_prefix(&root)
                 && (Path::new(arg.as_str()).is_absolute() || root.join(arg.as_str()) != path)
                 && files.iter().any(|file| Path::new(file).starts_with(rel))
@@ -689,6 +688,16 @@ impl Options {
             }
             resolved.insert(original, arg.clone());
         }
+        if empty_dirs.len() == 1 {
+            anyhow::bail!(
+                "verifier directory {:?} has no worker files; list the needed files with --write or --context",
+                empty_dirs.first().unwrap()
+            );
+        }
+        ensure!(
+            empty_dirs.is_empty(),
+            "verifier directories {empty_dirs:?} have no worker files; list the needed files with --write or --context"
+        );
         if unpinned.len() == 1 {
             let arg = unpinned.first().unwrap();
             anyhow::bail!(

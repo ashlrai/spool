@@ -479,6 +479,29 @@ fn verifier_directory_without_worker_files_is_refused_before_checking() {
 }
 
 #[test]
+fn one_refusal_names_all_verifier_directories_without_worker_files() {
+    let r = Repo::new();
+    let dirs: Vec<_> = (0..12).map(|i| format!("unused-{i:02}")).collect();
+    for dir in &dirs {
+        fs::create_dir(r.root().join(dir)).unwrap();
+    }
+    let mut args = vec![
+        "repair", "--root", "repo in space", "--write", "src/quota.py",
+        "--pin", "check script.py", "--failure-line", "FAIL",
+        "--resource", "rule", "--budget", "2", "--goal", "Fix quota",
+        "--", PYTHON, "-I", "-S", "check script.py",
+    ];
+    args.extend(dirs.iter().map(String::as_str));
+    let refused = r.call(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    for dir in &dirs {
+        assert_eq!(error.matches(dir).count(), 1, "{error}");
+    }
+    assert_eq!(error.matches("--context").count(), 1, "{error}");
+    assert!(!r.root().join("count").exists());
+}
+
+#[test]
 fn outside_verifier_directories_are_refused_before_checking() {
     let r = Repo::new();
     let outside = r.0.path().join("outside");
