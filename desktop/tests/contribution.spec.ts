@@ -39,7 +39,7 @@ async function contribution(page:Page,native:ReturnType<typeof nativeBridge>){
 test('a public demo can export without a workspace and keep JSON available after a patch failure',async({native,page})=>{
   await page.setViewportSize({width:730,height:600})
   const {button,dialog,calls,picker,saves}=await contribution(page,native)
-  await page.getByRole('button',{name:/Join the project/}).click()
+  await page.getByRole('button',{name:/Contribute to Spool/}).click()
   await page.locator('.challengeList button').first().click()
   await expect(page.getByRole('dialog').locator('.hint')).toContainText('four unsigned integers')
   await button('Run local example').click()
@@ -75,7 +75,7 @@ test('a public demo can export without a workspace and keep JSON available after
 
 test('an imported covered case can be saved as JSON without disclosing its path or offering a duplicate patch',async({native,page})=>{
   const {button,dialog,picker,saves}=await contribution(page,native)
-  await page.getByRole('button',{name:/Join the project/}).click()
+  await page.getByRole('button',{name:/Contribute to Spool/}).click()
   await button('Check a case').click()
   await expect(dialog).toHaveCount(0)
   picker.input=join(native.root,'private-input.json')
@@ -98,7 +98,7 @@ for(const [challenge,values,head] of [
   picker.input=join(native.root,'case.json')
   writeFileSync(picker.input,JSON.stringify({version:1,challenge,values}))
   const {before,after,shared_units:shared}=native.cli('community','check',picker.input).evidence
-  await page.getByRole('button',{name:/Join the project/}).click()
+  await page.getByRole('button',{name:/Contribute to Spool/}).click()
   await button('Check a case').click()
   await expect(dialog.locator('th')).toHaveText([...head])
   const row=(side:string,counts:number[],i:number)=>[side,...counts,...shared?[shared[i]]:[]].map(String)
