@@ -84,6 +84,13 @@ def deadline(*_):
     raise Deadline()
 
 
+def close_connection(connection):
+    try:
+        connection.close()
+    except (OSError, http.client.HTTPException):
+        pass  # Cleanup must not hide the timeout or quota result.
+
+
 def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
@@ -98,10 +105,7 @@ def windows_fetch(timeout):
         if isinstance(error, FutureTimeout):
             for connection in filter(None, connections):
                 connection.auto_open = 0  # A closed connection would reconnect to send the key.
-                try:
-                    connection.close()
-                except (OSError, http.client.HTTPException):
-                    pass  # Cleanup must not hide the timeout.
+                close_connection(connection)
         raise
 
 
@@ -170,10 +174,7 @@ def fetch(connections=None, *, key=None):
             raise QuotaError(NO_READING)
         return raw
     finally:
-        try:
-            connection.close()
-        except (OSError, http.client.HTTPException):
-            pass  # Cleanup must not hide the quota result.
+        close_connection(connection)
 
 
 def unique(pairs):
