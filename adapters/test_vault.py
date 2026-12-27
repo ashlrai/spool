@@ -1471,6 +1471,13 @@ class VaultTests(unittest.TestCase):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
         self.assertEqual(moved, f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}/next?k=[KEY]")
 
+    def test_a_moved_page_keeps_markup_in_its_query(self):
+        self.service.location = "/next?q=</b>"
+        reply = self.ask(f"/{self.host}/to-door", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (307, b""))
+        here = f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}"
+        self.assertEqual(reply.headers["Location"], f"{here}/next?q=</b>")
+
     def test_a_moved_page_keeps_the_name_the_program_used_for_the_door(self):
         # Many programs drop their Authorization header when the host changes.
         door = f"localhost:{self.door.server_address[1]}"

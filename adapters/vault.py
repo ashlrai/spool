@@ -650,7 +650,8 @@ class Door(BaseHTTPRequestHandler):
                     there = re.compile(rf"(^|<)[ \t]*(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped}(?::(?:80|443))?)(?=[/?#>]|$)|(?=/(?!/)))", re.I)
                 if any(own.match(target.replace("\t", "").strip()) for target in targets):
                     raise Refused(502, "the service sent a link to the door itself, which could reach another service behind it; configure the service to send plain paths")
-                value = there.sub(rf"\g<1>{here}", value)
+                # Only a Link puts its targets in "<>". Inside a Location, "<" is part of the address.
+                value = there.sub(lambda hit: hit[0] if lower == "location" and hit.start() else hit[1] + here, value)
             kept.append((name, value))
         raw = [
             (answer.reason or "").encode("latin-1", "replace"),
