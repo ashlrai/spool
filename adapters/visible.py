@@ -578,7 +578,9 @@ def observe(argv):
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
-    require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
+        raise _Problem("The window name is invalid, so the browser was not read. Set --window to "
+                       "1 to 96 ASCII letters, digits, underscores or hyphens, then retry.")
     if not _valid_label(args.label):
         raise _Problem(_INVALID_LABEL)
     if args.limit_cents is not None and args.limit_cents > 10**14:

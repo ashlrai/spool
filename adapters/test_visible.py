@@ -2045,11 +2045,16 @@ class VisibleTests(unittest.TestCase):
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], AMOUNT + ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
-        for index, value in ((1, "CHROME"), (7, "../private")):
-            previous = self.args[index]
-            self.args[index] = value
-            self.observe(error=INVALID_OPTIONS)
-            self.args[index] = previous
+        self.args[1] = "CHROME"
+        self.observe(error=INVALID_OPTIONS)
+        self.spawn.assert_not_called()
+
+    def test_invalid_window_name_says_what_to_correct(self):
+        for name in ("../private", "weekly limit", "promo.1", "", "a" * 97):
+            self.args[7] = name
+            self.observe(error=(
+                "The window name is invalid, so the browser was not read. Set --window to "
+                "1 to 96 ASCII letters, digits, underscores or hyphens, then retry.\n"))
         self.spawn.assert_not_called()
 
     def test_missing_options_are_named(self):
