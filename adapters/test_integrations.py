@@ -2381,6 +2381,37 @@ class Integrations(unittest.TestCase):
                     child.kill()
                     child.wait()
 
+    def test_cli_is_stopped_when_a_thread_cannot_start(self):
+        command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
+        real_popen, real_background = subprocess.Popen, scan.background
+        for allowed in (0, 1):
+            children, threads = [], []
+
+            def spawn(*args, **kwargs):
+                children.append(real_popen(*args, **kwargs))
+                return children[-1]
+
+            def start(function, *args):
+                if len(threads) == allowed:
+                    raise RuntimeError(PRIVATE)
+                threads.append(1)
+                return real_background(function, *args)
+
+            try:
+                with (
+                    patch("integrations.subprocess.Popen", side_effect=spawn),
+                    patch("integrations.background", side_effect=start),
+                    self.assertRaises(RuntimeError),
+                ):
+                    scan.run_cli(command, str(ROOT), {}, scan.time.monotonic() + 5)
+                self.assertEqual(len(children), 1)
+                self.assertIsNotNone(children[0].poll(), "the CLI kept running")
+                self.assertTrue(children[0].stdout.closed)
+            finally:
+                for child in children:
+                    child.kill()
+                    child.wait()
+
     def test_provider_wait_and_output_size_are_bounded(self):
         import time
 

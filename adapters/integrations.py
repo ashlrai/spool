@@ -536,7 +536,13 @@ def run_cli(command, cwd, env, deadline, found=None):
                 elif not exited.done():
                     child.kill()
 
-        exited = background(child.wait)
+        try:
+            exited = background(child.wait)
+        except BaseException:
+            # At the thread limit nothing would watch this CLI, so stop it here.
+            with child:
+                child.kill()
+            raise
         running.add(kill)
 
     def read():
@@ -550,7 +556,14 @@ def run_cli(command, cwd, env, deadline, found=None):
             require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
             return raw
 
-    job = background(read)
+    try:
+        job = background(read)
+    except BaseException:
+        # Without a reader, leaving the block closes the pipes.
+        with child:
+            kill()
+        running.discard(kill)
+        raise
     try:
         # A helper can hold the output open after its CLI has answered and exited.
         wait([job, exited], timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
