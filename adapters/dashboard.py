@@ -402,7 +402,10 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     if not matched and source == "anthropic":
         raise GrantMissing(grant)
     if first is None:
-        raise NoEligibleGrant()
+        raise NoEligibleGrant(
+            "every matching grant is spent, inactive or expired" if rows
+            else "it has no rows (the page may still be loading)"
+        )
     left, _, total, _ = issued[first]
     bps = left * 10000 // total
     # A single unscoped meter can report zero *usable* basis points.
@@ -706,7 +709,7 @@ if __name__ == "__main__":
                     "Select the right account or correct --grant."
                 ),
                 NoEligibleGrant: (
-                    "The grant table was read, but every matching grant is spent, inactive or expired. "
+                    "The grant table was read, but {0}. "
                     "Select an account or grant with available credit, then run again."
                 ),
                 AmbiguousGrant: (
