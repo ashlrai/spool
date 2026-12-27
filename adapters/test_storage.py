@@ -1707,6 +1707,15 @@ class StorageTests(unittest.TestCase):
         layers = [dict(digest=digest, size=size) for digest, size in layers]
         self.file(store / tree / "library" / name.replace(":", "/"), json.dumps(dict(layers=layers)).encode())
 
+    def test_a_relative_xdg_cache_home_is_ignored(self):
+        self.file(self.home / ".cache/huggingface/hub/models--org--name/snapshots/1/model.safetensors")
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": "relative"}), \
+                patch.object(storage.os, "getcwd", return_value=str(self.root)):
+            self.assertIn("org/name", self.models())
+            cache_home = "Library/Caches" if storage.MAC else ".cache"
+            base = os.path.realpath(str(self.home / cache_home))
+            self.assertEqual(storage.Storage(60).base, os.path.join(base, "spool", "checks"))
+
     def models(self):
         return {row["name"]: row for row in self.sweep("--free", 0, hours=0)["models"]}
 

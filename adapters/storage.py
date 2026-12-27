@@ -69,6 +69,10 @@ def full(home, path):
     return home + path[1:] if path == "~" or path.startswith("~/") else path
 
 
+def absolute(path):
+    return path if path and os.path.isabs(path) else None
+
+
 def within(path, paths):
     while path not in paths and (parent := os.path.dirname(path)) != path:
         path = parent
@@ -407,7 +411,7 @@ class Models:
                 self.add(model.path, model.name, "LM Studio", weigh(model.path), "LM Studio")
 
     def hugging_face(self, base):
-        cache = os.environ.get("XDG_CACHE_HOME")
+        cache = absolute(os.environ.get("XDG_CACHE_HOME"))
         base = os.environ.get("HF_HOME") or (os.path.join(cache, "huggingface") if cache else base)
         for item in folders(os.path.realpath(os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub"))):
             if item.name.startswith("models--"):
@@ -472,7 +476,7 @@ class Storage:
                 "did not tell what programs have open, so nothing can be removed, "
                 "check that this user can read it or run it and clean again")
         self.home = os.path.realpath(os.environ.get("HOME") or os.environ.get("USERPROFILE") or os.sep)
-        base = os.environ.get("XDG_CACHE_HOME") or WINDOWS and os.environ.get("LOCALAPPDATA")
+        base = absolute(os.environ.get("XDG_CACHE_HOME")) or WINDOWS and absolute(os.environ.get("LOCALAPPDATA"))
         if not base and os.environ.get("HOME"):
             base = os.path.join(self.home, "Library/Caches" if MAC else ".cache")
         self.base = base and os.path.join(os.path.realpath(base), "spool", "checks")
