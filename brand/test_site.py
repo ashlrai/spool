@@ -657,6 +657,18 @@ class Site(unittest.TestCase):
         self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
 
 
+    def test_agent_guides_explain_the_factory_and_context_limits(self):
+        text = (OUT / "llms.txt").read_text()
+        for name in ("llms.txt", "agents.md"):
+            guide = (OUT / name).read_text()
+            self.assertIn("SF means software factories, a nod to San Francisco", guide)
+            self.assertIn("verification-principle.md", guide)
+        self.assertIn("V(x,T) = sum_{i in U} w_i A_i(x,T) L_i(T)", text)
+        self.assertIn("Each worker has its own `context_bytes` limit", text)
+        self.assertIn("name fewer files", text)
+        self.assertIn("start a new job", text)
+        self.assertNotIn("raise each", text)
+
     def test_every_tool_has_its_own_mark(self):
         names = [a["data-mark"] for _, a in HOME.tags if "data-mark" in a]
         self.assertEqual(len(names), len(set(names)))
