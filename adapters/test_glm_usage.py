@@ -559,6 +559,28 @@ class GlmTests(unittest.TestCase):
         ):
             self.invoke(malformed)
 
+    def test_fetch_reads_http_status_once_per_response(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+
+        class Response:
+            reads = 0
+            length = None
+
+            @property
+            def status(self):
+                self.reads += 1
+                return 200
+
+            def read(self, limit):
+                return raw[:limit]
+
+        response = Response()
+        self.connection.getresponse.return_value = response
+        for _ in range(10):
+            self.assertEqual(glm_usage.fetch(), raw)
+        self.assertEqual(response.reads, 10)
+        self.assertEqual(self.connection.request.call_count, 10)
+
     def test_fetch_reuses_the_tls_context_across_calls(self):
         expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
         for _ in range(2):

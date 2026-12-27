@@ -129,8 +129,9 @@ def fetch(connections=None, *, key=None):
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
-        refuse(response.status)
-        if response.status != 200:
+        status = response.status
+        refuse(status)
+        if status != 200:
             raise QuotaError(NO_READING)
         size = response.length
         if size is not None and size > MAX_BYTES:
