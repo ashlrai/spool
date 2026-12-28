@@ -489,9 +489,12 @@ def main(argv):
                                 if chunk:
                                     extend(chunk)
                                     size = len(raw)
-                                    head = head or chunk.lstrip(JSON_LEADING)[:1]
                                 # No later byte can turn a wrong start into JSON, so wait for none.
-                                if not chunk or size >= limit or (head and head not in JSON_STARTS):
+                                if (
+                                    not chunk or size >= limit
+                                    or (not head and (head := chunk.lstrip(JSON_LEADING)[:1])
+                                        and head not in JSON_STARTS)
+                                ):
                                     outcome.append((monotonic(), None))
                                     break
                         except BaseException as exc:

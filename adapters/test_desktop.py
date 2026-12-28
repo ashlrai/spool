@@ -1686,6 +1686,12 @@ class IncludedTests(unittest.TestCase):
         payload = json.dumps(obj).encode()
         appended = []
         extend_lookups = []
+        starts = []
+
+        class Starts(bytes):
+            def __contains__(self, value):
+                starts.append(value)
+                return super().__contains__(value)
 
         class Buffer(bytearray):
             def __getattribute__(self, name):
@@ -1710,6 +1716,7 @@ class IncludedTests(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             patch("desktop.bytearray", Buffer, create=True),
+            patch("desktop.JSON_STARTS", Starts(desktop.JSON_STARTS)),
             patch("threading.Event", Event),
             patch("desktop.sys.stdin", FragmentedInput()),
             patch("desktop.time.time", return_value=NOW),
@@ -1720,6 +1727,7 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
         self.assertEqual(appended, [1] * len(payload))
+        self.assertEqual(starts, [b"{"])
         self.assertEqual(len(extend_lookups), 1)
         self.assertGreater(len(payload), 100)
         self.assertEqual(len(lookups), 1)
