@@ -178,7 +178,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 })()
 """
 
-_PAGING = r"/^(?:(?:go to )?(?:[‹«←<]+ ?)?(?:(?:next|prev(?:ious)?|first|last)(?: page)?|page\s+[0-9]+(?:\s+of\s+[0-9]+)?)|(?:show|load) more)(?: ?[›»→>]+)?$/i"
+_PAGING = r"/^(?:(?:go to )?(?:[‹«←<]+ ?)?(?:(?:next|prev(?:ious)?|first|last)(?: page)?|page\s+[0-9]+(?:\s+of\s+[0-9]+)?)|(?:show|load|view|see) more)(?: ?[›»→>]+)?$/i"
 
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);

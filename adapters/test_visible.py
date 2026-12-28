@@ -1711,6 +1711,32 @@ for (const name of ["Prev", "Prev page", "‹ Prev", "Previous"])
         for account_check in ("", visible._BUTTONS):
             self.node(harness, table.replace("ACCOUNT_CHECK", account_check))
 
+    def test_view_more_button_rejects_a_partial_grant_table(self):
+        table = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        harness = r"""
+function project(value) {
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const grantTable = {
+        tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+        tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+            getAttribute:()=>null, querySelector:()=>null}]}],
+        closest:()=>null, querySelector:()=>null, getAttribute:()=>null,
+    };
+    const button = {tagName:"BUTTON", value, getAttribute:()=>null,
+        querySelector:()=>null, closest:()=>null};
+    const visible = () => true, text = item => item.value, clean = s => (s || '').trim();
+    const rows = [], accounts = [];
+    const document = {querySelectorAll:s => s === "table" ? [grantTable] :
+        s.includes("button") ? [button] : []};
+    return (() => { BODY return "accepted"; })();
+}
+if (project("View credits") !== "accepted") process.exit(1);
+for (const name of ["Show more", "Load more", "View more", "See more"])
+    if (project(name) !== "") process.exit(2);
+"""
+        for account_check in ("", visible._BUTTONS):
+            self.node(harness, table.replace("ACCOUNT_CHECK", account_check))
+
     def test_rel_token_pagination_control_is_not_missed(self):
         harness = r"""
 function project() {
