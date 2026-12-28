@@ -155,9 +155,10 @@ test('the rings name the accounts, what is left and when it resets',async({page}
   await credit.hover()
   await expect(page.getByRole('tooltip')).toContainText('Anthropic organization')
   await expect(page.getByRole('tooltip')).toContainText('$192 left')
-  const blocked=beside(page).and(page.getByRole('button',{name:'OpenAI organization, blocked, $0 left',exact:true}))
+  const blocked=beside(page).and(page.getByRole('button',{name:'OpenAI organization, blocked, last read $0 left',exact:true}))
   await expect(blocked.locator('img')).toHaveAttribute('data-brand','openai')
   await expect(blocked.locator('.left')).toHaveCount(0)
+  await expect(blocked.locator('circle.unread')).toHaveCount(1)
 })
 
 test('reported persistent work stays in evidence, not the live work loop',async({page})=>{

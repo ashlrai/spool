@@ -1056,3 +1056,30 @@ test('account tooltip identifies jointly required exhausted limits and preserves
   await expect(tip).toContainText('$20 (25%) left')
   await expect(tip).toContainText('Last known $74 (74%) left')
 })
+
+test('Home rings distinguish present quota from historical, expired and unread quota',async({page})=>{
+  const accounts:Account[]=[
+    {...claude,limits:[limit('claude-week','Weekly',54,day,{tightest:true}),limit('claude-short','5 hours',82,hour,{state:'old'})]},
+    {...codex,limits:[limit('codex-primary','Weekly',31,-1,{tightest:true})]},
+    {...devin,limits:[limit('devin-max-week','Weekly',78,day,{state:'old',read_at:now-hour,tightest:true})]},
+    {...credit,limits:[{...credit.limits[0],percent_left:undefined,state:'unread'}]},
+  ]
+  const {rail,errors}=await open(page,{accounts})
+  await rail.getByRole('button',{name:/^Home/}).first().click()
+  const rings=page.getByRole('list',{name:'Agents beside it'})
+  const current=rings.getByRole('button',{name:/^Claude subscription/})
+  await expect(current).toHaveAccessibleName(/Weekly: 54% left.*5 hours: last read 82% left; current limit unknown/)
+  await expect(current.locator('circle.left')).toHaveCount(1)
+  await expect(current.locator('circle.left')).toHaveAttribute('stroke-dasharray','54 100')
+  await expect(current.locator('circle.unread')).toHaveCount(1)
+  for(const [name,last] of [['Codex subscription','31%'],['Devin','78%']]){
+    const ring=rings.getByRole('button',{name:new RegExp('^'+name)})
+    await expect(ring).toHaveAccessibleName(new RegExp('last read '+last+' left; current limit unknown'))
+    await expect(ring.locator('circle.left')).toHaveCount(0)
+    await expect(ring.locator('circle.unread')).toHaveCount(1)
+  }
+  const unread=rings.getByRole('button',{name:/^Anthropic organization/})
+  await expect(unread).toHaveAccessibleName(/not read/)
+  await expect(unread.locator('circle.left')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
