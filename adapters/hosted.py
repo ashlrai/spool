@@ -320,7 +320,8 @@ def codex_start(args, job):
             time.sleep(min(delay, max(0, end - time.monotonic())))
             delay = min(5.0, delay * 2)
     # A signal can end Codex after it asked for a session and before it says so.
-    if over and (begun or run.poll() < 0):  # The log stays, so the job cannot begin twice.
+    # Without an error it can have run a session that its log does not name.
+    if over and (begun or run.poll() <= 0):  # The log stays, so the job cannot begin twice.
         errors.close()
         raise InvalidReply("codex returned no usable session identity.")
     if over:
