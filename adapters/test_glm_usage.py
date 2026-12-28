@@ -1,6 +1,6 @@
 """Offline GLM checks with synthetic quota envelopes and a mocked TLS client."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -1649,6 +1649,29 @@ class GlmTests(unittest.TestCase):
             second = glm_usage.limits(raw)[0]["usageDetails"]
         self.assertEqual(make_real.call_count, 2)
         self.assertIsNot(first[0]["usage"], second[0]["usage"])
+
+    def test_concurrent_response_does_not_split_repeated_long_tokens(self):
+        token, between = "0." + "1" * 100, "0." + "2" * 100
+        details = [{"modelCode": "m" * 100, "usage": usage} for usage in (0.5, 0.25, 0.5)]
+        raw = json.dumps(envelope(dict(MCP, usageDetails=details))).encode()
+        raw = raw.replace(b"0.5", token.encode()).replace(b"0.25", between.encode())
+        other = json.dumps(envelope(SHORT)).encode()
+        make_real = glm_usage.Real
+        jobs = []
+        with ThreadPoolExecutor(1) as pool:
+
+            def build(text):
+                if text == between:
+                    jobs.append(pool.submit(glm_usage.limits, other))
+                    wait(jobs, 0.5)  # Times out when the other response has to wait its turn.
+                return make_real(text)
+
+            with patch.object(glm_usage, "Real", build):
+                items = glm_usage.limits(raw)[0]["usageDetails"]
+                self.assertEqual(len(jobs[0].result(5)), 1)
+        self.assertEqual([item["usage"].text for item in items], [token, between, token])
+        self.assertIs(items[0]["usage"], items[2]["usage"])
+        self.assertIs(items[0]["modelCode"], items[2]["modelCode"])
 
     def test_oversized_unused_float_tokens_are_not_retained_in_cache(self):
         glm_usage.real.cache_clear()

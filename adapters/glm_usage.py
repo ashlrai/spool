@@ -287,10 +287,11 @@ def error_reply(reason):
     return ENCODER.encode({"version": 1, "reason": reason})
 
 
-def limits(raw):
-    if len(raw) > MAX_BYTES:
-        raise QuotaError(TOO_LARGE)
-    require(len(raw) > 0)
+# The caches belong to one response: another thread must not clear them while it is decoded.
+DECODE_LOCK = threading.Lock()
+
+
+def decoded(raw):
     try:
         data = DECODER.decode(raw.decode("utf-8"))
         pending = [data]
@@ -313,6 +314,15 @@ def limits(raw):
         long_real.cache_clear()
         long_string.cache_clear()
         short_string.cache_clear()  # Provider text must not outlive its response.
+    return data
+
+
+def limits(raw):
+    if len(raw) > MAX_BYTES:
+        raise QuotaError(TOO_LARGE)
+    require(len(raw) > 0)
+    with DECODE_LOCK:
+        data = decoded(raw)
     require(isinstance(data, dict))
     # Only a reply with a code may omit success. JSON cannot produce Ellipsis.
     default = ...
