@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.41 (2026-12-28)
+
+Spool keeps your place on the fleet map and distinguishes incomplete tool readings from a genuine all-clear.
+
+### Repaired
+
+- Keep keyboard focus on the same fleet-map entity when the topology refreshes or changes order.
+- Show when tool readings are incomplete or not current, while keeping known actionable faults visible.
+
 ## v0.1.40 (2026-12-28)
 
 Spool explains what is blocking a queue and when an update-hold reading has aged.
