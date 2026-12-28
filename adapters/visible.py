@@ -102,11 +102,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const el = node.parentElement, line = node.data.trim().split(/\s+/).join(' ');
         if (!el || !line) continue;
         const overlong = line.length > 160;
-        const possibleAmount = !overlong && amountPattern.test(line);
-        const match = possibleAmount ? /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line) : null;
+        const match = !overlong && amountPattern.test(line) ? /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line) : null;
         const label = (overlong || match) ? null : line.replace(/\s*:$/, '');
-        const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : waiting.length > 0)
-                             ) : true);
+        const usable = !overlong && (!match || (match[2].length <= 40 &&
+            (match[1] ? namePattern.test(match[1]) : waiting.length > 0)));
         const skip = !usable || isExcluded(el);
         const known = skip || concealed.get(el) || invisible.get(el) || blank.get(el);
         if (!match || skip) {
