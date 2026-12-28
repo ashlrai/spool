@@ -194,6 +194,40 @@ test('reported persistent work stays in evidence, not the live work loop',async(
   await expect(evidence).toContainText('Claude Duet')
 })
 
+test('Home uses the same fresh persistent evidence for its headline, loop and waiting state',async({page})=>{
+  await page.clock.install({time:now*1000})
+  const mate=(id:string,seen_at:number,more:Partial<NonNullable<Account['teammate']>>={}):Account=>({
+    id,name:id,kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],
+    teammate:{kind:'chatgpt-dot',state:'working',seen_at,open:[{number:1,title:'Reported work',url:'https://github.com/example/repo/pull/1'}],...more}
+  })
+  const {snapshot}=await boot(page,s=>{
+    s.workers={};s.windows={};s.queue.consumer_active=false
+    s.queue.jobs=[{...job('blocked-route','none',false),status:'blocked',reason:'no_eligible_route',writer:null} as Job];s.queue.counts={blocked:1}
+    s.accounts=[mate('recent',now-86398),mate('old',now-86401),mate('failed',now-10,{failed:'read failed'}),
+      mate('future',now+3600),mate('no open work',now-10,{open:[]})]
+  })
+  const hero=page.locator('.intro.hero'),rings=page.getByRole('list',{name:'Reported persistent agents'})
+  const evidence=page.getByRole('region',{name:'Persistent agent evidence'})
+  await expect(hero.getByRole('heading',{level:1})).toHaveText('Reported activity')
+  await expect(hero).toContainText('1 persistent agent with recent reported evidence')
+  await expect(hero).toContainText('4 persistent agents with unconfirmed activity')
+  await expect(rings.getByRole('button')).toHaveCount(1)
+  await expect(evidence.getByRole('listitem')).toHaveCount(5)
+  // No provider refresh is required for the old evidence to expire.
+  await page.clock.fastForward(5000)
+  await expect(hero.getByRole('heading',{level:1})).toHaveText('1 job waiting')
+  await expect(hero).toContainText('5 persistent agents with unconfirmed activity')
+  await expect(rings).toHaveCount(0)
+  await expect(evidence.getByRole('listitem')).toHaveCount(5)
+  await expect(evidence).toContainText('Current status not confirmed')
+  await expect(page.getByRole('region',{name:'Working now'})).toHaveCount(0)
+  // With no queue work, old evidence is still not a report of current activity.
+  snapshot.queue.jobs=[];snapshot.queue.counts={}
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(hero.getByRole('heading',{level:1})).toHaveText('Persistent activity unconfirmed')
+  await expect(evidence.getByRole('listitem')).toHaveCount(5)
+})
+
 test('only fresh owner-local activity reports move persistent marks, separately from jobs',async({page})=>{
   await page.clock.install({time:now*1000})
   const report={source:'owner_local' as const,at:now-5,until:now+115}
