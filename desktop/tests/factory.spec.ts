@@ -99,3 +99,36 @@ test('a combined factory maps exact model IDs to the right account and tracks Cl
   await check(/^Let these agents work/).uncheck()
   expect(await submit()).toMatchObject({allIn:false,connect:[],glmModel:'',openaiModel:'',anthropicModel:''})
 })
+
+test('first launch distinguishes creating, opening and contributing; cancel leaves the welcome intact',async({page})=>{
+  const calls:Operation[]=[]
+  await page.setViewportSize({width:390,height:700})
+  await page.exposeFunction('fixtureDispatch',({request}:{request:Operation})=>{
+    calls.push(request)
+    if(request.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(request.op==='outside')return {on:false,sessions:[]}
+    return null // native pool-picker cancel, no write or sign-in
+  })
+  await page.addInitScript(()=>{
+    const bridge=window as unknown as {fixtureDispatch:(frame:unknown)=>Promise<unknown>}
+    Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(command:string,frame:unknown)=>{
+      if(command!=='dispatch')throw Error('Unexpected command')
+      return bridge.fixtureDispatch(frame)
+    }}})
+  })
+  await page.goto('/')
+  const choices=page.getByRole('group',{name:'Your factory'})
+  const open=choices.getByRole('button',{name:'Open an existing factory'})
+  await expect(choices.getByRole('button',{name:/Create a factory/})).toBeVisible()
+  await expect(open).toHaveAccessibleDescription('Choose its pool.json file. You still review access before agents can work.')
+  await expect(page.getByRole('button',{name:'Contribute to Spool'})).toBeVisible()
+  await open.focus();await open.press('Enter')
+  await expect.poll(()=>calls.filter(c=>c.op==='choose')).toEqual([{op:'choose'}])
+  await expect(open).toBeEnabled()
+  await expect(choices).toBeVisible()
+  expect(calls.filter(c=>!['bootstrap','catalog','outside','choose'].includes(c.op))).toEqual([])
+  expect(await choices.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(3)
+  await page.getByRole('button',{name:'Contribute to Spool'}).click()
+  await expect(page.getByText('← Back to Spool')).toBeVisible()
+  expect(calls.filter(c=>c.op==='choose')).toHaveLength(1)
+})

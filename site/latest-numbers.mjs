@@ -6,6 +6,31 @@ const whole=n=>n.toLocaleString('en-US')
 const stamp=at=>new Date(at).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})+' at '+new Date(at).toISOString().slice(11,16)+' UTC'
 export const route='/api/latest-numbers'
 
+// A dated scalar only; never publish the history or infer an increasing star count.
+function starDate(value){
+  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))return NaN
+  const time=Date.parse(value)
+  return Number.isFinite(time)&&new Date(time).toISOString()===(value.includes('.')?value:value.slice(0,-1)+'.000Z')?time:NaN
+}
+export function starSnapshot(n,{now=Infinity}={}){
+  if(n?.repository!=='ashlrai/spool')return null
+  const start=starDate(n.started_at),end=starDate(n.read_at)
+  if(!Number.isFinite(start)||!Number.isFinite(end)||start>end)return null
+  const history=n.star_history
+  let count,observed_at
+  if(Object.hasOwn(n,'stars')){
+    count=n.stars;observed_at=n.read_at
+    if(Object.hasOwn(n,'star_history')){
+      if(history?.kind!=='observed_github_counts'||history.count!==count)return null
+      observed_at=history.observed_at
+    }
+  }else if(Object.hasOwn(n,'star')&&!Object.hasOwn(n,'star_history')){
+    count=n.star?.count;observed_at=n.star?.observed_at
+  }
+  const observed=starDate(observed_at)
+  return integer(count)&&Number.isFinite(observed)&&observed>=end&&observed<=end+20*60*1000&&observed<=now+60000?{count,observed_at}:null
+}
+
 // Accept only reconciled public model rows. A syntactically valid SHA is not
 // independent authentication of the underlying main commit.
 export function project(n,{floor=null,now=Date.now()}={}) {
@@ -47,8 +72,9 @@ export function project(n,{floor=null,now=Date.now()}={}) {
       if(!next||next[1]!==a||next[2]<v)return null
     }
   }
+  const star=starSnapshot(n,{now})
   return {version:1,repository:n.repository,branch:n.branch,commit:n.commit,started_at:n.started_at,read_at:n.read_at,changes:n.changes,verified:n.verified,
-    history:{step:n.history.step,rows:history},pace:{bucket_seconds:QUARTER,rows:pieces}}
+    history:{step:n.history.step,rows:history},pace:{bucket_seconds:QUARTER,rows:pieces},...(star&&{star})}
 }
 
 // No redirects, no user headers, no credentials. Limit decoded bytes even
@@ -83,6 +109,23 @@ export async function readCount(fetcher,url,{plain=false,signal=AbortSignal.time
   }finally{void reader.cancel().catch(()=>{});reader.releaseLock()}
 }
 
+// Missing or invalid star evidence leaves its own dated count unchanged, even
+// when the work count advances. A later observation may be smaller (an unstar).
+export function paintStar(doc,n){
+  const star=starSnapshot(n),total=doc.querySelector('[data-latest-star-total]'),note=doc.querySelector('#star-date')
+  if(!star||!total||!note)return false
+  const prior=starDate(note.querySelector('time')?.getAttribute('datetime'))
+  if(Number.isFinite(prior)&&starDate(star.observed_at)<=prior)return false
+  const time=doc.createElement('time')
+  time.setAttribute('data-latest-star-at','')
+  time.setAttribute('datetime',star.observed_at)
+  time.textContent=stamp(star.observed_at)
+  total.textContent=whole(star.count)+(star.count===1?' star':' stars')
+  total.hidden=false
+  note.replaceChildren('Counted ',time)
+  return true
+}
+
 // Prepare complete numeric/text updates before mutating the homepage.
 // The path comes only from validated finite monotonic counted rows.
 export function paintHome(doc,n){
@@ -96,6 +139,7 @@ export function paintHome(doc,n){
   curve.setAttribute('title','Count of '+when);curve.setAttribute('aria-label',count+', count of '+when)
   total.textContent=whole(n.verified)+' of '+whole(n.changes)+' changes passed their checks before landing'
   at.textContent=when;at.setAttribute('datetime',n.read_at)
+  paintStar(doc,n)
   return true
 }
 

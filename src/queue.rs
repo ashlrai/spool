@@ -443,7 +443,7 @@ impl Snapshot {
     }
 
     fn frozen(mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
-        Self::with_history(mission, parent, pool, None)
+        Self::with_history(mission, parent, pool, None, None)
     }
 
     fn with_history(
@@ -451,12 +451,13 @@ impl Snapshot {
         parent: &Path,
         pool: &Pool,
         history: Option<(&str, &str)>,
+        off: Option<&BTreeSet<String>>,
     ) -> Result<Self> {
         let root = parent.join(&mission.root).canonicalize()?;
         mission.root = root.clone();
         let files = mission.snapshot(parent)?;
         if let Some((history, hint)) = history {
-            improve::fit_history(&mut mission, &files, pool, history, hint)?;
+            improve::fit_history(&mut mission, &files, pool, history, hint, off)?;
         }
         let verifier = mission.verifier(parent)?;
         let definition_sha256 = hash(&(&mission, &verifier))?;
@@ -1127,7 +1128,10 @@ impl Queue<'_> {
         };
         let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
         let parent = path.parent().context("missing parent")?;
-        let mut snapshot = Snapshot::with_history(mission, parent, pool, history)?;
+        // The off switch is only a packing hint before this newly generated job
+        // is frozen. Unknown or unreadable state keeps the static sizing rule.
+        let off = history.and_then(|_| Ledger::off_snapshot(self.state));
+        let mut snapshot = Snapshot::with_history(mission, parent, pool, history, off.as_ref())?;
         snapshot.identity.trial = project.and_then(|(_, lot, _)| lot);
         self.publish(id.into(), 0, snapshot)
     }

@@ -3,6 +3,42 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.34 (2026-12-27)
+
+Spool can read a large delivery history in bounded groups rather than stopping when the complete Git log exceeds the command transport limit. It retains the full messages, their order and the exclusions recorded by merges.
+
+### Repaired
+
+- Recover from an explicitly oversized Git history by reading ordered object IDs in bounded groups; never silently omit commits or relax the transport limit.
+- Keep the public README's moving factory example, fleet topology and dated star-history chart up to date.
+
+## v0.1.33 (2026-12-27)
+
+Spool makes the first factory easier to open and recommends only agents that its executable resolver can actually launch.
+
+### Repaired
+
+- Create a factory or open an existing one directly from the welcome screen; keep public contribution distinct from factory setup.
+- Use the same executable resolution for terminal onboarding recommendations and agent launches, including when an agent is not executable or is on an untrusted relative path.
+
+## v0.1.32 (2026-12-27)
+
+Spool can prepare delivery repair evidence even when the complete Git diff is larger than the command transport can hold. It keeps a bounded selection of complete diffs for changed files named in failed checks, along with labeled file statistics, without relaxing verification.
+
+### Repaired
+
+- Preserve ordinary delivery repair diffs and recover from explicitly oversized output without mistaking unrelated Git errors for truncation.
+- Fit optional job history to enabled routes instead of keeping context for a wider route that has been turned off.
+
+## v0.1.31 (2026-12-27)
+
+Spool attributes waiting work to responsive agents before ones that do not answer. It preserves queue order when counting what the remaining agents could have done, so reports no longer credit an unavailable place with another agent’s work.
+
+### Repaired
+
+- Correct attribution of waiting work and the reason an agent had no job.
+- Keep the public verification count dated and the agent guide on spoolsf.com.
+
 ## v0.1.30 (2026-12-27)
 
 Spool explains why a frozen oversized job cannot start and whether other work can continue. Installation and documentation links use the canonical Spool website.

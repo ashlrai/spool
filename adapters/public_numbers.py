@@ -27,8 +27,8 @@ HOUR, DAY = 3600, 86400
 MONDAY = 4 * DAY  # The first one that computers count.
 # GitHub keeps no check for longer.
 KEPT = 400 * DAY
-# From here on a list of who gave a star takes too many requests.
-MANY_STARS = 10_000
+# Retain the latest actual observation on each UTC day, for at most this many days.
+STAR_DAYS = 256
 HEAD = "merge\tpull request\tmerged\tchecked commit\tpassed\tlent by\tagent"
 # `spool contribute` writes this at the top of a request, and below it who did the work.
 LENT = re.compile(r"<!-- spool-contribution -->\n(?:.*?^Agent: ([\w.-]{1,40})\s*$)?", re.S | re.M)
@@ -280,11 +280,79 @@ def recent_pace(numbers):
     return bins
 
 
+def star_count(value):
+    return type(value) is int and 0 <= value <= 2**53 - 1
+
+
+def star_time(value):
+    try:
+        return isinstance(value, str) and stamp(seconds(value)) == value
+    except (ValueError, TypeError, OverflowError, OSError):
+        return False
+
+
+def star_receipt(repo, branch, count, observed):
+    """Only sampled public repository counts, never a reconstruction from user stars."""
+    if not star_count(count) or not star_time(observed):
+        raise Stop("GitHub did not supply a valid star count")
+    days = {}
+
+    def sample(at, value):
+        if star_time(at) and star_count(value) and at <= observed:
+            before = days.get(at[:10])
+            if before is None or at >= before[0]:
+                days[at[:10]] = [at, value]
+
+    def prior(raw):
+        try:
+            receipt = json.loads(raw)
+        except ValueError:
+            return False
+        if not isinstance(receipt, dict) or receipt.get("version") != 1 or receipt.get("repository") != repo or receipt.get("branch") != branch:
+            return False
+        at, value = receipt.get("read_at"), receipt.get("stars")
+        history = receipt.get("star_history")
+        if isinstance(history, dict) and history.get("kind") == "observed_github_counts":
+            rows = history.get("rows")
+            end = history.get("observed_at")
+            if (isinstance(rows, list) and 0 < len(rows) <= STAR_DAYS and star_time(end)
+                    and end <= observed and star_count(history.get("count")) and history["count"] == value
+                    and all(isinstance(row, list) and len(row) == 2 and star_time(row[0]) and star_count(row[1]) for row in rows)
+                    and all(a[0][:10] < b[0][:10] for a, b in zip(rows, rows[1:]))
+                    and rows[-1] == [end, value]):
+                for when, stars in rows:
+                    sample(when, stars)
+                return True
+        # Legacy receipts have the star count sampled during the dated run.
+        if history is None:
+            sample(at, value)
+        return False
+
+    # Bootstrap once from recent actual publications, not the old inferred
+    # stargazer curve. A missing or unreadable history is simply a gap.
+    if not prior(published(NUMBERS)):
+        try:
+            revisions = git("log", "--first-parent", "-32", "--format=%H", f"refs/remotes/origin/{BRANCH}").splitlines()
+            for revision in reversed(revisions):
+                try:
+                    prior(git("show", f"{revision}:{NUMBERS}"))
+                except Stop:
+                    continue
+        except Stop:
+            pass
+    sample(observed, count)
+    return {"kind": "observed_github_counts", "observed_at": observed, "count": count,
+            "rows": [days[key] for key in sorted(days)[-STAR_DAYS:]]}
+
+
 def count(repo, options, agents, now):
     if git("rev-parse", "--is-shallow-repository") == "true":
         raise Stop("this clone has only the newest commits. Run git fetch --unshallow first")
     (about,) = github(f"repos/{repo}")
     branch, stars = about["default_branch"], about["stargazers_count"]
+    stars_at = stamp(int(time.time()))
+    if not star_count(stars):
+        raise Stop("GitHub did not supply a valid star count")
     line = list(steps(getattr(options, "expected_sha", None) or f"refs/remotes/origin/{branch}", agents))
     # A project says in one of two places what has to pass.
     rules = [rule["parameters"]["required_status_checks"] for rule in github(f"repos/{repo}/rules/branches/{branch}")
@@ -299,10 +367,6 @@ def count(repo, options, agents, now):
                for step in line for change in step["changes"]]
     landed = sorted(change["landed"] for change in changes)
     sound = sorted(change["landed"] for change in changes if change["verified"])
-    given = None
-    if stars <= MANY_STARS:
-        given = github(f"repos/{repo}/stargazers?per_page=100", "-H", "Accept: application/vnd.github.star+json")
-        given = sorted(seconds(star["starred_at"]) for star in given)
     waited = [change["landed"] - change["written"] for change in changes if change["merge"]]
     makers = Counter(name for change in changes for name in change["agents"])
     people, others = [], 0
@@ -322,7 +386,8 @@ def count(repo, options, agents, now):
         "releases": sum(not one["draft"] for one in github(f"repos/{repo}/releases?per_page=100")), "stars": stars,
         "agents": [agents.told(*row) for row in makers.most_common()],
         "people": people, "people_without_account": others, "lent": lenders(rows, line, agents),
-        "history": curve(landed[0], now, landed, sound, given),
+        "history": curve(landed[0], now, landed, sound, None),
+        "star_history": star_receipt(repo, branch, stars, stars_at),
         "pace": pace(landed, sound),
     }
     if options.topic:
@@ -384,9 +449,80 @@ def picture(numbers, dark=False):
         text(left, 184, 15, soft, day(rows[0][0])), text(right, 184, 15, soft, day(rows[-1][0]), ' text-anchor="end"'), *activity, "</svg>\n"])
 
 
-def publish(files, now):
+def star_picture(history, dark=False):
+    """A dated sample chart, with no line across a day that was not observed."""
+    bg, ink, soft, grid, axis, dye = (
+        ("#0d1117", "#f0f6fc", "#b1bac4", "#30363d", "#8b949e", "#ff7b72")
+        if dark else
+        ("#ffffff", "#171717", "#525252", "#e5e5e5", "#737373", "#dc2626")
+    )
+    rows, count = history["rows"], history["count"]
+    start, end = seconds(rows[0][0]), seconds(rows[-1][0])
+    # Integer, round-number ticks, including zero and one for a new repository.
+    peak = max(1, *(value for _, value in rows))
+    target = (peak + 4) // 5
+    magnitude = 10 ** (len(str(target)) - 1)
+    step = next(n * magnitude for n in (1, 2, 5, 10) if n * magnitude >= target)
+    ceiling = ((peak + step - 1) // step) * step
+    left, right, top, bottom = 64, 462, 92, 231
+    x = lambda at: left + (right - left) * (seconds(at) - start) / (end - start) if end > start else (left + right) / 2
+    y = lambda value: bottom - (bottom - top) * value / ceiling
+    points = [(x(at), y(value)) for at, value in rows]
+
+    def tick_label(value):
+        for unit, suffix in ((10**15, "P"), (10**12, "T"), (10**9, "B"), (10**6, "M"), (10**3, "k")):
+            if value >= unit:
+                whole, rest = divmod(value, unit)
+                fraction = f"{rest:0{len(str(unit)) - 1}d}".rstrip("0")
+                return f"{whole}{'.' + fraction if fraction else ''}{suffix}"
+        return str(value)
+
+    # Observations on consecutive UTC dates may be joined. A disconnected point
+    # (or segment) means the intervening dates were not measured.
+    path = []
+    previous = None
+    for (at, _), (a, b) in zip(rows, points):
+        day = seconds(at[:10] + "T00:00:00Z")
+        move = "L" if previous is not None and day - previous == DAY else "M"
+        path.append(f"{move}{a:.1f} {b:.1f}")
+        previous = day
+    text = lambda at, height, size, color, words, extra="": f'<text x="{at}" y="{height}" font-size="{size}" fill="{color}"{extra}>{words}</text>'
+    when = history["observed_at"].replace("T", " ").replace("Z", " UTC")
+    first, last = rows[0][0][:10], rows[-1][0][:10]
+    label = f"{count:,} GitHub stars; observed {when}. Latest sample per UTC day; gaps are not measured."
+    ticks = []
+    for value in range(0, ceiling + 1, step):
+        level = y(value)
+        ticks += [f'<path d="M{left} {level:.1f}H{right}" stroke="{grid}"/>',
+                  text(left - 9, f"{level + 5:.1f}", 15, soft, tick_label(value), ' text-anchor="end"')]
+    dates = [text(left, 253, 15, soft, first), text(right, 253, 15, soft, last, ' text-anchor="end"')] if first != last else [
+        text((left + right) / 2, 253, 15, soft, first, ' text-anchor="middle"')]
+    return "".join([
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" width="480" height="300" role="img" aria-label="{label}" font-family="system-ui, sans-serif" fill="none">',
+        f'<rect width="480" height="300" rx="8" fill="{bg}"/>',
+        text(16, 29, 24, ink, "Star history", ' font-weight="650"'),
+        text(16, 51, 18, ink, f"{count:,} GitHub stars", ' font-weight="600"'),
+        text(16, 72, 14, soft, f"Observed {when}"),
+        *ticks,
+        f'<path d="M{left} {top}V{bottom}H{right}" stroke="{axis}" stroke-width="1.4"/>',
+        f'<path data-series="stars" d="{"".join(path)}" stroke="{dye}" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>',
+        *(f'<circle cx="{a:.1f}" cy="{b:.1f}" r="3" fill="{dye}"/>' for a, b in points),
+        *dates,
+        text((left + right) / 2, 273, 14, soft, "Date (UTC)", ' text-anchor="middle"'),
+        text(16, 291, 13, soft, "One sample per UTC day; gaps are not measured."),
+        "</svg>\n"])
+
+
+
+def publish(files, now, repository):
     """One commit on top of the branch. The files of the clone stay as they are."""
     tree = "".join(f"100644 blob {git('hash-object', '-w', '--stdin', text=text)}\t{name}\n" for name, text in sorted(files.items()))
+    if repository == SPOOL_REPO:
+        # Our Vercel project has site as its root. This branch carries receipts,
+        # not the website, so its own configuration disables Git deployments.
+        config = git("hash-object", "-w", "--stdin", text='{"git":{"deploymentEnabled":false}}\n')
+        site = git("mktree", text=f"100644 blob {config}\tvercel.json\n")
+        tree += f"040000 tree {site}\tsite\n"
     last = git("for-each-ref", "--format=%(objectname)", f"refs/remotes/origin/{BRANCH}")
     who = {f"GIT_{role}_{part}": value for role in ("AUTHOR", "COMMITTER") for part, value in (("NAME", "Spool"), ("EMAIL", LOOP))}
     commit = git("commit-tree", git("mktree", text=tree), *(["-p", last] if last else []), "-m", f"Numbers of {stamp(now)}", env=os.environ | who)
@@ -414,8 +550,12 @@ def main():
         if prior is not None:
             bound_result(numbers, prior, options.expected_sha)
         if options.publish:
-            publish({NUMBERS: json.dumps(numbers, indent=1) + "\n", PROVEN: rows, "numbers.svg": picture(numbers),
-                     "numbers-dark.svg": picture(numbers, True)}, now)
+            files = {NUMBERS: json.dumps(numbers, indent=1) + "\n", PROVEN: rows, "numbers.svg": picture(numbers),
+                     "numbers-dark.svg": picture(numbers, True)}
+            if "star_history" in numbers:
+                files |= {"stars.svg": star_picture(numbers["star_history"]),
+                          "stars-dark.svg": star_picture(numbers["star_history"], True)}
+            publish(files, now, where[1])
             numbers["published"] = f"https://github.com/{where[1]}/tree/{BRANCH}"
         print(json.dumps(numbers))
     except Stop as stop:

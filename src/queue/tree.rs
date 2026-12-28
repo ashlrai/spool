@@ -371,8 +371,60 @@ impl Tree {
         // One call also tells what merges left out. Git takes longer to start
         // than to answer.
         let form = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
-        let all = self.text(&["log", "--reverse", "-z", form, range])?;
         let (mut made, mut left) = (vec![], String::new());
+        match self.text(&["log", "--reverse", "-z", form, range]) {
+            Ok(all) => Self::read_changes(&all, &mut made, &mut left),
+            Err(error) if error.to_string() == "command output exceeds limit" => {
+                // Take the traversal order once, using only object IDs. Looking
+                // up each group without walking cannot introduce its ancestors.
+                // The IDs keep the snapshot fixed even if refs move later.
+                let ordered = self.text(&["rev-list", "--reverse", range, "--"])?;
+                let commits = ordered.lines().collect::<Vec<_>>();
+                ensure!(
+                    !commits.is_empty()
+                        && commits.iter().all(|id| {
+                            matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+                        }),
+                    "git rev-list did not return object IDs"
+                );
+                // Bound the command line on Windows too. Split a group further
+                // only if all of its complete messages cannot fit in one call.
+                for group in commits.chunks(128) {
+                    self.read_group(form, group, &mut made, &mut left)?;
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        // A merge can name a change from an earlier group.
+        made.retain(|(commit, _)| !left.contains(commit));
+        Ok(made)
+    }
+
+    fn read_group(
+        &self,
+        form: &str,
+        commits: &[&str],
+        made: &mut Vec<(String, String)>,
+        left: &mut String,
+    ) -> Result<()> {
+        let mut args = vec!["log", "--no-walk=unsorted", "-z", form];
+        args.extend_from_slice(commits);
+        args.push("--");
+        match self.text(&args) {
+            Ok(all) => Self::read_changes(&all, made, left),
+            Err(error)
+                if commits.len() > 1 && error.to_string() == "command output exceeds limit" =>
+            {
+                let (first, second) = commits.split_at(commits.len() / 2);
+                self.read_group(form, first, made, left)?;
+                self.read_group(form, second, made, left)?;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    fn read_changes(all: &str, made: &mut Vec<(String, String)>, left: &mut String) {
         for one in all.split('\0') {
             let mut parts = one.splitn(3, '\n');
             let (Some(ids), Some(out), text) = (parts.next(), parts.next(), parts.next()) else {
@@ -388,8 +440,6 @@ impl Tree {
                 None => {}
             }
         }
-        made.retain(|(commit, _)| !left.contains(commit));
-        Ok(made)
     }
 
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
@@ -870,4 +920,169 @@ pub(super) enum Landing {
     Overtaken,
     /// What spoke against it, such as the checks that failed.
     Broke(Vec<String>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_history_keeps_the_order_and_complete_messages() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = Tree {
+            dir: dir.path().into(),
+            branch: "fixture".into(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        tree.text(&["init", "-q"])?;
+        tree.text(&["commit", "--allow-empty", "-qm", "base"])?;
+        let base = tree.head()?;
+        let empty = tree.text(&["rev-parse", "HEAD^{tree}"])?;
+        let commit = |parents: &[&str], message: &str| -> Result<String> {
+            let mut args = vec!["commit-tree", &empty];
+            for parent in parents {
+                args.extend(["-p", parent]);
+            }
+            let out = tree.git(&args, message.as_bytes())?;
+            ensure!(out.success, "synthetic commit");
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+        let body = "A complete synthetic message line.\n".repeat(crate::spec::MAX / 96);
+        let one_msg = format!("First\n\n{body}");
+        let one = commit(&[&base], &one_msg)?;
+        let order = commit(&[&one], ORDER)?;
+        let removed = commit(&[&one], &format!("Removed\n\n{body}"))?;
+        let three_msg = format!("Third\n\n{body}");
+        let three = commit(&[&order], &three_msg)?;
+        let merge = commit(
+            &[&three, &removed],
+            &format!("Merge\n\nLeft-out: {removed}\n"),
+        )?;
+        let last_msg = format!("Last\n\n{body}");
+        let last = commit(&[&merge], &last_msg)?;
+        let range = format!("{base}..{last}");
+        let format = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
+        let raw = tree.text(&["log", "--reverse", "-z", format, &range]);
+        assert_eq!(raw.unwrap_err().to_string(), "command output exceeds limit");
+
+        let messages = BTreeMap::from([
+            (one.as_str(), one_msg.trim()),
+            (order.as_str(), ORDER),
+            (three.as_str(), three_msg.trim()),
+            (last.as_str(), last_msg.trim()),
+        ]);
+        let revs = tree.text(&["rev-list", "--reverse", &range, "--"])?;
+        assert_eq!(
+            revs,
+            tree.text(&["log", "--reverse", "--format=%H", &range])?
+        );
+        let expected = revs
+            .lines()
+            .filter_map(|id| {
+                messages
+                    .get(id)
+                    .map(|message| (id.to_owned(), (*message).to_owned()))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 4);
+        assert_eq!(tree.every(&range)?, expected);
+        assert_eq!(
+            tree.made(&range)?,
+            expected
+                .into_iter()
+                .filter(|(_, m)| m != ORDER)
+                .collect::<Vec<_>>()
+        );
+
+        let huge = commit(
+            &[&last],
+            &format!("Too big\n\n{}", "x".repeat(crate::spec::MAX)),
+        )?;
+        let oversized = tree.every(&format!("{last}..{huge}"));
+        assert_eq!(
+            oversized.unwrap_err().to_string(),
+            "command output exceeds limit"
+        );
+        assert!(tree.every("not-a-valid-ref..HEAD").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn later_history_batch_excludes_a_change_from_the_first_batch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = Tree {
+            dir: dir.path().into(),
+            branch: "fixture".into(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        tree.text(&["init", "-q"])?;
+        tree.text(&["commit", "--allow-empty", "-qm", "base"])?;
+        let base = tree.head()?;
+        let empty = tree.text(&["rev-parse", "HEAD^{tree}"])?;
+        let commit = |parents: &[&str], message: &str| -> Result<String> {
+            let mut args = vec!["commit-tree", &empty];
+            for parent in parents {
+                args.extend(["-p", parent]);
+            }
+            let out = tree.git(&args, message.as_bytes())?;
+            ensure!(out.success, "synthetic commit");
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+
+        let removed = commit(&[&base], "Exclude this early commit")?;
+        let order = commit(&[&removed], ORDER)?;
+        let mut messages = BTreeMap::from([(order.clone(), ORDER.to_owned())]);
+        let body = "x".repeat(16_000);
+        let mut head = order;
+        for index in 0..140 {
+            let message = format!("Change {index}\n\n{body}\nComplete ending {index}");
+            head = commit(&[&head], &message)?;
+            messages.insert(head.clone(), message);
+        }
+        let side = commit(&[&base], "Other parent")?;
+        messages.insert(side.clone(), "Other parent".into());
+        let merge = commit(&[&head, &side], &format!("Merge\n\nLeft-out: {removed}\n"))?;
+        let last = commit(&[&merge], "After the exclusion")?;
+        messages.insert(last.clone(), "After the exclusion".into());
+        let range = format!("{base}..{last}");
+        let form = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
+        let raw = tree.text(&["log", "--reverse", "-z", form, &range]);
+        assert_eq!(raw.unwrap_err().to_string(), "command output exceeds limit");
+
+        let revs = tree.text(&["rev-list", "--reverse", &range, "--"])?;
+        let ids = revs.lines().collect::<Vec<_>>();
+        assert!(ids.len() > 128);
+        assert!(ids.iter().position(|id| *id == removed).unwrap() < 128);
+        assert!(ids.iter().position(|id| *id == merge).unwrap() >= 128);
+
+        // The first batch alone cannot know the exclusion. Applying its
+        // filter before later batches would incorrectly retain this commit.
+        let (mut first, mut first_left) = (vec![], String::new());
+        tree.read_group(form, &ids[..128], &mut first, &mut first_left)?;
+        assert!(first.iter().any(|(id, _)| *id == removed));
+        assert!(!first_left.contains(&removed));
+        let (mut later, mut later_left) = (vec![], String::new());
+        tree.read_group(form, &ids[128..], &mut later, &mut later_left)?;
+        assert!(later_left.contains(&removed));
+        assert!(!later.iter().any(|(id, _)| *id == merge));
+
+        let expected = ids
+            .iter()
+            .filter_map(|id| messages.get(*id).map(|m| ((*id).to_owned(), m.clone())))
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 143);
+        assert_eq!(tree.every(&range)?, expected);
+        assert_eq!(
+            tree.made(&range)?,
+            expected
+                .into_iter()
+                .filter(|(_, m)| m != ORDER)
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
 }

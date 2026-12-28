@@ -141,3 +141,60 @@ test('diagnostic pages never start public count refresh, with or without a recei
     }
   }
 })
+
+test('star evidence is optional, dated and independent of the verified count', async () => {
+  const {project,controller}=await import('./latest-numbers.mjs')
+  const started_at='2026-01-01T00:00:00Z', base=Date.parse(started_at)
+  const receipt=(minute,changes=2,verified=1,extra={})=>{
+    const read_at=new Date(base+minute*60000).toISOString().replace('.000Z','Z')
+    return {version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),started_at,read_at,changes,verified,
+      history:{step:'hour',rows:[[read_at,changes,verified,null]]},pace:{bucket_seconds:900,rows:[[base/1000,changes,verified]]},...extra}
+  }
+  const at=minute=>receipt(minute).read_at
+  const history=(count,observed_at)=>({kind:'observed_github_counts',count,observed_at,rows:[[observed_at,count]]})
+  const raw=receipt(1,2,1,{stars:8,star_history:history(8,at(1))})
+  const first=project(raw,{now:Date.parse(at(1))})
+  assert.deepEqual(first.star,{count:8,observed_at:at(1)})
+  const capturedAfterStart='2026-01-01T00:01:05Z'
+  const timed=project(receipt(1,2,1,{stars:8,star_history:history(8,capturedAfterStart)}),{now:Date.parse(capturedAfterStart)})
+  assert.deepEqual(timed.star,{count:8,observed_at:capturedAfterStart})
+  assert.equal('star_history' in first,false)
+  assert.deepEqual(project(first,{now:Date.parse(at(1))}),first)
+  // Server and client accept the count evidence without propagating an entire chart or arbitrary fields.
+  for(const extra of [{},{stars:-1},{stars:'9'},{stars:Infinity},{stars:9,star_history:history(8,at(2))},
+    {stars:9,star_history:history(9,at(4))},{stars:9,star_history:history(9,'2025-12-31T23:59:00Z')},
+    {stars:9,star_history:history(9,'2026-02-30T00:00:00Z')},{star:{count:-1,observed_at:at(2)}}]){
+    const n=project(receipt(2,3,2,extra),{floor:first,now:Date.parse(at(2))})
+    assert.equal(n.changes,3);assert.equal('star' in n,false)
+  }
+  const node=(textContent='')=>({textContent,attrs:{},setAttribute(k,v){this.attrs[k]=v},getAttribute(k){return this.attrs[k]}})
+  const path=node(),label=node(),curve={...node(),querySelector:q=>q==='path'?path:label}
+  const total=node(),workAt=node(),stars={...node('8 stars'),hidden:false}
+  let starTime=node();starTime.setAttribute('datetime',at(1))
+  const note={text:'Counted ',querySelector:()=>starTime,replaceChildren(text,time){this.text=text;starTime=time}}
+  const embedded=node(JSON.stringify(first))
+  const map={'[data-latest-receipt]':embedded,'[data-latest-curve]':curve,'[data-latest-total]':total,'[data-latest-at]':workAt,'[data-latest-star-total]':stars,'#star-date':note}
+  const doc={visibilityState:'visible',querySelector:q=>map[q]??null,createElement:()=>node()}
+  const incoming=[
+    receipt(2,2,1,{stars:7,star_history:history(7,at(2))}), // unstar
+    receipt(3,3,2,{stars:9,star_history:history(9,at(5))}), // invalid future observation
+    receipt(4,3,2), // absent
+    receipt(5,3,2,{stars:9,star_history:history(9,at(1))}), // older observation
+    receipt(6,3,2,{stars:0}), // valid legacy zero
+  ]
+  let tick=1,calls=0
+  const location=new URL('https://spoolsf.com/'),clock=()=>Date.parse(at(tick))
+  const state=controller({doc,location,clock,fetcher:async(url)=>{
+    assert.equal(url,'https://spoolsf.com/api/latest-numbers');calls++
+    return new Response(JSON.stringify(project(incoming.shift(),{now:clock()})),{headers:{'content-type':'application/json'}})
+  }})
+  for(const [minute,expected,observed,work] of [[2,'7 stars',2,2],[3,'7 stars',2,3],[4,'7 stars',2,3],[5,'7 stars',2,3],[6,'0 stars',6,3]]){
+    tick=minute
+    assert.equal(await state.poll(),true)
+    assert.equal(stars.textContent,expected)
+    assert.equal(starTime.getAttribute('datetime'),at(observed))
+    assert.match(total.textContent,new RegExp('of '+work+' changes'))
+    assert.equal(await state.poll(),false)
+  }
+  assert.equal(calls,5)
+})

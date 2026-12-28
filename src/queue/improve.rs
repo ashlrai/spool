@@ -446,6 +446,7 @@ pub(super) fn fit_history(
     pool: &Pool,
     history: &str,
     hint: &str,
+    off: Option<&BTreeSet<String>>,
 ) -> Result<()> {
     let required = m
         .goal
@@ -457,10 +458,11 @@ pub(super) fn fit_history(
     let baseline = crate::feedback::explanation(0, &[&m.verify_hints[hint]]);
     let feedback = serde_json::to_vec(&baseline.to_string())?.len() - 2;
     let extra = serde_json::to_vec(history)?.len() - 2;
-    let fits = |saved: usize| {
+    let fits = |saved: usize, off: Option<&BTreeSet<String>>| {
         let room = |id: &String, size: usize| {
             let r = &pool.resources[id];
             !r.disabled
+                && !off.is_some_and(|off| off.contains(id))
                 && m.permits(id, r)
                 && size - saved + feedback <= r.input_limit()
                 && (!pool.groups[&r.group].shared || m.shareable())
@@ -471,7 +473,9 @@ pub(super) fn fit_history(
                 && a.readers.iter().all(|id| room(id, sizes.reader))
         })
     };
-    if !fits(0) && fits(extra) {
+    let needs_trim = |off| !fits(0, off) && fits(extra, off);
+    // Preserve the existing static rule even when every configured route is off.
+    if needs_trim(None) || off.is_some_and(|off| needs_trim(Some(off))) {
         m.goal = required.to_owned();
     }
     Ok(())
@@ -2688,6 +2692,117 @@ fn continuation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_history_fits_a_narrow_route_when_the_wide_one_is_off() {
+        let cap = 196_608;
+        let required = "Make one improvement. Add a test.";
+        let history = "\n\nAlready improved here. Do not repeat:\n- \"Earlier outcome\"";
+        let mission: Mission = serde_json::from_value(json!({
+            "version":1, "family":"fixture", "goal":required, "root":".",
+            "files":["a.rs","tests.rs"], "writable":["a.rs","tests.rs"],
+            "verify":["test"], "verify_hints":{"no-new-test":"Test exactly."},
+            "budget":1, "timeout_ms":300000
+        }))
+        .unwrap();
+        let mut pool: Pool = serde_json::from_value(json!({
+            "version":1,"default":"normal",
+            "groups":{"g":{"billing":"subscription","slots":2,"limit":10}},
+            "resources":{
+                "normal":{"group":"g","units":1,"context_bytes":cap,"command":["true"]},
+                "wide":{"group":"g","units":1,"context_bytes":393216,"command":["true"]}
+            },
+            "actions":{
+                "normal":{"readers":[],"writer":"normal"},
+                "wide":{"readers":[],"writer":"wide"}
+            }
+        }))
+        .unwrap();
+        let mut files = Map::from([
+            ("a.rs".into(), String::new()),
+            ("tests.rs".into(), "assert_eq!(1,1);\n".into()),
+        ]);
+        let feedback =
+            crate::feedback::explanation(0, &[&mission.verify_hints["no-new-test"]]).to_string();
+        let request = |m: &Mission, f: &Map<String>| {
+            serde_json::to_vec(&Request::new(m, &m.goal, f, "writer", &[], &feedback)).unwrap()
+        };
+        let base = request(&mission, &files).len();
+        files.insert("a.rs".into(), "é\\\"\n".repeat(100));
+        let more = request(&mission, &files).len() - base;
+        files
+            .get_mut("a.rs")
+            .unwrap()
+            .push_str(&"x".repeat(cap - base - more - 10));
+        let minimum = request(&mission, &files);
+        assert_eq!(minimum.len(), cap - 10);
+        let mut full = mission.clone();
+        full.goal.push_str(history);
+        assert!(request(&full, &files).len() > cap);
+        for (off, trim) in [
+            (None, false),
+            (Some(BTreeSet::new()), false),
+            (Some(BTreeSet::from(["wide".into()])), true),
+            (Some(BTreeSet::from(["normal".into()])), false),
+            (
+                Some(BTreeSet::from(["normal".into(), "wide".into()])),
+                false,
+            ),
+        ] {
+            let mut next = full.clone();
+            fit_history(
+                &mut next,
+                &files,
+                &pool,
+                history,
+                "no-new-test",
+                off.as_ref(),
+            )
+            .unwrap();
+            let expected_wire = if trim {
+                minimum.clone()
+            } else {
+                request(&full, &files)
+            };
+            assert!(request(&next, &files) == expected_wire, "off={off:?}");
+            let mut expected = full.clone();
+            if trim {
+                expected.goal = required.into();
+            }
+            assert_eq!(
+                serde_json::to_vec(&next).unwrap(),
+                serde_json::to_vec(&expected).unwrap()
+            );
+        }
+        // The old static rule still trims when all routes are off, if a
+        // configured route could have fit the required source without the note.
+        pool.resources.get_mut("wide").unwrap().context_bytes = cap;
+        let mut next = full.clone();
+        fit_history(
+            &mut next,
+            &files,
+            &pool,
+            history,
+            "no-new-test",
+            Some(&BTreeSet::from(["normal".into(), "wide".into()])),
+        )
+        .unwrap();
+        assert!(request(&next, &files) == minimum);
+        pool.resources.get_mut("wide").unwrap().context_bytes = 393216;
+        // Required source no longer fits: do not remove the optional note either.
+        files.get_mut("a.rs").unwrap().push_str(&"x".repeat(11));
+        let mut next = full.clone();
+        fit_history(
+            &mut next,
+            &files,
+            &pool,
+            history,
+            "no-new-test",
+            Some(&BTreeSet::from(["wide".into()])),
+        )
+        .unwrap();
+        assert_eq!(next.goal, full.goal);
+    }
 
     #[test]
     fn a_commit_title_is_one_short_plain_line() {

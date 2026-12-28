@@ -101,12 +101,12 @@ function Welcome({app}:{app:App}){
       <div className="brand"><Mark size={34}/><strong><Wordmark height={32}/></strong></div>
       <div className="welcomeCopy"><h1>Bring your agents<br/>to the same queue.</h1>
         <p>Connect your accounts and computers. Give them a task, a budget and a test to pass.</p></div>
-      <div className="welcomeOptions">
-        <button onClick={()=>app.open({type:'factory'})}><Boxes/><strong>Create a factory</strong><p>Start with local models or connected subscriptions.</p><ChevronRight size={16}/></button>
-        <button onClick={()=>app.navigate('community')}><GitFork/><strong>Join the project</strong><p>Pick a public scheduling challenge and contribute a test case.</p><ChevronRight size={16}/></button>
+      <div className="welcomeOptions" role="group" aria-label="Your factory">
+        <button disabled={app.pendingOp} onClick={()=>app.open({type:'factory'})}><Boxes/><strong>Create a factory</strong><p>Start with local models or connected subscriptions.</p><ChevronRight size={16}/></button>
+        <button aria-label="Open an existing factory" aria-describedby="open-factory-detail" onClick={app.choose} disabled={app.pendingOp}><FolderOpen/><strong>Open an existing factory</strong><p id="open-factory-detail">Choose its pool.json file. You still review access before agents can work.</p><ChevronRight size={16}/></button>
       </div>
       <div className="welcomeActions"><button className="btn primary" disabled={app.pendingOp||!challenge} onClick={()=>challenge&&app.practice(challenge.id)}><Play size={15}/>Try offline</button>
-        <button className="btn" onClick={app.choose} disabled={app.pendingOp}><FolderOpen size={16}/>Open pool</button></div>
+        <button className="btn" onClick={()=>app.navigate('community')}><GitFork size={15}/>Contribute to Spool</button></div>
       <p className="caption">The offline example runs a real check with a bundled local worker. No account required.</p>
     </div>
   </main>

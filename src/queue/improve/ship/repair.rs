@@ -79,10 +79,7 @@ impl Request {
     ) -> Result<Option<Map<String>>> {
         let mut files = Map::from([(PATCH.into(), String::new())]);
         let range = format!("{}...{}", self.base, self.head);
-        let args = ["diff", "--no-ext-diff", "--no-textconv", &range];
-        let mut diff = hub.tree.text(&args)?;
         let cap = limit.min(256 << 10);
-        bound(&mut diff, cap);
         let mut logs = String::new();
         for check in &self.checks {
             let mut log = check_lines(&hub.log(check)).join("\n");
@@ -92,6 +89,8 @@ impl Request {
             bound(&mut log, cap / self.checks.len().max(1));
             logs.push_str(&format!("\n## {}\n\n{log}\n", super::named(check)));
         }
+        let mut diff = delivery_diff(hub.tree, &range, &logs, cap)?;
+        bound(&mut diff, cap);
         let writable = [PATCH.to_owned()];
         if !pack::fit_texts(
             limit,
@@ -109,6 +108,89 @@ impl Request {
         files.insert("delivery.diff".into(), diff);
         files.insert("checks.txt".into(), logs);
         Ok(Some(files))
+    }
+}
+
+/// When the whole diff cannot fit in the command transport, its file statistics
+/// are still useful diagnostic evidence. Do not treat a different Git failure
+/// as an oversized diff or use this summary as a patch.
+fn over_limit(error: &anyhow::Error) -> bool {
+    error.to_string() == "command output exceeds limit"
+}
+
+fn delivery_diff(tree: &Tree, range: &str, logs: &str, cap: usize) -> Result<String> {
+    let args = ["diff", "--no-ext-diff", "--no-textconv", range, "--"];
+    match tree.text(&args) {
+        Ok(diff) => Ok(diff),
+        Err(error) if over_limit(&error) => {
+            let mut evidence = String::from(
+                "[Full diff exceeded the command output limit; selected file diffs (first 512 paths considered) and bounded statistics, not a full patch.]\n",
+            );
+            let args = [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                range,
+                "--",
+            ];
+            // Only paths actually changed, explicitly named by the logs.
+            // Use literal pathspecs, not patterns supplied by an outside log.
+            let names = match tree.git(&args, &[]) {
+                Ok(out) => {
+                    ensure!(out.success, "git diff could not list changed files");
+                    out.stdout
+                }
+                Err(error) if over_limit(&error) => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            let room = cap / 2;
+            for name in names
+                .split(|b| *b == 0)
+                .take(512)
+                .filter_map(|raw| std::str::from_utf8(raw).ok())
+                .filter(|name| source_path(name) && super::mentions(logs, name))
+                .take(8)
+            {
+                let left = room.saturating_sub(evidence.len());
+                if left == 0 {
+                    break;
+                }
+                let literal = format!(":(literal){name}");
+                let args = [
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    range,
+                    "--",
+                    &literal,
+                ];
+                let cmd = transport::project_command(&tree.dir, &args)?;
+                let out = match transport::run(cmd, &[], 120_000, left) {
+                    Ok(out) => out,
+                    Err(error) if over_limit(&error) => continue,
+                    Err(error) => return Err(error),
+                };
+                ensure!(out.success, "git diff could not read a selected file");
+                evidence.push_str(&String::from_utf8(out.stdout)?);
+            }
+            let args = [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--stat=120,96,128",
+                range,
+                "--",
+            ];
+            evidence.push_str("\n[File statistics]\n");
+            evidence.push_str(&tree.text(&args)?);
+            Ok(evidence)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -409,4 +491,51 @@ fn adopt(
     hub.tree.advance(&hub.tree.head()?, &fixed)?;
     hub.send_head(d, &fixed, seen.as_deref())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_delivery_diff_keeps_bounded_diagnostic_evidence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = Tree {
+            dir: dir.path().into(),
+            branch: "fixture".into(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        tree.text(&["init", "-q"])?;
+        tree.text(&["commit", "--allow-empty", "-qm", "base"])?;
+        let base = tree.text(&["rev-parse", "HEAD"])?;
+        fs::write(dir.path().join("small.txt"), "small change\n")?;
+        tree.text(&["add", "small.txt"])?;
+        tree.text(&["commit", "-qm", "small"])?;
+        let small = tree.text(&["rev-parse", "HEAD"])?;
+        let range = format!("{base}...{small}");
+        let full = delivery_diff(&tree, &range, "small.txt large.txt", 32 << 10)?;
+        assert!(full.contains("+small change") && !full.contains("not a full patch"));
+
+        fs::write(
+            dir.path().join("large.txt"),
+            "large synthetic diagnostic line\n".repeat(crate::spec::MAX / 16),
+        )?;
+        tree.text(&["add", "large.txt"])?;
+        tree.text(&["commit", "-qm", "large"])?;
+        let head = tree.text(&["rev-parse", "HEAD"])?;
+        let range = format!("{base}...{head}");
+        let raw = tree.text(&["diff", "--no-ext-diff", "--no-textconv", &range, "--"]);
+        assert_eq!(raw.unwrap_err().to_string(), "command output exceeds limit");
+        let summary = delivery_diff(&tree, &range, "small.txt large.txt", 32 << 10)?;
+        assert!(summary.contains("not a full patch"));
+        assert!(summary.contains("large.txt") && summary.contains("small.txt"));
+        assert!(summary.len() < 1024 && !summary.contains("+large synthetic diagnostic line"));
+        assert!(summary.contains("+small change"));
+        let stats = delivery_diff(&tree, &range, "no matching path", 32 << 10)?;
+        assert!(!stats.contains("+small change") && stats.contains("File statistics"));
+        assert!(delivery_diff(&tree, "missing-invalid-ref...HEAD", "", 32 << 10).is_err());
+        Ok(())
+    }
 }

@@ -2,6 +2,7 @@
 from argparse import Namespace
 from contextlib import redirect_stdout
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -132,6 +133,10 @@ class Numbers(unittest.TestCase):
     def test_it_counts_what_the_history_and_github_show(self):
         found = self.project.main("--topic", "built-with-app")
         history = found.pop("history")
+        star_history = found.pop("star_history")
+        self.assertEqual(star_history, {"kind":"observed_github_counts", "observed_at":numbers.stamp(NOW),
+                                       "count":2,"rows":[[numbers.stamp(NOW),2]]})
+        self.assertFalse(any("stargazers?" in word for words in self.project.asked for word in words))
         activity = found.pop("pace")
         self.assertEqual(activity, {"bucket_seconds": 900, "rows": [
             [numbers.seconds(at), changes, verified] for at, changes, verified in (
@@ -153,14 +158,14 @@ class Numbers(unittest.TestCase):
         self.assertEqual(history["step"], "hour")
         rows = {row[0]: row[1:] for row in history["rows"]}
         self.assertEqual([rows[at] for at in ("2026-01-01T09:00:00Z", "2026-01-02T12:00:00Z", "2026-01-03T12:00:00Z", "2026-01-05T12:00:00Z")],
-                         [[1, 0, 0], [4, 2, 1], [5, 2, 1], [7, 4, 2]])
+                         [[1, 0, None], [4, 2, None], [5, 2, None], [7, 4, None]])
 
     def test_what_was_written_down_still_counts_when_github_has_deleted_the_checks(self):
         first = self.project.main("--publish")
         self.assertEqual(first["published"], f"https://github.com/{REPO}/tree/numbers")
         self.project.git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=self.project.clone)
         show = lambda name: self.project.git("show", f"numbers:{name}")
-        self.assertEqual(self.project.git("ls-tree", "--name-only", "numbers").split(), ["numbers-dark.svg", "numbers.json", "numbers.svg", "verified.tsv"])
+        self.assertEqual(self.project.git("ls-tree", "--name-only", "numbers").split(), ["numbers-dark.svg", "numbers.json", "numbers.svg", "stars-dark.svg", "stars.svg", "verified.tsv"])
         self.assertEqual(json.loads(show("numbers.json")), {key: value for key, value in first.items() if key != "published"})
         first_merge, _, squashed, lent = self.project.merges
         self.assertEqual([row.split("\t") for row in self.project.git("show", "numbers:verified.tsv").split("\n")], [
@@ -173,6 +178,10 @@ class Numbers(unittest.TestCase):
             svg = ElementTree.fromstring(show(name))
             self.assertIn("last 24 hours of landings", svg.get("aria-label"))
             self.assertIn("Landing pace, last 24 hours", [part.text for part in svg.iter()])
+        for name in ("stars.svg", "stars-dark.svg"):
+            svg = ElementTree.fromstring(show(name))
+            self.assertIn("2 GitHub stars", svg.get("aria-label"))
+            self.assertIn("gaps are not measured", "".join(svg.itertext()))
         for one in self.project.requests:
             one["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
         self.project.asked.clear()
@@ -182,6 +191,38 @@ class Numbers(unittest.TestCase):
         self.assertEqual(sum("graphql" in words for words in self.project.asked), 1)
         self.assertEqual(self.project.git("rev-list", "--count", "numbers"), "2")
         self.assertEqual(self.project.git("status", "--short", cwd=self.project.clone), "")
+
+    def test_spools_numbers_branch_disables_git_deployments_without_changing_receipts(self):
+        # Use the existing local-only Git origin and synthetic GitHub answers.
+        # A first-party run creates the same six artifacts plus one config.
+        with tempfile.TemporaryDirectory() as room, patch(__name__ + ".REPO", numbers.SPOOL_REPO):
+            project = Project(room)
+            with patch.object(numbers, "publish", wraps=numbers.publish) as publish:
+                found = project.main("--publish")
+            self.assertEqual(found["published"], f"https://github.com/{numbers.SPOOL_REPO}/tree/numbers")
+            files = publish.call_args.args[0]
+            self.assertEqual(publish.call_args.args[2], numbers.SPOOL_REPO)
+            self.assertEqual(set(files), {"numbers.json", "verified.tsv", "numbers.svg", "numbers-dark.svg", "stars.svg", "stars-dark.svg"})
+            self.assertEqual(project.git("ls-tree", "-r", "--name-only", "numbers").splitlines(), sorted([*files, "site/vercel.json"]))
+            self.assertEqual(project.git("show", "numbers:site/vercel.json"), '{"git":{"deploymentEnabled":false}}')
+            for name, text in files.items():
+                data = text.encode()
+                digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+                self.assertEqual(project.git("rev-parse", f"numbers:{name}"), digest)
+            self.assertEqual(project.git("rev-list", "--count", "numbers"), "1")
+            first_tree = project.git("rev-parse", "numbers^{tree}")
+            project.git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=project.clone)
+            self.assertEqual(project.main("--publish"), found)
+            self.assertEqual(project.git("rev-parse", "numbers^{tree}"), first_tree)
+            self.assertEqual(project.git("rev-list", "--count", "numbers"), "2")
+            self.assertEqual(project.git("status", "--short", cwd=project.clone), "")
+
+    def test_invalid_current_star_count_does_not_replace_a_published_receipt(self):
+        self.project.main("--publish")
+        before = self.project.git("rev-parse", "numbers")
+        self.project.answers[f"repos/{REPO}"][0]["stargazers_count"] = None
+        self.assertIn("valid star count", self.project.main("--publish")["error"])
+        self.assertEqual(self.project.git("rev-parse", "numbers"), before)
 
     def test_it_says_what_is_missing(self):
         clone = self.project.clone
@@ -362,6 +403,75 @@ class BoundManualCount(unittest.TestCase):
 
 
 class Parts(unittest.TestCase):
+    def test_star_history_preserves_observed_declines_and_gaps(self):
+        at = "2026-01-05T12:00:00Z"
+        legacy = {"version":1,"repository":REPO,"branch":"main","read_at":"2026-01-01T09:00:00Z","stars":10}
+        prior = legacy | {"read_at":"2026-01-03T10:00:00Z","stars":7}
+        with patch.object(numbers, "published", return_value=json.dumps(prior)), patch.object(numbers, "git", side_effect=["a\nb", json.dumps(legacy), json.dumps(prior)]):
+            history = numbers.star_receipt(REPO, "main", 8, at)
+        self.assertEqual(history["rows"], [[legacy["read_at"],10],[prior["read_at"],7],[at,8]])
+        self.assertEqual(history["count"],8)
+        self.assertEqual(history["observed_at"],at)
+        now = "2026-01-05T14:00:00Z"
+        last = prior | {"read_at":at,"stars":8,"star_history":history}
+        with patch.object(numbers, "published", return_value=json.dumps(last)), patch.object(numbers, "git") as git:
+            updated = numbers.star_receipt(REPO, "main", 6, now)
+        git.assert_not_called()
+        self.assertEqual(updated["rows"], [[legacy["read_at"],10],[prior["read_at"],7],[now,6]])
+        for dark in (False, True):
+            svg = ElementTree.fromstring(numbers.star_picture(updated,dark))
+            self.assertIn("6 GitHub stars",svg.get("aria-label"))
+            self.assertEqual(len(svg.findall("{http://www.w3.org/2000/svg}circle")),3)
+
+    def test_star_chart_draws_sampled_segments_and_round_number_axes(self):
+        rows = [["2026-01-01T10:00:00Z", 10], ["2026-01-02T11:00:00Z", 8],
+                ["2026-01-05T12:00:00Z", 7], ["2026-01-06T12:00:00Z", 9]]
+        history = {"rows":rows, "count":9, "observed_at":rows[-1][0]}
+        ns = {"s":"http://www.w3.org/2000/svg"}
+        for dark, bg, dye in [(False, "#ffffff", "#dc2626"), (True, "#0d1117", "#ff7b72")]:
+            svg = ElementTree.fromstring(numbers.star_picture(history, dark))
+            self.assertEqual(svg.find("s:rect", ns).get("fill"), bg)
+            self.assertIn("9 GitHub stars", svg.get("aria-label"))
+            self.assertIn(rows[-1][0].replace("T", " ").replace("Z", " UTC"), svg.get("aria-label"))
+            texts = [node.text for node in svg.findall("s:text", ns)]
+            self.assertTrue({"0", "2", "4", "6", "8", "10", "Date (UTC)"}.issubset(texts))
+            series = svg.find("s:path[@data-series='stars']", ns)
+            self.assertEqual(series.get("stroke"), dye)
+            points = svg.findall("s:circle", ns)
+            self.assertEqual(len(points), len(rows))
+            positions = [(float(p.get("cx")), float(p.get("cy"))) for p in points]
+            self.assertEqual(series.get("d"), "".join(
+                f"{move}{x:.1f} {y:.1f}" for move, (x,y) in zip("MLML", positions)))
+            self.assertGreater(positions[1][1], positions[0][1])  # observed decline
+            self.assertLess(positions[3][1], positions[2][1])     # observed rise
+            self.assertGreater(positions[2][0]-positions[1][0], 2*(positions[1][0]-positions[0][0]))
+            self.assertIn("gaps are not measured", svg.get("aria-label"))
+
+    def test_star_chart_handles_a_single_zero_and_large_count(self):
+        at = "2026-01-05T14:00:00Z"
+        ns = {"s":"http://www.w3.org/2000/svg"}
+        for value in (0, 2**53 - 1):
+            svg = ElementTree.fromstring(numbers.star_picture({"rows":[[at,value]], "count":value, "observed_at":at}))
+            dots = svg.findall("s:circle", ns)
+            self.assertEqual(len(dots), 1)
+            self.assertEqual(dots[0].get("cx"), "263.0")
+            self.assertTrue(svg.find("s:path[@data-series='stars']", ns).get("d").startswith("M"))
+            self.assertNotIn("L", svg.find("s:path[@data-series='stars']", ns).get("d"))
+            self.assertEqual(sum(node.text == at[:10] for node in svg.findall("s:text", ns)), 1)
+            self.assertIn(f"{value:,} GitHub stars", svg.get("aria-label"))
+
+    def test_star_history_rejects_wrong_repo_missing_and_malformed_counts(self):
+        at = "2026-01-05T12:00:00Z"
+        invalid = {"version":1,"repository":"elsewhere/repo","branch":"main","read_at":at,"stars":99}
+        with patch.object(numbers,"published",return_value=json.dumps(invalid)), patch.object(numbers,"git",side_effect=numbers.Stop("missing history")):
+            self.assertEqual(numbers.star_receipt(REPO,"main",0,at)["rows"],[[at,0]])
+            for value in (True,-1,None,"2"):
+                with self.assertRaises(numbers.Stop):
+                    numbers.star_receipt(REPO,"main",value,at)
+        bad = invalid | {"repository":REPO,"stars":3,"star_history":{"kind":"observed_github_counts","observed_at":at,"count":3,"rows":[[at,4]]}}
+        with patch.object(numbers,"published",return_value=json.dumps(bad)), patch.object(numbers,"git",side_effect=numbers.Stop("missing history")):
+            self.assertEqual(numbers.star_receipt(REPO,"main",2,at)["rows"],[[at,2]])
+
     def test_a_request_is_proven_by_what_had_passed_before_the_merge(self):
         merged = "2026-01-02T12:00:00Z"
         old = {"context": "ci/other", "state": "SUCCESS", "createdAt": PASSED}
