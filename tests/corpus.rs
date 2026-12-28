@@ -127,6 +127,12 @@ fn empty_example_runs_say_what_to_supply() {
 }
 
 #[test]
+#[should_panic(expected = "the first example run is empty; pass a positive end position")]
+fn an_empty_first_run_names_the_position_to_correct() {
+    odd::Positions::from_runs(vec![(0, 0), (1, 2)], 2, 2);
+}
+
+#[test]
 fn one_example_run_needs_no_table() {
     let positions = odd::Positions::from_runs(vec![(0, 1_000)], 1, 1_000);
     assert_eq!(position_bytes(&positions), 0);

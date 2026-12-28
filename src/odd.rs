@@ -819,6 +819,10 @@ impl Positions {
             !runs.is_empty(),
             "no example runs were given; pass at least one example run"
         );
+        assert!(
+            runs[0].1 > 0,
+            "the first example run is empty; pass a positive end position"
+        );
         if distinct == 1 {
             return Self::Uniform(total, 1);
         }
