@@ -993,7 +993,7 @@ mod tests {
         let inputs = tree.step_patches(&own)?;
         assert_eq!(inputs.len(), 2);
         assert!(
-            tree.replay_steps(&base, &head, &inputs, &[first.clone()])?
+            tree.replay_steps(&base, &head, &inputs, std::slice::from_ref(&first))?
                 .is_none()
         );
         assert_eq!(tree.head()?, head);
