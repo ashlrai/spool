@@ -26,7 +26,7 @@ or prices.
 
 The account's quota and the selected execution mode determine what is included.
 Cognition's [quota guide](https://docs.devin.ai/desktop/accounts/quota) distinguishes
-free model use from metered quota; [self-serve plans](https://docs.devin.ai/admin/billing/self-serve)
+included model use from metered quota; [self-serve plans](https://docs.devin.ai/admin/billing/self-serve)
 describe the day/week allowance on Pro, the weekly allowance on Max, and Teams'
 shared credit pool. At the time of writing (December 28, 2026), the vendor says
 standard SWE-2 and SWE-2.1 are included for eligible paid Desktop and CLI plans,
@@ -79,7 +79,7 @@ The included route rechecks the signed-in CLI's current free tier before each
 prompt; if that evidence is unavailable or no longer eligible it refuses.
 It does not turn a local worker into a cloud session.
 
-- `--devin-preview UID`: one exact eligible non-SWE model while it is listed free.
+- `--devin-preview UID`: one exact eligible non-SWE model while its use is included.
 - `--devin-free`: allow the eligible free catalog for that account. Review model
   data terms first. Learning requires explicit `--learn`; advertised choices are
   not proof of actual use.
