@@ -1213,7 +1213,18 @@ function project(change) {
     BODY
     return rows;
 }
+function hiddenCellText(...texts) {
+    return (_, row) => {
+        const cell = row.cells[1];
+        const matches = s => s === '[aria-hidden="true" i]' ? texts.map(textContent => ({textContent})) : [];
+        cell.value = ['Active', ...texts].join(' ');
+        cell.querySelector = s => matches(s)[0] || null;
+        cell.querySelectorAll = matches;
+    };
+}
 if (project(()=>{}).length !== 2) process.exit(1);
+if (project(hiddenCellText('')).length !== 2) process.exit(3);
+if (project(hiddenCellText('', 'Private note')) !== "") process.exit(4);
 for (const bad of [
   (_,r)=>r.hidden=true, (_,r)=>r.cells[1].hidden=true, (_,r)=>r.cells[2].rowSpan=2,
   t=>t.tHead.rows[0].cells[2].colSpan=2,

@@ -217,6 +217,9 @@ _TABLE = r"""
             if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
+            const hiddenText = '[aria-hidden="true" i]';
+            if (cells.some(c => c.querySelector(hiddenText) &&
+                Array.from(c.querySelectorAll(hiddenText)).some(e => e.textContent.trim()))) return '';
             rows.push(cells.map(text));
         }
     }
