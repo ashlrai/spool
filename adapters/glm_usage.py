@@ -293,6 +293,20 @@ def limits(raw):
     require(len(raw) > 0)
     try:
         data = DECODER.decode(raw.decode("utf-8"))
+        pending = [data]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(value.values())
+            elif isinstance(value, list):
+                for item in value:
+                    if type(item) is str:
+                        try:
+                            checked(item)
+                        except UnicodeEncodeError:
+                            constant(None)
+                    else:
+                        pending.append(item)
     except RecursionError:
         raise QuotaError("The quota response is too deeply nested. " + RETRY_FETCH)
     finally:

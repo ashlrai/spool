@@ -1789,6 +1789,12 @@ class GlmTests(unittest.TestCase):
             expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
         )
 
+    def test_escaped_lone_surrogate_in_array_is_rejected(self):
+        raw = json.dumps(dict(envelope(SHORT), msg=[["\ud800"]])).encode()
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(raw, *args, reason="not valid JSON")
+
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))
         child = subprocess.run(
