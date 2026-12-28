@@ -587,13 +587,13 @@ def main(argv):
         reason = "The quota server closed the connection before sending a response. Try again."
     except http.client.LineTooLong:
         reason = "The quota server sent an oversized HTTP line. Try again later."
-    except (http.client.BadStatusLine, http.client.UnknownProtocol):
+    except http.client.HTTPException:  # Also more headers than http.client accepts.
         reason = "The quota server sent a malformed HTTP response. Try again later."
     except ConnectionRefusedError:
         reason = "The connection to api.z.ai was refused. Check your network and firewall settings, then try again."
     except (ConnectionError, ssl.SSLEOFError, ssl.SSLZeroReturnError):
         reason = "The connection to api.z.ai dropped during the quota check. Try again."
-    except (OSError, http.client.HTTPException):
+    except OSError:
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
         reason = "The quota response is not valid JSON. " + RETRY_FETCH
