@@ -1739,7 +1739,7 @@ class CodexTests(unittest.TestCase):
     def test_codex_uses_the_end_pattern_only_for_lines_that_can_end_a_turn(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
-        noise = (json.dumps(dict(type="item.completed", text="x" * 100)) + "\n") * 200
+        noise = (json.dumps(dict(type="turn.started", text="x" * 100)) + "\n") * 200
         path.write_text(noise + json.dumps(dict(type="turn.completed")) + "\n")
         searches, real = [], hosted.TURN_ENDS
 
