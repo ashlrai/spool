@@ -1481,6 +1481,37 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(len(stages), 1)
         self.assertEqual(stages[0].read_bytes(), edited)
 
+    def test_retries_that_meet_the_same_edit_keep_one_copy_of_it(self):
+        self.prior()
+        original = peer.move
+        edit = b"concurrent edit"
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                self.worker.write_bytes(edit)
+
+        def kept():
+            return sorted((path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                          for path in self.folder.glob(".worker-stage-*"))
+
+        retries = 10
+        with patch.object(peer, "move", race):
+            for _ in range(retries):
+                self.call("changed", BEFORE, PAYLOAD)
+                self.assertEqual(self.worker.read_bytes(), OLD)
+            self.assertEqual(kept(), [(b"concurrent edit", 0o600)])
+            self.assertGreaterEqual(retries, 10 * len(kept()))
+            # Other bytes of the same length are another edit.
+            edit = b"different edit!"
+            self.call("changed", BEFORE, PAYLOAD)
+        both = [(b"concurrent edit", 0o600), (b"different edit!", 0o600)]
+        self.assertEqual(kept(), both)
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(kept(), both)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_racing_creation_and_last_instant_swap_preserve_other_writer(self):
         self.folder.mkdir()
         original = peer.move

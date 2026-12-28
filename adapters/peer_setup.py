@@ -187,6 +187,22 @@ def retain(folder, stage):
                 os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
+    # Every retry can meet the same edit again. One copy of its bytes is enough.
+    with suppress(Changed, OSError, ValueError):
+        item = read(folder, stage)
+        require(item)
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not (entry.name.startswith(".worker-stage-") and entry.name.endswith(".changed")):
+                    continue
+                # A copy that cannot be read proves nothing. Look at the others.
+                with suppress(Changed, OSError, ValueError):
+                    if entry.stat(follow_symlinks=False).st_size == len(item[1]):
+                        copy = read(folder, entry.name)
+                        if copy and copy[1] == item[1]:
+                            unchanged(read(folder, stage) == item)
+                            os.unlink(stage, dir_fd=folder)
+                            return
     # Pruning removes stage names, so bytes that stay need another one.
     move(folder, stage, stage + ".changed", False)
 
