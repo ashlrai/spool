@@ -354,6 +354,7 @@ def codex_start(args, job):
 def codex_look(args, job):
     kept = {}  # Where the last piece ended, also when the mark cannot be written.
     logs = {}  # Opened once, however many pieces there are.
+    rest = bytearray()  # What the last piece had after its last line end.
     path = codex_log(job)
     try:
         codex_check_folder(path.parent)
@@ -363,7 +364,7 @@ def codex_look(args, job):
                            f"Open {PAGES['codex']} to check the session.") from None
     try:
         while True:
-            said = codex_step(path, checked, kept, logs)
+            said = codex_step(path, checked, kept, logs, rest)
             if said:
                 return said
     finally:
@@ -371,7 +372,7 @@ def codex_look(args, job):
             log.close()
 
 
-def codex_step(path, checked, kept, logs):
+def codex_step(path, checked, kept, logs, rest):
     # The log is only added to. An unfinished line is read again only when
     # its end arrives.
     size = checked.st_size
@@ -424,8 +425,12 @@ def codex_step(path, checked, kept, logs):
             if LINE_ENDS.search(fresh):
                 data = fresh
                 if at < seen:
-                    log.seek(at)
-                    data = log.read(seen - at) + fresh
+                    if len(rest) < seen - at:  # An earlier look read the start of this line.
+                        log.seek(at)
+                        rest[:] = log.read(seen - at)
+                    data = bytes(rest) + fresh
+            else:
+                rest += fresh
     if data:
         if RARE_ENDS.search(data):
             data = data.translate(NEWLINES)
@@ -434,6 +439,7 @@ def codex_step(path, checked, kept, logs):
             whole = data if end == len(data) else data[:end]
             ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
         at += end
+        rest[:] = data[end:]
     kept.update(at=at, end=ended, seen=seen + len(fresh), dev=checked.st_dev, ino=checked.st_ino)
     if fresh and not ended and kept["seen"] < size and not first:
         return None

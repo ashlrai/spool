@@ -555,6 +555,38 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
 
+    def test_a_look_reads_a_line_cut_between_two_pieces_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.started"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        line = b"x" * 40000 + b"\n"
+        with path.open("ab") as log:
+            log.write(line * 16)
+        read, real = [], Path.open
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        with patch.object(Path, "open", opened):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        # The tail is tried first, and then every piece is read.
+        self.assertEqual(sum(read), len(line) * 16 + (1 << 12))
+        # An end that is cut between two pieces is still found.
+        with path.open("ab") as log:
+            log.write(line + b'{"type":"turn.completed","text":"' + b"y" * 40000 + b'"}\n' + line * 2)
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_a_look_opens_a_log_that_grew_a_lot_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
