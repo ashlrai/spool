@@ -849,6 +849,28 @@ fn a_worktree_on_another_branch_says_how_to_go_on() {
 }
 
 #[test]
+fn unreadable_worktree_branch_is_not_reported_as_detached() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let tree = f.root().join(".spool/improve/main/tree");
+    let git_file = tree.join(".git");
+    let pointer = "gitdir: ../not-a-repository-fixture\n";
+    fs::write(&git_file, pointer).unwrap();
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(
+        err.contains("cannot read Spool's own worktree branch"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("no branch") && !err.contains("delete that folder"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&git_file).unwrap(), pointer);
+}
+
+#[test]
 fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
     let f = Factory::new();
     assert_eq!(f.round()["landed"], 1);
