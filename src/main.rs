@@ -516,6 +516,20 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Factories(options) => return factories::run(options, &cli.pool),
         Command::Docs(options) => return docs::run(&options, cli.json),
         Command::Numbers(options) => return numbers::run(&options),
+        Command::Integrations(options) if options.colab_stdin => {
+            use std::io::{IsTerminal, Read, stdin};
+            const LIMIT: usize = 64 * 1024;
+            ensure!(!stdin().is_terminal(), "pipe saved Colab JSON to stdin");
+            let mut input = Vec::new();
+            stdin().take(LIMIT as u64 + 1).read_to_end(&mut input)?;
+            ensure!(input.len() <= LIMIT, "Colab input exceeds 64 KiB");
+            let script = transport::with_runtime(include_str!("../adapters/colab_inventory.py"));
+            let child =
+                transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+            let out = transport::run(child, &input, 5000, LIMIT)?;
+            ensure!(out.success, "invalid or unsupported Colab metadata");
+            return transport::object(&out.stdout).context("invalid Colab inventory");
+        }
         Command::Changelog(options) => return docs::changes(&options, cli.json),
         Command::Wiki(options) => return options.ask(),
         Command::News {
@@ -1116,6 +1130,7 @@ impl Command {
         match self {
             Self::Upkeep { command } => !matches!(command, upkeep::Action::Status(_)),
             Self::Analytics(options) if options.check_run_enrollment => true,
+            Self::Integrations(options) if options.colab_stdin => true,
             other => matches!(
                 other,
                 Self::Prove(_)

@@ -30,6 +30,7 @@
     "adapters/test_attacks.py",
     "adapters/test_claude_panel.py",
     "adapters/test_cloud_inventory.py",
+    "adapters/test_colab_inventory.py",
     "adapters/test_compute.py",
     "adapters/test_context_import.py",
     "adapters/test_dashboard.py",

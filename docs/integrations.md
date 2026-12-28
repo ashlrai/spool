@@ -13,6 +13,29 @@ Add `--host NAME` for one of your [other computers](three-macs.md), or `--fleet`
 them. The first two show what was found last time if you leave out `--refresh`, and start
 nothing then. None of the three runs a model.
 
+## Inspect saved Google Colab metadata
+
+Pipe a saved [subscription](https://developers.google.com/colab/api/reference/rest/v1beta/TopLevel/getSubscription)
+or [runtime specs](https://developers.google.com/colab/api/reference/rest/v1beta/runtimespecs/list)
+response into Spool. Try this synthetic example with Python 3.9 or newer installed.
+
+```sh
+spool integrations --colab-stdin --json <<'JSON'
+{"subscription":{"name":"subscription","tier":"SUBSCRIPTION_TIER_PRO"},
+ "specs":{"runtimeSpecs":[{"key":{"variant":"VARIANT_GPU","accelerator":"G4","shape":"SHAPE_STANDARD"},"eligible":true}]},
+ "requested_accelerator":"G4","observed_accelerator":"L4"}
+JSON
+```
+
+To combine responses from one account, put them under `subscription` and `specs` as above.
+The two accelerator labels are optional. Supply an observation only for hardware measured
+inside the guest. Spool marks it as your report. Eligibility and a request prove no allocation.
+Missing eligibility, current availability, allocation and unit balance stay unknown.
+
+This reads up to 64 KiB of unverified JSON. Omit credentials and runtime details.
+Unknown fields and unsupported labels stop the import. Spool prints a separate notebook
+compute report without signing in, refreshing connectors, saving it or routing work.
+
 ## The map
 
 `spool topology` connects each agent with its account, limits, computer, models and tools.
