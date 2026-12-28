@@ -427,22 +427,21 @@ def classify(tool, code, text):
         require(re.fullmatch(warnings + (r"Logged in using (?=[^\r\n]*\S)[^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
         require(code == 0)
-        said, error = [], False
+        signed_in, error = None, False
         # One error tells as much as many. Its match runs on to the next line that can be a claim.
         for found in re.finditer(
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with (?=[^\r\n]*\S[ \t]*\.\r?$)[^\r\n]{1,512})\.\r?$"
                 r"|(?m:^(You are (?:not authenticated|using XAI_API_KEY|logged in with)[^\r\n]*)\r?$)"
                 rf"|(?i:\b(?:{ERRORS}|could not)\b)[^\n]*(?:\n(?!You are )[^\n]*)*", text):
             require(not found.group(2))
-            if found.group(1):
-                require(not said)
-                said.append(found.group(1))
+            if claim := found.group(1):
+                require(signed_in is None)
+                signed_in = claim != "not authenticated"
             else:
                 error = True
             # A sign-out with an error is already unusable.
-            require(said != ["not authenticated"] or not error)
-        require(len(said) == 1)
-        signed_in = said != ["not authenticated"]
+            require(signed_in is not False or not error)
+        require(signed_in is not None)
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
