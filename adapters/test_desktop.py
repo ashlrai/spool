@@ -2014,6 +2014,36 @@ class IncludedTests(unittest.TestCase):
                 self.assertEqual(err.getvalue(), expected)
                 self.assertEqual(len(reads), len(leading) + 1)
 
+    def test_stdin_blank_that_json_does_not_allow_is_refused_at_once(self):
+        for chunks in ((b"\f{", b"}"), (b"\v{", b"}"), (b"\f", b"{}"), (b"\v", b"{}")):
+            with self.subTest(chunks=chunks):
+                reads = []
+
+                class FragmentedInput:
+                    buffer = None
+
+                    def __init__(self, chunks):
+                        self.buffer = self
+                        self.chunks = iter(chunks)
+
+                    def read(self, _limit, reads=reads):
+                        reads.append(True)
+                        return next(self.chunks, b"")
+
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    patch("desktop.sys.stdin", FragmentedInput(chunks)),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No reading. The input is not one UTF-8 JSON document. Compare it with --demo.\n",
+                )
+                self.assertEqual(len(reads), 1)
+
     def test_fragmented_stdin_rejects_trailing_data(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))

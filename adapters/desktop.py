@@ -42,7 +42,7 @@ MAX_PERIOD = {"daily": 25 * 3600, "weekly": 169 * 3600}
 UNITS = {"day": 86400, "hour": 3600, "minute": 60}
 MAX_BYTES = 4096
 # Blank and byte order mark bytes may come before the byte that starts an object, the only input.
-JSON_LEADING = b" \t\r\n\v\f\xef\xbb\xbf"
+JSON_LEADING = b" \t\r\n\xef\xbb\xbf"
 JSON_STARTS = b"{"
 USED_RE = re.compile(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used")
 RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,4}) (day|hour|minute)(s?)")
@@ -558,7 +558,8 @@ def main(argv):
                 # Drop an accepted byte order mark in place, so one alone is still empty input.
                 if raw.startswith(b"\xef\xbb\xbf"):
                     del raw[:3]
-                if not raw or raw.isspace():
+                # A blank that JSON does not allow stops the reader, so it is not empty input.
+                if not raw or (raw.isspace() and raw[-1:] in JSON_LEADING):
                     raise Failure(
                         "No reading. Standard input contains no balance. "
                         "Send the included balance shown in --demo, then close standard input."
