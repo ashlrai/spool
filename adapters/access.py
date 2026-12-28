@@ -46,6 +46,7 @@ SEARCH = local_folders(map(Path, os.environ.get("PATH", "").split(os.pathsep)))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
 SEARCH = local_folders(Path(os.path.realpath(p)) for p in SEARCH)
 PATH_LISTINGS = local()
+SYSTEM_FOLDERS = ("SystemRoot", "APPDATA", "LOCALAPPDATA")
 
 
 class Unavailable(Exception):
@@ -249,13 +250,14 @@ def environment(folder, status):
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                NO_COLOR="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     if WINDOWS:
-        for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
+        resolvers = getattr(PATH_LISTINGS, "system_paths", {})
+        for key in SYSTEM_FOLDERS:
             if not status and key != "SystemRoot":
                 env[key] = str(folder)
             elif key in os.environ:
                 value = os.environ[key]
                 require(re.match(r"[A-Za-z]:[\\/]", value) and
-                        not os.path.realpath(value).startswith("\\\\"))
+                        not resolvers.get(key, os.path.realpath)(value).startswith("\\\\"))
                 env[key] = value
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
@@ -547,7 +549,8 @@ def observe(names=COMMANDS):
     stopped, launches = Event(), set()
     # Every probe of this report shares these, so each is looked up once.
     shared = dict(report=(stopped, launches), current=path_listings(names), user=cached(posix_user),
-                  home=cached(posix_home), env_home=cached(Path.home), real_paths=cached(real_paths))
+                  home=cached(posix_home), env_home=cached(Path.home), real_paths=cached(real_paths),
+                  system_paths={key: cached(os.path.realpath) for key in SYSTEM_FOLDERS})
 
     def probe(name):
         vars(PATH_LISTINGS).update(shared)

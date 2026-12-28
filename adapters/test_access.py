@@ -895,9 +895,32 @@ class Readiness(unittest.TestCase):
             return str(path)
 
         with patch.object(access, "WINDOWS", True), \
+                patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}), \
                 patch.object(os.path, "realpath", side_effect=realpath):
             access.environment(folder, False)
-        self.assertEqual(resolved, [folder])
+        self.assertEqual(resolved, [folder, r"C:\Windows"])
+
+    def test_observe_resolves_each_windows_system_folder_once_for_all_launches(self):
+        folders = {key: "C:\\" + key for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA")}
+        resolved = []
+
+        def realpath(path):
+            resolved.append(str(path))
+            return str(path)
+
+        def fake_inspect(tool, deadline):
+            for status in (False, True):
+                access.environment(self.root, status)
+            return IN
+
+        with patch.object(access, "WINDOWS", True), \
+                patch.dict(os.environ, folders), \
+                patch.object(os.path, "realpath", side_effect=realpath), \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            report = access.observe()
+        self.assertEqual(report["providers"], dict.fromkeys(access.COMMANDS, IN))
+        self.assertEqual(sorted(path for path in resolved if path in folders.values()),
+                         sorted(folders.values()))
 
     def test_windows_environment_rejects_system_folder_links_to_network_shares(self):
         linked = r"C:\linked"
