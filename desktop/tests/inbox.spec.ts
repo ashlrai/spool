@@ -504,6 +504,9 @@ for(const hasRequest of [false,true])test('a failed snapshot does not claim curr
   await expect(main(page).getByText(unclear,{exact:true})).toBeVisible({timeout:15000})
   await expect(leader.getByText(unclear,{exact:true})).toBeVisible({timeout:15000})
   if(hasRequest){
+    // Wide Home hides the duplicate leader question but not its read warning.
+    await expect(leader.locator('.inbox.first')).toBeHidden()
+    await expect(leader.locator(':scope > .ibReadWarning')).toHaveText(unclear)
     await expect(main(page).getByText(fresh,{exact:true})).toBeVisible()
     await expect(main(page).getByRole('button',{name:'Use the clear label',exact:true})).toBeVisible()
   }else await expect(main(page).getByText(fresh,{exact:true})).toHaveCount(0)
