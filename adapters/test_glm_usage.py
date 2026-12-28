@@ -1533,6 +1533,19 @@ class GlmTests(unittest.TestCase):
         )
         self.assertEqual(make_real.call_count, 16)
 
+    def test_repeated_long_float_tokens_build_one_wrapper_per_response(self):
+        token = "0." + "1" * 1000
+        details = [{"usage": 0.5} for _ in range(100)]
+        raw = json.dumps(envelope(dict(MCP, usageDetails=details))).encode()
+        raw = raw.replace(b"0.5", token.encode())
+        with patch.object(glm_usage, "Real", wraps=glm_usage.Real) as make_real:
+            first = glm_usage.limits(raw)[0]["usageDetails"]
+            self.assertEqual([item["usage"].text for item in first], [token] * 100)
+            make_real.assert_called_once_with(token)
+            second = glm_usage.limits(raw)[0]["usageDetails"]
+        self.assertEqual(make_real.call_count, 2)
+        self.assertIsNot(first[0]["usage"], second[0]["usage"])
+
     def test_oversized_unused_float_tokens_are_not_retained_in_cache(self):
         glm_usage.real.cache_clear()
         self.addCleanup(glm_usage.real.cache_clear)

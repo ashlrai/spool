@@ -16,6 +16,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 import argparse
 from collections import namedtuple
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 # Fractional quota percentages are calculated with integer ratios.
 from functools import lru_cache
@@ -255,11 +256,26 @@ def number(text):
     return value
 
 
+# Share long tokens only while decoding one bounded response.
+LONG_REALS = ContextVar("long_reals", default=None)
+
+
+def parse_real(text):
+    if len(text) <= 64:
+        return real(text)
+    tokens = LONG_REALS.get()
+    if tokens is None:
+        return Real(text)
+    token = tokens.get(text)
+    if token is None:
+        tokens[text] = token = Real(text)
+    return token
+
+
 DECODER = json.JSONDecoder(
     object_pairs_hook=unique,
     parse_int=integer,
-    # Long unused tokens must not occupy the cache between responses.
-    parse_float=lambda text: real(text) if len(text) <= 64 else Real(text),
+    parse_float=parse_real,
     parse_constant=constant,
 )
 ENCODER = json.JSONEncoder(separators=(",", ":"))
@@ -274,10 +290,13 @@ def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError(TOO_LARGE)
     require(len(raw) > 0)
+    scope = LONG_REALS.set({})
     try:
         data = DECODER.decode(raw.decode("utf-8"))
     except RecursionError:
         raise QuotaError("The quota response is too deeply nested. " + RETRY_FETCH)
+    finally:
+        LONG_REALS.reset(scope)
     require(isinstance(data, dict))
     # Only a reply with a code may omit success. JSON cannot produce Ellipsis.
     default = ...
