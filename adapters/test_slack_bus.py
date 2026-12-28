@@ -647,6 +647,31 @@ class SlackTests(unittest.TestCase):
         self.assertEqual((result["imported"], result["after"]), (1, answer))
         self.assertEqual(pages[0]["rows"][0]["text"], "key: [redacted] again: [redacted]")
 
+    def test_a_reply_page_checks_text_again_only_after_a_redaction(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        rows = [dict(ts=root, text=BODY)]
+        rows.extend(dict(ts=f"1700000000.0000{n:02d}", thread_ts=root, text=f"row-{n}")
+                    for n in range(2, 17))
+        rows[-1]["text"] = "key: " + TOKEN
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}), \
+                patch.object(bus, "_valid_text", wraps=bus._valid_text) as checks:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(result["imported"], 15)
+        self.assertEqual(pages[0]["rows"][-1]["text"], "key: [redacted]")
+        self.assertEqual([item.args[0] for item in checks.call_args_list],
+                         [row["text"] for row in rows[1:]] + ["key: [redacted]"])
+
     def test_redaction_that_outgrows_the_text_limit_holds_before_writing_mail(self):
         root, answer = "1700000000.000001", "1700000000.000002"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

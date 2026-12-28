@@ -532,7 +532,8 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None,
         if escaped_token != token:
             item["text"] = item["text"].replace(token, "[redacted]")
         check(token not in item["text"] and escaped_token not in item["text"])
-        check(_valid_text(item["text"]), "message_too_long")
+        # proof() already checked the text, so only a redacted one needs another scan.
+        check(item["text"] == row.get("text") or _valid_text(item["text"]), "message_too_long")
         receipts.append(item)
     metadata = data.get("response_metadata", {})
     check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)
