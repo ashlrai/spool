@@ -239,10 +239,9 @@ class Person:
             if not told:
                 return None
             result = json.loads(told)
-            if (not isinstance(result, list) or len(result) != 5
-                    or not isinstance(result[0], str) or not result[0]
-                    or not isinstance(result[2], str)
-                    or any(type(result[i]) is not int for i in (1, 3, 4))):
+            # In the order of LOOKED.
+            if (not isinstance(result, list) or [type(value) for value in result] != [str, int, str, int, int]
+                    or not result[0]):
                 raise ValueError("not file metadata")
             return result
         except ValueError as error:
