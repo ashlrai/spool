@@ -1718,6 +1718,24 @@ class MainTests(unittest.TestCase):
         names = set(re.findall(r"docker exec (spool-newcomer-[0-9a-f]{16}) ", printed.getvalue()))
         self.assertEqual(len(names), len(containers))
 
+    def test_the_same_failed_copy_out_of_every_container_has_one_log(self):
+        def start(*argv, **options):
+            if argv[:2] == ("docker", "run"):
+                return 0, os.urandom(32).hex() + "\n", ""
+            if argv[:2] == ("docker", "cp"):
+                return 1, "", f"$ {' '.join(argv)}\nno space left on device\n"
+            return 0, "", ""
+
+        logs = set()
+        with patch.object(newcomer, "start", start), \
+                patch.object(tempfile, "mkdtemp", return_value="room"):
+            for image in ("alpine:3.22", "debian:12"):
+                code, _, log = newcomer.Person("sh", image, None).verify("/spool")
+                self.assertEqual(code, 1)
+                self.assertIn("no space left on device", log)
+                logs.add(newcomer.MADE_UP.sub("spool-newcomer", log))
+        self.assertEqual(len(logs), 1)
+
     def test_saving_a_shared_log_shortens_it_once(self):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)

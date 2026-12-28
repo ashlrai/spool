@@ -255,7 +255,7 @@ class Person:
         options = {}
         if self.inside:
             copy = os.path.join(self.at["cwd"], "spool")
-            code, out, log = start("docker", "cp", "--follow-link", f"{self.container}:{path}", copy)
+            code, out, log = start("docker", "cp", "--follow-link", f"{self.inside[-1]}:{path}", copy)
             if code:
                 log += (f"Docker could not copy {path} out of the container, so `gh attestation verify` never ran. "
                         "Fix the Docker error above, then run try again.\n")
