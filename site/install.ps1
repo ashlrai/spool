@@ -112,5 +112,17 @@
   } elseif ($first.Source -ne "$to\spool.exe") {
     Write-Output "Another one comes first in your path: $($first.Source)"
   }
-  Write-Output 'See it work, without an account: spool up spool-demo'
+  $ready = $false
+  $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($python) {
+    try {
+      $ok = & $python.Source -I -S -B -X utf8 -c 'import sys; print(sys.version_info >= (3, 9))' 2>$null
+      $ready = $LASTEXITCODE -eq 0 -and $ok -eq 'True'
+    } catch { $ready = $false }
+  }
+  if ($ready) {
+    Write-Output 'See it work, without an account: spool up spool-demo'
+  } else {
+    Write-Output 'Spool is installed. Put Python 3.9 or newer on PATH as python.exe before running the demo or the adapters.'
+  }
 }

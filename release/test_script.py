@@ -150,7 +150,22 @@ class ScriptTests(unittest.TestCase):
         self.assertTrue(os.access(self.program, os.X_OK))
         self.assertEqual({p.name for p in self.to.iterdir()} - {"spool.old.exe"}, {self.program.name})
 
-    @unittest.skipIf(WINDOWS, "the Unix installer names Python explicitly")
+    @unittest.skipUnless(WINDOWS, "the Windows installer needs python.exe")
+    def test_windows_demo_advice_requires_python_on_path(self):
+        self.release("v9.8.7")
+        system = Path(os.environ["SystemRoot"]) / "System32"
+        path = os.pathsep.join([str(system), str(system / "WindowsPowerShell/v1.0")])
+        with patch.dict(os.environ, PATH=path):
+            done = self.install()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.installed("v9.8.7")
+            self.assertIn("Python 3.9 or newer on PATH as python.exe", done.stdout)
+            self.assertNotIn("spool up spool-demo", done.stdout)
+            done = self.install(path=str(Path(sys.executable).parent))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("spool up spool-demo", done.stdout)
+
+    @unittest.skipIf(WINDOWS, "uses a Unix shell stub")
     def test_older_python_leaves_the_standalone_cli_and_explains_the_demo_requirement(self):
         self.release("v9.8.7")
         self.tool("python3", "exit 1")
