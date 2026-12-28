@@ -949,8 +949,10 @@ fn pack_until<S: AsRef<[u8]>>(
     let mut addresses: HashMap<(usize, usize), usize> = HashMap::new();
     let mut position = 0usize;
     for text in valid {
-        // Not `break`: that drops the rest together, with no chance to hide their panics.
         if stopped.load(Ordering::Acquire) {
+            // A cleanup panic must not drop the rest together while unwinding.
+            after_read();
+            std::mem::forget(caught(|| drop(text)));
             continue;
         }
         position += 1;

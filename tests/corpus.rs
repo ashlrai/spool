@@ -2515,6 +2515,24 @@ fn leftover_examples_stay_private_after_preparation_times_out() {
 }
 
 #[test]
+fn a_leftover_panic_does_not_expose_the_next_cleanup_panic() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "leftover_examples_in_a_process_of_its_own",
+        ])
+        .env("SPOOL_TEST_FIRST_LEFTOVER_PANICS", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("example preparation did not finish"), "{log}");
+    assert!(!log.contains("private-leftover-text"), "{log}");
+}
+
+#[test]
 #[ignore]
 fn leftover_examples_in_a_process_of_its_own() {
     use std::{
@@ -2554,11 +2572,11 @@ fn leftover_examples_in_a_process_of_its_own() {
         }
     }
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let valid = vec![
-        Example::Blocks(gate.clone()),
-        Example::DropsHook,
-        Example::Panics,
-    ];
+    let mut valid = vec![Example::Blocks(gate.clone())];
+    if std::env::var_os("SPOOL_TEST_FIRST_LEFTOVER_PANICS").is_some() {
+        valid.push(Example::Panics);
+    }
+    valid.extend([Example::DropsHook, Example::Panics]);
     let (done, dropped) = mpsc::channel();
     let guard = Guard(done);
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
