@@ -2266,6 +2266,31 @@ if (project(true) !== "") process.exit(2);
 """
         self.node(harness, visible._METERS)
 
+    def test_meter_card_with_aria_hidden_text_is_not_evidence(self):
+        harness = r"""
+function project(...hidden) {
+    const meter = {getAttribute:()=>"38% used"};
+    const matches = s => s === '[aria-hidden="true" i]' ? hidden.map(textContent => ({textContent})) : [];
+    const card = {innerText:"This week\nResets Monday 3:30 PM",
+        querySelectorAll:s => s.includes("meter") ? [meter] : matches(s),
+        querySelector:s => matches(s)[0] || null};
+    const panel = {closest:()=>null, querySelector:()=>null,
+        querySelectorAll:s => s.startsWith("h1") ? [{closest:()=>panel}] : [meter]};
+    meter.parentElement = card;
+    card.parentElement = panel;
+    meter.closest = () => panel;
+    const visible = () => true, clean = s => s.trim(), text = () => "Usage", rows = [];
+    const document = {querySelectorAll:()=>[panel]};
+    BODY
+    return JSON.stringify(rows);
+}
+const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
+if (project() !== read || project(' ') !== read) process.exit(1);
+if (project('Resets Monday 3:30 PM') !== "") process.exit(2);
+if (project('', 'This week') !== "") process.exit(3);
+"""
+        self.node(harness, visible._METERS)
+
     def test_meter_ancestor_without_inner_text_does_not_crash(self):
         harness = r"""
 const all = e => [e, ...e.kids.flatMap(all)];
