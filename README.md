@@ -1,9 +1,7 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/spool-lockup-dark.svg">
-    <img src="brand/spool-lockup.svg" width="260" alt="Spool">
-  </picture>
-</p>
+<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup-dark.svg">
+    <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="260" alt="Spool">
+</picture>
 
 # Spool
 
@@ -28,18 +26,16 @@ source, for macOS, Linux and Windows.
 </picture>
 
 *Actual Spool v0.1.35 application UI, rendered with a synthetic example factory.
-No production accounts, jobs or results are shown. [Capture notes](docs/images/readme-capture.md).*
+No production accounts, jobs or results are shown. [Capture notes](https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md).*
 
 ## Every tool in one loop
 
-<p align="center">
-  <picture>
+<picture>
     <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-still-dark.png">
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme-app-loop-still.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-dark.gif">
     <img src="docs/images/readme-app-loop.gif" width="808" alt="Actual Home loop time-lapse: grouped example jobs for Claude Code, Codex, Devin, Antigravity, Grok and a local model, plus dashed owner-local reports for Dot, Duet and Instinct.">
-  </picture>
-</p>
+</picture>
 
 *Time-lapse of the actual Home animation with 30 synthetic jobs: five per coding tool.
 Dashed marks are three simulated owner-local activity reports, not independently observed jobs.
@@ -71,7 +67,7 @@ That record lets the [improvement loop](docs/improve.md) turn verified results i
 *Actual fleet map UI, using a synthetic factory. Provider-hosted sessions are distinct from planned
 hosted factory continuity ([#563](https://github.com/ashlrai/spool/issues/563)).*
 
-[Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg)
+[Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg) · [Still (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still.svg) · [Still (dark)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still-dark.svg)
 
 ## What it is made of
 
