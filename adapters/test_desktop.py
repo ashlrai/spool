@@ -1947,8 +1947,17 @@ class IncludedTests(unittest.TestCase):
     def test_stdin_that_cannot_be_json_is_refused_at_its_first_nonblank_byte(self):
         text = b"Error: not signed in\n" * 300
         self.assertGreater(len(text), desktop.MAX_BYTES)
-        for leading in (b"", b"\xef\xbb\xbf "):
-            with self.subTest(leading=leading):
+        broken = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo.\n"
+        scalar = (
+            "No reading. The input must be a JSON object. "
+            "Send the included balance in the input format shown in --demo.\n"
+        )
+        cases = [(b"", text, broken), (b"\xef\xbb\xbf ", text, broken)]
+        # These logs start like other JSON, which can never be an accepted object.
+        cases.append((b"", b"2026-12-27 not signed in\n" * 300, scalar))
+        cases.append((b"", b"[error] not signed in\n" * 300, broken))
+        for leading, text, expected in cases:
+            with self.subTest(leading=leading, start=text[:8]):
                 reads = []
 
                 class FragmentedInput:
@@ -1970,10 +1979,7 @@ class IncludedTests(unittest.TestCase):
                 ):
                     self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
                 self.assertEqual(out.getvalue(), "")
-                self.assertEqual(
-                    err.getvalue(),
-                    "No reading. The input is not one UTF-8 JSON document. Compare it with --demo.\n",
-                )
+                self.assertEqual(err.getvalue(), expected)
                 self.assertEqual(len(reads), len(leading) + 1)
 
     def test_fragmented_stdin_rejects_trailing_data(self):
