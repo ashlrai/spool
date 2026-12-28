@@ -459,8 +459,10 @@ def observe(argv):
                 signal.alarm(10)
                 raw = fetch()
             finally:
-                signal.alarm(0)
-                signal.signal(signal.SIGALRM, previous)
+                try:
+                    signal.alarm(0)
+                finally:  # The deadline can still arrive while the alarm stops.
+                    signal.signal(signal.SIGALRM, previous)
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:

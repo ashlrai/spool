@@ -1044,6 +1044,20 @@ class GlmTests(unittest.TestCase):
         )
         alarm.assert_not_called()
 
+    @unittest.skipIf(glm_usage.WINDOWS, "Windows has no SIGALRM.")
+    def test_deadline_while_stopping_the_alarm_restores_the_handler(self):
+        def alarm(seconds):
+            if seconds == 0:
+                glm_usage.deadline()
+
+        previous = glm_usage.signal.SIG_DFL
+        self.mock("glm_usage.alarm_in_use", return_value=False)
+        self.mock("glm_usage.signal.alarm", side_effect=alarm)
+        handler = self.mock("glm_usage.signal.signal", return_value=previous)
+        self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        self.assertEqual(handler.call_count, 2)
+        handler.assert_called_with(glm_usage.signal.SIGALRM, previous)
+
     def test_delayed_fetch_keeps_the_original_plan_key(self):
         raw = json.dumps(envelope(SHORT)).encode()
         self.response.read.return_value = raw
