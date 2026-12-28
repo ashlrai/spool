@@ -247,17 +247,11 @@ def read_rows():
                 ) from None
         TOOLS_READY = True
         require(code == 0)
-    # Decoding errors carry the whole panel text, so none may leave this function.
-    try:
-        return json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
-    except RecursionError:
-        raise Failure(
-            "No display reading. desktop.swift printed JSON nested too deeply. " + RESTORE_OR_OFFLINE
-        ) from None
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise Failure(
-            "No display reading. desktop.swift did not print one UTF-8 JSON document. " + RESTORE_OR_OFFLINE
-        ) from None
+    return parse_json(
+        raw,
+        "No display reading. desktop.swift printed JSON nested too deeply. " + RESTORE_OR_OFFLINE,
+        "No display reading. desktop.swift did not print one UTF-8 JSON document. " + RESTORE_OR_OFFLINE,
+    )
 
 
 def report(rows, now, plan=None):
@@ -300,6 +294,16 @@ def report(rows, now, plan=None):
 
 def reject_constant(value):
     raise json.JSONDecodeError("Invalid JSON constant", value, 0)
+
+
+def parse_json(raw, too_deep, malformed, hook=None):
+    # Decoding errors carry the whole input text, so none may leave this function.
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=hook, parse_constant=reject_constant)
+    except RecursionError:
+        raise Failure(too_deep) from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise Failure(malformed) from None
 
 
 def unique(pairs):
@@ -549,18 +553,12 @@ def main(argv):
                         "No reading. Standard input contains no balance. "
                         "Send the included balance shown in --demo, then close standard input."
                     )
-                try:
-                    data = json.loads(
-                        raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant
-                    )
-                except RecursionError:
-                    raise Failure(
-                        "No reading. The input JSON is nested too deeply. Compare it with --demo."
-                    ) from None
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    raise Failure(
-                        "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
-                    ) from None
+                data = parse_json(
+                    raw,
+                    "No reading. The input JSON is nested too deeply. Compare it with --demo.",
+                    "No reading. The input is not one UTF-8 JSON document. Compare it with --demo.",
+                    unique,
+                )
                 result = normalize(data, plan, time.time())
             else:
                 observed = int(time.time())
