@@ -790,7 +790,10 @@ fn a_phone_sees_what_the_last_24_hours_cost() {
     let (status, told) = cost();
     let words = told["words"].as_str().unwrap();
     assert_eq!(status, 200);
-    assert!(words.starts_with("Cost: about $2.00 with API keys at API prices."), "{words}");
+    assert!(
+        words.starts_with("Cost: about $2.00 with API keys at API prices."),
+        "{words}"
+    );
 }
 
 #[test]
@@ -1562,7 +1565,10 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert!(!chat.ask("usage").contains("24 hours"));
     paid(factory.root(), "paid", 1);
     let usage = chat.ask("usage");
-    assert!(usage.contains("Last 24 hours\nCost: about $2.00 with API keys at API prices."), "{usage}");
+    assert!(
+        usage.contains("Last 24 hours\nCost: about $2.00 with API keys at API prices."),
+        "{usage}"
+    );
     // A phone's dictation splits names. The job is still found, and the agent
     // reads the name this project uses.
     factory.json(&["words", "add", "GitHub", "--heard", "get up"]);
