@@ -64,10 +64,11 @@ it again. If you want Spool to read that, write `answers` into its entry:
 "dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000", "answers": true}
 ```
 
-macOS keeps Messages closed. Once Spool has written to the agent, [your inbox](inbox.md) asks
-you one time to open it: in System Settings, under **Privacy & Security**, **Full Disk Access**,
-turn on the app that starts Spool, such as Terminal. That app can then read all your files, so
-leave it off if you do not want that. Without it nothing changes, and GitHub counts.
+If a configured Messages read is blocked, [your inbox](inbox.md) reports the last blocked
+check. macOS access can depend on which app launches Spool: a successful Terminal check
+does not prove the desktop app can read Messages. Retry from the app you use, or choose
+**GitHub is enough**. Full Disk Access would let that app read all your files, not just
+Messages. It is not required for GitHub work; leave it off if you do not want that.
 
 - Spool reads only your talk with that number or address, only what the other side wrote, and
   only since its first handoff or a confirmed message sent through `spool teammates --write`.

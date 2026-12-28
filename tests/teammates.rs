@@ -1016,7 +1016,7 @@ fn an_answer_in_messages_is_a_sign_and_no_order() {
 }
 
 #[test]
-fn a_mac_that_keeps_messages_closed_is_asked_about_once() {
+fn a_blocked_messages_check_is_specific_to_its_launcher_and_can_be_retried() {
     let at = |to: &str| json!({"kind":"my-own","name":to,"project":"acme/app","messages":"+15550100000","answers":true});
     let place = Place::new(json!({"dot":at("Dot"),"scout":at("Scout")}));
     let real = Command::new("sh")
@@ -1048,14 +1048,17 @@ fn a_mac_that_keeps_messages_closed_is_asked_about_once() {
     assert_eq!(entry.len(), 1, "{entry:?}");
     assert_eq!(
         entry[0]["ask"],
-        "Let Spool read the answers of Dot and Scout in Messages."
+        "The last Messages check was blocked (configured: Dot and Scout)."
     );
-    assert!(
-        entry[0]["why"]
-            .as_str()
-            .unwrap()
-            .contains("Full Disk Access")
-    );
+    let why = entry[0]["why"].as_str().unwrap();
+    assert!(why.contains("launcher that checked Messages could not read it"));
+    assert!(why.contains("does not establish access in this one"));
+    assert!(why.contains("keep using GitHub without Messages"));
+    assert!(!why.contains("Full Disk Access"));
+    assert_eq!(entry[0]["answers"][0]["label"], "Retry from here");
+    assert_eq!(entry[0]["answers"][0]["id"], "look");
+    assert_eq!(entry[0]["answers"][0]["away"], false);
+    let sent = fs::read(place.root().join("scripts")).unwrap();
     let answer = |how: &str| {
         let id = entry[0]["id"].as_str().unwrap();
         place.run(&["inbox", "answer", id, how]).unwrap()
@@ -1066,11 +1069,15 @@ fn a_mac_that_keeps_messages_closed_is_asked_about_once() {
     mac("open");
     answer("look");
     assert_eq!(waits(&place), Vec::<Value>::new());
+    // A later blocked observation must not borrow proof from the successful one.
     mac("closed");
     look();
+    assert_eq!(waits(&place)[0]["ask"], entry[0]["ask"]);
+    assert_eq!(fs::read(place.root().join("scripts")).unwrap(), sent);
     answer("go");
     look();
     assert_eq!(waits(&place), Vec::<Value>::new(), "GitHub is enough");
+    assert_eq!(fs::read(place.root().join("scripts")).unwrap(), sent);
 }
 
 /// It leads: each question goes into `heard`, and what it answers stands in `leads`.
