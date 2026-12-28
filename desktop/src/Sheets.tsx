@@ -35,6 +35,10 @@ function Ties({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
 function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
   const node=report.nodes.find(n=>n.id===id),row=inventory(app.snapshot!,report).find(r=>r.node?.id===id)
   if(!node)return null
+  // A provider capability is not the pool's separately declared cloud target.
+  const hostedGuide=node.kind==='cloud'&&node.id===`cloud:${node.provider}`&&
+    ['claude','codex','devin','grok'].includes(node.provider??'')&&['detected','documented'].includes(node.state)?
+    'https://spoolsf.com/docs/hosted#sessions-in-the-cloud':null
   const host=row?.kind==='computer',mode=row?.mode??'idle',{remaining_bps:left,reset_at:end,observed_at:seen}=node
   const facts=[...node.evidence.map(line=>line.replace(/ · /g,', ').replace(/\.$/,'').replace(/^./,c=>c.toUpperCase())),left!=null&&node.state!=='stale'&&percent(left/100)+' left',end&&(node.kind==='account'?'Ends in ':'Resets in ')+until(end,app.now),seen&&'Seen '+elapsed(seen,app.now).toLowerCase()].filter(Boolean)
   return <Modal app={app} own title={row?.name??node.label}>
@@ -45,7 +49,11 @@ function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
         <p className="hint">{mode==='idle'&&'No agent of this factory uses '}<code>{node.label}</code>{mode==='idle'&&' yet'}. Spool shows only the name of a key, never its value.</p>:
         host&&!seen?<p className="hint">Its load has not been read. Turn on Monitor connected computers in Settings to see it here.</p>:
         node.state==='stale'?<p className="hint">This reading is old. Choose Check now before you rely on it.</p>:
-        node.state==='documented'&&<p className="hint">The provider documents this. Nothing here shows that it is set up.</p>}
+        hostedGuide?<div className="hint">
+          <p>{node.state==='detected'?'A CLI on one of your computers advertises this feature.':'The provider documents this.'} Nothing here shows that it is set up. A separate hosted worker must be declared; this is not a configured route, live session or account authorization.</p>
+          <p>{node.provider==='claude'||node.provider==='codex'?'The supplied hosted adapter uses subscription billing. Track the plan limits and check paid overflow before using it.':'The supplied hosted adapter uses credit billing. This does not establish included personal usage.'}</p>
+          <p className="caption">{hostedGuide}</p><button className="link" onClick={()=>void app.copy(hostedGuide)}>Copy hosted session setup guide</button>
+        </div>:node.state==='documented'&&<p className="hint">The provider documents this. Nothing here shows that it is set up.</p>}
       {facts.length>0&&<p>{facts.join('. ')}.</p>}
       <Ties app={app} id={id} report={report}/>
     </div>
