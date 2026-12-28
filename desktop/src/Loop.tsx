@@ -5,7 +5,7 @@ import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
 import { jobName, pretty, until } from './model'
 import { openTrace, traceSays } from './Trace'
-import type { Account, Outside, ReportedCloud } from './types'
+import type { Account, Limit, Outside, ReportedCloud } from './types'
 import { cloudReportLabel } from './reportedCloud'
 import { outsideKey, outsideWorkLabel } from './Outside'
 import { RingThread, useWidth } from './ui'
@@ -62,12 +62,25 @@ function loopName(row:Row){
   return row.model&&row.model!==tool?tool+' ('+row.model+')':tool
 }
 
+function currentLimit(l:Limit|undefined,now:number){
+  return !!l&&['current','used_up'].includes(l.state)&&
+    (l.resets_at??l.ends_at??Infinity)>now&&(l.read_at==null||l.read_at<=now)
+}
+function ringPercent(l:Limit|undefined,now:number){
+  const p=l?.percent_left
+  return currentLimit(l,now)&&typeof p==='number'&&Number.isFinite(p)&&p>=0&&p<=100?p:undefined
+}
 function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number){
   const state=stateOf(account,now)||pretty(account.state).toLowerCase()
   return [account.name,state,...limits.flatMap(l=>{
     const left=share(l,false)
-    const amount=left?(l.estimated?'about ':'')+left+' left':reading(l,now,false).word
+    const known=left?(l.estimated?'about ':'')+left+' left':reading(l,now,false).word
     const end=l.resets_at??l.ends_at,when=end&&end>now?(l.resets_at?'resets in ':'ends in ')+until(end,now):''
+    const amount=currentLimit(l,now)?known:l.read_at!=null&&l.read_at>now?'reading timestamp in future; current limit unknown':
+      l.state==='old'||['current','used_up'].includes(l.state)&&end!=null&&end<=now?
+        (left?'last read '+known+'; ':'')+'current limit unknown':
+      l.state==='blocked'?[state==='blocked'?'':'blocked',left?'last read '+known:''].filter(Boolean).join(', ')||state:
+      reading(l,now,false).word||'current limit unknown'
     const text=[amount===state?'':amount,when].filter(Boolean).join(', ')
     return text?[account.kind==='Subscription'?l.name+': '+text:text]:[]
   })]
@@ -158,9 +171,9 @@ export function Loop({app,agents,all,local,outside,cloudReports,reported,stale}:
     {!!reported.length&&<div className="reportedActivity"><span className="caption">Reported evidence, not live sessions</span><ul className="standing" aria-label="Reported persistent agents">{reported.map(a=><li key={a.id}><button className="ring reportedRing" title={a.name+', recent reported evidence; live session unconfirmed'} aria-label={a.name+', recent reported evidence; live session unconfirmed. Show resource pool'} onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/></button></li>)}</ul></div>}
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(({row,account})=>{
       const left=row.left, limits=account?drawn(account):[], [first,second]=limits
-      const remaining=account?first?.percent_left:left?left.share:100, idle=account?appearanceResting(account,app.now):stale||row.mode!=='ready'&&row.mode!=='busy'
+      const remaining=account?ringPercent(first,app.now):left?left.share:100, idle=account?appearanceResting(account,app.now):stale||row.mode!=='ready'&&row.mode!=='busy'
       const facts=account?accountFacts(account,limits,app.now):[loopName(row),stale?'last queue reading; current status unknown':row.state.toLowerCase(),left&&left.text+(left.share===null?'':' left')].filter(Boolean)
       return <li key={row.key}><button className={'ring'+(idle?' resting':'')} title={facts.join('\n')} aria-label={facts.join(', ')} onClick={()=>app.open({type:'agent',id:row.worker!})}>
-        <RingThread left={remaining} second={second?.percent_left}/><Brand id={account?account.mark??'local':row.mark} size={16}/></button></li>})}</ul>
+        <RingThread left={remaining} second={ringPercent(second,app.now)} showSecond={!!second}/><Brand id={account?account.mark??'local':row.mark} size={16}/></button></li>})}</ul>
   </div>
 }
