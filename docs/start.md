@@ -16,9 +16,11 @@ one of them is Claude. An agent can do all of this for you: give it
 curl -fsSL https://spoolsf.com/install.sh | sh
 ```
 
-On Windows, use `irm https://spoolsf.com/install.ps1 | iex`. The script says where it
-put `spool`, and what to do if that folder is not on your path. End the line with
-`| sh -s -- --app` to get the app, too, or [download it](https://spoolsf.com/#get).
+On Windows, run `irm https://spoolsf.com/install.ps1 | iex` in PowerShell.
+For the [app](https://spoolsf.com/#get) too, set `$env:SPOOL_APP = 1` first.
+On macOS and Linux, use `| sh -s -- --app` in place of `| sh` for the app.
+The installer says where it put `spool` and how to add that folder to your path.
+
 [Take the files by hand](releases.md) if you want to check who built them, or build Spool
 yourself with Rust 1.89 or newer:
 
@@ -27,6 +29,10 @@ cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
 ```
 
 ## 2. See it work
+
+Check that `python3 --version` reports Python 3.9 or newer. On Windows use
+`python.exe --version`. Having only the `py` launcher on PATH is not enough.
+If `spool-demo` already exists, use a new name throughout this guide.
 
 ```sh
 spool up spool-demo
