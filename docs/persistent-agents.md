@@ -70,7 +70,8 @@ turn on the app that starts Spool, such as Terminal. That app can then read all 
 leave it off if you do not want that. Without it nothing changes, and GitHub counts.
 
 - Spool reads only your talk with that number or address, only what the other side wrote, and
-  only since its own first message. Groups and all other talks stay unread.
+  only since its first handoff or a confirmed message sent through `spool teammates --write`.
+  A failed or unconfirmed manual send does not open the history. Groups and all other talks stay unread.
 - It opens the database of Messages for reading alone, and changes nothing there.
 - An answer is a sign that the agent is there. If it begins with "Waiting for", it stands in
   your inbox, as on GitHub.

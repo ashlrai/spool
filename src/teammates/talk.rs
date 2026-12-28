@@ -295,7 +295,11 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
     }
     let _lock = lock(&state.join("talks.lock"))?;
     let mut all = talks(state)?;
-    let ours = |l: &&Line| l.by == "spool" && l.sent != Some(false);
+    // A confirmed manual message sent through Spool starts the same scoped
+    // reply history as a handoff. A failed or unconfirmed manual send does not.
+    let ours = |l: &&Line| {
+        l.by == "spool" && l.sent != Some(false) || l.by == "you" && l.sent == Some(true)
+    };
     let asks: Vec<_> = all
         .iter()
         .filter_map(|(name, lines)| {
