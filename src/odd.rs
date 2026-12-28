@@ -305,7 +305,10 @@ pub(crate) fn word_with(text: &[u8], at: usize, inspected: impl FnMut()) -> Rang
             ahead[slot] = Some((next_at, second.map(|end| next_at + 1 + end)));
             if let Some(end) = second {
                 let after = &next[end + 1..];
-                if !apart(&next[0]) {
+                if end == 0 {
+                    // Adjacent quotes may close one field and open the next.
+                    next_quote(after, quote).is_some()
+                } else if !apart(&next[0]) {
                     false
                 } else if after.first().is_some_and(|b| !apart(b)) {
                     true

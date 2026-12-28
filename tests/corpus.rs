@@ -839,6 +839,14 @@ fn closed_quotes_can_contain_control_separators() {
 }
 
 #[test]
+fn adjacent_quoted_fields_stay_separate_after_a_newline() {
+    let text = b"\"a\n\"\"b\"";
+    assert_eq!(odd::word(text, 1), 0..4);
+    assert_eq!(odd::word(text, 5), 4..7);
+    assert_eq!(odd::word(b"\"a\n\"\"", 1), 0..2);
+}
+
+#[test]
 fn single_quoted_field_closes_before_non_ascii_text() {
     let text = "'a\nb'é".as_bytes();
     assert_eq!(odd::word(text, 1), 0..5);
