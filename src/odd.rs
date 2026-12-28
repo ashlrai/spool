@@ -808,22 +808,15 @@ impl Positions {
         if distinct > 1 {
             // The list may end partway through the last run.
             let width = runs[0].1;
-            if runs.iter().enumerate().all(|(i, &(id, end))| {
-                id == i % distinct && end == (i + 1).saturating_mul(width).min(total)
-            }) {
+            let equal = runs
+                .iter()
+                .enumerate()
+                .all(|(i, &(_, end))| end == (i + 1).saturating_mul(width).min(total));
+            if equal && (0..).zip(&runs).all(|(i, &(id, _))| id == i % distinct) {
                 return Self::Uniform(width, distinct);
             }
             // Equal runs need one entry each, even when their order changes.
-            let width = if width > 1
-                && runs
-                    .iter()
-                    .enumerate()
-                    .all(|(i, &(_, end))| end == (i + 1).saturating_mul(width).min(total))
-            {
-                width
-            } else {
-                1
-            };
+            let width = if equal { width } else { 1 };
             let bits = (usize::BITS - (distinct - 1).leading_zeros()) as usize;
             if let Some(packed_bits) = total.div_ceil(width).checked_mul(bits) {
                 let packed_bytes = packed_bits.div_ceil(8);
