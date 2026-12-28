@@ -387,9 +387,9 @@ class Door(BaseHTTPRequestHandler):
             size -= len(data)
             yield data
 
-    def body(self, chunked):
+    def body(self, chunked, lengths):
         if not chunked:
-            yield from self.take(int(self.headers.get("Content-Length") or 0))
+            yield from self.take(int(lengths[0]) if lengths else 0)
             return
         while True:
             line = self.rfile.readline(100)
@@ -553,7 +553,7 @@ class Door(BaseHTTPRequestHandler):
 
             # The whole upload is still read, so the program can hear that answer.
             try:
-                for data in self.body(chunked):
+                for data in self.body(chunked, lengths):
                     send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             except Refused as error:
                 why = f"{error}; the service may have received part of the request, so check whether it acted before sending the whole body again with a matching Content-Length or valid chunks"

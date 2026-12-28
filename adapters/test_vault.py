@@ -997,6 +997,26 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(json.loads(reply.read())["body"], "ab")
         self.assertEqual(calls, 1)
 
+    def test_the_body_length_is_looked_up_once_per_request(self):
+        calls = 0
+
+        class Headers(http.client.HTTPMessage):
+            def get(self, name, failobj=None):
+                nonlocal calls
+                calls += name.lower() == "content-length"
+                return super().get(name, failobj)
+
+            def get_all(self, name, failobj=None):
+                nonlocal calls
+                calls += name.lower() == "content-length"
+                return super().get_all(name, failobj)
+
+        self.door.RequestHandlerClass.MessageClass = Headers
+        reply = self.ask(method="POST", body=b"body", Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["body"], "body")
+        self.assertEqual(calls, 1)
+
     def test_chunked_uploads_with_multiple_transfer_encoding_headers_work(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (
