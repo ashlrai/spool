@@ -123,6 +123,12 @@ pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
     list(here, true)
 }
 
+/// The updater needs the paths even when a pool has moved. Reading its
+/// status must not tidy the registry that install.py will use next.
+pub(crate) fn registered() -> Vec<Factory> {
+    list(None, false)
+}
+
 fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
     let files = home().and_then(|dir| Ok(fs::read_dir(dir.join("factories"))?));
     let mut all: Vec<Factory> = files
@@ -146,9 +152,16 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
                 }
                 return None;
             };
-            // Only what is surely gone. A disk can say no for a while.
-            if check && pool.try_exists().is_ok_and(|there| !there) {
-                let _ = fs::remove_file(file);
+            // Moving the pool does not end its jobs. Keep their registration
+            // until both locks are clear, even while the pool is off the list.
+            let gone = || pool.try_exists().is_ok_and(|there| !there);
+            if check && gone() {
+                let state = pool.with_file_name(".spool");
+                if let Ok(_held) = crate::upkeep::factory_locks(&state, true)
+                    && gone()
+                {
+                    let _ = fs::remove_file(file);
+                }
                 return None;
             }
             let raw = value.as_ref().and_then(|v| v.get("name"));

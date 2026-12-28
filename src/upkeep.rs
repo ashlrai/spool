@@ -470,12 +470,29 @@ pub fn using_tools(state: &Path) -> Result<File> {
     )
 }
 
-/// Whether Spool itself has to wait for those who work here. install.py asks the
-/// same two locks before it replaces anything.
+/// Probe the same locks as install.py without waiting. Only a missing lock
+/// can be skipped. A status reader must not look like the queue consumer.
+pub(crate) fn factory_locks(state: &Path, removing: bool) -> Result<Vec<File>> {
+    let mut held = Vec::new();
+    for (name, exclusive) in [("software.lock", true), ("queue/worker.lock", removing)] {
+        let path = state.join(name);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            info => ensure!(info?.is_file(), "invalid factory lock"),
+        }
+        let file = crate::store::lock_file(&path)?;
+        if exclusive {
+            file.try_lock()?;
+        } else {
+            file.try_lock_shared()?;
+        }
+        held.push(file);
+    }
+    Ok(held)
+}
+
 fn works(state: &Path) -> bool {
-    let leases = state.join("software.lock");
-    let queue = Queue::new(state);
-    leases.exists() && lock(&leases).is_err() || queue.consumer_active().unwrap_or(false)
+    factory_locks(state, false).is_err()
 }
 
 pub(crate) fn idle(state: &Path) -> Result<File> {
