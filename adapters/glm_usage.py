@@ -205,19 +205,21 @@ def short_string(text):
     return text
 
 
+def checked(text):
+    if len(text) <= 64:
+        return short_string(text)
+    if not text.isascii():  # ASCII has no surrogates, so it needs no encoded copy.
+        text.encode("utf-8")
+    return text
+
+
 def unique(pairs):
     obj = {}
     for key, value in pairs:
         try:
-            if len(key) <= 64:
-                key = short_string(key)
-            else:
-                key.encode("utf-8")
+            key = checked(key)
             if type(value) is str:
-                if len(value) <= 64:
-                    value = short_string(value)
-                else:
-                    value.encode("utf-8")
+                value = checked(value)
         except UnicodeEncodeError:
             constant(None)
         if key in obj:

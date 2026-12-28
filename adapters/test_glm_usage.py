@@ -1429,6 +1429,24 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(row, {"modelCode": count})
         self.assertEqual(len(checks), 1)
 
+    def test_long_ascii_text_is_not_encoded_to_find_surrogates(self):
+        checks = []
+
+        class CountingName(str):
+            def encode(self, *args):
+                checks.append(None)
+                return super().encode(*args)
+
+        name = "m" * 65
+        for count in range(100):
+            row = glm_usage.unique([(CountingName(name), count)])
+            self.assertEqual(row, {name: count})
+        self.assertEqual(len(checks), 0)
+        for pair in ((name + "\ud800", 1), ("msg", name + "\ud800")):
+            with self.assertRaises(json.JSONDecodeError):
+                glm_usage.unique([pair])
+        self.assertEqual(glm_usage.unique([("msg", name + "\u00e9")]), {"msg": name + "\u00e9"})
+
     def test_recurring_model_names_survive_larger_usage_details(self):
         glm_usage.short_string.cache_clear()
         self.addCleanup(glm_usage.short_string.cache_clear)
