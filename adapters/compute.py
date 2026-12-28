@@ -980,7 +980,14 @@ def spool():
     before = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(before.st_mode):
         raise ValueError
-    record = json.loads(read_unfollowed(path, 64 * 1024, before))
+    raw = read_unfollowed(path, 64 * 1024, before)
+    try:
+        record = json.loads(raw)
+    except ValueError:
+        message = ("Compute sampling could not read the Spool update record because it is not valid JSON. "
+                   "Update or reinstall Spool to replace it and try again.")
+        optional(lambda: print(message, file=sys.stderr))
+        raise
     for place in record["places"].values():
         if not isinstance(place, dict) or place.get("kind") != "cli":
             continue

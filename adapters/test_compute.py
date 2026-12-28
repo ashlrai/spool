@@ -2218,6 +2218,19 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.main(), 0)
             self.assertEqual(json.loads(out.getvalue()), {"version": 1})
 
+    def test_an_unfinished_spool_update_record_says_how_to_replace_it(self):
+        with tempfile.TemporaryDirectory() as home:
+            folder = Path(home, ".local/share/spool/updates")
+            folder.mkdir(parents=True)
+            (folder / "auto.json").write_text('{"places":{"cli"')
+            err = io.StringIO()
+            with patch.object(m.Path, "home", return_value=Path(home)):
+                with contextlib.redirect_stderr(err):
+                    self.assertIsNone(m.optional(m.spool))
+        self.assertEqual(err.getvalue(), "Compute sampling could not read the Spool update record "
+                                         "because it is not valid JSON. Update or reinstall Spool "
+                                         "to replace it and try again.\n")
+
     def test_a_relative_home_never_reads_spool_version_from_the_current_directory(self):
         record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}}}
         previous = os.getcwd()
