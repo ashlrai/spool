@@ -14,6 +14,7 @@ import { NOTHING, draw, line, tell } from './numbers.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
+import contactForm from './contact-form.mjs'
 import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -98,7 +99,7 @@ const list = parse(read('docs/README.md')).find(block => block.type === 'table')
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
@@ -281,10 +282,10 @@ facts['works with'] = works.map(([name, about, rows]) => {
     The first page, without its middle, is the frame of all others. */
 const frame = read('site/index.html'), map = []
 facts['factory illustration'] = factoryIllustration(read('docs/images/loop.svg'))
-function page(file, address, { title, about, nodes, main, words }) {
+function page(file, address, { title, about, nodes, main, words, article = true }) {
   const name = address === '/' ? 'index' : address.slice(1), picture = words ? `/cards/${name}.png` : '/og.png'
   if (words) write(picture, card(words))
-  if (words && file !== 'docs/README.md' && file !== CHANGELOG) nodes.push({
+  if (article && words && file !== 'docs/README.md' && file !== CHANGELOG) nodes.push({
     '@type': 'TechArticle', headline: words, description: about, url: SITE + address, image: SITE + picture, inLanguage: 'en',
     ...changed[file] && { dateModified: changed[file] }, author: made, publisher: { '@id': made['@id'] }, about: { '@id': `${SITE}/#spool` },
   })
@@ -338,6 +339,17 @@ ${list.map(({ subject, pages }) => `<p>${safe(subject)}</p><ul>${pages.map(item)
 </main>`
 }
 const crumbs = (...steps) => [{ '@type': 'BreadcrumbList', itemListElement: steps.map(([name, address], i) => ({ '@type': 'ListItem', position: i + 1, name, item: SITE + address })) }]
+
+/* Contact, with its own small script and field styles, outside the home page's first load. */
+page('site/contact.md', '/contact', {
+  title: 'Contact the Spool team', words: 'Contact the Spool team', article: false,
+  about: 'Get help with implementation, deployment, commercial licensing and enterprise support for Spool.',
+  nodes: crumbs(['Spool', '/'], ['Contact the Spool team', '/contact']),
+  main: `<link rel="stylesheet" href="${named('contact.css')}">
+<main id="content">
+${contactForm}<script type="module" src="${named('contact.js')}"></script>
+</main>`,
+})
 
 const texts = new Map(['site/agents.md', ...list.flatMap(({ pages }) => pages.map(({ file }) => file))].map(file => [file, toHtml(file)]))
 for (const [file, text] of texts) {
@@ -404,7 +416,7 @@ write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
   size: `${Math.round(full.length / 1000)} KB`,
   'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status, page }) => `- ${name}: ${status ? status + '. ' : ''}${how} [Guide](${away(page, '')})`).join('\n')}`).join('\n\n'),
-  pages: list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)).join('\n'),
+  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
 const skill = read('skills/spool/SKILL.md'), skillAt = '/.well-known/agent-skills/spool/SKILL.md'

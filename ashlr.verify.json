@@ -184,6 +184,7 @@
     "release/test_release.py",
     "release/test_source.py",
     "release/test_workflows.py",
+    "site/contact.test.mjs",
     "site/page.test.mjs",
     "src/browser/grok/tests.rs",
     "src/community/cases.rs",
