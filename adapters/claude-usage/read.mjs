@@ -400,6 +400,8 @@ export async function collect(query, options, config) {
           else displaySession = eventSession;
         }
         for (const field of REPORT_FIELDS) check(!Object.hasOwn(event, field));
+        // Null says that no tool call is behind it.
+        check(!event.parent_tool_use_id);
         check(++skipped <= 256);
         continue;
       }

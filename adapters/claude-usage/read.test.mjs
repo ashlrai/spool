@@ -1363,6 +1363,26 @@ test("lines for a display never hide a report, not even before the first event",
   }
 });
 
+test("work inside a tool call is never skipped as a display line", async () => {
+  const [init, usage, result] = events();
+  const orders = (extra) => [
+    [extra, init, usage, result],
+    [init, extra, usage, result],
+    [init, usage, extra, result],
+  ];
+  const other = { type: "another", session_id: "s" };
+  for (const data of orders({ ...other, parent_tool_use_id: null })) {
+    const sample = await collect(mock([builtin], data, {}), {}, {});
+    assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  }
+  for (const bad of orders({ ...other, parent_tool_use_id: "t" })) {
+    await assert.rejects(
+      collect(mock([builtin], bad, {}), {}, {}),
+      (err) => err.constructor === Error,
+    );
+  }
+});
+
 test("API time and model use are never skipped as display lines", async () => {
   const [init, usage, result] = events();
   for (const activity of [{ total_api_duration_ms: 1 }, { model_usage: { someModel: {} } }]) {
