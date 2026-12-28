@@ -126,12 +126,12 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await expect(page.getByText('1 agent on 1 computer and 2 agents configured for cloud execution. 3 ready.')).toBeVisible()
   await expect(spot(/^This computer, 1 agent/)).toBeVisible()
   await expect(spot(/^Studio,/)).toHaveCount(0)
-  await expect(spot(/^Cloud execution target, Devin VM, launch host This computer/)).toBeVisible()
+  await expect(spot(/^Cloud execution target, Devin VM · T4, launch host This computer/)).toBeVisible()
   await expect(spot(/^Cloud execution target, Example hosted session, launch host Studio/)).toBeVisible()
   await expect(spot(/^Example hosted session, launch host Studio, Ready/)).toBeVisible()
   expect(calls).toEqual([])
-  await spot(/^Devin VM, launch host This computer/).press('Enter')
-  await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"Devin VM"')
+  await spot(/^Devin VM · T4, launch host This computer/).press('Enter')
+  await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"Devin VM · T4"')
   await expect(page.locator('.rsRow')).toHaveCount(1)
   await open('Devin')
   await expect(sheet).toContainText('Launch hostThis computer')
@@ -430,7 +430,7 @@ test('fleet map separates declared targets from measured hosts and only current 
     s.queue.away=[{id:'real-cloud',run:'real-cloud',status:'running',writer:'reviewer',updated_at:s.as_of,calling:{workers:['reviewer'],role:'writer',step:1,at:s.as_of-5},away:{number:14,title:'Cloud work',status:'A session works on it.'}} as unknown as Snapshot['queue']['jobs'][number]]
     s.queue.jobs=[{id:'unconfirmed',run:'unconfirmed',status:'running',writer:'serverless',pool_sha256:s.pool_sha256,calling:{workers:['serverless'],role:'writer',step:1,at:s.as_of},updated_at:s.as_of} as unknown as Snapshot['queue']['jobs'][number]]
   })
-  const vm=spot(/^Cloud execution target, Devin VM,/),hosted=spot(/^Cloud execution target, Example hosted session,/),serverless=spot(/^Cloud execution target, Example serverless,/),computer=spot(/^Computer use target, Example computer use,/)
+  const vm=spot(/^Cloud execution target, Devin VM · T4,/),hosted=spot(/^Cloud execution target, Example hosted session,/),serverless=spot(/^Cloud execution target, Example serverless,/),computer=spot(/^Computer use target, Example computer use,/)
   await expect(vm).toHaveAccessibleName(/Target matched/)
   await expect(hosted).toHaveAccessibleName(/Reported session/)
   await expect(serverless).toHaveAccessibleName(/Target unconfirmed/)
@@ -447,4 +447,21 @@ test('fleet map separates declared targets from measured hosts and only current 
   await expect(hosted).toHaveAccessibleName(/Target unconfirmed/)
   await expect(map.locator('svg g .tpLive')).toHaveCount(0)
   await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+})
+
+test('fleet map keeps distinct declared accelerator routes apart without claiming GPU allocation',async({page})=>{
+  await page.setViewportSize({width:840,height:650})
+  await page.clock.install()
+  const {map,spot}=await boot(page,s=>{
+    fleet(s)
+    s.workers['devin-g4']={...s.workers.devin,target:{kind:'vm',provider:'devin',accelerator:'G4'},capabilities:['G4'],observation:null}
+  })
+  await expect(map.locator('[data-target="vm"]')).toHaveCount(2)
+  const t4=spot(/^Cloud execution target, Devin VM · T4,/),g4=spot(/^Cloud execution target, Devin VM · G4,/)
+  await expect(t4).toHaveAccessibleName(/Target matched/)
+  await expect(g4).toHaveAccessibleName(/Target unconfirmed/)
+  await expect(g4).not.toHaveAttribute('data-os',/.+/)
+  await g4.click()
+  await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"Devin VM · G4"')
+  await expect(page.locator('.rsRow')).toHaveCount(1)
 })

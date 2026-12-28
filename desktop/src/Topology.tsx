@@ -29,7 +29,7 @@ function draw(rows:Row[],s:Snapshot){
   const destination=(r:Row)=>target(r)?targetLabel(target(r)!):r.host!
   const spots=new Map<string,Spot>(),wires=new Map<string,Wire>()
   const spot=(column:Spot['column'],name:string,query:string,row:Row,t?:ExecutionTarget)=>{
-    const key=column+(t?'target:'+t.kind+':'+t.provider+(column===0?'':query):query),at=spots.get(key)??{key,column,name,query,rows:[],y:0,target:t}
+    const key=JSON.stringify(t?[column,t.kind,t.provider,t.accelerator??null,column===0?'':query]:[column,query]),at=spots.get(key)??{key,column,name,query,rows:[],y:0,target:t}
     at.rows.push(row);spots.set(key,at);return at
   }
   const wire=(from:Spot,to:Spot,row:Row)=>{
