@@ -27,6 +27,9 @@ pub struct Options {
     /// Read installed connector metadata from the selected machines.
     #[arg(long)]
     pub refresh: bool,
+    /// Inspect saved Colab subscription or runtime spec JSON on stdin, offline.
+    #[arg(long, conflicts_with_all = ["refresh", "host", "fleet"])]
+    pub colab_stdin: bool,
     #[command(flatten)]
     scope: Scope,
 }
