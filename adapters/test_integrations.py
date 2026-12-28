@@ -529,6 +529,30 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.python_sdks(), scan.sdks(["mcp", "openai"]))
         self.assertEqual(substitute.call_count, 2)
 
+    def test_python_sdks_never_parse_siblings_listed_before_their_sdk(self):
+        names = [
+            f"{first}_tool_{i}-1"
+            for first in ("anthropic", "mcp", "ollama", "openai")
+            for i in range(16)
+        ]
+        names += ["mcp-1", "openai-agents-1", "xai.sdk-1"]
+        rows = [
+            SimpleNamespace(name=name + ".dist-info", is_dir=lambda **kwargs: True)
+            for name in names
+        ]
+        with (
+            patch("integrations.WINDOWS", False),
+            patch("integrations.sysconfig.get_path", return_value=os.path.abspath("site")),
+            patch("integrations.site.getusersitepackages", return_value=None),
+            patch("integrations.site.getsitepackages", return_value=[]),
+            patch("integrations.os.path.islink", return_value=False),
+            patch("integrations.os.scandir") as entries,
+            patch("integrations.re.sub", wraps=scan.re.sub) as substitute,
+        ):
+            entries.return_value.__iter__.return_value = iter(rows)
+            self.assertEqual(scan.python_sdks(), scan.sdks(["mcp", "openai-agents", "xai"]))
+        self.assertEqual(substitute.call_count, 3)
+
     def test_python_sdks_match_mixed_case_dist_info_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -347,6 +347,8 @@ def python_sdks():
     prefixes = {name.split("_")[0] for name in PYTHON}
     width = max(map(len, prefixes))
     extra = {"claude": "sdk", "google": "genai"}
+    # Only a version or an SDK's own second word can follow the first word.
+    following = (*"0123456789", *{name.split("_")[1] for name in PYTHON if "_" in name})
 
     found = set()
     markers = set()
@@ -374,6 +376,8 @@ def python_sdks():
                     continue
                 # A shared first word, as in google_cloud_*, is not enough to rewrite a name.
                 if first in extra and extra[first] not in lower:
+                    continue
+                if not lower[len(first):].lstrip("-_.").startswith(following):
                     continue
                 name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
                 name = "_".join(filter(None, name.replace("-", "_").replace(".", "_").split("_")))
