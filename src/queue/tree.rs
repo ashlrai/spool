@@ -22,6 +22,12 @@ pub(super) struct Tree {
     pub(super) hosts: Vec<String>,
 }
 
+/// One fixed history entry and its extracted binary patch.
+pub(super) struct ReplayInput {
+    id: String,
+    change: (Vec<u8>, String),
+}
+
 /// How long that may take, however busy this computer is.
 const LOOK: Duration = Duration::from_secs(60);
 
@@ -327,19 +333,45 @@ impl Tree {
         head: &str,
         last: &[String],
     ) -> Result<Option<Vec<String>>> {
-        let mut own = self.every(&format!("{base}..{head}"))?;
-        own.sort_by_key(|(change, _)| last.contains(change));
-        let own = own
-            .into_iter()
-            .map(|(change, text)| Ok((self.patch(&change, false)?, text)))
-            .collect::<Result<Vec<_>>>()?;
+        let own = self.every(&format!("{base}..{head}"))?;
+        let patches = self.step_patches(&own)?;
+        self.replay_steps(base, head, &patches, last)
+    }
+
+    /// Prepare the immutable inputs once for a search. Reordering borrows the
+    /// same binary patches, including when a dependency invalidates a hint.
+    pub(super) fn step_patches(&self, own: &[(String, String)]) -> Result<Vec<ReplayInput>> {
+        own.iter()
+            .map(|(id, text)| {
+                Ok(ReplayInput {
+                    id: id.clone(),
+                    change: (self.patch(id, false)?, text.clone()),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn replay_steps(
+        &self,
+        base: &str,
+        head: &str,
+        patches: &[ReplayInput],
+        last: &[String],
+    ) -> Result<Option<Vec<String>>> {
+        let mut order: Vec<_> = patches.iter().collect();
+        order.sort_by_key(|input| last.contains(&input.id));
         let files = |commit: &str| self.text(&["rev-parse", &format!("{commit}^{{tree}}")]);
         let none = ["commit-tree", &files(base)?, "-p", base, "-m", "No change"];
         let mut steps = vec![self.text(&none)?];
-        let made = self.stack(&steps[0], &own, false);
+        let made = self.stack_iter(
+            &steps[0],
+            order.into_iter().map(|input| &input.change),
+            false,
+        );
         self.text(&["reset", "--hard", "HEAD"])?;
         steps.extend(made?.into_iter().flatten());
-        let same = steps.len() == own.len() + 1 && files(&steps[own.len()])? == files(head)?;
+        let same =
+            steps.len() == patches.len() + 1 && files(&steps[patches.len()])? == files(head)?;
         Ok(same.then_some(steps))
     }
 
@@ -792,6 +824,15 @@ impl Tree {
         changes: &[(Vec<u8>, String)],
         tidy: bool,
     ) -> Result<Vec<Option<String>>> {
+        self.stack_iter(on, changes, tidy)
+    }
+
+    fn stack_iter<'a>(
+        &self,
+        on: &str,
+        changes: impl IntoIterator<Item = &'a (Vec<u8>, String)>,
+        tidy: bool,
+    ) -> Result<Vec<Option<String>>> {
         let (mut last, mut made) = (on.to_owned(), vec![]);
         // Nothing else stays, also not of a change that does not fit.
         let clean = |commit: &str| {
@@ -925,6 +966,48 @@ pub(super) enum Landing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_inputs_survive_a_failed_dependency_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = Tree {
+            dir: dir.path().into(),
+            branch: "fixture".into(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        tree.text(&["init", "-q"])?;
+        let file = dir.path().join("example.txt");
+        std::fs::write(&file, "base\n")?;
+        tree.text(&["add", "example.txt"])?;
+        tree.text(&["commit", "-qm", "base"])?;
+        let base = tree.head()?;
+        std::fs::write(&file, "dependency\n")?;
+        tree.text(&["commit", "-qam", "first"])?;
+        let first = tree.head()?;
+        std::fs::write(&file, "dependent change\n")?;
+        tree.text(&["commit", "-qam", "second"])?;
+        let head = tree.head()?;
+        let own = tree.every(&format!("{base}..{head}"))?;
+        let inputs = tree.step_patches(&own)?;
+        assert_eq!(inputs.len(), 2);
+        assert!(
+            tree.replay_steps(&base, &head, &inputs, &[first.clone()])?
+                .is_none()
+        );
+        assert_eq!(tree.head()?, head);
+        let steps = tree
+            .replay_steps(&base, &head, &inputs, &[])?
+            .context("valid replay")?;
+        assert_eq!(steps.len(), 3);
+        let files = |id: &str| tree.text(&["rev-parse", &format!("{id}^{{tree}}")]);
+        assert_eq!(files(&steps[1])?, files(&first)?);
+        assert_eq!(files(&steps[2])?, files(&head)?);
+        assert_eq!(tree.head()?, head);
+        assert_eq!(std::fs::read_to_string(file)?, "dependent change\n");
+        Ok(())
+    }
 
     #[test]
     fn oversized_history_keeps_the_order_and_complete_messages() -> Result<()> {
