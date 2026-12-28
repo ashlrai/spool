@@ -197,9 +197,15 @@ pub(crate) fn repeat(
     count: usize,
     mut copied: impl FnMut(),
 ) {
-    if count == 0 || range.is_empty() {
+    if count == 0 || range.start == range.end {
         return;
     }
+    assert!(
+        range.start < range.end,
+        "repeat range starts at {} and ends at {}; use a start no greater than the end",
+        range.start,
+        range.end
+    );
     let size = range.end - range.start;
     let start = text.len();
     assert!(

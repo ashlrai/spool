@@ -556,6 +556,13 @@ fn zero_repeats_of_a_reversed_empty_range_do_not_panic() {
 }
 
 #[test]
+#[should_panic(expected = "repeat range starts at 3 and ends at 2; use a start no greater than the end")]
+fn a_reversed_repeat_range_names_the_bounds_to_correct() {
+    let mut text = b"abcdef".to_vec();
+    odd::repeat(&mut text, 3..2, 1, || {});
+}
+
+#[test]
 fn repeating_an_empty_segment_does_not_copy() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;
