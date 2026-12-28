@@ -1306,11 +1306,13 @@ impl<'a> Hub<'a> {
                 last.push(change.clone());
             }
         }
-        let mut steps = self.tree.steps(&base, &d.commit, &last)?;
+        let patches = self.tree.step_patches(&made)?;
+        let mut steps = self.tree.replay_steps(&base, &d.commit, &patches, &last)?;
         if steps.is_none() && !last.is_empty() {
-            // One of the others needs them.
+            // One of the others needs them. Retry the original order without
+            // reading history or extracting the same patches again.
             last.clear();
-            steps = self.tree.steps(&base, &d.commit, &last)?;
+            steps = self.tree.replay_steps(&base, &d.commit, &patches, &last)?;
         }
         let Some(steps) = steps else {
             return Ok(None);
