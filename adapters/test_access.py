@@ -1171,6 +1171,7 @@ class Readiness(unittest.TestCase):
         is_file, real = os.path.isfile, os.stat
         # Mocked, because root can search every folder.
         for error, expected in ((PermissionError(13, "Permission denied"), UNKNOWN),
+                                (OSError(5, "Input/output error"), UNKNOWN),
                                 (FileNotFoundError(2, "No such file or directory"), MISSING)):
             def stat(path, *args, **kwargs):
                 if path == link:

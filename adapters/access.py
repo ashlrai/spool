@@ -210,10 +210,10 @@ def executable(name):
                 unreadable = unreadable or not os.access(parent, os.X_OK)
                 try:
                     os.stat(candidate)
-                except PermissionError:
-                    unreadable = True
-                except OSError:
+                except (FileNotFoundError, NotADirectoryError):
                     pass
+                except OSError:
+                    unreadable = True
         if WINDOWS and any((listed is None or folded_script in listed)
                            and os.path.isfile(parent / script) for script, folded_script in scripts):
             raise ScriptShim()
