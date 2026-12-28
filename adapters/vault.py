@@ -264,7 +264,7 @@ def prepare(keys):
         for host in key["hosts"]:
             named.setdefault(host.lower(), set()).add(key["name"])
     letters = {letter for standin in standins for letter in standin}
-    boundary = next((chr(n) for n in range(sys.maxunicode + 1) if chr(n) not in letters), None)
+    boundary = next(chr(n) for n in range(sys.maxunicode + 1) if chr(n) not in letters)
     return standins, tickets(tuple(standins)), boundary, named
 
 
@@ -317,28 +317,25 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
         return key["secret"]
 
     texts = [text for _, text, _, _ in units]
-    if boundary is None or len(texts) < 2:
-        values = [scan(lambda hit, n=n: use(hit, n), text) for n, text in enumerate(texts)]
-    else:
-        ends, widths, at = [], list(map(len, texts)), 0
-        for width in widths:
-            ends.append(at + width)
-            at += width + 1
-        index = 0
+    ends, widths, at = [], list(map(len, texts)), 0
+    for width in widths:
+        ends.append(at + width)
+        at += width + 1
+    index = 0
 
-        def swap(hit):
-            nonlocal index
-            while hit.start() >= ends[index]:
-                index += 1
-            secret = use(hit, index)
-            widths[index] += len(secret) - (hit.end() - hit.start())
-            return secret
+    def swap(hit):
+        nonlocal index
+        while hit.start() >= ends[index]:
+            index += 1
+        secret = use(hit, index)
+        widths[index] += len(secret) - (hit.end() - hit.start())
+        return secret
 
-        joined = scan(swap, boundary.join(texts))
-        values, at = [], 0
-        for width in widths:
-            values.append(joined[at:at + width])
-            at += width + 1
+    joined = scan(swap, boundary.join(texts))
+    values, at = [], 0
+    for width in widths:
+        values.append(joined[at:at + width])
+        at += width + 1
 
     reencoded = {}
     for (name, _, scheme, basic), value, key in zip(units, values, last):
@@ -659,14 +656,12 @@ class Door(BaseHTTPRequestHandler):
             (answer.reason or "").encode("latin-1", "replace"),
             *(part.encode("latin-1", "replace") for pair in kept for part in pair),
         ]
-        boundary = None
-        if len(raw) >= 2:
-            joined = b"".join(raw)
-            boundary = next(
-                (bytes((n,)) for n in range(256)
-                 if n not in joined and n not in scrub.whole.taken),
-                None,
-            )
+        joined = b"".join(raw)
+        boundary = next(
+            (bytes((n,)) for n in range(256)
+             if n not in joined and n not in scrub.whole.taken),
+            None,
+        )
         if boundary is None:
             cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
         else:
