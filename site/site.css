@@ -166,8 +166,9 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 @media (min-width: 600px) and (max-width: 900px) and (orientation: portrait) {.words .step {font-size: 20px; line-height: 1.5}}
 /* Compact navigation; footer retains links. */
 @media (max-width: 520px) {.top nav {gap: 12px}}
+@media (max-width: 380px) {.top .name {gap: 6px; font-size: 26px} .top .button {padding-inline: 12px}}
 @media (max-width: 350px) {.top nav a:not(.button):not(.star-nav) {display:none}}
-@media (max-width: 300px) {.top .name {gap: 6px; font-size: 26px} .top .button {padding-inline: 12px} .top nav .star-nav {display:none}}
+@media (max-width: 300px) {.top nav .star-nav {display:none}}
 
 .beside {display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 72px; align-items: end; padding: 0 var(--edge)}
 .change {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 0 72px; padding: 120px var(--edge); background: #3f4bd1; color: #fff}

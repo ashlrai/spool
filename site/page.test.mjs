@@ -122,7 +122,7 @@ const moving = page => page.evaluate(async () => {
 })
 
 describe('site pages', { concurrency: 6 }, () => {
-  for (const [width, colorScheme] of [[250, 'light'], [320, 'dark'], [390, 'light'], [1280, 'dark']]) test(`The GitHub star link and dated count fit at ${width}px without scripts`, () => withPage({ viewport:{width,height:844}, colorScheme, javaScriptEnabled:false }, async page => {
+  for (const [width, colorScheme] of [[250, 'light'], [320, 'dark'], [351, 'light'], [390, 'light'], [1280, 'dark']]) test(`The GitHub star link and dated count fit at ${width}px without scripts`, () => withPage({ viewport:{width,height:844}, colorScheme, javaScriptEnabled:false }, async page => {
     const star = page.locator('.star-cta')
     await expect(star).toHaveAttribute('href', 'https://github.com/ashlrai/spool')
     await expect(star).toHaveAccessibleName('Star on GitHub 9,360 stars')
