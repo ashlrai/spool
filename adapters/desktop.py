@@ -607,4 +607,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        # End quietly, as the other signals do, rather than print a traceback.
+        sys.exit(128 + signal.SIGINT)

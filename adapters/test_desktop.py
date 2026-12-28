@@ -1509,6 +1509,22 @@ class IncludedTests(unittest.TestCase):
         else:
             self.assertEqual(err.getvalue(), error + "\n")
 
+    def test_interrupted_script_exits_without_a_traceback(self):
+        import runpy
+
+        with (
+            patch("desktop.sys.argv", ["desktop.py", "devin", "--plan", "max", "--stdin"]),
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(b"{}"))),
+            patch("threading.Thread.join", side_effect=KeyboardInterrupt),
+        ):
+            try:
+                runpy.run_path(desktop.__file__, run_name="__main__")
+            except SystemExit as stopped:
+                code = stopped.code
+            except KeyboardInterrupt:
+                code = None
+        self.assertEqual(code, 128 + signal.SIGINT)
+
     def test_empty_stdin_is_named(self):
         message = (
             "No reading. Standard input contains no balance. "
