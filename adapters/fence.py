@@ -259,7 +259,7 @@ def find_bubblewrap(folders):
         return path in writable or any(parent in writable for parent in path.parents)
 
     for place in dict.fromkeys(os.environ.get("PATH", os.defpath).split(os.pathsep)):
-        if not place:
+        if not os.path.isabs(place):  # The current folder could hold a bwrap from anyone.
             continue
         place = os.path.realpath(place)
         if place in seen:

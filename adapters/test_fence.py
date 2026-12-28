@@ -738,6 +738,19 @@ class CommandTests(unittest.TestCase):
             os.close(ours)
             self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
 
+    def test_relative_path_entries_do_not_take_bubblewrap_from_cwd(self):
+        with tempfile.TemporaryDirectory() as place:
+            here, tools = (os.path.join(os.path.realpath(place), name) for name in ("here", "tools"))
+            for folder in here, tools:
+                os.mkdir(folder)
+                Path(folder, "bwrap").write_text(NO_FENCE)
+                Path(folder, "bwrap").chmod(0o755)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(here)
+            for given in ".", "../here":
+                with self.subTest(given), patch.dict(os.environ, PATH=given + os.pathsep + tools):
+                    self.assertEqual(fence.find_bubblewrap({}), os.path.join(tools, "bwrap"))
+
     def test_empty_filtered_path_does_not_look_up_bubblewrap(self):
         with tempfile.TemporaryDirectory() as place:
             room, here = (os.path.join(os.path.realpath(place), name) for name in ("room", "here"))
