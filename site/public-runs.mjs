@@ -31,7 +31,11 @@ export function publicRunReceipt(raw, sourceCommit, approvedProducers, now = Dat
   if (typeof raw !== 'string' || raw.length > MAX_BYTES || !sha(sourceCommit) ||
       !Array.isArray(approvedProducers) || !approvedProducers.length) return null
   let value
-  try { value = JSON.parse(raw) } catch { return null }
+  // A fraction can round to a safe integer, even zero. Check the original
+  // token for every v1 number (version, total and daily counts).
+  const integerToken = (_, n, context) =>
+    typeof n === 'number' && !/^\d+$/.test(context.source) ? null : n
+  try { value = JSON.parse(raw, integerToken) } catch { return null }
   if (!exactKeys(value, ['version','repository','scope','metric','consent_epoch','coverage_since_utc',
     'observed_through_utc','status','count','daily','source_code_commit','receipt_generated_at']) ||
     value.version !== 1 || value.repository !== REPOSITORY || value.scope !== SCOPE ||
@@ -60,7 +64,7 @@ export function publicRunReceipt(raw, sourceCommit, approvedProducers, now = Dat
 
 export function runMarkdown(receipt) {
   const intro = '\n\n## Observed agent runs\n\n'
-  const meaning = 'A run means one distinct job with a confirmed first dispatch. Retries, handoffs and further calls do not add another run. This is separate from the verified changes above.'
+  const meaning = 'Each job counts once, on the UTC day of its first confirmed agent execution. Retries, handoffs and resumes stay with that job. Verified changes are counted separately.'
   if (!receipt) return '\n\nA qualified public total of distinct agent runs is not available yet. Historical runs are unknown, not zero; public landed-change counts are a different measure.\n'
   const source = 'https://github.com/ashlrai/spool/blob/' + receipt.sourceCommit + '/runs.json'
   const producer = 'https://github.com/ashlrai/spool/commit/' + receipt.sourceCode
@@ -99,7 +103,7 @@ export function runGraph(receipt) {
     '<path d="M24 132H576" stroke="currentColor" opacity=".35" fill="none"/><g fill="currentColor">'+bars+'</g>'+
     '<text x="24" y="150" fill="currentColor" font-size="13">'+recent[0].day+'</text>'+
     '<text x="576" y="150" text-anchor="end" fill="currentColor" font-size="13">'+recent.at(-1).day+'</text></svg>'+
-    '<figcaption>Daily first dispatches for the latest '+recent.length+' UTC days. The table shows these days; the linked receipt contains all covered days.</figcaption></figure>'
+    '<figcaption>Daily first confirmed executions for the latest '+recent.length+' UTC days. The table shows these days; the linked receipt contains all covered days.</figcaption></figure>'
 }
 
 export function decorateRunHtml(html, receipt) {

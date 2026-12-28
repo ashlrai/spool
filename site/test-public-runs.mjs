@@ -48,6 +48,44 @@ test('a repeated receipt field cannot override scope, consent or missing evidenc
   }
 })
 
+test('only unsigned integer tokens can supply the version or a measured count', () => {
+  const raw = JSON.stringify(valid)
+  for (const [field, replacement] of [
+    ['"count":0','"count":1e-999'],
+    ['"count":0','"count":-0'],
+    ['"count":2','"count":2.0000000000000001'],
+    ['"count":7','"count":6.9999999999999999'],
+    ['"count":7','"count":7e0'],
+    ['"count":7','"count":7.0'],
+    ['"version":1','"version":1.0000000000000001'],
+  ]) {
+    const wire = raw.replace(field, replacement)
+    assert.notEqual(wire, raw)
+    assert.equal(JSON.stringify(JSON.parse(wire)), raw)
+    const receipt = publicRunReceipt(wire,branch,[producer],now)
+    assert.equal(receipt,null,replacement)
+    assert.equal(runGraph(receipt),'')
+    assert.equal(runMarkdown(receipt),runMarkdown(null))
+  }
+})
+
+test('the chart shows first confirmed executions across a UTC midnight cutoff', () => {
+  // Expected producer output: sent on the 23rd, first ran on the 24th.
+  // On the 25th the job resumed and a distinct job reused its display ID.
+  const daily = [{day:'2026-12-23',count:0},{day:'2026-12-24',count:1},{day:'2026-12-25',count:1}]
+  const first = {...valid,observed_through_utc:'2026-12-25T00:00:00Z',count:1,daily:daily.slice(0,2)}
+  assert.equal(read(first).count,1)
+  assert.equal(read({...first,count:2,daily}),null)
+  const latest = read({...valid,count:2,daily})
+  const text = runMarkdown(latest), graph = runGraph(latest)
+  assert.match(text,/\*\*2 observed runs\*\*/)
+  assert.match(text,/first confirmed agent execution/)
+  assert.match(text,/\| 2026-12-23 \| 0 \|\n\| 2026-12-24 \| 1 \|\n\| 2026-12-25 \| 1 \|/)
+  assert.match(graph,/Cumulative observed runs, 2 by the dated cutoff/)
+  assert.match(graph,/Daily first confirmed executions/)
+  assert.doesNotMatch(text+graph,/first dispatch/i)
+})
+
 test('missing or unapproved receipt exposes no number and no private values', () => {
   const text = runMarkdown(null)
   assert.match(text,/Historical runs are unknown, not zero/)
