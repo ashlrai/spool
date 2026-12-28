@@ -1008,4 +1008,81 @@ mod tests {
         assert!(tree.every("not-a-valid-ref..HEAD").is_err());
         Ok(())
     }
+
+    #[test]
+    fn later_history_batch_excludes_a_change_from_the_first_batch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = Tree {
+            dir: dir.path().into(),
+            branch: "fixture".into(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        tree.text(&["init", "-q"])?;
+        tree.text(&["commit", "--allow-empty", "-qm", "base"])?;
+        let base = tree.head()?;
+        let empty = tree.text(&["rev-parse", "HEAD^{tree}"])?;
+        let commit = |parents: &[&str], message: &str| -> Result<String> {
+            let mut args = vec!["commit-tree", &empty];
+            for parent in parents {
+                args.extend(["-p", parent]);
+            }
+            let out = tree.git(&args, message.as_bytes())?;
+            ensure!(out.success, "synthetic commit");
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+
+        let removed = commit(&[&base], "Exclude this early commit")?;
+        let order = commit(&[&removed], ORDER)?;
+        let mut messages = BTreeMap::from([(order.clone(), ORDER.to_owned())]);
+        let body = "x".repeat(16_000);
+        let mut head = order;
+        for index in 0..140 {
+            let message = format!("Change {index}\n\n{body}\nComplete ending {index}");
+            head = commit(&[&head], &message)?;
+            messages.insert(head.clone(), message);
+        }
+        let side = commit(&[&base], "Other parent")?;
+        messages.insert(side.clone(), "Other parent".into());
+        let merge = commit(&[&head, &side], &format!("Merge\n\nLeft-out: {removed}\n"))?;
+        let last = commit(&[&merge], "After the exclusion")?;
+        messages.insert(last.clone(), "After the exclusion".into());
+        let range = format!("{base}..{last}");
+        let form = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
+        let raw = tree.text(&["log", "--reverse", "-z", form, &range]);
+        assert_eq!(raw.unwrap_err().to_string(), "command output exceeds limit");
+
+        let revs = tree.text(&["rev-list", "--reverse", &range, "--"])?;
+        let ids = revs.lines().collect::<Vec<_>>();
+        assert!(ids.len() > 128);
+        assert!(ids.iter().position(|id| *id == removed).unwrap() < 128);
+        assert!(ids.iter().position(|id| *id == merge).unwrap() >= 128);
+
+        // The first batch alone cannot know the exclusion. Applying its
+        // filter before later batches would incorrectly retain this commit.
+        let (mut first, mut first_left) = (vec![], String::new());
+        tree.read_group(form, &ids[..128], &mut first, &mut first_left)?;
+        assert!(first.iter().any(|(id, _)| *id == removed));
+        assert!(!first_left.contains(&removed));
+        let (mut later, mut later_left) = (vec![], String::new());
+        tree.read_group(form, &ids[128..], &mut later, &mut later_left)?;
+        assert!(later_left.contains(&removed));
+        assert!(!later.iter().any(|(id, _)| *id == merge));
+
+        let expected = ids
+            .iter()
+            .filter_map(|id| messages.get(*id).map(|m| ((*id).to_owned(), m.clone())))
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 143);
+        assert_eq!(tree.every(&range)?, expected);
+        assert_eq!(
+            tree.made(&range)?,
+            expected
+                .into_iter()
+                .filter(|(_, m)| m != ORDER)
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
 }
