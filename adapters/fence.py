@@ -68,7 +68,7 @@ LOCAL = """(deny network-outbound mach-lookup mach-register)
 {}
 """
 # Open with and without a network. They come after the rules that close all services.
-SERVICES = """(allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))
+SERVICES = """(allow mach-lookup mach-register (global-name-regex #"^org[.]chromium[.]Chromium[.]MachPortRendezvousServer[.][0-9]+$"))
 (allow mach-lookup (global-name "com.apple.FSEvents") (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name (string-append (param "NAME") "-")))
 """

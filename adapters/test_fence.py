@@ -1952,7 +1952,7 @@ class CommandTests(unittest.TestCase):
         with patch("os.open", side_effect=OSError(errno.ENXIO, "no terminal")), patch("fence.aside"):
             argv = fence.on_mac({}, ["true"])
         rules = argv[argv.index("-p") + 1]
-        exception = '(allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))'
+        exception = '(allow mach-lookup mach-register (global-name-regex #"^org[.]chromium[.]Chromium[.]MachPortRendezvousServer[.][0-9]+$"))'
         self.assertLess(rules.index("(deny mach-register)"), rules.index(exception))
 
     def test_mach_services_are_closed_even_when_the_network_is_allowed(self):
@@ -2332,6 +2332,8 @@ attempt("", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x"
             "com.apple.nsurlsessiond", "com.apple.dnssd.service", "com.apple.SystemConfiguration.configd",
             "com.apple.SecurityServer", "com.apple.trustd.agent", "com.apple.pasteboard.1", "com.example.other")]
         others.append(("mach-register", 2, "com.example.own"))
+        others.append(("mach-lookup", 2, "com.example.MachPortRendezvousServer.1"))
+        others.append(("mach-register", 2, "com.example.MachPortRendezvousServer.1"))
         self.assertEqual(self.refused(*needed, ("mach-register", 2, meet), *others), others)
 
 
