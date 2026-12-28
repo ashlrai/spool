@@ -32,7 +32,8 @@ cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
 
 Check that `python3 --version` reports Python 3.9 or newer. On Windows use
 `python.exe --version`. Having only the `py` launcher on PATH is not enough.
-If `spool-demo` already exists, use a new name throughout this guide.
+If `spool-demo` already exists, keep it and use a new name, such as
+`spool-demo-2`, in both demo commands and the pool path in step 3.
 
 ```sh
 spool up spool-demo
@@ -87,7 +88,10 @@ Percentages come from providers. Units include local reservations.
 ```
 
 Does a row say `unavailable`? Then that reading failed, and the lines below the
-table say why and what to do. To start over, delete `spool-home` and make it again.
+table say why and what to do. After correcting the cause, try
+`spool usage --refresh` again. To make a separate factory, choose a new folder
+name and use it throughout the rest of this guide. Keep your existing factory
+and its work records.
 [Accounts and models](providers.md) has every other choice.
 
 ## 4. Take a project

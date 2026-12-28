@@ -123,7 +123,10 @@ To build it yourself with Rust 1.89:
 `cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
 
 The second line takes a few seconds, needs no account and stays on your
-computer. It prints this, and what to do next:
+computer. It uses bundled Python scripts, not a provider model. If the demo
+folder already exists, run `spool up spool-demo-2` with a new name and keep the
+old folder. In the desktop app, choose **Try offline** instead. The CLI prints
+this, and what to do next:
 
 ```diff
 Spool tried two ways to fix three small bugs.

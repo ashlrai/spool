@@ -21,6 +21,10 @@ shell is a terminal: add --json.
    curl -fsSL https://spoolsf.com/install.sh | sh
    spool up spool-demo
 
+   If spool-demo already exists, keep it and use a fresh name, such as spool-demo-2.
+   Substitute that name in the pool path in step 2. The demo uses bundled Python
+   scripts, not a model or provider account.
+
    The first one says where it put `spool`. If that is not on the path, add it. For
    the app as well, end that line with: | sh -s -- --app
    On Windows it is: irm https://spoolsf.com/install.ps1 | iex
