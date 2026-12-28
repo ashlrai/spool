@@ -420,11 +420,14 @@ impl<'a> See<'a> {
         } else {
             self.barred().remove(&Some(vec![]))
         };
-        let added = added.chain(barred.into_iter().flatten());
-        let added = added.map(|row| row["submitted_ns"].as_u64().unwrap_or(0) / 1_000_000_000);
-        let added: Vec<_> = added.collect();
-        let waiting = added.len() + q["ready_plans"].as_u64().unwrap_or(0) as usize;
-        let first = added.into_iter().min();
+        let added: Vec<_> = added.chain(barred.into_iter().flatten()).collect();
+        let plans = q["ready_plans"].as_u64().unwrap_or(0) as usize;
+        let waiting = added.len() + plans;
+        let blocked_only = plans == 0 && added.iter().all(|row| row["status"] == "blocked");
+        let first = added
+            .into_iter()
+            .map(|row| row["submitted_ns"].as_u64().unwrap_or(0) / 1_000_000_000)
+            .min();
         let run = ["queue", "work", "--all-in", "--live"];
         if waiting > 0 && q["paused"] == true {
             let flag = fs::metadata(self.state.join("queue/paused"));
@@ -445,6 +448,15 @@ impl<'a> See<'a> {
                 )
             });
         } else if waiting > 0 && !working {
+            let (ask, why) = if blocked_only {
+                (
+                    "Start the queue to recheck blocked jobs?",
+                    "The queue is stopped and these jobs are recorded as blocked. Starting it may \
+                     recheck them; it does not establish an eligible route. See Queue for their reasons.",
+                )
+            } else {
+                ("Start the agents?", "Jobs wait, and nobody works on them.")
+            };
             out.push(Entry {
                 waiting,
                 since: first,
@@ -452,12 +464,7 @@ impl<'a> See<'a> {
                     Answer::open("Start them", "work", &run),
                     Answer::go("Not now"),
                 ],
-                ..Entry::new(
-                    "start",
-                    &first.unwrap_or(0).to_string(),
-                    "Start the agents?",
-                    "Jobs wait, and nobody works on them.",
-                )
+                ..Entry::new("start", &first.unwrap_or(0).to_string(), ask, why)
             });
         }
         for (name, why, queue) in service::failing(self.state) {
