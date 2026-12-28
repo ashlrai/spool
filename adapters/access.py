@@ -625,7 +625,9 @@ if __name__ == "__main__":
             closed_pipe(kind, error.strerror or str(error))
 
     helping = sys.argv[1:] in (["-h"], ["--help"])
-    if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
+    # Positions only: a rejected argument can be private.
+    wrong = [str(i) for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)]
+    if helping or wrong:
         names = ", ".join(COMMANDS)
         checks = ", ".join(tool + " " + " ".join(args) for tool, (args, _) in COMMANDS.items())
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
@@ -654,7 +656,8 @@ if __name__ == "__main__":
             write("usage", lambda: usage)
             raise SystemExit(0)
         with suppress(OSError, ValueError):
-            print("No programs were checked: names must start with a lowercase letter and contain "
+            print(f"No programs were checked: not a valid name in argument {', '.join(wrong)}. "
+                  "Correct it and run access.py again. Names must start with a lowercase letter and contain "
                   "only lowercase letters, digits or hyphens, up to 32 characters.", file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)

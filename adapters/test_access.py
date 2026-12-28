@@ -2357,6 +2357,14 @@ class Readiness(unittest.TestCase):
         self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
+    def test_invalid_names_are_reported_by_position(self):
+        proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", "PRIVATE", "claude", "-x"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stdout, b"")
+        self.assertIn(b"not a valid name in argument 2, 4. Correct it and run access.py again.", proc.stderr)
+        self.assertNotIn(b"PRIVATE", proc.stderr)
+
     def test_help_flag_prints_usage_and_exits_cleanly(self):
         for flag in ("-h", "--help"):
             proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, flag],
