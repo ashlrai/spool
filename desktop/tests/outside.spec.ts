@@ -103,11 +103,11 @@ test('the pool shows outside sessions beside what Spool may use, even for an acc
   await page.addInitScript(()=>localStorage.setItem('spool.layout',JSON.stringify({version:2,rail:'open',wide:180})))
   await demo(page,{snapshot,outside:{...beside,sessions:[...beside.sessions,{...first,id:'chat-3',title:'Check the catalog',agents:0,steered:false}]}})
   const pool=page.getByRole('region',{name:'Resource pool'}),row=pool.getByRole('button',{name:/^Claude subscription, off/})
-  await expect(row).toHaveAccessibleName(/off, Up to 80%\. You work here, 3 agents/)
+  await expect(row).toHaveAccessibleName(/off, Up to 80%\. Recent sessions, 3 agents/)
   await expect(row.getByText('Up to 80%',{exact:true})).toBeVisible()
-  await expect(row.getByText('You work here 3',{exact:true})).toBeVisible()
-  await expect(pool.getByRole('button',{name:/^Codex subscription/})).toContainText('You were here')
-  await expect(pool.getByRole('button',{name:/^Grok subscription/})).not.toHaveAccessibleName(/You (work|were) here/)
+  await expect(row.getByText('Recent sessions 3',{exact:true})).toBeVisible()
+  await expect(pool.getByRole('button',{name:/^Codex subscription/})).toContainText('Past sessions')
+  await expect(pool.getByRole('button',{name:/^Grok subscription/})).not.toHaveAccessibleName(/(Recent|Past) sessions/)
   expect(await row.locator('.may > span').evaluateAll(parts=>parts.every(part=>{
     const a=part.getBoundingClientRect(),b=part.parentElement!.getBoundingClientRect()
     return a.left>=b.left&&a.right<=b.right+1
@@ -116,6 +116,7 @@ test('the pool shows outside sessions beside what Spool may use, even for an acc
   await row.hover()
   await expect(tip).toContainText('Up to 80%')
   await expect(tip).toContainText(first.title??first.folder)
+  await expect(tip).toContainText('Outside Spool; exact account not verified.')
   await expect(tip).toContainText('Check the catalog')
   await page.getByRole('button',{name:'Collapse sidebar'}).click()
   await expect(row).toHaveText('')
@@ -130,7 +131,7 @@ test('the fleet map shows what the person does with an account beside what Spool
   await demo(page,{outside:{...beside,sessions:[claude,{...codex,seen:claude.seen,working:true,agents:2}]}})
   // Spool cannot use Codex now, and the person works there all the same. Both can be read.
   await expect(card('Codex subscription').locator('small')).toHaveText('LimitedYou2')
-  await expect(card('Codex subscription')).toHaveAttribute('title',/Limited until .*, You work here, shop, Codex in a terminal, For 1h 0m, last sign .*, 2 agents of its own at work/)
+  await expect(card('Codex subscription')).toHaveAttribute('title',/Limited until .*, Recent sessions, shop, Codex in a terminal, For 1h 0m, last sign .*, 2 agents of its own at work/)
   await expect(own).toHaveCount(1)
   // Where a job of Spool runs, its thread is there already, and the card names both.
   await expect(card('Claude subscription').locator('small')).toHaveText('WorkingYou3')
@@ -143,6 +144,25 @@ test('the fleet map shows what the person does with an account beside what Spool
   expect(new Set(parts.map(p=>Math.round(p.top))).size).toBe(1)
   await page.setViewportSize({width:820,height:1400})
   expect(await cut()).toBe(0)
+})
+
+test('a stopped observer cannot keep a stale session or its agents live',async({page})=>{
+  const [first,second]=beside.sessions
+  const snapshot={...calm.snapshot,accounts:calm.snapshot.accounts!.filter(a=>a.kind!=='Organization')}
+  await page.setViewportSize({width:681,height:930})
+  await page.addInitScript(()=>localStorage.setItem('spool.layout',JSON.stringify({version:2,rail:'open',wide:180})))
+  await demo(page,{snapshot,outside:{...beside,sessions:[
+    {...first,seen:first.seen-3600,agents:3,working:true},
+    {...second,seen:second.seen+3600,agents:2,working:true}
+  ]}})
+  const pool=page.getByRole('region',{name:'Resource pool'})
+  const claude=pool.getByRole('button',{name:/^Claude subscription/}),codex=pool.getByRole('button',{name:/^Codex subscription/})
+  await expect(claude).toHaveAccessibleName(/Past sessions/)
+  await expect(claude).not.toHaveAccessibleName(/Past sessions, 3 agents/)
+  await expect(codex).not.toHaveAccessibleName(/sessions/)
+  await expect(page.locator('.tpMap .tpYou')).toHaveCount(0)
+  await claude.hover()
+  await expect(page.getByRole('tooltip')).toContainText('3 agents last reported')
 })
 
 test('a session without a sign of life leaves the account on the map as it is',async({page})=>{
