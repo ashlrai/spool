@@ -11,7 +11,7 @@ import type { App } from './useSpool'
 import { Empty, MetricBar, Spin, useMore, WorkerLabel } from './ui'
 import './improve.css'
 
-type Change={job:string;area:string;angle:string;at:number;state:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string;fault?:string;repairs?:string}
+type Change={job:string;area:string;angle:string;at:number;state:string;queue_status?:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string;fault?:string;repairs?:string}
 type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null}
 type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number}}
@@ -81,7 +81,7 @@ function Flow({row,today}:{row:Loop;today:number}){
   const {waits}=row.delivery, first=row.open.filter(item=>item.state==='judging').length, reads=first+(row.unread?.changes??0), wrong=row.faults?.open
   return <ol className="imFlow" aria-label="The way of a change">
     {steps.map(([state,label,says])=>{
-      const areas=row.open.filter(item=>item.state===state).map(item=>item.area)
+      const areas=row.open.filter(item=>item.state===state&&item.queue_status!=='blocked').map(item=>item.area)
       return <li key={state} className={areas.length?'now':''} title={says}><h2>{label}</h2><b>{areas.length}</b>
         {areas.length>0&&<small title={areas.join(', ')}>{areas.slice(0,3).join(', ')}{areas.length>3&&' and '+(areas.length-3)+' more'}</small>}</li>})}
     <li className={today?'done':''} title="It is a commit of its own, and the next change builds on it."><h2>Landed today</h2><b>{today}</b>
@@ -95,7 +95,9 @@ function Flow({row,today}:{row:Loop;today:number}){
 function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
   const {stage,why}=row.delivery, stuck=stage==='failing'||stage==='closed'||(why&&stage!=='checking')
   const blocked=row.blocked_context?.[0]
+  const generic=row.open.filter(item=>item.queue_status==='blocked'&&!row.blocked_context?.some(context=>context.job===item.job))
   return <div className="imHolds" role="status">
+    {generic.length>0&&<p className="hint warn"><strong>{count(generic.length,'request')} waiting for an eligible route.</strong> No worker has begun {generic.length===1?'it':'them'}. See the queue for the latest reason.</p>}
     {blocked&&<p className="hint warn"><strong>{blocked.area}</strong> waits. Last queue receipt for <code>{blocked.job}</code>: {blocked.why} {blocked.guidance}{(row.blocked_context?.length??0)>1&&<> {row.blocked_context!.length-1} more oversized requests wait.</>}</p>}
     {row.trouble&&<p className="hint warn">{row.trouble}. Run <code>spool check</code> in the project to see why. Spool tries again every five minutes.</p>}
     {stuck&&<p className="hint warn">Nothing goes out to GitHub for now. {why?why.replace(/^./,c=>c.toUpperCase()).replace(/\.?$/,'. '):''}{stage==='failing'?<>The next request asks for a repair, which goes on top of {link||'the same pull request'}.</>

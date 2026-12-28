@@ -1785,7 +1785,7 @@ impl Round<'_> {
 // An observation cannot be permission to cancel or replace its frozen request.
 const CONTEXT_WAIT: &str = "The request is frozen and still reserves its area. A running improvement loop reads its program once. A narrower program only affects new requests; review the old job and preserve its checks and intent before replacing it.";
 
-fn blocked_context(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Value>> {
+fn blocked_routes(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Value>> {
     let writing = || progress.log.iter().filter(|c| c.state == State::Writing);
     match writing().take(33).count() {
         0 => return Some(vec![]),
@@ -1821,21 +1821,26 @@ fn blocked_context(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Va
         {
             continue;
         }
-        let Some(why) = entry
+        let context = entry
             .why
             .as_deref()
-            .and_then(crate::engine::compact_input_size)
-        else {
-            continue;
-        };
+            .and_then(crate::engine::compact_input_size);
         // A record, even an unreadable or orphaned one, makes this inconclusive.
         match fs::symlink_metadata(run_dir(q.state, &entry.run).ok()?) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Ok(_) => continue,
             Err(_) => return None,
         }
+        let why = context
+            .as_deref()
+            .unwrap_or("No eligible route at the last queue reading.");
+        let guidance = if context.is_some() {
+            CONTEXT_WAIT
+        } else {
+            "No worker has begun this request. See its queue status for why it waits."
+        };
         rows.push(json!({"job":entry.id,"area":change.area,"why":why,
-            "observed_at":entry.updated_at,"guidance":CONTEXT_WAIT}));
+            "observed_at":entry.updated_at,"guidance":guidance,"context":context.is_some()}));
         if rows.len() == 32 {
             break;
         }
@@ -1843,23 +1848,45 @@ fn blocked_context(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Va
     Some(rows)
 }
 
+fn context_rows(rows: &[Value]) -> Vec<Value> {
+    rows.iter()
+        .filter(|row| row["context"] == true)
+        .map(|row| {
+            let mut row = row.clone();
+            row.as_object_mut()
+                .expect("route observation")
+                .remove("context");
+            row
+        })
+        .collect()
+}
+
+fn blocked_context(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Value>> {
+    blocked_routes(q, progress, pool)
+        .as_deref()
+        .map(context_rows)
+}
+
 fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool: &Pool) {
-    let rows = blocked_context(q, progress, pool);
-    // CLI and existing consumers of open.why see the same explicit reason.
+    let rows = blocked_routes(q, progress, pool);
+    // The improvement phase is still writing, but it is not an active writer.
+    // Keep phase and queue status separate and never change a frozen request.
     if let Some(rows) = &rows
         && let Some(open) = report["open"].as_array_mut()
     {
         for row in rows {
             if let Some(c) = open.iter_mut().find(|c| c["job"] == row["job"]) {
+                c["queue_status"] = json!("blocked");
                 c["why"] = json!(format!(
-                    "{} {CONTEXT_WAIT}",
-                    row["why"].as_str().unwrap_or_default()
+                    "{} {}",
+                    row["why"].as_str().unwrap_or_default(),
+                    row["guidance"].as_str().unwrap_or_default()
                 ));
             }
         }
     }
     // Null means no reliable observation, not an assertion of no blockers.
-    report["blocked_context"] = json!(rows);
+    report["blocked_context"] = json!(rows.as_deref().map(context_rows));
 }
 
 /// The runner holds `lock`. Another process sees that and knows the loop is up.
