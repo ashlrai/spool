@@ -461,9 +461,9 @@ def serve(folders, room, bwrap=None):
             written.clear()
 
     def shortened(value):  # The agent knows what it sent. To read all of it again only costs it room.
-        shown = repr(value)
         if isinstance(value, str):
-            return shown if len(value) <= 100 else repr(value[:100]) + "..."
+            return repr(value[:100]) + "..." * (len(value) > 100)
+        shown = repr(value)
         return shown if len(shown) <= 100 else shown[:100] + "..."
 
     def frozen(value):

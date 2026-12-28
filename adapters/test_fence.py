@@ -1035,6 +1035,30 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(method["error"]["code"], -32601)
             self.assertIn("Use initialize, ping, tools/list, or tools/call.", method["error"]["message"])
 
+    def test_only_the_shown_start_of_a_long_name_is_quoted(self):
+        quoted = 0
+
+        class Counted(str):
+            def __getitem__(self, part):
+                return Counted(super().__getitem__(part))
+
+            def __repr__(self):
+                nonlocal quoted
+                quoted += len(self)
+                return super().__repr__()
+
+        long = Counted("x" * 100000)
+        frames = dict(id=1, method="tools/call", params=dict(name=long)), dict(id=2, method=long)
+        said = io.StringIO()
+        with patch("json.loads", side_effect=frames), patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[b"tool\nmethod\n", b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(quoted, 200)
+        answers = said.getvalue().splitlines()
+        self.assertEqual(len(answers), 2)
+        for answer in answers:
+            self.assertIn("'" + "x" * 100 + "'...", answer)
+
     def test_a_name_of_100_characters_is_answered_in_full(self):
         name = "x" * 100
         frames = (dict(id=1, method="tools/call", params=dict(name=name, arguments=dict(command="true"))),
