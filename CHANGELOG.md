@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.39 (2026-12-28)
+
+Spool keeps the Home view honest about persistent activity and preserves active factory leases during update checks.
+
+### Repaired
+
+- Use recent persistent-agent evidence consistently in Home, so expired or unconfirmed reports do not hide waiting jobs.
+- Preserve the registration of a moved pool until its live factory locks are clear, and let the updater observe those locks without cleaning the registry.
+
 ## v0.1.38 (2026-12-28)
 
 Spool makes the Home view more efficient and makes resource observations easier to understand.
