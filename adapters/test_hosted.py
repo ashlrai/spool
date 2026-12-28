@@ -2133,7 +2133,9 @@ class ServiceTests(unittest.TestCase):
         self.job["commit"] = "refs/heads/evil"
         said = self.say("grok", "start")
         self.assertEqual(said["state"], "refused")
-        self.assertIn("commit", said["why"])
+        self.assertIn("commit is not a full hash", said["why"])
+        self.assertIn("git rev-parse <ref>", said["why"])
+        self.assertIn("use the full commit hash in the commit field", said["why"])
         self.assertEqual(self.asked, [])
 
     def test_a_grok_session_opens_the_pull_request_and_begins_once(self):

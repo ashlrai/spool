@@ -585,7 +585,8 @@ def grok(method, path, body=None):
 def grok_start(args, job):
     commit = job["commit"]
     if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit):
-        raise Refused("The commit is not a full hash.")
+        raise Refused("The job's commit is not a full hash. Run `git rev-parse <ref>` in the job's repository "
+                      "and use the full commit hash in the commit field.")
     commit = commit.lower()
     remote = "https://github.com/" + repository(job["remote"]).casefold()
     # The same job always has the same identity, so it cannot begin twice.
