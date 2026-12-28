@@ -1420,6 +1420,16 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(len({id(name) for name in names}), 1)
         self.assertEqual(glm_usage.short_string.cache_info().maxsize, 32)
 
+    def test_provider_text_is_not_retained_after_its_response(self):
+        glm_usage.short_string.cache_clear()
+        self.addCleanup(glm_usage.short_string.cache_clear)
+        raw = json.dumps(envelope(SHORT)).encode()
+        self.assertEqual(len(glm_usage.limits(raw)), 1)
+        self.assertEqual(glm_usage.short_string.cache_info().currsize, 0)
+        with self.assertRaises(json.JSONDecodeError):
+            glm_usage.limits(raw + b"{")
+        self.assertEqual(glm_usage.short_string.cache_info().currsize, 0)
+
     def test_repeated_field_names_are_kept_once(self):
         field = "modelCode"
         keys = [(field + str(count))[:len(field)] for count in range(100)]

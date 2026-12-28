@@ -301,6 +301,7 @@ def limits(raw):
         raise QuotaError("The quota response is too deeply nested. " + RETRY_FETCH)
     finally:
         LONG_REALS.reset(scope)
+        short_string.cache_clear()  # Provider text must not outlive its response.
     require(isinstance(data, dict))
     # Only a reply with a code may omit success. JSON cannot produce Ellipsis.
     default = ...
