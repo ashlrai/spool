@@ -301,7 +301,7 @@ export function modelName(id:string){
 const targetKinds={hosted_session:'hosted session',vm:'VM',serverless:'serverless',computer:'computer use'}
 export function targetLabel(target:ExecutionTarget){
   const provider=Object.hasOwn(providers,target.provider)?providers[target.provider]:pretty(target.provider)
-  return provider+' '+targetKinds[target.kind]
+  return provider+' '+targetKinds[target.kind]+(target.accelerator?' · '+target.accelerator:'')
 }
 export function otherCapabilities(w:Worker){
   return w.capabilities.filter(c=>c!==w.target?.accelerator)
