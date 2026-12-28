@@ -498,24 +498,21 @@ def write_report(data):
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except (OSError, ValueError) as error:
-        if isinstance(error, OSError) and error.errno in (
-                errno.EACCES, errno.EPERM, errno.EROFS, errno.EFBIG,
-                errno.ENOSPC if WINDOWS else errno.EIO, getattr(errno, "ENXIO", errno.ENOSPC),
-                errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC), getattr(errno, "ESTALE", errno.ENOSPC)):
+        # A name this platform lacks stays text and matches no error.
+        refusals = {getattr(errno, name, name): advice for names, advice in (
+            ("ENOSPC", "; free space on the output device and run it again"),
+            ("EACCES EPERM EROFS", "; choose an output destination you can write to and run it again"),
+            ("ESTALE", " because the output file handle is stale; reopen the output destination and run it again"),
+            ("ENXIO" if WINDOWS else "EIO ENXIO", " because the output device failed or its terminal closed; choose another output destination and run it again"),
+            ("EFBIG", "; choose an output destination with a higher file size limit and run it again"),
+            ("EDQUOT", " because the disk quota is exhausted; free space within your quota or ask for a higher quota, then run it again"),
+        ) for name in names.split()}
+        advice = refusals.get(getattr(error, "errno", None))
+        if advice:
             try:
                 sys.stdout.close()  # Or shutdown retries the write and exits with 120.
             except OSError: pass
-            if error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
-                sys.exit("cloud inventory could not write its report; choose an output destination you can write to and run it again")
-            elif error.errno == getattr(errno, "ESTALE", None):
-                sys.exit("cloud inventory could not write its report because the output file handle is stale; reopen the output destination and run it again")
-            elif error.errno in (errno.EIO, errno.ENXIO):
-                sys.exit("cloud inventory could not write its report because the output device failed or its terminal closed; choose another output destination and run it again")
-            elif error.errno == errno.EFBIG:
-                sys.exit("cloud inventory could not write its report; choose an output destination with a higher file size limit and run it again")
-            elif error.errno == getattr(errno, "EDQUOT", None):
-                sys.exit("cloud inventory could not write its report because the disk quota is exhausted; free space within your quota or ask for a higher quota, then run it again")
-            sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
+            sys.exit("cloud inventory could not write its report" + advice)
         # Windows can report a closed pipe as an invalid argument on flush.
         timed_out = isinstance(error, TimeoutError)
         unreachable = getattr(error, "errno", -1) in [
