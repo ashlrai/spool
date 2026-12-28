@@ -993,6 +993,13 @@ test('maintenance separates a queue hold receipt from the last completed run',as
   await expect(receipt).toContainText('Reported deadline:')
   await expect(receipt).toContainText('does not establish which maintenance step is running')
   await expect(button(schedule,'Run maintenance')).toBeEnabled()
+  // The rest of the desktop stops treating the queue as current after 30s.
+  await page.clock.fastForward(31000)
+  await expect(receipt).toContainText('Last queue reading reported an update hold. Current hold status is unknown.')
+  await expect(receipt).not.toContainText('New work waits.')
+  await expect(receipt).toContainText('Reported deadline:')
+  s.as_of=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  await soon(page,expect=>expect(receipt).toContainText('Queue reports an update hold. New work waits.'))
   fixture.readLost=true
   await soon(page,expect=>expect(receipt).toContainText('Last queue reading reported an update hold. Current hold status is unknown.'))
   fixture.readLost=false
@@ -1004,9 +1011,16 @@ test('maintenance separates a queue hold receipt from the last completed run',as
   await soon(page,expect=>expect(receipt).toContainText('No update hold in the last queue reading.'))
   await expect(receipt).not.toContainText('Reported deadline:')
   // Cached, successful-looking readings still age instead of promising that no hold exists.
-  await page.clock.fastForward(70000)
-  await expect(receipt).toContainText('Queue update hold status unavailable.')
-  await expect(receipt).not.toContainText('No update hold')
+  await page.clock.fastForward(31000)
+  await expect(receipt).toContainText('Last queue reading reported no update hold. Current hold status is unknown.')
+  await expect(receipt).not.toContainText('No update hold in the last queue reading.')
+  await page.clock.fastForward(40000)
+  await expect(receipt).toContainText('Last queue reading reported no update hold. Current hold status is unknown.')
+  // A malformed deadline does not supply a historical or current hold claim.
+  s.as_of=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  s.queue.hold={reason:'update',until:0}
+  await soon(page,expect=>expect(receipt).toContainText('Queue update hold status unavailable.'))
+  await expect(receipt).not.toContainText('Reported deadline:')
   expect(fixture.calls.filter(c=>c.op==='maintain'||c.op==='maintenance'||c.op==='restart'||c.op==='work'||c.op==='updateItself')).toEqual([])
 })
 
