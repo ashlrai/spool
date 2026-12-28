@@ -386,6 +386,16 @@ class VaultTests(unittest.TestCase):
                 self.assertFalse(self.mark.exists())
                 self.assertFalse(hasattr(self.service, "seen"))
 
+    def test_an_empty_key_is_named_and_not_sent(self):
+        self.door.RequestHandlerClass.keys[0]["secret"] = ""
+        reply = self.ask(Authorization=f"Bearer {TICKET}")
+        body = json.loads(reply.read())
+        self.assertEqual(reply.status, 500)
+        self.assertIn("the key saved as KEY is empty, so nothing was sent", body["error"])
+        self.assertIn("ask the operator to save it again and restart the vault", body["error"])
+        self.assertFalse(self.mark.exists())
+        self.assertFalse(hasattr(self.service, "seen"))
+
     def test_a_mark_symlink_does_not_touch_another_file(self):
         other = Path(self.folder.name, "other")
         other.write_bytes(b"")

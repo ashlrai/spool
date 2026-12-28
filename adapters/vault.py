@@ -307,6 +307,8 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
                     else f"{key['name']} has no allowed hosts, so nothing was sent; ask the operator to allow {host} for it and restart the vault"
                 )
                 raise Refused(403, why)
+            if not key["secret"]:
+                raise Refused(500, f"the key saved as {key['name']} is empty, so nothing was sent; ask the operator to save it again and restart the vault")
             checked.add(id(key))
             used.append(key)
         if id(key) not in seen[n]:
