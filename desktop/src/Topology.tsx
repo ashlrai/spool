@@ -113,11 +113,11 @@ function ComputerTip({name,sample,reading,runs}:{name:string;sample:ComputeSampl
 }
 
 function MapSpot({n,i,active,query,s,now,used,sample,reading,slim,at,faded,say,onPick,setOver,setActive}:{
-  n:Spot;i:number;active:number;query:string;s:Snapshot;now:number;used:boolean
+  n:Spot;i:number;active:string|null;query:string;s:Snapshot;now:number;used:boolean
   sample:ComputeSample|null;reading:Reading
   slim:boolean;at:{x:number;width:number};faded:string
   say:(n:Spot)=>{mode:Mode;state:string;brief:string;text:string;since?:string;bad?:Row[];own?:{words?:string;say?:string;agents:number;tip?:ReactNode}}
-  onPick:(query:string)=>void;setOver:(n:Spot|null)=>void;setActive:(i:number)=>void
+  onPick:(query:string)=>void;setOver:(n:Spot|null)=>void;setActive:(key:string)=>void
 }){
   const {mode,state,brief,text,since,bad=[],own:you}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
   const [first]=n.rows,own=first.kind==='local'
@@ -136,10 +136,10 @@ function MapSpot({n,i,active,query,s,now,used,sample,reading,slim,at,faded,say,o
     :[n.name,tool,state,text,since,look,you?.words,you?.say].filter(Boolean).join(', ')
   const tip=useTip(()=>target?<div className="accountTip"><header><Icon size={20}/><span><b>{n.name}</b><small>{targetKind}</small></span></header><p>{state}. {text}. Launch host: {launches}. The route is declared by the pool. A reported session belongs to its worker; its actual provider machine and capacity are not observed.</p></div>:n.column===0?<ComputerTip name={n.name} sample={sample} reading={reading} runs={agents(n.rows.length)}/>
     :<AccountTip s={s} a={account!} now={now} used={used} outside={you?.tip}/>,!(n.column===0||account))
-  return <button data-spot={i} data-os={os??undefined} data-target={target?.kind} tabIndex={i===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
+  return <button data-spot={i} data-os={os??undefined} data-target={target?.kind} tabIndex={n.key===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
     style={{left:at.x,top:n.y,width:at.width}} aria-pressed={!!query&&query===n.query}
     aria-label={[target?targetKind+', '+n.name:n.column===2?first.model:n.name,model,tool,n.column===1?(n.target?'launch host '+launches:'on '+(on.size>1?on.size+' computers':first.host)):target?'launch host '+launches:'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!target&&!known?(reading?.label??notRead).toLowerCase():'',you?.words,you?.say].filter(Boolean).join(', ')}
-    title={title} {...tip} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
+    title={title} {...tip} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(n.key);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
     {!n.column&&slim?null:n.column===0?(os?<Brand id={os} size={16}/>:<Icon size={16}/>):n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={n.column===1?20:16}/>:<Icon size={n.column===1?20:16}/>}
     <span><b>{n.column===0?(model??n.name):n.name}</b>{n.column===0&&!target&&(model||!known)?<small>{model?(!known?(reading?.label??notRead)+', ':'')+n.name:reading?.label??notRead}{text&&!slim&&<>, <i>{text}</i></>}</small>
       :(state||text||you)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{you?brief.replace(/ until .*/,''):brief}</em>}{you?<><em className="blue"><Dot tone="blue"/>You</em>{you.agents>0&&!slim&&<em><Bot size={12}/>{you.agents}</em>}</>:text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
@@ -194,7 +194,8 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
     return own?.live?[[r.key,own] as const]:[]
   })),[rows,outside,s,app.now])
   const [box,width]=useWidth<HTMLDivElement>(900)
-  const [active,setActive]=useState(0),[over,setOver]=useState<Spot|null>(null),[open,setOpen]=useState(false)
+  const [active,setActive]=useState<string|null>(null),[over,setOver]=useState<Spot|null>(null),[open,setOpen]=useState(false)
+  const activeSpot=spots.find(n=>n.key===active)?.key??spots[0]?.key??null
   const {data:compute,error:computeError}=useReport<ComputeReport>(app,{op:'compute',refresh:false},15000)
   const place=columns(width,spots.some(n=>n.column===2),shared),mid=height/2,slim=width<700
   const live=rows.filter(r=>r.mode==='working'),used=new Set<Mode>(rows.map(r=>r.mode==='busy'?'ready':r.mode))
@@ -221,10 +222,13 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
       since:jobs.length===1?'for '+duration(s.as_of-jobs[0].calling!.at):''}
   }
   function keys(e:KeyboardEvent){
-    const from=spots[active],side=({ArrowRight:1,ArrowLeft:-1} as Record<string,number>)[e.key]??0,step=({ArrowDown:1,ArrowUp:-1} as Record<string,number>)[e.key]??0
+    // The focused node may have moved to a new index while the fleet refreshed.
+    // The central Spool button is not part of the roving map navigation.
+    const at=Number((e.target as HTMLElement).closest<HTMLElement>('[data-spot]')?.dataset.spot)
+    const from=spots[at],side=({ArrowRight:1,ArrowLeft:-1} as Record<string,number>)[e.key]??0,step=({ArrowDown:1,ArrowUp:-1} as Record<string,number>)[e.key]??0
     if(!from||(!side&&!step))return
     e.preventDefault()
-    const next=side?spots.findIndex(n=>n.column===from.column+side&&n.rows.some(r=>from.rows.includes(r))):spots[active+step]?.column===from.column?active+step:-1
+    const next=side?spots.findIndex(n=>n.column===from.column+side&&n.rows.some(r=>from.rows.includes(r))):spots[at+step]?.column===from.column?at+step:-1
     if(next>=0)box.current!.querySelector<HTMLElement>('[data-spot="'+next+'"]')?.focus()
   }
   return <div className="tpMap">
@@ -255,7 +259,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
             :!host?.sample?{label:notRead,detail:unread}
             :host.sample.observed_at>app.now?{label:'Clock ahead',detail:'Observation time is ahead of this clock.'}
             :!freshCompute(host,app.now)?{label:'Last reading',detail:'The last machine reading is historical.'}:null
-          return <MapSpot key={n.key} n={n} i={i} active={Math.min(active,spots.length-1)} query={query} s={s} now={app.now} used={false}
+          return <MapSpot key={n.key} n={n} i={i} active={activeSpot} query={query} s={s} now={app.now} used={false}
             sample={host?.sample??null} reading={reading}
             slim={slim} at={at(n)} faded={faded(n.rows)} say={say} onPick={onPick} setOver={setOver} setActive={setActive}/>
         })}

@@ -308,6 +308,39 @@ test('sixty agents fit one map with one tab stop, arrow keys and a filter',async
   expect(errors).toEqual([])
 })
 
+test('fleet map retains its focused node when a refreshed fleet inserts an earlier host',async({page})=>{
+  await page.setViewportSize({width:840,height:650})
+  await page.clock.install()
+  const {errors,map,spot,snapshot}=await boot(page,s=>{
+    fleet(s)
+    const base=s.workers.cli
+    s.workers=Object.fromEntries(Array.from({length:60},(_,i)=>['codex-'+i,{...base,provider:'codex',model:'gpt-'+i%7,
+      peer:i%5?'box-'+i%5:null}]))
+  })
+  const host=spot(/^box-3,/),tool=spot(/^Codex, on box-3,/)
+  await host.focus()
+  const old=await host.getAttribute('data-spot')
+  await expect(host).toHaveAttribute('tabindex','0')
+  // A new worker on an earlier-sorted host shifts every following map index.
+  snapshot.workers.earlier={...snapshot.workers['codex-1'],peer:'box-0'}
+  snapshot.as_of=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  await page.clock.fastForward(6000)
+  await expect(spot(/^box-0,/)).toBeVisible()
+  await expect(host).not.toHaveAttribute('data-spot',old!)
+  await expect(host).toBeFocused()
+  await expect(host).toHaveAttribute('tabindex','0')
+  await expect(map.locator('[data-spot][tabindex="0"]')).toHaveCount(1)
+  await page.keyboard.press('ArrowRight')
+  await expect(tool).toBeFocused()
+  await expect(tool).toHaveAttribute('tabindex','0')
+  const central=map.getByRole('button',{name:/^Spool, .*Open the queue/})
+  await central.focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(central).toBeFocused()
+  await expect(tool).toHaveAttribute('tabindex','0')
+  expect(errors).toEqual([])
+})
+
 test('in a large fleet a tool has one card that says where it runs and how many need a look',async({page})=>{
   const {errors,map,spot}=await boot(page,s=>{
     fleet(s)
