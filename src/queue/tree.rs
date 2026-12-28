@@ -138,6 +138,13 @@ impl Tree {
             }
         }
         let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
+        // With -q, Git exits 1 for a detached HEAD, but other failures (for
+        // example an unreadable worktree) do not establish a detached state.
+        ensure!(
+            on.success || (on.code == Some(1) && on.stdout.is_empty()),
+            "cannot read Spool's own worktree branch in {}. Preserve that folder and check that Git can read it",
+            tree.dir.display()
+        );
         let on = String::from_utf8_lossy(&on.stdout);
         let on = match on.trim() {
             "" => "no branch",
