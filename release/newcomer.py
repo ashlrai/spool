@@ -101,6 +101,9 @@ STEPS = {
 TITLE = "What people install does not work on every system"
 # The issue shows no more characters of one log, so result.json keeps no more.
 MOST = 2000
+# The names we make up for a container and a directory. Without their random part,
+# the same failure has the same log on every system, and the issue shows it once.
+MADE_UP = re.compile(r"spool-newcomer-\w+")
 # Stands in a comment for a log that its issue has already.
 SEEN = "This is not new. Its log is further up or in the run."
 # What an issue or a comment said last, for the next run to compare with. Nothing
@@ -200,7 +203,7 @@ class Person:
                   "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROCESSOR_ARCHITECTURE",
                   "PROCESSOR_ARCHITEW6432")
         env = {k: v for k, v in os.environ.items() if k.upper() in needed}
-        self.at = {"cwd": tempfile.mkdtemp(), "env": env}
+        self.at = {"cwd": tempfile.mkdtemp(prefix="spool-newcomer-"), "env": env}
         if image:
             # Each later call has to reach the same Docker. None of this enters the container.
             env.update({k: v for k, v in os.environ.items() if k.startswith("DOCKER_")})
@@ -216,7 +219,8 @@ class Person:
                 except RuntimeError:
                     # There is none to start, so why it was not made is what matters.
                     raise error
-            self.inside, self.python = ["docker", "exec", self.container], "python3"
+            # By its name, which MADE_UP finds in a log. Docker's own ID looks like a checksum.
+            self.inside, self.python = ["docker", "exec", name], "python3"
             need_twice(*self.inside, *self.shell, PREPARE)
         elif app == DEBIAN:
             # Every desktop does this by itself once a day.
@@ -613,7 +617,7 @@ def main(argv):
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
     # The run log has the whole of what each command said, but not yet what we found wrong with it.
-    kept = {log: ending(log, MOST) for log in set(failed.values())}
+    kept = {log: ending(MADE_UP.sub("spool-newcomer", log), MOST) for log in set(failed.values())}
     kept = {step: kept[log] for step, log in failed.items()}
     for step, log in kept.items():
         print(inert(f"{STEPS[step]}\n{log}"), flush=True)

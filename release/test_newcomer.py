@@ -1676,6 +1676,48 @@ class MainTests(unittest.TestCase):
         self.assertEqual(newcomer.describe({FEDORA: json.loads(kept)["failed"]}, LINK),
                          newcomer.describe({FEDORA: {"demo": log}}, LINK))
 
+    def test_the_same_failure_in_every_container_is_shown_once(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(room.name)
+
+        def run(argv, **options):
+            code, said = 0, ""
+            if argv[:2] == ("docker", "run"):
+                said = os.urandom(32).hex()
+            elif argv[:2] == ("gh", "api"):
+                said = "v9.8.7"
+            elif argv[:2] == ("gh", "attestation"):
+                code = 1
+            elif newcomer.LOOK in argv:
+                said = '["/spool", 1, "digest", 493, 2]'
+            elif argv[-1].endswith("spool --version"):
+                said = "spool 9.8.6"
+            elif argv[-1].endswith("spool up spool-demo"):
+                said = '{"status":"verified","promoted":true}'
+            options["stdout"].write(said.encode("utf-8"))
+            return newcomer.subprocess.CompletedProcess(argv, code)
+
+        containers = [system for system, (_, image, _) in newcomer.SYSTEMS.items() if image]
+        failing, printed = {}, io.StringIO()
+        with patch.object(newcomer.subprocess, "run", run), patch.object(tempfile, "tempdir", room.name), \
+                contextlib.redirect_stdout(printed):
+            for system in containers:
+                self.assertEqual(newcomer.main(["try", system]), "It fails: version, origin")
+                failing[system] = json.loads(Path("result.json").read_bytes())["failed"]
+        issue = newcomer.describe(failing, LINK)
+        for part in ("The newest release is v9.8.7.", "$ gh attestation verify"):
+            with self.subTest(part=part):
+                self.assertIn(part, issue)
+                self.assertLessEqual(10 * issue.count(part), len(containers))
+        for system in containers:
+            self.assertIn(system, issue.split("-->\n", 1)[1])
+        # The run log still has the whole name of each container.
+        names = set(re.findall(r"docker exec (spool-newcomer-[0-9a-f]{16}) ", printed.getvalue()))
+        self.assertEqual(len(names), len(containers))
+
     def test_saving_a_shared_log_shortens_it_once(self):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)
