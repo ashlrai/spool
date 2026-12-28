@@ -1212,17 +1212,21 @@ impl<'a> See<'a> {
         let closed = rows().filter(|(_, row)| row["closed"] == true);
         let closed: Vec<_> = closed.map(|(name, _)| title(name)).collect();
         if !closed.is_empty() {
-            let look = Answer::new("look", "Read them now", &["teammates", "--refresh"]);
+            let look = Answer::new("look", "Retry from here", &["teammates", "--refresh"]);
             out.push(Entry {
                 case: "mate.closed",
                 answers: vec![look.here(), Answer::go("GitHub is enough")],
                 ..Entry::new(
                     "mate",
                     "answers",
-                    format!("Let Spool read the answers of {} in Messages.", closed.join(" and ")),
-                    "macOS keeps Messages closed. In System Settings, under Privacy & Security, Full \
-                     Disk Access, turn on the app that starts Spool, such as Terminal. Spool reads \
-                     only these talks, and only since it first wrote there.",
+                    format!(
+                        "The last Messages check was blocked (configured: {}).",
+                        closed.join(" and ")
+                    ),
+                    "The launcher that checked Messages could not read it. A successful check in \
+                     Terminal or another app does not establish access in this one. Retry here to \
+                     check again, or keep using GitHub without Messages. Spool reads only the \
+                     configured talks, and only since it first wrote there.",
                 )
             });
         }
