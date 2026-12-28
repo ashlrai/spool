@@ -3318,6 +3318,23 @@ class WatchTests(unittest.TestCase):
         )
         self.assertFalse(self.calls.exists())
 
+    def test_reused_mission_open_retries_a_full_file_table(self):
+        pins = watch.Pins()
+        pins.pin(self.mission, "verify_file")
+        real_open = os.open
+        full = iter([True, False])
+
+        def open_once_full(path, flags):
+            if Path(path) == self.mission.resolve() and next(full):
+                raise OSError(errno.ENFILE, "PRIVATE")
+            return real_open(path, flags)
+
+        with patch.object(watch, "time") as clock:
+            with patch.object(watch.os, "open", open_once_full):
+                mission = watch.Mission(self.mission, pins, {})
+        clock.sleep.assert_called_once_with(1)
+        self.assertEqual(mission.sources, [self.source])
+
     def test_reused_mission_closes_descriptor_if_fdopen_fails(self):
         pins = watch.Pins()
         pins.pin(self.mission, "verify_file")

@@ -182,6 +182,17 @@ def open_flags():
     )
 
 
+def open_file(path):
+    while True:
+        try:
+            return os.open(path, open_flags())
+        except OSError as error:
+            # A full file table or low memory passes. It says nothing about the file.
+            if error.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+                raise
+            time.sleep(1)
+
+
 # Yields a stream over fd once it is known to be the file that carried the stamp before.
 @contextlib.contextmanager
 def reading(fd, before):
@@ -202,15 +213,7 @@ def fingerprint(path, collect=None, before=None):
     if before is None:
         before = stamp(path)
     # A rename between lstat and open must not redirect us to a link or block on a FIFO.
-    while True:
-        try:
-            fd = os.open(path, open_flags())
-            break
-        except OSError as error:
-            # A full file table or low memory passes. It says nothing about the file.
-            if error.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
-                raise
-            time.sleep(1)
+    fd = open_file(path)
     with reading(fd, before) as stream:
         total = 0
         while total < before[2]:
@@ -332,7 +335,7 @@ class Mission:
         with refusing("mission", OSError, ValueError, RuntimeError):
             admit("mission", before)
             if raw is None:
-                with reading(os.open(self.path, open_flags()), before) as stream:
+                with reading(open_file(self.path), before) as stream:
                     raw = stream.read(MAX + 1)
             require(stamp(self.path) == before)
         try:
