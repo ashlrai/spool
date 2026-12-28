@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -1504,6 +1505,16 @@ class WatchTests(unittest.TestCase):
             (74, "watch: cannot write events: " + os.strerror(errno.EBADF)),
         )
         self.assertEqual([e["event"] for e in self.once()], ["duplicate"])
+
+    def test_memory_error_at_startup_is_refused_without_a_traceback(self):
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(watch.hashlib, "sha256", side_effect=MemoryError("PRIVATE")):
+                with self.assertRaises(SystemExit) as raised:
+                    runpy.run_path(watch.__file__, run_name="__main__")
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(json.loads(output.getvalue()), dict(version=1, event="refused"))
+        self.assertFalse(self.calls.exists())
 
     def test_closed_output_on_refusal_exits_cleanly(self):
         reader, writer = os.pipe()

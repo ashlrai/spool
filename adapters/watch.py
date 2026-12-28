@@ -719,7 +719,7 @@ if __name__ == "__main__":
         except Refused as error:
             event("refused", **error.fields)
             sys.exit(2)
-        except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
+        except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError, MemoryError):
             # Configuration, child diagnostics and parser errors can include private source or paths.
             event("refused")
             sys.exit(2)
