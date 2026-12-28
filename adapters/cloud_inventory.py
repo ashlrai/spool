@@ -123,6 +123,8 @@ def executable_in(name, entries, windows):
                         char in str(candidate) for char in
                         '&|<>^%!"' + ("" if " " in str(candidate) else ",;=")):
                     continue
+                if windows and candidate.is_symlink():
+                    continue
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     return candidate
             except OSError:

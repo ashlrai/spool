@@ -688,6 +688,14 @@ class InventoryTests(unittest.TestCase):
         time.sleep(2.5)
         self.assertEqual(list(self.root.glob("late*")), [])
 
+    def test_windows_linked_executable_is_not_followed(self):
+        target = self.root / "target-codex"
+        target.write_bytes(b"never execute")
+        target.chmod(0o700)
+        (self.root / "codex.exe").symlink_to(target)
+        with patch.object(cloud, "WINDOWS", True):
+            self.assertIsNone(cloud.executable("codex"))
+
     def test_executable_names_cannot_escape_unreadable_search_folders(self):
         folder = self.root / "bin"
         folder.mkdir()
