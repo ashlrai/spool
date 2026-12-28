@@ -3,6 +3,18 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.36 (2026-12-28)
+
+Spool distinguishes blocked improvement work from active writing, reads scoped replies to confirmed teammate messages, and keeps hosted usage accounting tied to evidence.
+
+### Repaired
+
+- Show a blocked improvement request and its recorded reason when no eligible route can run it.
+- Read replies after a confirmed manual teammate message without treating unrelated conversation as work.
+- Return exact reserved units only after a definitive hosted refusal; preserve uncertainty when provider admission has not been confirmed.
+- Refuse ambiguous fields in public run receipts.
+- Reuse prepared replay inputs when searching delivery history, preserving the existing result and ordering.
+
 ## v0.1.35 (2026-12-28)
 
 Spool distinguishes a requested hosted session from a provider-confirmed running agent, and shows when remaining subscription units cannot support the next call even if the last provider reading is positive.
