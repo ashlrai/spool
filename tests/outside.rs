@@ -958,12 +958,23 @@ fn a_start_without_an_answer_is_never_repeated_and_given_up_after_a_while() {
     assert_eq!(f.started().len(), 1);
     assert_eq!(f.status(41), "It was asked to start a session.");
     assert_eq!(f.taken()["improve-main-mean-1"][0], "sky");
+    let job = f.away();
+    assert_eq!(job["status"], "uncertain");
+    assert_eq!(job["reason"], "unconfirmed_dispatch");
+    assert!(job["calling"].is_null());
+    let no_call = || {
+        let activity = f.json(&["activity", "--all", "--minutes", "1440"]);
+        let runs = activity["runs"].as_array().unwrap();
+        assert!(runs.iter().all(|r| r["run"] != job["run"]));
+    };
+    no_call();
     f.later(4 * 3600);
     f.pass();
     f.pass();
     assert_eq!((f.started().len(), f.taken()), (1, Value::Null));
     assert_eq!(f.away()["status"], "failed");
-    let why = "A session worked on it, and nothing of that was merged.";
+    no_call();
+    let why = "Spool could not confirm whether the session started.";
     assert_eq!(f.read("closed")[0]["comment"], why);
 }
 

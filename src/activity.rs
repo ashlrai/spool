@@ -413,11 +413,12 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             run: record.id,
         }
     })?;
-    // A session on a maker's own computer has no run here. It is one call.
+    // Unconfirmed requests stay in queue.away, without a synthetic call here.
     let away = queue::improve::away(state).into_iter();
     rows.extend(
         away.filter(|a| a.end.is_none() || a.at() >= since)
-            .map(|a| {
+            .filter_map(|a| {
+                let outcome = a.outcome?;
                 let mark = |at| Mark {
                     at,
                     kind: "passed",
@@ -425,7 +426,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
                     worker: None,
                     from: None,
                 };
-                Run {
+                Some(Run {
                     run: a.job,
                     job: None,
                     status: a.status.into(),
@@ -439,11 +440,11 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
                         start: a.start,
                         end: a.end,
                         elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
-                        outcome: a.outcome,
+                        outcome,
                         ..Call::default()
                     }],
                     hands: None,
-                }
+                })
             }),
     );
     let mut report = json!({
