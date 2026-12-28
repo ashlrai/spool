@@ -307,7 +307,9 @@ def attempt(person, newest):
     code, out, log = person.spool("--version")
     if code or out.split() != ["spool", newest.lstrip("v")]:
         log += f"The newest release is {newest}."
-        if not code:
+        if code:
+            log += " `spool --version` failed. Fix why the installed program does not run, then run try again.\n"
+        else:
             log += " The line has to install that one. Fix which release it downloads, then run try again.\n"
         failed["version"] = log
     code, _, log = person.verify(first[0])

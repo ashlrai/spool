@@ -1939,6 +1939,14 @@ class PersonTests(unittest.TestCase):
         self.assertIn("The newest release is v9.8.7. The line has to install that one. "
                       "Fix which release it downloads, then run try again.", failed["version"])
 
+    def test_a_failed_version_check_says_what_to_fix_and_how_to_retry(self):
+        self.program = PROGRAM.replace('echo "spool 9.8.7"', 'echo "version lookup broke" >&2; exit 1')
+        failed = self.tried()
+        self.assertEqual(list(failed), ["version"])
+        self.assertIn("version lookup broke", failed["version"])
+        self.assertIn("`spool --version` failed. Fix why the installed program does not run, "
+                      "then run try again.", failed["version"])
+
     def test_a_file_that_github_did_not_build_is_named(self):
         self.verifies = 1
         self.assertEqual(list(self.tried()), ["origin"])
