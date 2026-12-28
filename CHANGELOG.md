@@ -3,6 +3,18 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.38 (2026-12-28)
+
+Spool makes the Home view more efficient and makes resource observations easier to understand.
+
+### Repaired
+
+- Index running jobs once per snapshot instead of scanning all running jobs for every worker.
+- Distinguish recent and past outside sessions, without attributing them to an unverified subscription account or showing stale agents as active.
+- Describe a blocked Messages read as the last launcher-specific observation, keeping the scoped retry and GitHub alternative.
+- Distinguish estimated API-key costs from confirmed charges.
+- Import saved Colab accelerator metadata as unverified observations, without accessing an account or allocating compute.
+
 ## v0.1.37 (2026-12-28)
 
 Spool keeps declared cloud accelerator targets distinct and helps you decide which provider updates matter to your factory.
