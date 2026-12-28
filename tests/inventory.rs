@@ -1662,6 +1662,56 @@ fn an_app_here_restarts_for_its_update_or_a_person_hears_why_not() {
 
 #[cfg(unix)]
 #[test]
+fn an_app_behind_for_a_day_with_nothing_fetched_says_so_in_the_list_and_inbox() {
+    let p = Pool::new();
+    let says = |detail: &str, state: &str, since: u64, available: &str| {
+        p.stub(
+            "python3",
+            &json!({"version":1,"platform":"macos","observed_at":p.now,"tools":{
+            "cursor":{"state":state,"detail":detail,"manager":"app","current":"1.0.0",
+                "available":available,"since":since}}}),
+        );
+        p.ok(&["upkeep", "check", "--tool", "cursor"]);
+    };
+    let listed = || p.ok(&["upkeep", "status"])["machines"]["local"]["tools"]["cursor"].clone();
+    let asks = || {
+        let entries = p.ok(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "updater" || entry["kind"] == "restart");
+        entries
+    };
+
+    says("use_vendor_updater", "manual", p.now - DAY + 600, "1.1.0");
+    let row = listed();
+    assert_eq!(row["available"], "1.1.0");
+    assert_eq!(row["since"], p.now - DAY + 600);
+    assert_eq!(asks(), [json!(null); 0], "not before a day");
+
+    says("use_vendor_updater", "manual", p.now - DAY, "1.1.0");
+    let row = listed();
+    assert_eq!(
+        (&row["current"], &row["available"], &row["since"]),
+        (&json!("1.0.0"), &json!("1.1.0"), &json!(p.now - DAY))
+    );
+    let [entry] = &asks()[..] else {
+        panic!("no entry")
+    };
+    assert_eq!(entry["kind"], "updater");
+    assert!(
+        entry["ask"].as_str().unwrap().contains("nothing fetched"),
+        "{entry}"
+    );
+
+    says("restart_to_update", "available", p.now - DAY, "1.1.0");
+    let kinds: Vec<_> = asks()
+        .iter()
+        .map(|entry| entry["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["restart"], "a fetched update is not this case");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_provider_scan_keeps_the_last_catalog() {
     let p = Pool::new();
     let known = providers(p.now);

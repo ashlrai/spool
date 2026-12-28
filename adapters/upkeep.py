@@ -33,6 +33,7 @@ from threading import Lock
 import time
 import unicodedata
 from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
 
 
 if not globals().get("READY"):
@@ -154,6 +155,21 @@ def get(conn, path):
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
         response = get(conn, path)
+        raw = online(read_upto, response, LIMIT)
+        require(len(raw) <= LIMIT, "release_unavailable")
+        require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
+        return raw
+
+
+def read_feed(host, path):
+    # Named update feeds, not pages. 204 means this build is already the newest.
+    with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
+        online(conn.request, "GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
+        response = online(conn.getresponse)
+        if response.status == 204:
+            online(read_upto, response, LIMIT)
+            return None
+        require(response.status == 200, "release_unavailable")
         raw = online(read_upto, response, LIMIT)
         require(len(raw) <= LIMIT, "release_unavailable")
         require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
@@ -338,6 +354,125 @@ def downloaded(install):
             if installed is not None and newer > installed:
                 ready.append((newer, new, int(mark.stat().st_mtime)))
     return max(ready)[1:] if ready else None
+
+
+def https_feed(url):
+    if not isinstance(url, str) or len(url) > 512:
+        return None
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username
+        or parts.password
+        or parts.port not in (None, 443)
+        or parts.fragment
+    ):
+        return None
+    path = parts.path or "/"
+    if parts.query:
+        path += "?" + parts.query
+    return parts.hostname, path
+
+
+def yml_fields(raw):
+    fields = {}
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return fields
+    for line in text.splitlines():
+        if ":" not in line or line.lstrip().startswith("#"):
+            continue
+        key, _, value = line.partition(":")
+        fields[key.strip()] = value.strip().strip("'\"")
+    return fields
+
+
+def named_feed(install):
+    """The update feed this app names on disk, or None. No web pages."""
+    root = install.path / "Contents"
+    info, _ = bundle_info(install.path, install.tool)
+    found = https_feed(info.get("SUFeedURL"))
+    if found:
+        return found
+    yml = root / "Resources/app-update.yml"
+    if yml.is_file() and not yml.is_symlink():
+        fields = yml_fields(bounded(yml))
+        base = https_feed(fields.get("url"))
+        if base:
+            host, path = base
+            if fields.get("provider", "generic") == "generic" and not path.endswith((".yml", ".yaml", ".json", ".xml")):
+                path = path.rstrip("/") + "/latest-mac.yml"
+            return host, path
+    for product in (root / "Resources/app/product.json", root / "Resources/product.json"):
+        if not product.is_file() or product.is_symlink():
+            continue
+        meta = decode(bounded(product))
+        base = https_feed(meta.get("updateUrl"))
+        if not base:
+            continue
+        host, path = base
+        if path.endswith((".yml", ".yaml", ".json", ".xml")):
+            return host, path
+        quality, commit = meta.get("quality"), meta.get("commit")
+        if (
+            isinstance(quality, str)
+            and isinstance(commit, str)
+            and re.fullmatch(r"[A-Za-z0-9._-]{1,32}", quality)
+            and re.fullmatch(r"[0-9a-f]{7,64}", commit)
+        ):
+            arch = {"arm64": "darwin-arm64", "x86_64": "darwin"}.get(platform.machine())
+            if arch:
+                return host, f"{path.rstrip('/')}/api/update/{arch}/{quality}/{commit}"
+        return host, path
+    return None
+
+
+def feed_version(tool, raw):
+    require(raw, "invalid_metadata")
+    start = raw.lstrip()[:32].lower()
+    require(not start.startswith((b"<!doctype html", b"<html")), "invalid_metadata")
+    found = []
+    if start.startswith((b"{", b"[")):
+        meta = decode(raw)
+        found.extend(meta.get(key) for key in ("productVersion", "windsurfVersion", "shortVersion", "name", "version"))
+    elif start.startswith(b"<"):
+        try:
+            tree = ElementTree.fromstring(raw)
+        except ElementTree.ParseError as exc:
+            raise Refusal("invalid_metadata") from exc
+        sparkle = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+        for node in tree.iter():
+            found.append(node.attrib.get(sparkle + "shortVersionString") or node.attrib.get("shortVersionString"))
+            found.append(node.attrib.get(sparkle + "version") or node.attrib.get("version"))
+            if node.tag.rsplit("}", 1)[-1] in {"shortVersionString", "version"}:
+                found.append(node.text)
+    else:
+        fields = yml_fields(raw)
+        found.extend(fields.get(key) for key in ("productVersion", "version"))
+    newest = None
+    for value in found:
+        if not isinstance(value, str):
+            continue
+        try:
+            parsed = version(tool, value.strip())
+        except Refusal:
+            continue
+        if newest is None or number(parsed) > number(newest):
+            newest = parsed
+    require(newest, "invalid_metadata")
+    return newest
+
+
+def feed_release(install):
+    named = named_feed(install)
+    if not named:
+        return None
+    raw = online(read_feed, *named)
+    if raw is None:
+        return install.current
+    return feed_version(install.tool, raw)
 
 
 # What Quit in the menu of an app does. macOS asks nobody for a permission, and an app
@@ -655,6 +790,9 @@ def release(install, channel, cwd):
         return version(tool, meta.get("version"))
     token = install.package
     if token is None:
+        # Devin and Cursor have no catalog entry. Only a feed the app names.
+        if install.app and PLATFORM == "macos":
+            return feed_release(install)
         return None
     meta = catalog(install)
     if install.manager == "homebrew-formula":
