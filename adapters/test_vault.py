@@ -121,6 +121,14 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/client-hints":
+            self.send_response(200)
+            self.send_header("Accept-CH", "Sec-CH-UA-Model")
+            self.send_header("Critical-CH", "Sec-CH-UA-Model")
+            self.send_header("X-Kept", "2")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/hsts":
             self.send_response(200)
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -1604,6 +1612,13 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/refresh", Authorization=TICKET)
         self.assertEqual((reply.status, reply.read()), (200, b""))
         self.assertIsNone(reply.headers["Refresh"])
+        self.assertEqual(reply.headers["X-Kept"], "2")
+
+    def test_service_client_hint_settings_cannot_reach_other_jobs(self):
+        reply = self.ask(f"/{self.host}/client-hints", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b""))
+        self.assertIsNone(reply.headers["Accept-CH"])
+        self.assertIsNone(reply.headers["Critical-CH"])
         self.assertEqual(reply.headers["X-Kept"], "2")
 
     def test_service_transport_rules_cannot_reach_other_jobs(self):

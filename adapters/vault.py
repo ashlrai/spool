@@ -623,8 +623,8 @@ class Door(BaseHTTPRequestHandler):
             answer.chunked, answer.chunk_left = True, None
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
         stream = not empty and self.request_version != "HTTP/1.0"
-        # Services share the door's host, so their cookies could reach other jobs.
-        drop = HOP | {"alt-svc", "clear-site-data", "nel", "refresh", "report-to", "reporting-endpoints", "set-cookie", "strict-transport-security"} | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
+        # Services share the door's host, so cookies and client hint settings could reach other jobs.
+        drop = HOP | {"accept-ch", "alt-svc", "clear-site-data", "critical-ch", "nel", "refresh", "report-to", "reporting-endpoints", "set-cookie", "strict-transport-security"} | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         kept = []
         there = None
         given = answer.getheaders()
