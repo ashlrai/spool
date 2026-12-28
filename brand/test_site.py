@@ -740,7 +740,10 @@ class Site(unittest.TestCase):
                 if group != 1:
                     return ""
                 return ("Contribution recorded" if row["name"] in recorded else "Contribution not yet recorded") + ". "
-            plain = [f'- {row["name"]}: {documented_status(row)}{row["how"]}' for row in found]
+            def guide(row):
+                path, _, part = row["href"].partition("#")
+                return OURS + path + ".md" + ("#" + part if part else "")
+            plain = [f'- {row["name"]}: {documented_status(row)}{row["how"]} [Guide]({guide(row)})' for row in found]
             self.assertEqual(said, "\n".join(plain))
             for row in found:
                 one = expected[row["name"]]
@@ -779,6 +782,38 @@ class Site(unittest.TestCase):
         self.assertNotIn("Contribution not yet recorded", parts[1][2])
         self.assertTrue((OUT / "marks/instinct.svg").is_file(), "the previous mark URL still works")
         self.assertEqual((OUT / "images/instinct.webp").read_bytes(), (SITE / "images/instinct.webp").read_bytes())
+
+    def test_provider_guide_uses_registered_adapter_marks(self):
+        guide = PAGES["/docs/providers"].source
+        registry = json.loads((REPO / "adapters/agents.json").read_text())
+        entries = {one["id"]: one for one in registry}
+        marks = {name: one["mark"] for name, one in entries.items()}
+        tables = re.findall(r"<table>(.*?)</table>", guide, re.S)
+        for heading, column in (("You have", 2), ("Tried here", 1)):
+            tagged = [one for one in tables if f'<th scope="col">{heading}</th>' in one]
+            self.assertEqual(len(tagged), 1, heading)
+            ids, marked = set(), 0
+            for row in re.findall(r"<tr>(.*?)</tr>", tagged[0], re.S)[1:]:
+                cells = re.findall(r"<td>(.*?)</td>", row, re.S)
+                code = re.search(r"<code>([\w-]+)</code>", cells[column])
+                name = code[1] if code else None
+                if name:
+                    ids.add(name)
+                mark = marks.get(name)
+                if heading == "Tried here":
+                    entry = entries[name]
+                    self.assertEqual(re.findall(r'<a href="([^"]+)">', cells[0]), [entry["docs"]])
+                    self.assertEqual(cells[2], f'Yes, {entry["tried"]}' if entry.get("tried") else "")
+                found = re.findall(r'<img(?: class="ink")? src="([^"]+)" alt="" width="28" height="28" loading="lazy">', cells[0])
+                self.assertEqual(found, [f"/marks/{mark}.svg"] if mark else [], row)
+                if mark:
+                    marked += 1
+                    self.assertTrue((OUT / f"marks/{mark}.svg").is_file(), name)
+                else:
+                    self.assertNotIn("<img", cells[0], row)
+            self.assertGreater(marked, 0, heading)
+            if heading == "Tried here":
+                self.assertEqual(ids, {one["id"] for one in registry if one.get("kind") in ("acp", "command")})
 
     def test_the_night_says_the_times_it_draws(self):
         self.assertEqual(HOME.receipt_times, [(COUNTED["read_at"], "January 3, 2026 at 06:30 UTC")])
