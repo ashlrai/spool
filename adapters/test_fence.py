@@ -992,7 +992,7 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         fork.assert_not_called()
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
-            "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
+            "content": [{"type": "text", "text": "The command contains a NUL character. Remove it and retry."}], "isError": True}})
 
     def test_a_call_to_an_unknown_tool_names_the_run_tool(self):
         call = dict(id=1, method="tools/call", params=dict(name="bash", arguments=dict(command="true")))
