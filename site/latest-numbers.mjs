@@ -5,6 +5,7 @@ const date=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.t
 const whole=n=>n.toLocaleString('en-US')
 const stamp=at=>new Date(at).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})+' at '+new Date(at).toISOString().slice(11,16)+' UTC'
 export const route='/api/latest-numbers'
+export const starRoute='/api/latest-stars'
 
 // A dated scalar only; never publish the history or infer an increasing star count.
 function starDate(value){
@@ -109,10 +110,19 @@ export async function readCount(fetcher,url,{plain=false,signal=AbortSignal.time
   }finally{void reader.cancel().catch(()=>{});reader.releaseLock()}
 }
 
+// A fresh GitHub observation has no dependency on the dated build receipt.
+export function liveStar(n,{now=Date.now()}={}){
+  const observed=starDate(n?.observed_at)
+  return n?.repository==='ashlrai/spool'&&integer(n.count)&&Number.isFinite(observed)&&observed<=now+60000
+    ?{count:n.count,observed_at:n.observed_at}:null
+}
 // Missing or invalid star evidence leaves its own dated count unchanged, even
 // when the work count advances. A later observation may be smaller (an unstar).
 export function paintStar(doc,n){
-  const star=starSnapshot(n),total=doc.querySelector('[data-latest-star-total]'),note=doc.querySelector('#star-date')
+  return paintStarObservation(doc,starSnapshot(n))
+}
+function paintStarObservation(doc,star){
+  const total=doc.querySelector('[data-latest-star-total]'),note=doc.querySelector('#star-date')
   if(!star||!total||!note)return false
   const prior=starDate(note.querySelector('time')?.getAttribute('datetime'))
   if(Number.isFinite(prior)&&starDate(star.observed_at)<=prior)return false
@@ -172,6 +182,24 @@ export function controller({doc,location,fetcher,clock=Date.now,paint=paintHome,
   return {eligible,poll,receipt:()=>floor}
 }
 
+// Home's star count follows the public GitHub repository separately, even
+// when the verified-work receipt has not changed. Never poll hidden tabs.
+export function starController({doc,location,fetcher,clock=Date.now}){
+  const home=location.origin==='https://spoolsf.com'&&location.pathname==='/'&&!new URLSearchParams(location.search??'').has('look')
+  const eligible=()=>Boolean(home&&doc.querySelector('[data-latest-star-total]')&&doc.querySelector('#star-date'))
+  let last=-Infinity,busy=false
+  const poll=async()=>{
+    const now=clock()
+    if(!eligible()||doc.visibilityState!=='visible'||busy||now-last<60000)return false
+    last=now;busy=true
+    try{
+      const reading=liveStar(await readCount(fetcher,location.origin+starRoute),{now:clock()})
+      return doc.visibilityState==='visible'&&paintStarObservation(doc,reading)
+    }catch{return false}finally{busy=false}
+  }
+  return {eligible,poll}
+}
+
 export function boot(win,doc,fetcher){
   const state=controller({doc,location:win.location,fetcher,pace:n=>{
     const panel=doc.querySelector('[data-pace-panel]')
@@ -180,8 +208,9 @@ export function boot(win,doc,fetcher){
     panel.dispatchEvent(new win.CustomEvent('spool:latest-count',{detail}))
     return detail.accepted
   }})
-  if(!state.eligible())return null
-  const poll=()=>void state.poll()
+  const stars=starController({doc,location:win.location,fetcher})
+  if(!state.eligible()&&!stars.eligible())return null
+  const poll=()=>{void state.poll();void stars.poll()}
   doc.addEventListener('visibilitychange',poll)
   win.addEventListener('focus',poll)
   win.addEventListener('pageshow',poll)

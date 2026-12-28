@@ -641,22 +641,23 @@ class Site(unittest.TestCase):
         config = json.loads((SITE / "vercel.json").read_text())
         strict = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"
         enabled = strict.replace("connect-src 'none'", "connect-src https://spoolsf.com/api/latest-numbers")
+        home_enabled = enabled.replace("connect-src https://spoolsf.com/api/latest-numbers;", "connect-src https://spoolsf.com/api/latest-numbers https://spoolsf.com/api/latest-stars;")
         rules = config["headers"]
         policies = [h["value"] for r in rules for h in r["headers"] if h["key"] == "Content-Security-Policy"]
-        self.assertEqual(set(policies), {strict, enabled})
+        self.assertEqual(set(policies), {strict, enabled, home_enabled})
         diagnostic = next(r for r in config["routes"] if r["src"] == "/" and
                           {"type": "query", "key": "look"} in r.get("has", []))
         self.assertEqual(diagnostic["dest"], "/look")
         self.assertFalse(diagnostic.get("continue", False))
         self.assertEqual(diagnostic["headers"]["Content-Security-Policy"], strict)
-        self.assertEqual(config["functions"], {"api/latest-numbers.mjs": {"maxDuration": 3}})
+        self.assertEqual(config["functions"], {"api/latest-numbers.mjs": {"maxDuration": 3}, "api/latest-stars.mjs": {"maxDuration": 3}})
 
         def applies(part, host, accept, query):
             value = {"host": host, "header": accept, "query": query.get(part.get("key"))}[part["type"]]
             return value is not None and ("value" not in part or re.fullmatch(part["value"], value))
 
         for path in ("/", "/numbers", "/look", "/numbers.md", "/index.md", "/index.html", "/numbers.html",
-                     "/numbers/", "/Numbers", "/api/latest-numbers", "/docs/about", "/images/a.svg", "/missing"):
+                     "/numbers/", "/Numbers", "/api/latest-numbers", "/api/latest-stars", "/docs/about", "/images/a.svg", "/missing"):
             for host in ("spoolsf.com", "spool.ashlr.ai", "www.spoolsf.com", "preview.invalid", None):
                 for accept in ("text/html", "application/json, text/markdown", "*/*", None):
                     for query in ({}, {"look": ""}, {"look": "1"}):
@@ -665,7 +666,7 @@ class Site(unittest.TestCase):
                                     and not any(applies(p, host, accept, query) for p in r.get("missing", []))
                                     for h in r["headers"] if h["key"] == "Content-Security-Policy"]
                         live = host == "spoolsf.com" and path in ("/", "/numbers") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
-                        self.assertEqual(selected, [enabled if live else strict], (path, host, accept, query))
+                        self.assertEqual(selected, [home_enabled if live and path == "/" else enabled if live else strict], (path, host, accept, query))
         self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
 
 

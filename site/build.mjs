@@ -289,7 +289,13 @@ function page(file, address, { title, about, nodes, main, words }) {
 // Static build data remains authoritative without JavaScript. Only the two
 // public count pages have a lightweight same-origin freshness client.
 function attachLatest(name) {
-  if (!numbers) return
+  if (!numbers) {
+    if (name==='index') {
+      const html=readFileSync(join(OUT, name+'.html'), 'utf8')
+      write(name+'.html', html.replace('</body>', () => `<script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
+    }
+    return
+  }
   const receipt = { version: numbers.version, repository: numbers.repository, branch: numbers.branch,
     commit: numbers.commit, started_at: numbers.started_at, read_at: numbers.read_at, changes: numbers.changes, verified: numbers.verified,
     history: numbers.history && { step: numbers.history.step, rows: numbers.history.rows.map(([at,all,verified]) => [at,all,verified,null]) },
