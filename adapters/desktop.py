@@ -452,7 +452,7 @@ def main(argv):
     try:
         plan = None
         output = None
-        if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
+        if argv[-1:] in (["--help"], ["-h"]):
             # -OO strips the docstring, and a help request must still never read the panel.
             output = __doc__ or "No help text under -OO. Run again without it."
         elif argv != ["devin"]:
@@ -474,7 +474,7 @@ def main(argv):
         if sys.stdout is None or getattr(sys.stdout, "closed", False):
             # No report can be delivered, so launch no reader and consume no input.
             output = ""
-        elif len(argv) == 4:
+        elif output is None and len(argv) == 4:
             message = "No reading. Check the plan and fresh included limits against --demo."
             if argv[3] == "--demo":
                 output = DEMO_JSON.get(plan)

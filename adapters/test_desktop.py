@@ -1330,6 +1330,22 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_help_flag_after_plan_or_mode_prints_usage(self):
+        for command in (
+            ["devin", "--plan"],
+            ["devin", "--plan", "pro"],
+            ["devin", "--plan", "max", "--stdin"],
+        ):
+            for flag in ("--help", "-h"):
+                with self.subTest(command=command, flag=flag):
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        self.assertEqual(desktop.main(command + [flag]), 0)
+                    self.assertEqual(out.getvalue(), desktop.__doc__ + "\n")
+                    self.assertEqual(err.getvalue(), "")
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_stripped_help_text_never_reads_the_panel(self):
         for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
             out, err = io.StringIO(), io.StringIO()
