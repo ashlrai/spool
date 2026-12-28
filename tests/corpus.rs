@@ -2473,6 +2473,85 @@ fn example_cleanup_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn leftover_examples_stay_private_after_preparation_times_out() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "leftover_examples_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-leftover-text"), "{log}");
+}
+
+#[test]
+#[ignore]
+fn leftover_examples_in_a_process_of_its_own() {
+    use std::{
+        sync::{Arc, Condvar, Mutex, mpsc},
+        time::Duration,
+    };
+    enum Example {
+        Blocks(Arc<(Mutex<bool>, Condvar)>),
+        DropsHook,
+        Panics,
+    }
+    impl AsRef<[u8]> for Example {
+        fn as_ref(&self) -> &[u8] {
+            if let Self::Blocks(gate) = self {
+                let (lock, wake) = &**gate;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = wake.wait(open).unwrap();
+                }
+            }
+            b"[1]"
+        }
+    }
+    impl Drop for Example {
+        fn drop(&mut self) {
+            match self {
+                Self::Blocks(_) => {}
+                Self::DropsHook => drop(std::panic::take_hook()),
+                Self::Panics => panic!("private-leftover-text"),
+            }
+        }
+    }
+    struct Guard(mpsc::Sender<()>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let valid = vec![
+        Example::Blocks(gate.clone()),
+        Example::DropsHook,
+        Example::Panics,
+    ];
+    let (done, dropped) = mpsc::channel();
+    let guard = Guard(done);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_within(
+            valid,
+            move |_| {
+                let _ = &guard;
+                true
+            },
+            Duration::from_millis(200),
+        );
+    }));
+    assert!(failed.is_err());
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    dropped.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
 fn a_reader_timeout_prints_its_diagnostic_instead_of_hiding_it() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([

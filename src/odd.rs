@@ -951,8 +951,9 @@ fn pack_until<S: AsRef<[u8]>>(
     let mut addresses: HashMap<(usize, usize), usize> = HashMap::new();
     let mut position = 0usize;
     for text in valid {
+        // Not `break`: that drops the rest together, with no chance to hide their panics.
         if stopped.load(Ordering::Acquire) {
-            break;
+            continue;
         }
         position += 1;
         example.store(position, Ordering::Release);
@@ -960,7 +961,7 @@ fn pack_until<S: AsRef<[u8]>>(
         // Supplying bytes may replace the hook. Duplicates skip fingerprinting.
         after_read();
         if stopped.load(Ordering::Acquire) {
-            break;
+            continue;
         }
         prepared.fetch_add(1, Ordering::Release);
         let same = |id: usize| &bytes[unique[id].0.clone()] == text;
@@ -988,7 +989,7 @@ fn pack_until<S: AsRef<[u8]>>(
         }
         let key = fingerprint(text);
         if stopped.load(Ordering::Acquire) {
-            break;
+            continue;
         }
         if let Some(&id) = packed.get(&key)
             && let Some(id) = std::iter::once(id)
