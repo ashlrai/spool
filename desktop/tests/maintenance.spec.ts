@@ -98,11 +98,13 @@ function factory(){
         {id:'codex',name:'Codex',used:true,url:'https://learn.chatgpt.com/docs/changelog',read_at:now,failing:false,unread:2,latest:{title:'Codex CLI Release: 0.179.0',at:now-86400*4,url:'https://learn.chatgpt.com/docs/changelog'}},
         {id:'claude-code',name:'Claude Code',used:true,url:'https://code.claude.com/docs/en/changelog',read_at:now,failing:false,unread:1,latest:{title:'2.1.354',at:null,url:'https://code.claude.com/docs/en/changelog'}},
         {id:'ollama',name:'Ollama',used:true,url:'https://github.com/ollama/ollama/releases',read_at:now-86400,failing:true,unread:0,latest:null}]}
-      case 'newsRead':return state.news={...state.news,status:'read',unread:0,read:{entries:3,found:2,by:'codex',units:1},findings:[
+      case 'newsRead':return state.news={...state.news,status:'read',unread:0,read:{entries:3,found:3,by:'codex',units:1},findings:[
         {id:'aaaaaaaaaaaa',source:'codex',name:'Codex',title:'Codex CLI Release: 0.179.0',at:now-86400*4,url:'https://learn.chatgpt.com/docs/changelog',kind:'breaking',
           summary:'The example flag is retired next month.',advice:'Move the Codex worker to `--new-flag` before then.',spool:true,by:'codex',found_at:now},
         {id:'bbbbbbbbbbbb',source:'claude-code',name:'Claude Code',title:'2.1.354',at:null,url:'https://code.claude.com/docs/en/changelog',kind:'feature',
-          summary:'Print mode can report when each limit resets.',advice:'Read resets from it, so work lands before a limit expires.',spool:false,by:'codex',found_at:now}]}
+          summary:'Print mode can report when each limit resets.',advice:'Read resets from it, so work lands before a limit expires.',spool:false,by:'codex',found_at:now},
+        {id:'cccccccccccc',source:'claude-code',name:'Claude Code',title:'2.1.354',at:null,url:'https://code.claude.com/docs/en/changelog',kind:'breaking',
+          summary:'An interactive editor command is retired.',advice:'The provider notes a change to its own interface.',spool:false,by:'codex',found_at:now}]}
       case 'newsDismiss':return state.news={...state.news,read:undefined,findings:state.news.findings.filter(f=>f.id!==req.id)}
       case 'maintenance':
         state.policy=req.policy
@@ -284,7 +286,13 @@ test('changelogs are collected without a model, read by one worker and shown as 
   await button(news,'Read them').click()
   await expect(news.getByRole('heading',{name:'The example flag is retired next month.'})).toBeVisible()
   await expect(news.locator('.newsItem code')).toHaveText('--new-flag')
-  await expect(news.getByText('Spool itself could adopt this.')).toBeVisible()
+  await expect(news.getByText('Check compatibility',{exact:true})).toBeVisible()
+  await expect(news.getByText('Spool compatibility is not yet verified.',{exact:true})).toBeVisible()
+  await expect(news.getByText('Provider change',{exact:true})).toBeVisible()
+  await expect(news.getByText('No Spool code change identified.',{exact:true})).toBeVisible()
+  await expect(news.getByText('Potential inspiration; no Spool code change suggested.',{exact:true})).toBeVisible()
+  await expect(news.getByText('Will break',{exact:true})).toHaveCount(0)
+  await expect(news.getByText(/Provider notes are signals/)).toBeVisible()
   // Text from outside never becomes a link that a click could follow.
   await expect(news.getByRole('link')).toHaveCount(0)
   await news.locator('summary').click()

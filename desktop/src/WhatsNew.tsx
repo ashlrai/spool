@@ -7,7 +7,7 @@ import type { App } from './useSpool'
 import type { Finding, News } from './types'
 
 const kinds:Record<Finding['kind'],[string,LucideIcon,string]>={
-  breaking:['Will break',AlertTriangle,'warn'],security:['Security',ShieldAlert,'warn'],limits:['Limits and price',Gauge,'blue'],
+  breaking:['Check compatibility',AlertTriangle,'warn'],security:['Security',ShieldAlert,'warn'],limits:['Limits and price',Gauge,'blue'],
   model:['New model',Cpu,'blue'],feature:['New feature',Sparkles,'blue'],fix:['Fixed',Wrench,'good'],
 }
 
@@ -21,14 +21,15 @@ export function Reader({app,value,set}:{app:App;value:string[];set:(v:string[])=
 }
 
 function Item({app,f,dismiss}:{app:App;f:Finding;dismiss:()=>void}){
-  const [label,Icon,tone]=kinds[f.kind]
+  const [label,Icon,tone]=f.kind==='breaking'&&!f.spool?['Provider change',Wrench,'blue']:kinds[f.kind]
+  const note=f.job?'Queued as '+f.job:f.kind==='breaking'?(f.spool?'Spool compatibility is not yet verified.':'No Spool code change identified.'):f.spool?'Spool itself could adopt this.':f.kind==='feature'||f.kind==='model'?'Potential inspiration; no Spool code change suggested.':null
   return <li className="newsItem">
     <span className={'newsKind '+tone}><Icon size={15}/></span>
     <div>
       <p className="newsMeta"><ResourceName id={f.source}>{f.name??f.source}</ResourceName><span>{f.title}</span>
         {!!f.at&&<span title={absolute(f.at)}>{elapsed(f.at,app.now)}</span>}<b className={tone}>{label}</b></p>
       <h3><Phrase app={app} text={f.summary}/></h3><p><Phrase app={app} text={f.advice}/></p>
-      {(f.spool||f.job)&&<p className="newsNote">{f.job?'Queued as '+f.job:'Spool itself could adopt this.'}</p>}
+      {note&&<p className="newsNote">{note}</p>}
     </div>
     <div className="newsActions"><IconButton icon={Link2} text="Copy link to the entry" run={()=>app.copy(f.url)}/>
       <IconButton icon={X} text="Dismiss" run={dismiss}/></div>
@@ -69,12 +70,13 @@ export function WhatsNew({app,locked}:{app:App;locked:boolean}){
         <button className="btn" disabled={!!busy||locked} onClick={()=>void act('check',()=>call<News>({op:'newsCheck',all:false}))}>
           <RefreshCw size={14} className={busy==='check'?'spin':''}/>{busy==='check'?'Checking…':'Check changelogs'}</button>
       </div></div>
+    <p className="caption">Provider notes are signals, not proof of a Spool failure. Check compatibility and take inspiration from new capabilities.</p>
     {error&&<div className="upLine upError" role="alert">{error}</div>}
     {!news?!error&&<Spin text="Reading what’s new…"/>:<>
       {!!news.unread&&<div className="newsUnread" role="status">
         <WorkerMark id={readers[0]} of="model" size={24}/>
         <div><b>{news.unread} new {news.unread===1?'entry':'entries'}</b>
-          <small>{readers.length?`${workerName(readers[0]!)} can read them and pick out what affects this factory. One call.`:'Enable a worker that can write alone to have them read.'}</small></div>
+          <small>{readers.length?`${workerName(readers[0]!)} can read them for relevant compatibility checks and useful ideas. One call.`:'Enable a worker that can write alone to have them read.'}</small></div>
         <button className="btn primary" disabled={!!busy||locked||!readers.length} onClick={()=>void act('read',()=>call<News>({op:'newsRead',resources:readers}))}>
           {busy==='read'?<Spin text="Reading…"/>:<><BookOpen size={14}/>Read them</>}</button>
       </div>}
