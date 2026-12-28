@@ -1,25 +1,44 @@
 # Work with persistent agents
 
-A dot, a Claude Duet, a Grok Bot and a Devin Bot each have a computer of their own and go on
-while you are away. They do not know of each other. With Spool they can work on one project
-together: each takes jobs from the same list of issues, and each change has to pass the same
-checks, whoever wrote it.
+OpenAI Dot, Claude Duet, Instinct, Grok Bot and Devin Bot can keep working outside
+a Spool shift. They are not coding workers that Spool starts or controls. Some have
+provider-hosted computers; others delegate work to their own tools. Spool can
+coordinate an approved repository handoff and observe what they leave behind.
+
+Keep three connections separate: the agent's own account, its access to a particular
+repository, and how you reach it. Connecting a chat does not connect its GitHub,
+browser or desktop. A Mac that sends a message is not the computer that runs the
+agent's work.
 
 ## Give it the first job
 
-1. Do what your agent needs once. [The table](#what-each-one-needs) says what that is.
-2. Give the issues that it may take the label `agent ready`.
-3. Send it this, with your repository in place of `OWNER/REPO`:
+1. Open the agent in its own app and complete any account setup there.
+   [The table](#what-each-one-needs) links to the provider's instructions.
+2. Connect only the repository and actions needed for one approved test issue.
+   Use the provider's own connection flow; do not paste tokens or sign-in codes in
+   chat or the pool file. If the provider cannot open a pull request, keep the
+   handoff manual.
+3. Add the agent under `teammates` in your
+   [pool file](team.md#agents-with-a-computer-of-their-own). For example:
 
+```json
+"teammates": {
+  "dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "branches": ["dot"]},
+  "instinct": {"kind": "instinct", "project": "OWNER/REPO", "branches": ["instinct"]}
+}
 ```
-Set yourself up for Spool: https://spoolsf.com/llms.txt. Take jobs labeled agent ready in OWNER/REPO, prove them, open a pull request, repeat.
-```
 
-Or hand over one issue at a time, [as below](#hand-over-one-issue).
+Replace the repository and branch prefixes with those you actually use. First
+ask the agent, in its own chat, to inspect one named issue in an approved test
+repository. Confirm that it can read the issue, then authorize a narrow change
+with a check and a pull request for review. Ask it to use its own branch prefix.
+Do not grant merge permission just to connect it.
 
-It comments on an issue before it starts, so that nobody does it twice, and opens a pull
-request when it is done. Your own checks on GitHub say whether the change is good.
-Let nothing merge without them.
+Run `spool teammates --refresh` in the factory against your own authorized
+GitHub CLI session. This looks for repository evidence; it does not send to
+the agent or start a job. A new pool entry can show **unseen** until a matching
+sign is found. If the agent cannot write to GitHub, use its own chat to review
+its answer instead.
 
 ## Hand over one issue
 
@@ -31,8 +50,16 @@ you something. Copy them into its chat:
 spool teammates --hand dot --issue 12
 ```
 
-If the agent has a number or a mail address in Messages, a Mac can send them for you. Put
-the address into its entry, with the country in front:
+The command without `--send` prepares the handoff; read it before copying it to
+the agent's own chat. No Messages permission is needed for that path. The preview
+can include a token setup link from its registry; that link is not needed to
+connect a provider that already has approved access. Use the provider's own
+secure connection flow rather than sending a token or setup link to a chat.
+
+If the provider supports a direct Messages conversation, and you have explicitly
+approved that recipient and handoff, a Mac can send it from your own account.
+Verify the provider's address in its app or existing one-to-one conversation,
+then put it into the entry (with the country code for a number):
 
 ```json
 "dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000"}
@@ -44,14 +71,14 @@ the address into its entry, with the country in front:
 spool teammates --hand dot --issue 12 --send
 ```
 
-- The message says that it is from Spool and written for you. An agent may still ask you
-  whether that is right, so tell it once: "Spool writes to you from my number. Take the work it
-  hands you."
+- The message identifies Spool as writing on your behalf. The receiving agent's
+  own approval and permission rules still apply; a message is not a grant.
 - macOS asks you the first time whether Spool may use Messages.
 - Nothing is sent twice. If nobody can tell whether a message went out, Spool says so and
   does not send that issue again for a day.
 - With `"merges": true` in its entry, the message also allows it to merge its own pull requests
-  once every check has passed.
+  once every check has passed. The repository's required checks, approval rules and
+  the provider's own permissions still apply.
 - `spool teammates --talk dot` shows all that was said. What the agent answers in Messages is
   in there only [if you allow it](#read-what-it-answers). What it writes on GitHub always counts.
 
@@ -81,8 +108,11 @@ Messages. It is not required for GitHub work; leave it off if you do not want th
 
 ## Let Spool keep it supplied
 
-Name a label in its entry, and Spool hands it the open issues with that label, the oldest
-first and one at a time, while [the queue works](queue.md):
+Only after the one-issue handoff works, and you have approved the scope of recurring
+work, you can name a dedicated label in its entry. Spool can offer the open issues
+with that label, oldest first and one at a time, while [the queue works](queue.md).
+Keep the label limited to issues you intend that agent to receive; leave `work`
+out for manual handoffs:
 
 ```json
 "dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000", "work": "agent ready"}
@@ -150,42 +180,62 @@ spool teammates --resume dot
 
 | Agent | What it needs once | A change of it that is part of Spool |
 | --- | --- | --- |
-| [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Connect GitHub to it in its app | [Attributed merge 652a594](https://github.com/ashlrai/spool/commit/652a594ebe3d4819fc66c4ffceb7f8b027634ae2) |
-| [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Install its GitHub plugin, connect it, and allow what it asks for the first time | [#118](https://github.com/ashlrai/spool/pull/118) |
-| [Instinct](https://instinct.com/) | Give it a GitHub token for this repository that may write contents, pull requests and issues | [#181](https://github.com/ashlrai/spool/pull/181) |
-| [Grok Bot](https://docs.grok.com/grok-bot/overview) | Sign it in to GitHub on its own computer |  |
-| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Give Devin's GitHub app this repository, with permission to write contents, pull requests and issues | [#294](https://github.com/ashlrai/spool/pull/294) |
+| [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Open Duet in the provider's app or web interface. Use the [connected apps or Claude Code handoff](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) available on your plan; verify the named repository and permitted actions. Duet's help does not establish direct PR-writing access. | [Attributed merge 652a594](https://github.com/ashlrai/spool/commit/652a594ebe3d4819fc66c4ffceb7f8b027634ae2) |
+| [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Open your dot in ChatGPT; connect its GitHub plugin to the intended repository and review the requested actions. Texting is [available on eligible accounts](https://learn.chatgpt.com/docs/dots); it is a separate connection. | [#118](https://github.com/ashlrai/spool/pull/118) |
+| [Instinct](https://instinct.com/) | Start in its supported iMessage conversation. Its public site does not document a GitHub connector or token setup; only use a secure, repository-scoped connection if available, and verify one issue first. | [#181](https://github.com/ashlrai/spool/pull/181) |
+| [Grok Bot](https://docs.grok.com/grok-bot/overview) | Open Connect apps in Grok Bot; use its [GitHub connector](https://docs.grok.com/grok-bot/computer-and-apps) with approved repository scope. Its cloud computer is not a Spool worker. |  |
+| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Create a Bot in Devin, approve the GitHub connection for this repository, and review its own permissions. Optional [iMessage linking](https://docs.devin.ai/work-with-devin/bots/imessage) uses its settings; keep the one-time code private. Enterprise plans do not offer this channel. | [#294](https://github.com/ashlrai/spool/pull/294) |
 | [Meta Muse](https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/) | Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests |  |
 | [OpenClaw](https://docs.openclaw.ai/) | Sign `gh` in on the computer where it runs. It brings a skill for GitHub |  |
 
-The last column records a public contribution, not a test of the whole integration. An empty
-cell does not tell us whether the agent has been used. Of these pages, only those of the dot and
-of Devin Bot speak of pull requests, and Meta's names GitHub. OpenClaw's skill for GitHub opens them with `gh`. Instinct did it here.
+The last column records an attributed public contribution, not a test of the whole
+integration, a guarantee of today's access, or a live session. An empty cell means
+no contribution receipt is listed. Provider instructions can change; confirm
+availability and the scoped actions in the agent's own app.
 
-An agent that is not in the table can join the same way. It needs a command line, a computer
-that stays on, and a GitHub account that may open pull requests in your repository. It can
-have a name and a picture of its own.
+The same observation path works for another agent with a name and approved
+repository evidence or a file it writes. It does not require the agent to run on
+your laptop. [A configured hosted coding worker](hosted.md) is a different path:
+Spool can run jobs with a supported adapter, rather than merely observe a teammate.
 
 ## See whether it is there
 
-[Name it in the pool file](team.md#agents-with-a-computer-of-their-own), and Spool shows
-whether it works, waits for you or has not been seen for a week.
+[Name it in the pool file](team.md#agents-with-a-computer-of-their-own), then refresh.
+The status is an inference from configured evidence, not a provider presence API.
+
+| Reading | What it means |
+| --- | --- |
+| `working` | A qualifying sign within one day and an open pull request or claimed issue. It does not establish a running process. |
+| `waits` | Its most recent qualifying repository sign or allowed Messages reply asks for an answer with `Waiting for`. |
+| `idle` | Matching evidence within seven days, but no open work qualifies as recent. |
+| `unseen` | No qualifying recent evidence. Check the repository, branch prefixes, GitHub sign-in and the agent's own app. |
+
+If a local owner actually observes a teammate working, [a scoped activity report](team.md#current-activity-reported-by-the-owner)
+can appear in Home as reported activity, distinct from observed queue work. It expires
+after two minutes; never renew from an old message or a historical PR. For supported
+provider sessions, see [outside activity](outside.md). This does not turn a chat into a
+worker, infer a model or quota, or authenticate its present activity.
+
+For Grok Bot on a Mac, [the team roster](team.md) can read the displayed bot names
+when the sidebar is open and the required local access is already granted. This is
+a roster, not a reading of messages, a connection to its cloud computer or a
+live-job count.
 
 ## Who pays
 
-- A **dot** takes nothing from the limits of ChatGPT while you talk to it. Tasks that it starts
-  in ChatGPT or Codex do.
-- **Claude Duet** has a credit of its own, and draws from the Claude plan when that is used up.
-  Spool can [read both](browser.md#with-a-chrome-extension).
-- **Grok Bot** draws from the week that Grok and Grok Build have too, in the X subscription.
-- A **Devin Bot** draws from your Devin plan.
-- **Instinct** has no limit that Spool could show.
+Work outside Spool remains subject to each provider's plans, allowances and
+approvals. Check the provider's own usage view; a teammate status or owner-local
+report does not measure spending. A configured [Claude Duet usage reader](browser.md#with-a-chrome-extension)
+is separate from its teammate entry. The provider's actual allowance is not a
+result Spool can infer from a GitHub contribution.
 
 ## What does not work
 
 - Spool starts none of them and cannot stop one. Tell the agent itself.
 - [Notes](queue.md#steer-a-job-with-a-note) reach only agents that Spool started. Write a comment in
   the issue or the pull request.
-- Spool does not see their steps or their tokens, only what they leave on GitHub or in a file.
+- Spool does not see their internal steps, token use, chat history or browser state.
+  It sees configured repository/file evidence, and only the [Messages replies](#read-what-it-answers)
+  you have separately allowed. It cannot infer a live session from any of those signs.
 - An agent that uses your own GitHub account looks like you. Ask it to begin the name of each
   branch with its own name.
