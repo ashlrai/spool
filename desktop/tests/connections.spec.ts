@@ -101,7 +101,7 @@ test('one computer needs no column for it, and what was not read is said',async(
   const local=machine()
   local.connectors!.sources.codex_mcp={state:'failed',items:[],other:0}
   const {view,errors}=await connections(page,{local})
-  await expect(view.locator('.lead')).toHaveText('No tool needs you')
+  await expect(view.locator('.lead')).toHaveText('No known tool needs you; readings incomplete')
   await expect(names(page)).toHaveText(['GitHub','Browser'])
   await expect(view.getByLabel('Computer')).toHaveCount(0)
   await expect(page.locator('.cnEntry').first()).not.toContainText('This computer')
@@ -158,7 +158,7 @@ test('a computer that lists no tool still counts by the age of its reading',asyn
   await page.reload()
   await visit(page,'Connections')
   await expect(view.locator('.intro')).toContainText('2 tools on 2 computers')
-  await expect(view.locator('.lead')).toHaveText('No tool needs you')
+  await expect(view.locator('.lead')).toHaveText('No known tool needs you; readings incomplete')
   expect(errors).toEqual([])
 })
 
@@ -273,5 +273,30 @@ test('documentation references remain separate from connected agents and copy on
   await page.keyboard.press('Enter')
   await expect(page).toHaveTitle('https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/')
   expect(calls.filter(r=>'refresh' in r&&r.refresh)).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('a missing computer does not turn partial tool evidence into an all-clear',async({page})=>{
+  const clear=()=>{const host=machine();host.connectors!.sources.codex_mcp.items.pop();return host}
+  const machines:Record<string,Machine>={local:clear(),studio:unread}
+  const {view,errors}=await connections(page,machines)
+  await expect(view.locator('.lead')).toHaveText('No known tool needs you; readings incomplete')
+  await expect(view.getByText('Not everything was read')).toBeVisible()
+  machines.studio=clear()
+  await view.getByRole('button',{name:'Check tools'}).click()
+  await expect(view.locator('.lead')).toHaveText('No tool needs you')
+  machines.studio=machine()
+  machines.studio.scan_failed=true
+  await view.getByRole('button',{name:'Check tools'}).click()
+  // An actual retained fault remains actionable, even in a partial report.
+  await expect(view.locator('.lead')).toHaveText('1 tool needs you')
+  await expect(view.getByRole('region',{name:'Needs you'})).toContainText('Supabase')
+  expect(errors).toEqual([])
+})
+
+test('a failed check without a reading cannot report an all-clear',async({page})=>{
+  const {view,errors}=await connections(page,{local:{...unread,scan_failed:true}})
+  await expect(view.locator('.lead')).toHaveText('No current tool reading')
+  await expect(view.getByText('Not everything was read')).toBeVisible()
   expect(errors).toEqual([])
 })

@@ -291,7 +291,8 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
   // The oldest reading, so that no computer looks newer than it is.
   const answered=nodes.filter(n=>n.connectors)
   const since=answered.length&&!answered.some(n=>n.untimed)?Math.min(...answered.map(n=>n.connectors!.observed_at)):0
-  const outdated=answered.length>0&&answered.every(n=>n.old)
+  const outdated=answered.every(n=>n.old)
+  const incomplete=nodes.some(n=>!n.connectors||n.old||n.issues.length>0)
   const change=(update:Partial<Filters>)=>setFilters(f=>({...f,...update}))
   const filtered=!!(filters.host||filters.query||filters.status!=='all'), found=lines(all.filter(row=>matches(row,filters)))
   const check=(name:string,busy:boolean,run:()=>void,title:string)=><button className="btn" onClick={run} disabled={busy} aria-busy={busy} title={title}>
@@ -301,7 +302,7 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
     <h1>Connections</h1>
     <div className="intro">
       {tools?read&&<div>
-        <p className="lead">{waits?count(waits,'tool')+(waits===1?' needs you':' need you'):outdated?'No current tool reading':'No tool needs you'}</p>
+        <p className="lead">{waits?count(waits,'tool')+(waits===1?' needs you':' need you'):outdated?'No current tool reading':incomplete?'No known tool needs you; readings incomplete':'No tool needs you'}</p>
         <p>{count(lines(all).length,'tool')}{nodes.length>1&&' on '+nodes.length+' computers'}{since>0&&<>, <span title={absolute(since)}>read {elapsed(since,now)}</span></>}. {starts}</p>
         <Unread nodes={nodes}/>
       </div>:join?<div><p className="lead">Who can join</p><p>Copy the command or the steps. One that is not here can join, too.</p></div>:signIns&&<div><p className="lead">{signIns.lead}</p><p>{signIns.text}</p></div>}
