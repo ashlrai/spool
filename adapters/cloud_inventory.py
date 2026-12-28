@@ -38,6 +38,7 @@ IDENTITIES = {
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
 NAMES = frozenset((*IDENTITIES, "freefall", "noca", "chatgpt"))  # All that executable() is asked for.
+WINDOWS_NAMES = frozenset(name + suffix for name in NAMES for suffix in (".exe", ".cmd"))
 FAILURES = (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError)
 
 
@@ -65,9 +66,9 @@ def search_entries(entries):
 @lru_cache(maxsize=None)
 def folder_entries(folder, windows):
     try:
-        found = (name.casefold() for name in os.listdir(folder))
-        return frozenset(name for name in found
-                         if (name.partition(".")[0] if windows else name) in NAMES)
+        # An updater can leave a claude.exe.old.<time> behind each time: keep exact names.
+        return (WINDOWS_NAMES if windows else NAMES).intersection(
+            name.casefold() for name in os.listdir(folder))
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return frozenset()
     except OSError:

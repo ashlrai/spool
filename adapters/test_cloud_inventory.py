@@ -2232,6 +2232,19 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(cloud.folder_entries(self.root, True), {"codex.exe"})
         self.assertEqual(folds, ["other", "codex.exe"])
 
+    def test_windows_path_folder_listings_drop_files_left_by_updates(self):
+        folder = self.root / "updated"
+        folder.mkdir()
+        for index in range(100):
+            (folder / f"claude.exe.old.{index}").write_bytes(b"")
+        for name in ("claude.exe", "codex.cmd"):
+            (folder / name).write_bytes(b"never execute")
+            (folder / name).chmod(0o700)
+        with patch.object(cloud, "SEARCH", (folder,)), patch.object(cloud, "WINDOWS", True):
+            self.assertEqual(cloud.executable("claude"), folder / "claude.exe")
+            self.assertEqual(cloud.executable("codex"), folder / "codex.cmd")
+        self.assertEqual(len(cloud.folder_entries(folder, True)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
