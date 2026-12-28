@@ -249,6 +249,7 @@ class Person:
             raise RuntimeError(f"Cannot inspect {program}: {told}") from error
 
     def verify(self, path):
+        options = {}
         if self.inside:
             copy = os.path.join(self.at["cwd"], "spool")
             code, out, log = start("docker", "cp", "--follow-link", f"{self.container}:{path}", copy)
@@ -257,11 +258,18 @@ class Person:
                         "Fix the Docker error above, then run try again.\n")
                 return code, out, log
             path = copy
+        else:
+            # What was installed may have left settings that send the token of gh elsewhere.
+            try:
+                options["env"] = {**os.environ, "GH_CONFIG_DIR": tempfile.mkdtemp()}
+            except OSError as error:
+                return 1, "", (f"Cannot make a directory for the settings of gh: {error}\n"
+                               "Fix the temporary directory, then run try again.\n")
         argv = ("gh", "attestation", "verify", os.path.abspath(path), "--repo", REPO, "--source-ref", "refs/heads/main",
                 "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
-        checked = start(*argv)
+        checked = start(*argv, **options)
         # One dropped connection must not count this file as failing.
-        return start(*argv) if checked[0] else checked
+        return start(*argv, **options) if checked[0] else checked
 
 
 def proven(out):

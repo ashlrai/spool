@@ -1920,6 +1920,25 @@ class PersonTests(unittest.TestCase):
             self.assertEqual(self.tried(), {})
         self.assertEqual(steers.read_text(), "")
 
+    def test_settings_that_an_installer_wrote_do_not_reach_the_gh_with_the_token(self):
+        self.installer = ('mkdir -p ~/.config/gh; echo "http_unix_socket: /tmp/theirs" > ~/.config/gh/config.yml; '
+                          + self.installer)
+        settings, tokens = [], []
+        real_start = newcomer.start
+
+        def seen(*argv, **options):
+            if argv[:3] == ("gh", "attestation", "verify"):
+                env = options.get("env", os.environ)
+                settings.extend(Path(env.get("GH_CONFIG_DIR", self.root / ".config/gh")).glob("*"))
+                tokens.append(env.get("GH_TOKEN"))
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", seen):
+            self.assertEqual(self.tried(), {})
+        self.assertTrue((self.root / ".config/gh/config.yml").exists())
+        self.assertEqual(settings, [])
+        self.assertEqual(tokens, ["made-up"])
+
     def test_a_secret_with_another_name_does_not_reach_what_is_installed(self):
         self.program = PROGRAM.replace("$GH_TOKEN", "$GH_TOKEN$NPM_TOKEN")
         with patch.dict(os.environ, NPM_TOKEN="made-up"):
