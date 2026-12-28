@@ -125,7 +125,7 @@ func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     let windows = try windowList(attr(root, "AXWindows") as? [AXUIElement])
     return try findAreas(windows,role:role,permitted:{ permitted($0,site:site) },children:children)
 }
-func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: Bool = false) throws -> [AXUIElement] {
+func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: Bool = false, entering onlyDialog: AXUIElement? = nil) throws -> [AXUIElement] {
     var todo = try children(root)
     for item in todo {knownParents[item]=root}
     var out = [AXUIElement]()
@@ -147,7 +147,8 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
             }
             out.append(n)
         }
-        if (["AXGroup","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || (r == "AXList" && !findDialogs)) || frame || dialog {
+        let enterDialog = dialog && (onlyDialog.map { CFEqual($0,n) } ?? true)
+        if ((["AXGroup","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) && !dialog) || (r == "AXList" && !findDialogs)) || frame || enterDialog {
             let items=try children(n)
             try check(visited + 1 + todo.count + items.count <= 1800)
             for item in items {knownParents[item]=n}
@@ -1101,7 +1102,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         Thread.sleep(forTimeInterval:0.2)
         try check(permitted(view.area))
         clearSnapshot()
-        let next=try descendants(view.area,findDialogs:true).filter{!CFEqual($0,view.panel)}
+        let next=try descendants(view.area,findDialogs:true,entering:view.panel).filter{!CFEqual($0,view.panel)}
         if next.isEmpty {continue}
         let modal = try only(next)
         // A slow page is still filling it. Read it again at the next poll.

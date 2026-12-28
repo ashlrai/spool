@@ -1748,7 +1748,7 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     precondition(pressed == (done ? [reset,confirm] : [reset]))
     precondition(!done || parentReads.values.reduce(0,+) > 0)
     precondition(valueReads.values.allSatisfy { $0 <= 1 })
-    precondition(!done || subroleReads[branch] == slowPolls + 1)
+    precondition(!done || subroleReads[branch,default:0] == 1)
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
@@ -1762,10 +1762,11 @@ precondition(!confirms([node("AXButton",["AXTitle":"Cancel","AXDescription":"Clo
 // Confirmation button checks reuse cached names from the modal scan.
 let extraCancels = (0..<9).map { _ in node("AXButton",["AXTitle":"Cancel"]) } + [node("AXButton",["AXDescription":"Close"])]
 precondition(confirms(extraCancels) && nameReads == 56)
-// The dialog search reads a group's children once, and the check of the confirmation once.
+// Finding the confirmation does not walk it; the verification does.
 let counted = node("AXGroup",[:],[node("AXStaticText",["AXValue":"Once"])])
 childReads = [:]
-precondition(confirms([counted]) && childReads[counted] == 2)
+precondition(confirms([counted]) && childReads[counted] == 1)
+precondition(childReads[modal] == 1)
 let unread = node("AXGroup")
 fields[unread]!["AXChildren"] = "unread"
 precondition(!confirms([unread]))
