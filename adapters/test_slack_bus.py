@@ -535,6 +535,32 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(api.call_count, 31)
         self.assertEqual(actions, ["thread", "receive-page"])
 
+    def test_a_short_scan_past_deleted_replies_does_not_look_for_more(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        parent = dict(ts=root, text=BODY)
+        first = dict(ts="1700000000.000002", thread_ts=root, subtype="tombstone")
+        skipped = [dict(ts=f"1700000000.{n:06d}", thread_ts=root, subtype="tombstone")
+                   for n in range(3, 22)]
+        responses = [{"messages": [parent, first], "has_more": True},
+                     {"messages": [parent, *skipped]},
+                     {"messages": [parent], "has_more": False}]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER):
+            with patch.object(bus, "api", side_effect=responses) as api:
+                result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["more"]), (0, False))
+        self.assertEqual(api.call_count, 2)
+        self.assertEqual(pages[0]["rows"], [])
+
     def test_a_long_page_that_is_too_large_is_read_again_at_the_ordinary_size(self):
         root, deleted, answer = (f"1700000000.00000{n}" for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

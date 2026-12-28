@@ -538,7 +538,7 @@ def receive(local, token, msg, after=None, replay=False, skip=None, packet=None,
     check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)
           and isinstance(data.get("has_more", False), bool))
     more = bool(data.get("has_more") or metadata.get("next_cursor")
-                or (len(rows) >= 15 and "has_more" not in data and "next_cursor" not in metadata))
+                or (len(rows) >= args["limit"] and "has_more" not in data and "next_cursor" not in metadata))
     # A page of only deleted replies has nothing to save as a cursor, so read past it now.
     if more and not receipts and rows and rows[-1].get("subtype") == "tombstone" and rows[-1].get("ts") != thread:
         return receive(local, token, msg, after if replay else None, replay, rows[-1]["ts"], packet, escape=escape)
