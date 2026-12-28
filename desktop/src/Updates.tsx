@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowRight, CalendarClock, ChevronDown, History, LoaderCircle, MonitorCog, Play, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
-import { absolute, count, duration, elapsed, pretty, until } from './model'
+import { absolute, count, duration, elapsed, pretty, staleQueue, until } from './model'
 import { hostName } from './names'
 import { useLasting } from './lasting'
 import { Itself, type Renewal } from './Renewal'
@@ -183,15 +183,15 @@ function Receipt({last}:{last:Last}){
 // The queue's receipt is independent of this app's local maintenance request.
 function HoldReceipt({app,report,now}:{app:App;report:Report;now:number}){
   const s=app.snapshot
-  const matches=!!s&&s.pool_sha256===report.pool_sha256&&Number.isFinite(now)&&Number.isFinite(s.as_of)&&s.as_of<=now
+  const matches=!!s&&s.pool_sha256===report.pool_sha256&&Number.isSafeInteger(now)&&Number.isSafeInteger(s.as_of)&&s.as_of>0&&s.as_of<=now
   const h=matches?s!.queue.hold:undefined
-  const fresh=matches&&!app.readError&&now-s!.as_of<=60
-  const valid=!!h&&h.reason==='update'&&Number.isFinite(h.until)
+  const fresh=matches&&!staleQueue(s!,app.readError)
+  const valid=!!h&&h.reason==='update'&&Number.isSafeInteger(h.until)&&h.until>0
   const text=!matches||h&&!valid?'Queue update hold status unavailable.':
     valid&&h!.until<=now?'Last reported update hold deadline has passed. Current hold status is unknown.':
     valid&&fresh?'Queue reports an update hold. New work waits.':
     valid?'Last queue reading reported an update hold. Current hold status is unknown.':
-    fresh?'No update hold in the last queue reading.':'Queue update hold status unavailable.'
+    fresh?'No update hold in the last queue reading.':'Last queue reading reported no update hold. Current hold status is unknown.'
   return <div role="group" aria-label="Queue update hold">
     <p className="caption">{text}{valid&&<> Reported deadline: {absolute(h!.until)}.</>}</p>
     {matches&&<p className="caption">Queue read {elapsed(s!.as_of,now)}. This does not establish which maintenance step is running.</p>}
