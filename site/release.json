@@ -1,31 +1,31 @@
 {
-  "version": "0.1.38",
+  "version": "0.1.39",
   "date": "2026-12-28",
   "notarized": false,
   "apps": {
     "aarch64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.38/Spool-v0.1.38-aarch64-apple-darwin.dmg",
-      "size": 15652719
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.39/Spool-v0.1.39-aarch64-apple-darwin.dmg",
+      "size": 15691822
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.38/Spool-v0.1.38-x86_64-apple-darwin.dmg",
-      "size": 17001867
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.39/Spool-v0.1.39-x86_64-apple-darwin.dmg",
+      "size": 17005358
     },
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.38/Spool-v0.1.38-x86_64-unknown-linux-gnu.deb",
-      "size": 14371734
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.39/Spool-v0.1.39-x86_64-unknown-linux-gnu.deb",
+      "size": 14372138
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.38/Spool-v0.1.38-aarch64-unknown-linux-gnu.deb",
-      "size": 13788426
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.39/Spool-v0.1.39-aarch64-unknown-linux-gnu.deb",
+      "size": 13784910
     },
     "x86_64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.38/Spool-v0.1.38-x86_64-pc-windows-msvc-setup.exe",
-      "size": 9865179
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.39/Spool-v0.1.39-x86_64-pc-windows-msvc-setup.exe",
+      "size": 9867249
     },
     "aarch64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.38/Spool-v0.1.38-aarch64-pc-windows-msvc-setup.exe",
-      "size": 8703947
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.39/Spool-v0.1.39-aarch64-pc-windows-msvc-setup.exe",
+      "size": 8709496
     }
   }
 }
