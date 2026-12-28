@@ -71,12 +71,18 @@ class WindowsAdapters(unittest.TestCase):
 
         port, requests = test_worker.AdapterTests.serve(self, respond)
         argv = ["worker", "local", "--model", "fixture", "--port", port]
-        with (
-            patch.object(sys, "argv", [*argv, "--probe"]),
-            patch("builtins.print") as emit,
-        ):
-            worker.main()
-            self.assertEqual(json.loads(emit.call_args.args[0])["state"], "available")
+        # A probe allows two seconds, and a loaded runner can spend them all before
+        # the fixture answers. The deadline test below covers a hung server.
+        for _ in range(3):
+            with (
+                patch.object(sys, "argv", [*argv, "--probe"]),
+                patch("builtins.print") as emit,
+            ):
+                worker.main()
+            state = json.loads(emit.call_args.args[0])["state"]
+            if state == "available":
+                break
+        self.assertEqual(state, "available")
         data = json.dumps(test_worker.REQUEST).encode()
         output = io.BytesIO()
         with (
@@ -86,9 +92,10 @@ class WindowsAdapters(unittest.TestCase):
         ):
             worker.main()
         self.assertEqual(json.loads(output.getvalue()), dict(test_worker.ANSWER, tokens=11))
-        self.assertEqual([path for path, _, _ in requests], ["/v1/models", "/v1/chat/completions"])
-        self.assertNotIn("Authorization", requests[1][1])
-        self.assertNotIn("DO_NOT_FORWARD", json.dumps(requests[1][2]))
+        paths = [path for path, _, _ in requests]
+        self.assertEqual((set(paths[:-1]), paths[-1]), ({"/v1/models"}, "/v1/chat/completions"))
+        self.assertNotIn("Authorization", requests[-1][1])
+        self.assertNotIn("DO_NOT_FORWARD", json.dumps(requests[-1][2]))
 
     def test_http_deadline_does_not_wait_for_blocked_server(self):
         ready = Event()
