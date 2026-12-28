@@ -590,6 +590,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 .collect();
             let mut known = HashMap::with_capacity(distinct.saturating_add(MANY));
             let mut inputs = 0usize;
+            let mut saw_empty = false;
             let mut call = |text: &[u8]| {
                 inputs += 1;
                 *now.lock().unwrap() = (inputs, text.len(), None);
@@ -602,6 +603,7 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                     return Err(position);
                 }
                 known.insert(key, ());
+                saw_empty |= text.is_empty();
             }
             reading_example.store(0, Ordering::Release);
             drop(unique);
@@ -612,6 +614,9 @@ pub(crate) fn each_with<S: AsRef<[u8]> + Send + 'static>(
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     making_text.store(true, Ordering::Release);
                     odd.fill_with(total, pick, &mut text);
+                    if text.is_empty() && std::mem::replace(&mut saw_empty, true) {
+                        return None;
+                    }
                     let key = fingerprint(&text);
                     if stopped.load(Ordering::Acquire) {
                         return None;

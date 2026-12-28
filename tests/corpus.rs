@@ -3148,6 +3148,32 @@ fn odd_text_is_hashed_once_when_first_seen() {
 }
 
 #[test]
+fn empty_text_is_fingerprinted_only_once() {
+    use std::{
+        collections::hash_map::DefaultHasher,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    odd::each_with(
+        vec!["", "[1]"],
+        |_| true,
+        Duration::from_secs(60),
+        move |text| {
+            if text.is_empty() {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            odd::fingerprint_with(text, DefaultHasher::new())
+        },
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn odd_text_that_comes_up_again_is_not_read_again() {
     use std::{
         collections::HashSet,
