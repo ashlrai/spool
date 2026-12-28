@@ -153,6 +153,19 @@ class SlackTests(unittest.TestCase):
                 local.call("receive-page", "issue", "2" * 64, {"rows": []})
         self.assertEqual(held.exception.details, {"id": "pending", "next": "reconcile"})
 
+    def test_a_reply_page_that_lost_to_another_read_says_to_retry(self):
+        local = bus.Local.__new__(bus.Local)
+        local.scope, local.argv, local.environment = "0" * 64, ["spool"], {}
+        for state, details in (("page_changed", {"next": "retry"}), ("mailbox_full", {})):
+            item = dict(version=1, pool_sha256=local.scope, id="issue", check_local_receipt=True,
+                        state=state)
+            completed = SimpleNamespace(returncode=1, stdout=json.dumps(item).encode("utf8"))
+            with self.subTest(state=state), \
+                    patch.object(bus.subprocess, "run", return_value=completed):
+                with self.assertRaisesRegex(bus.Hold, state) as held:
+                    local.call("receive-page", "issue", "2" * 64, {"rows": []})
+                self.assertEqual(held.exception.details, details)
+
     def test_malformed_after_is_rejected_before_reading_local_state(self):
         for after in ("not-a-timestamp", "1700000000.12345", 1700000000):
             local = Mock()

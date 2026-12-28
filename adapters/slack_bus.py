@@ -291,6 +291,9 @@ class Local:
                 pending = item.get("pending_id")
                 check(_matches(NAME, pending) and pending != msg)
                 raise Hold("reconcile_required", id=pending, next="reconcile")
+            if item["state"] == "page_changed":
+                # Another read moved the cursor first. Nothing was saved, so a new run is safe.
+                raise Hold("page_changed", next="retry")
             raise Hold(item["state"])
         check(completed.returncode == 0, "local_hold")
         item = decode(completed.stdout)
