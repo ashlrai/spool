@@ -608,6 +608,9 @@ class Parser(argparse.ArgumentParser):
         if message.startswith("argument --reset-at: "):
             raise _Problem("The reset time is not a whole number, so the browser was not read. Set "
                            "--reset-at to a future Unix timestamp in seconds and retry.")
+        if message.startswith("argument --limit-cents: invalid int value:"):
+            raise _Problem("The grant limit is not a whole number, so the browser was not read. Set "
+                           "--limit-cents to a whole number of cents and retry.")
         if message.startswith("argument --url: invalid choice:"):
             raise _Problem(_INVALID_URL)
         if message.startswith("argument --browser: invalid choice:"):
