@@ -1895,7 +1895,8 @@ class DevinCommandTests(unittest.TestCase):
 
     def test_sign_in_error_code_never_fetches_the_model_catalog(self):
         for code in ("token_expired", "login_required", "not_authenticated", "logged_out", "logged_in: false",
-                     "login-required", "not-authenticated", "authentication-failed"):
+                     "login-required", "not-authenticated", "authentication-failed",
+                     "token_revoked", "session revoked"):
             self.account = f"Signed in\nPlan: Max\nError: {code}\n"
             self.args.clear()
             with self.subTest(code=code), self.assertRaises(ValueError):
