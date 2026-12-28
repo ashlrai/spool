@@ -2273,6 +2273,8 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"takes names of programs", proc.stdout)
             self.assertIn(b"A missing state means the program was not found on PATH.", proc.stdout)
             self.assertIn(b"Install its CLI or add it to PATH, then run access.py again.", proc.stdout)
+            self.assertIn(b"PATH folders that are relative, start with ~ or, on Windows, are on a network share "
+                          b"are skipped. Use the full path of a local folder.", proc.stdout)
             self.assertIn(b"A signed_out state means the program reported no sign-in.", proc.stdout)
             self.assertIn(b"Run the program's sign-in command, then run access.py again.", proc.stdout)
             self.assertIn(b"For Claude, ends_at is the renewal time in Unix seconds, "

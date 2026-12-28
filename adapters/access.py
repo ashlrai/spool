@@ -621,6 +621,8 @@ if __name__ == "__main__":
                  "It prints the sign-in status of each as JSON. "
                  "A missing state means the program was not found on PATH. "
                  "Install its CLI or add it to PATH, then run access.py again. "
+                 "PATH folders that are relative, start with ~ or, on Windows, are on a network share are skipped. "
+                 "Use the full path of a local folder. "
                  "On Windows, .cmd and .bat shims are not used. "
                  "Install a native executable or put it first on PATH. "
                  "A signed_out state means the program reported no sign-in. "
