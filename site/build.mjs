@@ -142,7 +142,7 @@ function toHtml(file) {
       : node.type === 'code' ? `<code>${safe(node.text).replace(/[\\/]\b/g, '$&<wbr>')}</code>` // A path may go on in the next line.
       : node.type === 'link' ? `<a href="${safe(place(node.to, file))}">${line(node.children)}</a>`
       : `<${node.type}>${line(node.children)}</${node.type}>`).join('')
-  const row = (cells, tag) => `<tr>${cells.map(cell => `<${tag}>${line(cell)}</${tag.slice(0, 2)}>`).join('')}</tr>`
+  const row = (cells, tag, first = '') => `<tr>${cells.map((cell, i) => `<${tag}>${i === 0 ? first : ''}${line(cell)}</${tag.slice(0, 2)}>`).join('')}</tr>`
   const html = blocks => blocks.map(block => {
     if (block.type === 'heading') {
       const name = id(plain(block.text))
@@ -156,7 +156,17 @@ function toHtml(file) {
       return `<div class="${typed ? 'copy"><pre' : 'code"><pre tabindex="0"'}><code>${typed ? text.replace(/\S*-\S*/g, '<span>$&</span>') : text}</code></pre></div>`
     }
     if (block.type === 'quote') return `<blockquote>${html(block.blocks)}</blockquote>`
-    if (block.type === 'table') return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td')).join('')}</tbody></table></div>`
+    if (block.type === 'table') {
+      // In the provider guide, existing adapter IDs choose the same marks as the front page.
+      const labels = block.rows[0].map(plain).join('|')
+      const column = file !== 'docs/providers.md' ? -1 : labels === 'Agent|Name|Tried here' ? 1 : labels === 'You have|--track|--connect|It also needs' ? 2 : -1
+      const mark = cells => {
+        const id = cells[column]?.find(node => node.type === 'code')?.text
+        const found = id && table.find(one => one.id === id)?.mark
+        return found ? logo(found) + ' ' : ''
+      }
+      return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td', mark(cells))).join('')}</tbody></table></div>`
+    }
     if (block.type === 'list') {
       const tag = block.start === null ? 'ul' : 'ol'
       const items = block.items.map(({ blocks }) =>
@@ -405,7 +415,7 @@ const full = everything.map(file => `<!-- ${SITE}${pages.get(file)} -->\n\n${toM
 write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
   size: `${Math.round(full.length / 1000)} KB`,
-  'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status }) => `- ${name}: ${status ? status + '. ' : ''}${how}`).join('\n')}`).join('\n\n'),
+  'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status, page }) => `- ${name}: ${status ? status + '. ' : ''}${how} [Guide](${away(page, '')})`).join('\n')}`).join('\n\n'),
   pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)

@@ -27,6 +27,7 @@
 .doc th, .doc td {padding: 9px 22px 9px 0}
 .doc td:nth-child(n) {min-width: 7em; color: inherit}
 .doc table code {overflow-wrap: normal}
+.doc td > img {vertical-align: middle; object-fit: contain; margin-right: 6px}
 .doc picture {display: block; margin: 8px 0 28px}
 .doc picture img {display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px}
 /* The window of the app, so that the text keeps its place while the picture loads. */
