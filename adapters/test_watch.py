@@ -1489,6 +1489,22 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (141, b""))
         self.assertEqual([e["event"] for e in self.once()], ["duplicate"])
 
+    def test_unwritable_output_is_explained_and_keeps_the_job(self):
+        # Writing to a read-only descriptor fails every time, like a log on a full disk.
+        with open(os.devnull, "rb") as unwritable:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-S", *self.command("--once")],
+                stdout=unwritable,
+                stderr=subprocess.PIPE,
+                timeout=8,
+                env={"WATCH_SECRET": "PRIVATE"},
+            )
+        self.assertEqual(
+            (result.returncode, result.stderr.decode().strip()),
+            (74, "watch: cannot write events: " + os.strerror(errno.EBADF)),
+        )
+        self.assertEqual([e["event"] for e in self.once()], ["duplicate"])
+
     def test_closed_output_on_refusal_exits_cleanly(self):
         reader, writer = os.pipe()
         os.close(reader)

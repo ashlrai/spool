@@ -725,7 +725,11 @@ if __name__ == "__main__":
             sys.exit(2)
     except KeyboardInterrupt:
         sys.exit(130)
-    except BrokenPipeError:
-        # Nobody reads our events. Drop the unsent one so the exit flush cannot fail again.
+    except OSError as error:
+        # Our events reach nobody. Drop the unsent ones so the exit flush cannot fail again.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        sys.exit(141)
+        if isinstance(error, BrokenPipeError):
+            sys.exit(141)
+        # A full disk, for example. The traceback would include private paths.
+        print(f"watch: cannot write events: {os.strerror(error.errno)}", file=sys.stderr)
+        sys.exit(74)
