@@ -10,6 +10,8 @@ import './outside.css'
 const places={desktop:'in its app',terminal:'in a terminal',editor:'in an editor'}
 /** A session without a sign of life for so long is over, as far as anybody can tell. */
 const LATELY=900
+const observed=(s:Outside,now:number)=>Number.isSafeInteger(s.seen)&&s.seen>0&&s.seen<=now
+const recent=(s:Outside,now:number)=>observed(s,now)&&now-s.seen<LATELY
 
 /** Outside scanners report activity, not a provider-authenticated execution. A stale
  * cached observation must not stay in the live loop if the scanner stops reporting. */
@@ -17,7 +19,7 @@ export const outsideKey=(s:Outside)=>s.mark+':'+(s.id??[s.app,s.folder,s.since].
 export function outsideWorking(sessions:Outside[],now:number){
   const seen=new Set<string>()
   return sessions.filter(s=>{
-    if(!s.working||!Number.isSafeInteger(s.seen)||s.seen<=0||s.seen>now||now-s.seen>=LATELY)return false
+    if(!s.working||!recent(s,now))return false
     const key=outsideKey(s)
     if(seen.has(key))return false
     seen.add(key)
@@ -30,22 +32,22 @@ export const outsideWorkLabel=(s:Outside)=>s.tool+', activity observed outside S
     Spool may use the account is another thing, and both are shown. `live` lets its threads run. */
 export function outsideOf(app:Pick<App,'outside'|'snapshot'|'now'>,id:string):null|{words:string;agents:number;live:boolean;say:string;tip:ReactNode}{
   const accounts=app.snapshot?.accounts??[],mark=accounts.find(a=>a.id===id)?.mark
-  // A tool is signed in to one account. With several plans of a kind that is the first.
+  // Display provider-level observations once, without claiming a specific account.
   if(!mark||accounts.find(a=>a.mark===mark&&a.kind==='Subscription')?.id!==id)return null
-  const all=app.outside.filter(s=>s.mark===mark)
+  const all=app.outside.filter(s=>s.mark===mark&&observed(s,app.now))
   if(!all.length)return null
-  const live=all.some(s=>s.working||app.now-s.seen<LATELY)
+  const live=all.some(s=>recent(s,app.now))
   const say=all.slice(0,3).map(s=>[s.title??s.folder,...facts(s,app.now)].join(', ')).join('. ')
-  return {words:live?'You work here':'You were here',agents:all.reduce((n,s)=>n+s.agents,0),live,say,tip:<OutsideTip all={all} now={app.now}/>}
+  return {words:live?'Recent sessions':'Past sessions',agents:outsideWorking(all,app.now).reduce((n,s)=>n+s.agents,0),live,say,tip:<OutsideTip all={all} now={app.now}/>}
 }
 
 /** Which tool, which project and since when. */
 const facts=(s:Outside,now:number)=>[[s.tool+(s.workbench?' in '+s.workbench:s.app?' '+places[s.app]:''),s.title&&'project '+s.folder].filter(Boolean).join(', '),
-  'For '+duration(now-s.since)+', last sign '+elapsed(s.seen,now).toLowerCase(),...s.agents>0?[count(s.agents,'agent')+' of its own at work']:[]]
+  'For '+duration(now-s.since)+', last sign '+elapsed(s.seen,now).toLowerCase(),...s.agents>0?[count(s.agents,'agent')+(s.working&&recent(s,now)?' of its own at work as reported':' last reported')]:[]]
 
 /** Which sessions those are. It goes into the one tooltip of the account. */
 function OutsideTip({all,now}:{all:Outside[];now:number}){
-  return <div className="outsideTip">{all.slice(0,3).map((s,i)=><p key={s.id??i}>
+  return <div className="outsideTip"><p>Outside Spool; exact account not verified.</p>{all.slice(0,3).map((s,i)=><p key={s.id??i}>
       <b>{s.title??s.folder}</b>
       {facts(s,now).map(text=><span key={text}>{text}</span>)}
     </p>)}

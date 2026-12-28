@@ -189,10 +189,10 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
   const {spots,wires,shared,height}=useMemo(()=>draw(rows,s),[rows,s])
   /** By worker, what the person does with its account outside Spool. A session is on this computer only. */
   const yours=useMemo(()=>new Map(rows.filter(r=>r.host==='This computer'&&!s.workers[r.worker!]?.target).flatMap(r=>{
-    const account=s.accounts?.find(a=>a.workers.includes(r.worker!)),now=Math.max(s.as_of,...outside.map(o=>o.seen))
+    const account=s.accounts?.find(a=>a.workers.includes(r.worker!)),now=app.now
     const own=account&&outsideOf({outside,snapshot:s,now},account.id)
     return own?.live?[[r.key,own] as const]:[]
-  })),[rows,outside,s])
+  })),[rows,outside,s,app.now])
   const [box,width]=useWidth<HTMLDivElement>(900)
   const [active,setActive]=useState(0),[over,setOver]=useState<Spot|null>(null),[open,setOpen]=useState(false)
   const {data:compute,error:computeError}=useReport<ComputeReport>(app,{op:'compute',refresh:false},15000)
