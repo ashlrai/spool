@@ -1679,6 +1679,23 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(watched[-1], [0, running])
         self.assertEqual(len({id(one) for one in watched}), 2)
 
+    def test_a_deadline_passed_while_flushing_is_checked_before_waiting(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, dict(id=2, method="ping")))
+        running = Mock(request=1, ends=2, read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+
+        def choose(*_):
+            if said.getvalue():
+                running.stop.assert_called_once_with()
+                return [running, 0], [], []
+            return [0], [], []
+
+        with patch("fence.Call", return_value=running), patch("select.select", side_effect=choose), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said), \
+                patch("time.monotonic", side_effect=lambda: 3 if said.getvalue() else 1):
+            fence.serve({}, 0)
+
     def test_no_clock_is_read_when_no_call_waits_on_time(self):
         pings = [(json.dumps(dict(id=number, method="ping")) + "\n").encode() for number in range(100)]
         said = io.StringIO()
