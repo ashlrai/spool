@@ -3,6 +3,19 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.43 (2026-12-28)
+
+Spool distinguishes configured agents from verified worker readiness, and current resource allowances from old readings.
+
+### Repaired
+
+- Explain that creating a factory configures its workers but does not confirm they can run, while keeping setup steps and the first-job preview.
+- Show stale, expired or unread allowances as unknown in the Home loop, retaining separate nested limit rings and the last reported amount where available.
+
+### Documentation
+
+- Link the business software examples and live support contact form from the README and guide.
+
 ## v0.1.42 (2026-12-28)
 
 Spool makes the leader's Inbox status clearer and explains how to connect provider-hosted resources.
