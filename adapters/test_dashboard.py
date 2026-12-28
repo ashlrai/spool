@@ -341,6 +341,18 @@ class Dashboard(unittest.TestCase):
                 )
         self.assertEqual(counted.call_count, 0)
 
+    def test_narrow_space_before_the_clock_marker_is_read(self):
+        rows = [["This week", "0% used", "Resets at 1:00\u202fPM"]]
+        result = D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+        self.assertEqual(
+            result["windows"]["main"], {"remaining_bps": 10000, "reset_at": NOW + 3600}
+        )
+        row = ["Dec 1, 2029", "Active", "$40 / $100", "Jan 5, 2030, 2:23\u202fPM EST"]
+        self.assertEqual(
+            D["grants"]("openai", [row], ZONE, NOW, None),
+            (4000, int(datetime.datetime(2030, 1, 5, 14, 23, tzinfo=ZONE).timestamp())),
+        )
+
     def test_english_labels_do_not_use_locale_dependent_parsing(self):
         class NoLocaleParse(datetime.datetime):
             @classmethod

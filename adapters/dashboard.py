@@ -211,6 +211,9 @@ def meter_row(row, check=require_text):
     cells = []
     for cell in tuple(row):
         require(isinstance(cell, str))
+        if "\u202f" in cell:
+            # Newer browsers may write this narrow space before AM or PM.
+            cell = str.replace(cell, "\u202f", " ")
         check(cell)
         if type(cell) is not str:
             cell = "".join((cell, ""))
@@ -372,7 +375,8 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
         row = tuple(row)
         require(all(isinstance(cell, str) for cell in row))
-        row = tuple(map(str.__str__, row))
+        # Newer browsers may write a narrow space before AM or PM.
+        row = tuple(str.replace(cell, "\u202f", " ") for cell in row)
         for cell in row:
             cell_text(cell, 256)
         if row in seen:
