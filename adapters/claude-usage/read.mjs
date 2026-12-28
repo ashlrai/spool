@@ -247,11 +247,11 @@ const CHECKED_EVENTS = new Set([
   "stream_event",
 ]);
 
-const REPORT_FIELDS = [
+const REPORT_FIELDS = new Set([
   "usage_report", "message", "result", "total_cost_usd", "duration_api_ms", "usage", "modelUsage",
   "permission_denials", "is_error", "tool_name", "tool_use_id", "task_id",
   "total_lines_added", "total_lines_removed", "total_api_duration_ms", "model_usage",
-];
+]);
 
 function showsOnly(type, name) {
   const known = type === "system" ? SYSTEM_EVENTS : CHECKED_EVENTS;
@@ -397,7 +397,7 @@ export async function collect(query, options, config) {
           if (session || displaySession) check(eventSession === (session || displaySession));
           else displaySession = eventSession;
         }
-        for (const field of REPORT_FIELDS) check(!Object.hasOwn(event, field));
+        for (const field of Object.getOwnPropertyNames(event)) check(!REPORT_FIELDS.has(field));
         // Null says that no tool call is behind it.
         check(!event.parent_tool_use_id);
         check(++skipped <= 256);

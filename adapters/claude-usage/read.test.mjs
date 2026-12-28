@@ -1488,6 +1488,30 @@ test("read the session of a display event only once", async () => {
   assert.equal(reads, 256);
 });
 
+test("inspect a display event once for report fields instead of once per field", async () => {
+  const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
+  let inspections = 0;
+  const hasOwn = Object.hasOwn;
+  const names = Object.getOwnPropertyNames;
+  Object.hasOwn = (object, key) => {
+    if (object === redraw) inspections++;
+    return hasOwn(object, key);
+  };
+  Object.getOwnPropertyNames = (object) => {
+    if (object === redraw) inspections++;
+    return names(object);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], [redraw, ...events()], {}), {}, {});
+  } finally {
+    Object.hasOwn = hasOwn;
+    Object.getOwnPropertyNames = names;
+  }
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(inspections, 1);
+});
+
 test("stop reading after too many display events without a result", async () => {
   const [init, usage, result] = events();
   const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
