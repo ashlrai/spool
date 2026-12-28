@@ -448,6 +448,25 @@ class CommandTests(unittest.TestCase):
             self.assertIn(path, argv)
             self.assertGreater(argv.index(path), argv.index("--bind-fd"))
 
+    def test_blocked_sockets_do_not_compare_with_every_folder(self):
+        comparisons = 0
+        relative = Path.is_relative_to
+
+        def is_relative_to(path, other):
+            nonlocal comparisons
+            comparisons += 1
+            return relative(path, other)
+
+        folders = {f"/writable/{number}": number for number in range(100)}
+        with patch.dict(os.environ, TMPDIR=""), patch("os.path.isdir", return_value=True), \
+                patch("os.path.exists", return_value=True), patch("os.set_inheritable"), \
+                patch.object(Path, "is_relative_to", is_relative_to), patch("fence.aside") as aside:
+            fence.on_linux(folders, ["true"], bwrap="/usr/bin/bwrap")
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertLess(comparisons, 50)
+
     def test_a_hidden_temporary_folder_is_made_again(self):
         with patch.dict(os.environ, TMPDIR="/tmp/user/1000"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
                 patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
