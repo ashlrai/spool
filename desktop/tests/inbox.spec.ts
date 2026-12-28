@@ -478,3 +478,37 @@ test('a Duet page request alongside another question keeps the full inbox hero',
   await expect(title(page)).toHaveText(urgent.ask)
   await expect(rows(page)).toContainText(entry.ask)
 })
+
+for(const hasRequest of [false,true])test('a failed snapshot does not claim current Inbox status: '+(hasRequest?'retained teammate request':'empty cached inbox'),async({page})=>{
+  await page.setViewportSize({width:1440,height:900})
+  const entry:Entry={id:'mate-chatgpt-dot-synthetic',kind:'question',from:'chatgpt-dot',
+    ask:'Which synthetic label should I use?',why:'Synthetic persistent-agent request.',waiting:0,
+    answers:[{id:'one',label:'Use the clear label',away:false}]}
+  await demo(page,{...calm,snapshot:{...calm.snapshot,inbox:{...calm.snapshot.inbox,entries:hasRequest?[entry]:[]}}})
+  await expect(home(page)).toBeVisible()
+  const leader=page.locator('.leader')
+  await expect(leader).toBeVisible()
+  const fresh=hasRequest?'Which synthetic label should I use?':'Nothing needs you.'
+  await expect(main(page).getByText(fresh,{exact:true})).toBeVisible()
+  const change=(fail:boolean)=>page.evaluate(fail=>{
+    const windowState=window as unknown as {inboxReadFails:boolean;__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string}})=>unknown}}
+    const shell=windowState.__TAURI_INTERNALS__,real=shell.invoke
+    if(windowState.inboxReadFails===undefined)shell.invoke=(command,frame)=>{
+      if(windowState.inboxReadFails&&frame.request.op==='snapshot')return Promise.reject(Error('Synthetic snapshot failure'))
+      return real(command,frame)
+    }
+    windowState.inboxReadFails=fail
+  },fail)
+  await change(true)
+  const unclear=hasRequest?'Last Inbox reading. Current requests are unknown.':'Could not refresh the Inbox. Current requests are unknown.'
+  await expect(main(page).getByText(unclear,{exact:true})).toBeVisible({timeout:15000})
+  await expect(leader.getByText(unclear,{exact:true})).toBeVisible({timeout:15000})
+  if(hasRequest){
+    await expect(main(page).getByText(fresh,{exact:true})).toBeVisible()
+    await expect(main(page).getByRole('button',{name:'Use the clear label',exact:true})).toBeVisible()
+  }else await expect(main(page).getByText(fresh,{exact:true})).toHaveCount(0)
+  await change(false)
+  await expect(main(page).getByText(unclear,{exact:true})).toHaveCount(0,{timeout:15000})
+  await expect(leader.getByText(unclear,{exact:true})).toHaveCount(0,{timeout:15000})
+  await expect(main(page).getByText(fresh,{exact:true})).toBeVisible()
+})

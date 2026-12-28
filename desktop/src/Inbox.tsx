@@ -189,7 +189,7 @@ function Decided({app}:{app:App}){
 }
 /** An empty Inbox can still have work waiting in the queue. */
 export function Calm({app,children,blocked}:{app:App;children?:ReactNode;blocked?:boolean}){
-  return <><News app={app}/><p className="ibCalm"><b>{blocked?'No Inbox requests.':'Nothing needs you.'}</b> <Own app={app}/></p>{children}<Decided app={app}/></>
+  return <><News app={app}/><p className="ibCalm"><b role={app.readError?'status':undefined}>{app.readError?'Could not refresh the Inbox. Current requests are unknown.':blocked?'No Inbox requests.':'Nothing needs you.'}</b> <Own app={app}/></p>{children}<Decided app={app}/></>
 }
 
 /** The question that the menu bar asks for. Its page may open only after that. */
@@ -247,9 +247,10 @@ export function Inbox({app,first=false,compact=false,children}:{app:App;first?:b
     window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)
   })
   // Before the page is there, its question would only pass through the other place.
-  if(!e||!app.snapshot)return null
+  if(!e||!app.snapshot)return first&&app.readError?<p className="caption warn" role="status">Could not refresh the Inbox. Current requests are unknown.</p>:null
   const rest=groups.filter(g=>!g.includes(e)),left=order.length-1,condensed=compact&&order.length===1
   const ask=<section className={'inbox'+(first||condensed?' first':'')+(fresh?' fresh':'')} aria-label="Needs you" ref={section} tabIndex={-1}><News app={app}/>
+    {app.readError&&<p className="caption warn" role="status">Last Inbox reading. Current requests are unknown.</p>}
     <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first||condensed} draft={draft.current} each={()=>setApart([...apart,e.kind])}/>
     {first&&left>0&&<button className="link ibLeft" onClick={()=>app.navigate('overview')}>{left} more</button>}</section>
   if(first)return ask
