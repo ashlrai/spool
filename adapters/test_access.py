@@ -445,6 +445,11 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.classify("grok", 0, f"{error}\nYou are not authenticated.")
 
+    def test_claude_sign_out_with_an_error_is_unknown(self):
+        with self.assertRaises(access.Unavailable):
+            access.classify("claude", 1, '{"loggedIn":false,"error":"keychain locked"}')
+        self.assertEqual(access.classify("claude", 1, '{"loggedIn":false,"error":null}'), OUT)
+
     def test_a_sign_out_that_cannot_read_the_keychain_is_unknown(self):
         for tool, code, text in [
             ("codex", 1, "WARNING: could not create PATH; cannot read keychain\nNot logged in"),

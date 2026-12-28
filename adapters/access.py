@@ -428,6 +428,7 @@ def classify(tool, code, text):
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and type(data.get("loggedIn")) is bool)
         require(data["loggedIn"] == signed_in)
+        require(not data.get("error"))
         require(not signed_in or data.get("authMethod") != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
