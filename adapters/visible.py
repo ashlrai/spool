@@ -185,8 +185,10 @@ _TABLE = r"""
     let table;
     for (const candidate of document.querySelectorAll('table')) {
         if (!candidate.tHead || candidate.tHead.rows.length !== 1) continue;
-        const headers = Array.from(candidate.tHead.rows[0].cells);
-        if (headers.length === expected.length && headers.every((cell, i) =>
+        const cells = candidate.tHead.rows[0].cells;
+        if (cells.length !== expected.length) continue;
+        const headers = Array.from(cells);
+        if (headers.every((cell, i) =>
             expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                  : text(cell) === expected[i]) && headers.every(plain) && visible(candidate)) {
             if (table) return '';

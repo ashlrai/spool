@@ -1335,15 +1335,22 @@ function project() {
     const text = item => item.value;
     const rows = [], accounts = [], list = [];
     for (let i = 0; i < 20; i++) list.push(makeTable(["Received", "State", "Balance", "Notes"]));
-    list.push(makeTable(["Received", "State", "Balance", "Expires"]));
+    let reads = 0;
+    const wide = makeTable(Array(100).fill("Extra"));
+    const headers = wide.tHead.rows[0].cells;
+    headers.forEach((header, i) => Object.defineProperty(headers, i, {
+        get() { reads++; return header; }
+    }));
+    list.push(wide, makeTable(["Received", "State", "Balance", "Expires"]));
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
-    return {checks, count:rows.length};
+    return {checks, reads, count:rows.length};
 }
-const {checks, count} = project();
+const {checks, reads, count} = project();
 if (count !== 1) process.exit(1);
 // 4 header cells, 1 table, 1 body row, and 4 body cells for the matching table only.
 if (checks !== 10) process.exit(2);
+if (reads !== 0) process.exit(3);
 """
         self.node(harness, body)
 
