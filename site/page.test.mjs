@@ -382,7 +382,12 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(link).toHaveAttribute('href', '/docs/persistent-agents#what-each-one-needs')
     assert.ok(await section.evaluate(el => [...el.querySelectorAll('a')].every(a => a.scrollWidth <= a.clientWidth + 1 && a.getBoundingClientRect().height >= 44)), 'the names must fit every link')
     const instinctTip = link.locator('.work-tip')
-    await expect(instinctTip).toHaveText('Give it a GitHub token for this repository that may write contents, pull requests and issues.')
+    await expect(instinctTip).toHaveText('Use its chat; verify a secure repository connection before handoff.')
+    await expect(section.getByRole('link', { name: /^Claude Duet/ }).locator('.work-tip')).toHaveText('Use approved connections or a Claude Code handoff; verify PR access.')
+    await expect(section.getByRole('link', { name: /^OpenAI Dot/ }).locator('.work-tip')).toHaveText('Connect the GitHub plugin to the approved repository; texting is separate.')
+    await expect(section.getByRole('link', { name: /^Grok Bot/ }).locator('.work-tip')).toHaveText('Connect GitHub under Connect apps with approved repository scope.')
+    await expect(section.getByRole('link', { name: /^Devin Bot/ }).locator('.work-tip')).toHaveText('Create a Bot and approve its GitHub connection for this repository.')
+    await expect(section).not.toContainText('Give it a GitHub token')
     if (width <= 900) await expect(instinctTip).toBeHidden()
     else { await link.hover(); await expect(instinctTip).toHaveCSS('opacity', '1') }
     await expect(section.locator('a').filter({ hasText: 'Meta Muse' }).locator('.work-tip')).toHaveText('Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests.')

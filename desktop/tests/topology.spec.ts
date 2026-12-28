@@ -70,7 +70,8 @@ function fleet(s:Snapshot){
   s.eligible_actions.review=funding
 }
 
-async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,channels:string[]=[],compute?:(now:number,hash:string)=>ComputeReport){
+async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,channels:string[]=[],compute?:(now:number,hash:string)=>ComputeReport,
+  addNodes?:(report:TopologyReport)=>void){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
@@ -100,6 +101,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,chan
     calls.push(r)
     if(r.op==='integrations')return null
     const report:TopologyReport={version:1,as_of:now,pool_sha256:hash,...graph(now,r.refresh,channels)}
+    addNodes?.(report)
     return report
   })
   await page.addInitScript(()=>{
@@ -150,6 +152,42 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await close()
   await expect(row('reviewer')).toContainText('Studio')
   await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  expect(errors).toEqual([])
+})
+
+test('a detected provider cloud capability explains separate setup without claiming a configured session',async({page})=>{
+  const {calls,errors,sheet,close}=await boot(page,fleet,true,[],undefined,report=>{
+    report.nodes.push(
+      {id:'cloud:codex',kind:'cloud',label:'Codex cloud',provider:'codex',state:'detected',observed_at:report.as_of-1,evidence:['CLI feature on Studio']},
+      {id:'cloud:target:reviewer',kind:'cloud',label:'Reviewer cloud target',provider:'codex',state:'configured',evidence:[]})
+    report.edges.push({from:'tool:Studio:codex',to:'cloud:codex',relation:'advertises'},
+      {from:'worker:reviewer',to:'cloud:target:reviewer',relation:'executes_in'})
+  })
+  await visit(page,'Everything')
+  const find=page.getByRole('searchbox',{name:'Filter accounts'})
+  await find.fill('codex cloud')
+  await page.getByRole('button',{name:'Cloud Codex cloud'}).click()
+  await expect(sheet).toContainText('A CLI on one of your computers advertises this feature.')
+  await expect(sheet).toContainText('A separate hosted worker must be declared')
+  await expect(sheet).toContainText('not a configured route, live session or account authorization')
+  await expect(sheet).toContainText('uses subscription billing')
+  await expect(sheet).toContainText('Track the plan limits and check paid overflow')
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{document.title=text}}}))
+  await sheet.getByRole('button',{name:'Copy hosted session setup guide'}).click()
+  await expect(page).toHaveTitle('https://spoolsf.com/docs/hosted#sessions-in-the-cloud')
+  await close()
+  await find.fill('grok build')
+  await page.getByRole('button',{name:'Cloud Grok Build'}).click()
+  await expect(sheet).toContainText('Nothing here shows that it is set up.')
+  await expect(sheet).toContainText('uses credit billing')
+  await expect(sheet).toContainText('does not establish included personal usage')
+  await close()
+  await find.fill('reviewer cloud target')
+  await page.getByRole('button',{name:'Cloud Reviewer cloud target'}).click()
+  await expect(sheet.getByRole('button',{name:'Copy hosted session setup guide'})).toHaveCount(0)
+  await expect(sheet).not.toContainText('Nothing here shows that it is set up.')
+  await close()
+  expect(calls.filter(r=>'refresh' in r&&r.refresh)).toEqual([])
   expect(errors).toEqual([])
 })
 

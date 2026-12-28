@@ -74,6 +74,39 @@ A connector that Spool does not know is only counted, under `other`. Description
 addresses and paths are dropped. The answer also names your workers, models and
 computers, so look at it before you share it.
 
+## Work across tools without sharing everything
+
+[Resources](#the-map) separates the resource from what was observed about it.
+A public catalog describes what a product offers. **Installed**, **Enabled**,
+**Connected** and **Ready** describe what the selected host reported about a
+particular tool, not that every worker can use it. A provider must authorize
+each operation for the account and resource concerned. An unknown, refused or
+older reading does not establish that permission. The
+[resource ontology](resource-ontology.md) proposes a fuller catalog and evidence
+model; it is not a list of connectors that Spool has activated.
+
+- **Skills.** Give an assistant the [Spool skill](assistants.md) to learn its
+  commands. The inventory above does not discover or install every skill.
+- **Context.** Put selected project rules and notes into
+  [Shared memory](team.md). By default only you can read them. Sharing them with
+  the team also shares them with its agents' providers; use separate pools and
+  accounts for different audiences. An external agent's
+  [MCP mailbox](team.md#connect-an-agent) belongs to one member and pool. Its
+  optional contribution access is not permission to start jobs or use other
+  accounts. Adding a member alone connects nothing.
+- **Decisions.** Ask [the leader](lead.md) about work and the tools Spool can see.
+  [The inbox](inbox.md#what-can-wait-there) gathers decisions Spool knows about,
+  including sign-ins, spending and irreversible steps. An observed request from
+  a [persistent teammate](persistent-agents.md) can appear there too; the inbox
+  does not read every provider conversation. Existing approvals cover only what
+  they say. Use [local project checks](checks.md) for evidence about changes;
+  an inbox answer, a tool's availability or the leader's answer is not proof a
+  change passed.
+
+A universal cross-provider skill, plugin and connector inventory with shared
+permissions is not a current Spool guarantee. Keep the provider, account,
+computer and operation distinct even when two tools have the same name.
+
 ## Ask DeepWiki about a public project
 
 DeepWiki explains public projects on GitHub. The makers of Devin run it, and it needs no

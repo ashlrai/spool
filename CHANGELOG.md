@@ -3,6 +3,22 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.42 (2026-12-28)
+
+Spool makes the leader's Inbox status clearer and explains how to connect provider-hosted resources.
+
+### Repaired
+
+- Show when a failed refresh leaves current Inbox requests unknown, instead of implying there is nothing to answer. Keep the last genuine request visible.
+- Explain the difference between a detected cloud capability and a configured hosted worker, with a link to the setup guide and the relevant billing class.
+- Report an app whose update has not been downloaded after a day, when a vendor version is known.
+- Make queue and Windows probe tests less sensitive to slow runners without changing product probe budgets.
+
+### Documentation
+
+- Explain the software-factory layers, independent Claude Code and Codex work, Grok Build and Grok Bot, pstack, Devin, and business integrations.
+- Improve Windows first-run guidance and provider guide discovery.
+
 ## v0.1.41 (2026-12-28)
 
 Spool keeps your place on the fleet map and distinguishes incomplete tool readings from a genuine all-clear.
