@@ -309,6 +309,7 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .help .copy {align-self: start; margin-top: 0}
 .copy {position: relative; margin-top: 20px; padding-right: 74px; border-radius: 14px; background: var(--wash)}
 .copy .button {position: absolute; right: 14px; top: 15px; padding: .45em .85em; border: 1.5px solid var(--line); background: var(--paper); color: var(--dye); font-size: 15px}
+.copy output:not(:empty) {display: block; padding: 0 18px 12px}
 /* Agent prompt is prose. */
 [data-send] :is(pre, code) {font: 400 17px/1.5 system-ui, sans-serif}
 pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere}

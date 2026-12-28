@@ -775,6 +775,36 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`))
 
+  for (const width of [320, 1280]) test(`Copy unavailable keeps text and explains the recovery at ${width}px`, () => withPage({viewport:{width,height:844}}, async page => {
+    const path=width===320?'/':'/docs/start'
+    await page.goto(path)
+    const box=page.locator('.copy:visible').first(), button=box.getByRole('button',{name:'Copy'}), code=box.locator('code')
+    const text=await code.textContent()
+    await button.focus()
+    await page.keyboard.press('Enter')
+    await expect(box.getByRole('status')).toHaveText('Copy unavailable. Select and copy the text.')
+    await expect(button).toBeFocused()
+    await expect(button).toHaveText('Copy')
+    assert.equal(await code.textContent(),text)
+    assert.notEqual(await code.evaluate(el=>getComputedStyle(el).userSelect),'none')
+    const status=await box.getByRole('status').boundingBox(), bounds=await box.boundingBox()
+    assert.ok(status && bounds && status.x>=bounds.x && status.x+status.width<=bounds.x+bounds.width+1)
+    await page.evaluate(()=>{window.copyBlocked=false})
+    await page.keyboard.press('Enter')
+    await expect(box.getByRole('button')).toHaveText('Copied')
+    await expect(box.getByRole('status')).toBeEmpty()
+    assert.equal(await page.evaluate(()=>window.copied),text)
+  }, `window.copyBlocked=true; Object.defineProperty(navigator,'clipboard',{value:{
+    writeText: async text=>{if(window.copyBlocked) throw new DOMException('Denied','NotAllowedError'); window.copied=text}
+  }})`))
+
+  test('Copy unavailable when no clipboard API is exposed', () => withPage({}, async page => {
+    const box=page.locator('.copy:visible').first()
+    await box.getByRole('button',{name:'Copy'}).click()
+    await expect(box.getByRole('status')).toHaveText('Copy unavailable. Select and copy the text.')
+    await expect(box.locator('code')).not.toBeEmpty()
+  }, `Object.defineProperty(navigator,'clipboard',{value:undefined})`))
+
   for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Compute resources name the actual runtime and fit at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
     const places = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Where it runs', exact: true }) })
     await expect(places.locator('p')).toHaveText('Your computers, approved SSH peers and authorized hosted sessions. Spool reads processor use, memory and disk pressure. Compatible NVIDIA GPUs can serve models through Ollama; Ollama manages the GPU.')

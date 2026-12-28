@@ -2,15 +2,13 @@
 const one = (s, el = document) => el.querySelector(s)
 const all = (s, el = document) => [...el.querySelectorAll(s)]
 
-/* A phone and a tablet have no app. Android says that it is Linux, and an iPad
-   that it is a Mac. */
+/* Android reports Linux; iPad reports Mac. Neither has the app. */
 function system({userAgent, maxTouchPoints}) {
   const [name] = userAgent.match(/iPhone|Mac|Windows|Linux(?!; Android)/) ?? []
   return name === 'iPhone' || name === 'Mac' && maxTouchPoints > 1 ? undefined : name
 }
 
-/* The visitor's own system is chosen, and the button at the top gives its file.
-   Some browsers also tell the processor. The others get the common one. */
+/* The hero offers the visitor's system and processor, when known. */
 async function get(part) {
   const name = system(navigator)
   if (!name) return
@@ -37,16 +35,25 @@ for (const box of all('.copy')) {
     button.onclick = () => act(button)
     box.append(button)
   }
+  const status = document.createElement('output')
   add('Copy', async button => {
-    await navigator.clipboard.writeText(text())
+    try {
+      await navigator.clipboard.writeText(text())
+    } catch {
+      button.textContent = 'Copy'
+      status.textContent = 'Copy unavailable. Select and copy the text.'
+      return
+    }
+    status.textContent = ''
     button.textContent = 'Copied'
     setTimeout(() => { button.textContent = 'Copy' }, 1600)
   })
-  // On a phone, an agent is one more app that takes a text.
+  // Phones can share the prompt.
   if ('send' in box.dataset && navigator.share && navigator.maxTouchPoints) add('Send', () => navigator.share({text: text()}).catch(() => {}))
+  box.append(status)
 }
 
-/* Compose locally. The visitor, not this site, decides whether to send. */
+/* Local email draft; visitor decides whether to send. */
 function enterpriseDraft(team, inquiry) {
   const body = [team.trim() && `Team: ${team.trim()}`, inquiry.trim()].filter(Boolean).join('\n\n').replace(/\r\n?|\n/g, '\r\n')
   return `mailto:support@ashlr.ai?subject=${encodeURIComponent('Spool enterprise inquiry')}&body=${encodeURIComponent(body)}`
@@ -74,8 +81,7 @@ if (contact) {
   contact.hidden = false
 }
 
-/* A dated illustration only: move the existing vector beads, never change a
-   number. Nothing runs when it's off screen, hidden or motion is unwanted. */
+/* Dated illustration: move beads, never numbers; pause offscreen, hidden or on reduced motion. */
 const factory = one('.factory-illustration')
 if (factory && 'IntersectionObserver' in window) {
   const loop = one('.factory-track', factory), beads = all('.factory-bead', factory)
