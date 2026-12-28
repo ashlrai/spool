@@ -33,7 +33,7 @@ if not globals().get("READY"):
     import runpy
     try:
         _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
-    except OSError as error:
+    except Exception as error:
         if sys.stderr is not None:
             with suppress(OSError, ValueError):
                 print(

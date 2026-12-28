@@ -3282,6 +3282,29 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_malformed_runtime_is_reported_instead_of_a_traceback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            copy = Path(temp) / "integrations.py"
+            copy.write_bytes((ROOT / "integrations.py").read_bytes())
+            (Path(temp) / "runtime.py").write_bytes(b"def broken(:\n")
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(copy)],
+                capture_output=True,
+                cwd=temp,
+                check=False,
+                timeout=12,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertEqual(
+            result.stderr.decode("utf-8").splitlines(),
+            [
+                "Integration inventory unavailable (SyntaxError). "
+                "Restore runtime.py beside integrations.py, then run integrations.py again."
+            ],
+        )
+
     def test_missing_runtime_is_reported_instead_of_a_traceback(self):
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / "integrations.py"
