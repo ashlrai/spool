@@ -15,7 +15,7 @@
 
 </details>
 
-*Spool’s original animated story. The night it depicts is historical, not live telemetry.*
+*Spool’s original animated story, December 2026.*
 
 [Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg) · [Still (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still.svg) · [Still (dark)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still-dark.svg)
 
@@ -35,6 +35,13 @@ source, for macOS, Linux and Windows.
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/rtBcPuDJxG)
 
 <sub>Release asset downloads are file requests, not unique installs or active factories.</sub>
+
+<a href="https://spoolsf.com/numbers">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
+</picture>
+</a>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-home-dark.webp">
@@ -227,13 +234,6 @@ more broke another check, two were turned down by the second agent, and eight
 times there was nothing worth changing. They are in this repository, by the author
 [Spool](https://github.com/ashlrai/spool/commits/main?author=spool@localhost).
 
-<a href="https://spoolsf.com/numbers">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
-  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
-</picture>
-</a>
-
 ## What it works with
 
 | | |
@@ -284,14 +284,14 @@ what would run out unused. [CONTRIBUTING.md](CONTRIBUTING.md) is for people, and
 If Spool helps your work, [star it on GitHub](https://github.com/ashlrai/spool)
 so others can find it.
 
-<a href="https://github.com/ashlrai/spool">
+<a href="https://www.star-history.com/?repos=ashlrai%2Fspool&amp;type=date&amp;legend=top-left">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/stars-dark.svg">
-  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/stars.svg" alt="GitHub star count and growth over time, sampled from dated public repository counts.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ashlrai/spool&amp;type=date&amp;theme=dark&amp;legend=top-left">
+  <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ashlrai/spool&amp;type=date&amp;legend=top-left">
+  <img src="https://api.star-history.com/chart?repos=ashlrai/spool&amp;type=date&amp;legend=top-left" alt="Spool’s GitHub stars over time, from Star History.">
 </picture>
 </a>
 
-The chart keeps the latest observed count from each UTC day, including decreases
-when stars are removed. Unmeasured days are gaps. [How Spool counts](docs/numbers.md).
+[Spool’s recorded daily star counts](https://raw.githubusercontent.com/ashlrai/spool/numbers/stars.svg) · [How Spool counts](docs/numbers.md).
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)
