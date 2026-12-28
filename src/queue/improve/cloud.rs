@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     Permissions, health,
+    quota::Debit,
     spec::{Map, Pool, unlimited},
     store::{Ledger, change, now},
     transport,
@@ -56,6 +57,33 @@ struct Errand {
     number: u64,
     action: &'static str,
     run: JoinHandle<Result<Answer>>,
+    start: Option<Start>,
+}
+
+// Kept only until this start answers. A later look cannot prove a refusal.
+struct Start {
+    job: String,
+    worker: String,
+    place: (String, u64),
+    debit: Debit,
+}
+
+impl Start {
+    fn release(self, ledger: &mut Ledger) -> bool {
+        if ledger.sessions.get(&self.job) != Some(&self.place) {
+            return false;
+        }
+        let Some(spent) = ledger.spent.get_mut(&self.place.0) else {
+            return false;
+        };
+        let Some(left) = spent.checked_sub(self.debit.units) else {
+            return false;
+        };
+        *spent = left;
+        ledger.sessions.remove(&self.job);
+        ledger.usage.refund(self.debit, &ledger.unavailable, now());
+        true
+    }
 }
 
 #[derive(Default)]
@@ -221,14 +249,11 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
     if !control {
         return Ok(());
     }
-    let next = match stop {
-        Some(number) => Some((number, "stop")),
-        None if !held => start(p, watch, hub)?.map(|number| (number, "start")),
+    watch.offers.errands.control = match stop {
+        Some(number) => Some(send(p, hub, number, "stop")?),
+        None if !held => start(p, watch, hub)?,
         None => None,
     };
-    if let Some((number, action)) = next {
-        watch.offers.errands.control = Some(send(p, hub, number, action)?);
-    }
     Ok(())
 }
 
@@ -267,7 +292,7 @@ pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
 }
 
 /// Give the next job that nobody has to a worker with a free place.
-fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u64>> {
+fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<Errand>> {
     if p.program.cloud.is_empty() {
         return Ok(None);
     }
@@ -308,14 +333,14 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u
             continue;
         }
         let units = u64::from(pool.resources[&id].units);
-        let stage = |ledger: &mut Ledger| {
-            let mut groups = ledger.stage_at(pool, std::slice::from_ref(&id), now())?;
+        let stage = |ledger: &mut Ledger, at| {
+            let mut groups = ledger.stage_at(pool, std::slice::from_ref(&id), at)?;
             groups.pop().context("missing group")
         };
         if !p.affords(units) {
             continue;
         }
-        if stage(&mut ledger.clone()).is_err() {
+        if stage(&mut ledger.clone(), now()).is_err() {
             continue;
         }
         // Somebody can have taken it since the issues were last read.
@@ -335,10 +360,18 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u
             .as_ref()
             .filter(|t| needs_remote(&t.provider))
             .and_then(|_| configured_remote(hub));
+        let mut start = None;
         let place = change(state, |ledger| {
             ensure!(!ledger.sessions.contains_key(&job), "job already reserved");
-            let place = (stage(ledger)?, now() + SHIFT);
-            ledger.sessions.insert(job.clone(), place);
+            let at = now();
+            let place = (stage(ledger, at)?, now() + SHIFT);
+            ledger.sessions.insert(job.clone(), place.clone());
+            start = Some(Start {
+                job: job.clone(),
+                worker: id.clone(),
+                place,
+                debit: ledger.usage.debit(pool, &id, at),
+            });
             Ok(())
         });
         if place.is_err() {
@@ -356,7 +389,9 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<u
         });
         // Written down before anything begins, so a crash starts no second one.
         p.save()?;
-        return Ok(Some(number));
+        let mut errand = send(p, hub, number, "start")?;
+        errand.start = start;
+        return Ok(Some(errand));
     }
     Ok(None)
 }
@@ -514,6 +549,7 @@ fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Erran
         number,
         action,
         run,
+        start: None,
     })
 }
 
@@ -542,6 +578,7 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
         number,
         action,
         run,
+        start,
     } = errand;
     // Without an answer nobody knows what it did.
     let said = run.join().ok().and_then(Result::ok).unwrap_or_default();
@@ -555,8 +592,7 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
     session.waits = said.state == "waiting";
     session.pull = said.pull_request.or(session.pull.take());
     session.over = action == "stop" || said.state == "ended";
-    let mut left = session.over;
-    let mut unused = 0;
+    let left = session.over;
     if action == "start" && said.state == "started" {
         (session.id, session.url) = (said.id, said.url);
     } else if action == "start" {
@@ -564,20 +600,31 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
         let why = why.unwrap_or("It did not say whether it started a session.");
         let why = (now() + REST, line(why, 300));
         offers.resting.insert(worker.clone(), why);
-        if said.state == "refused" {
-            // Nothing began, so it costs nothing and somebody else can have it.
-            unused = session.units;
-            offer.session = None;
-            left = true;
+        if said.state == "refused"
+            && said.id.is_none()
+            && said.url.is_none()
+            && session.id.is_none()
+            && session.url.is_none()
+            && session.pull.is_none()
+            && let Some(start) = start
+            && start.debit.units == session.units
+            && start.job == job
+            && start.worker == worker
+        {
+            let mut released = false;
+            change(p.q.state, |ledger| {
+                released = start.release(ledger);
+                Ok(())
+            })?;
+            if released {
+                p.progress.granted = p.progress.granted.saturating_sub(session.units);
+                offer.session = None;
+            }
         }
     }
     if left {
-        p.progress.granted = p.progress.granted.saturating_sub(unused);
         change(p.q.state, |ledger| {
-            if let Some((group, _)) = ledger.sessions.remove(&job) {
-                let spent = ledger.spent.entry(group).or_default();
-                *spent = spent.saturating_sub(unused);
-            }
+            ledger.sessions.remove(&job);
             Ok(())
         })?;
     }

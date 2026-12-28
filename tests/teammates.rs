@@ -869,6 +869,65 @@ db.commit()
 }
 
 #[test]
+fn a_confirmed_manual_message_opens_only_its_scoped_reply_history() {
+    let mut place = Place::new(json!({"instinct":{"kind":"instinct","project":"acme/app",
+        "messages":"+15550100000","answers":true}}));
+    let none = json!({"nodes":[]});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let put = |lines: Value| {
+        fs::create_dir_all(place.root().join(".spool")).unwrap();
+        fs::write(
+            place.root().join(".spool/talks.json"),
+            json!({"instinct":lines}).to_string(),
+        )
+        .unwrap();
+    };
+    let manual =
+        |at, sent| json!({"by":"you","at":at,"text":"Link test","step":"done","sent":sent});
+    messages(
+        &place,
+        &[
+            ("+15550100000", "Before any confirmed message", 200),
+            ("+15550100000", "Before confirmed manual message", 100),
+            ("+15550100000", "Spool link OK", 10),
+            ("+15550100001", "Another private talk", 5),
+        ],
+    );
+    put(json!([
+        manual(now - 300, json!(false)),
+        manual(now - 150, Value::Null)
+    ]));
+    place.look(&quiet);
+    let talk = |p: &Place| p.run(&["teammates", "--talk", "instinct"]).unwrap()["lines"].clone();
+    assert_eq!(talk(&place).as_array().unwrap().len(), 2);
+    put(json!([
+        manual(now - 300, json!(false)),
+        manual(now - 150, Value::Null),
+        manual(now - 60, json!(true))
+    ]));
+    let heard = place.look(&quiet);
+    assert_eq!(heard["instinct"]["seen"], "Answered in Messages");
+    let lines = talk(&place);
+    assert_eq!(lines.as_array().unwrap().len(), 4);
+    assert_eq!(lines[3]["by"], "instinct");
+    assert_eq!(lines[3]["text"], "Spool link OK");
+    place.look(&quiet);
+    assert_eq!(
+        talk(&place),
+        lines,
+        "same incoming message is recorded once"
+    );
+    place.pool["teammates"]["instinct"]["answers"] = json!(false);
+    messages(&place, &[("+15550100000", "After opt-out", 0)]);
+    place.look(&quiet);
+    assert_eq!(talk(&place), lines, "reading remains opt-in");
+}
+
+#[test]
 fn an_answer_in_messages_is_a_sign_and_no_order() {
     let entry = json!({"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000",
         "answers":true,"work":"agent ready"});

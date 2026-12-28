@@ -13,8 +13,10 @@ use std::collections::{BTreeSet, VecDeque};
 const WEEK: u64 = 7 * 86_400;
 
 mod reading;
+mod refund;
 pub(crate) use reading::{CLOSE, Reading, users};
 use reading::{Doubt, GrantAnchor};
+pub(crate) use refund::Debit;
 
 #[derive(schemars::JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -255,6 +257,10 @@ struct Balance {
     reset_at: Option<u64>,
     expired: bool,
     prune: usize,
+}
+
+fn rolling_bucket(time: u64, seconds: u64) -> u64 {
+    time / (seconds / 10_000).max(1)
 }
 
 impl Counter {
@@ -613,10 +619,10 @@ impl Usage {
             if let Window::Rolling { seconds, .. } = window {
                 // Every balance walks this history, so bound its length. The
                 // latest time in a group stands for all: never release early.
-                let step = (seconds / 10_000).max(1);
+                let bucket = rolling_bucket(at, seconds);
                 counter.events.drain(..balance.prune);
                 match counter.events.back_mut() {
-                    Some((time, total)) if *time / step == at / step => {
+                    Some((time, total)) if rolling_bucket(*time, seconds) == bucket => {
                         *time = at;
                         *total += units;
                     }

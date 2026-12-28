@@ -1,9 +1,7 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-still-dark.svg">
-  <img src="docs/images/story-still.svg" alt="Every tool in one loop: a still from Spool’s animated story.">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup-dark.svg">
+    <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="260" alt="Spool">
 </picture>
-
-[Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg)
 
 # Spool
 
@@ -23,23 +21,33 @@ source, for macOS, Linux and Windows.
 <sub>Release asset downloads are file requests, not unique installs or active factories.</sub>
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/readme-factory-loop-still-dark.svg">
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme-factory-loop-still.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-factory-loop-teaser-dark.svg">
-  <img src="docs/images/readme-factory-loop-teaser.svg" alt="Illustrative Spool factory: 30 example jobs grouped by coding-tool and persistent-agent marks, circulating around the infinity loop. Subscriptions, hosted agents, local models and three computers are represented. Not live data.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-home-dark.webp">
+  <img src="docs/images/readme-home.webp" alt="Spool Home: the software factory in one window, with current work, resource pool, verified results, and the leader.">
 </picture>
 
-*Illustration based on Spool's Home loop; counts and motion are an example, not live telemetry.* The brief animation stops on its own.
+*Actual Spool v0.1.35 application UI, rendered with a synthetic example factory.
+No production accounts, jobs or results are shown. [Capture notes](https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md).*
 
-[Watch the continuous loop (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/readme-factory-loop.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/readme-factory-loop-dark.svg)
+## Every tool in one loop
+
+<picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-still-dark.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme-app-loop-still.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-dark.gif">
+    <img src="docs/images/readme-app-loop.gif" width="808" alt="Actual Home loop time-lapse: grouped example jobs for Claude Code, Codex, Devin, Antigravity, Grok and a local model, plus dashed owner-local reports for Dot, Duet and Instinct.">
+</picture>
+
+*Time-lapse of the actual Home animation with 30 synthetic jobs: five per coding tool.
+Dashed marks are three simulated owner-local activity reports, not independently observed jobs.
+The brief animation stops on its own. [Still (dark)](docs/images/readme-app-loop-still-dark.png) ·
+[Continuous illustration](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/readme-factory-loop-dark.svg).*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-live-dark.webp">
-  <img src="docs/images/readme-live.webp" alt="Spool desktop Live view, with resource allowances, running and completed agent jobs, and a leader conversation in one window.">
+  <img src="docs/images/readme-live.webp" alt="Spool Live view showing real app layout: resource allowances, running and completed example agent jobs, and leader conversation.">
 </picture>
 
-*Spool desktop, captured from the app at v0.1.31 with an example factory on December 27, 2026.
-The figures, jobs and conversation are illustrative, not a live performance claim.*
+*The same application rendered with an example activity timeline; not measured production data.*
 
 ## A factory that knows itself
 
@@ -52,11 +60,14 @@ Spool's [map](docs/map.md) puts its ontology, topology and telemetry together:
 That record lets the [improvement loop](docs/improve.md) turn verified results into better decisions.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-fleet-branching-dark.svg">
-  <img src="docs/images/readme-fleet-branching.svg" alt="Example fleet topology showing local and peer computers, provider-hosted sessions, accounts and model relationships, quota, queue and verification telemetry, persistent agents and planned hosted factory continuity. Not live data.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-fleet-map-dark.webp">
+  <img src="docs/images/readme-fleet-map.webp" alt="Actual Spool fleet map drawn from a synthetic fixture: local and peer computers, provider-hosted sessions, accounts, models, quota and persistent-agent evidence.">
 </picture>
 
-*Selected demo routes, drawn from the desktop test fixture. Provider-hosted sessions are distinct from the planned hosted factory service ([#563](https://github.com/ashlrai/spool/issues/563)).*
+*Actual fleet map UI, using a synthetic factory. Provider-hosted sessions are distinct from planned
+hosted factory continuity ([#563](https://github.com/ashlrai/spool/issues/563)).*
+
+[Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg) · [Still (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still.svg) · [Still (dark)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still-dark.svg)
 
 ## What it is made of
 

@@ -395,3 +395,113 @@ fn unbound_observed_window_marks_display_only_without_repurposing_effective_bala
     assert!(reattached["display_only"].is_null());
     Ok(())
 }
+
+#[test]
+fn refusal_leaves_other_debits_and_new_periods_alone() -> Result<()> {
+    let mut p = pool(json!({"kind":"periodic","limit":8,"seconds":100}));
+    p.windows
+        .insert("month".into(), Window::Monthly { limit: 8 });
+    p.groups
+        .get_mut("cpu")
+        .unwrap()
+        .windows
+        .push("month".into());
+    let mut u = Usage::default();
+    u.charge(&p, "b", 97)?;
+    u.charge(&p, "a", 98)?;
+    let debit = u.debit(&p, "a", 98);
+    u.charge(&p, "b", 99)?;
+    u.refund(debit, &BTreeSet::new(), 99);
+    // The resource and its group both name cap.
+    assert_eq!(u.remaining(&p, "cap", 99)?, 6);
+    assert_eq!(u.remaining(&p, "month", 99)?, 6);
+
+    u.charge(&p, "a", 99)?;
+    let debit = u.debit(&p, "a", 99);
+    u.charge(&p, "a", 100)?;
+    u.refund(debit, &BTreeSet::new(), 100);
+    assert_eq!(u.remaining(&p, "cap", 100)?, 6);
+    assert_eq!(u.remaining(&p, "month", 100)?, 4);
+    Ok(())
+}
+
+#[test]
+fn refusal_only_subtracts_from_the_original_rolling_bucket() -> Result<()> {
+    let p = pool(json!({"kind":"rolling","limit":10,"seconds":30000}));
+    let mut u = Usage::default();
+    u.charge(&p, "a", 6)?;
+    let first = u.debit(&p, "a", 6);
+    u.charge(&p, "b", 7)?;
+    u.charge(&p, "a", 9)?;
+    let last = u.debit(&p, "a", 9);
+    let mut u: Usage = serde_json::from_value(json!(u))?;
+    u.refund(first, &BTreeSet::new(), 10);
+    assert_eq!(u.0["cap"].events, [(7, 1), (9, 2)]);
+    u.refund(last, &BTreeSet::new(), 10);
+    assert_eq!(u.remaining(&p, "cap", 30_006)?, 9);
+    assert_eq!(u.remaining(&p, "cap", 30_007)?, 10);
+
+    u.charge(&p, "a", 30_008)?;
+    let old = u.debit(&p, "a", 30_008);
+    u.charge(&p, "a", 60_008)?;
+    u.refund(old, &BTreeSet::new(), 60_008);
+    assert_eq!(u.remaining(&p, "cap", 60_008)?, 8);
+    Ok(())
+}
+
+#[test]
+fn refusal_needs_exact_local_units_and_the_same_reading() -> Result<()> {
+    let p = pool(json!({"kind":"observed","limit":10,"max_age_seconds":60}));
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 8000, 200, 100, 100)?;
+    u.charge(&p, "a", 101)?;
+    let debit = u.debit(&p, "a", 101);
+    u.refund(debit, &BTreeSet::new(), 101);
+    assert_eq!(u.remaining(&p, "cap", 101)?, 8);
+    assert!(!u.charged_after("cap", 100));
+
+    u.charge(&p, "a", 102)?;
+    let debit = u.debit(&p, "a", 102);
+    u.charge(&p, "b", 103)?;
+    u.refund(debit, &BTreeSet::new(), 103);
+    assert_eq!(u.remaining(&p, "cap", 103)?, 7);
+    assert_eq!(u.0["cap"].observation.unwrap().local_units, Some(1));
+    assert!(u.charged_after("cap", 102));
+
+    u.charge(&p, "a", 104)?;
+    let debit = u.debit(&p, "a", 104);
+    u.observe(&p, "cap", 3000, 200, 104, 104)?;
+    let fresh = json!(u);
+    u.refund(debit, &BTreeSet::new(), 105);
+    assert_eq!(json!(u), fresh);
+
+    // An old ledger knows the last charge time but not the sum.
+    let mut old = fresh;
+    old["cap"]["observation"]["local_units"] = Value::Null;
+    let mut u: Usage = serde_json::from_value(old)?;
+    u.charge(&p, "a", 106)?;
+    let debit = u.debit(&p, "a", 106);
+    let before = json!(u);
+    u.refund(debit, &BTreeSet::new(), 107);
+    assert_eq!(json!(u), before);
+    Ok(())
+}
+
+#[test]
+fn an_estimate_cannot_return_units_without_current_evidence() -> Result<()> {
+    let p = pool(json!({"kind":"observed","limit":8,"max_age_seconds":10,"estimate":true}));
+    let mut u = Usage::default();
+    u.charge(&p, "a", 100)?;
+    let missing = u.debit(&p, "a", 100);
+    u.observe(&p, "cap", 10000, 200, 100, 100)?;
+    u.charge(&p, "a", 100)?;
+    let blocked = u.debit(&p, "a", 100);
+    u.charge(&p, "a", 101)?;
+    let stale = u.debit(&p, "a", 101);
+    let before = json!(u);
+    u.refund(missing, &BTreeSet::new(), 102);
+    u.refund(blocked, &BTreeSet::from(["cap".to_owned()]), 102);
+    u.refund(stale, &BTreeSet::new(), 110);
+    assert_eq!(json!(u), before);
+    Ok(())
+}

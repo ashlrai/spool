@@ -33,6 +33,21 @@ test('only the reviewed build producer and complete contiguous UTC scope qualify
   assert.equal(publicRunReceipt('x'.repeat(512001),branch,[producer],now),null)
 })
 
+test('a repeated receipt field cannot override scope, consent or missing evidence', () => {
+  const raw = JSON.stringify(valid,null,2)
+  assert.deepEqual(publicRunReceipt(raw,branch,[producer],now),read())
+  for (const duplicate of [
+    raw.replace('"scope"', '"scope":"customer", $&'),
+    raw.replace('"consent_epoch"', '"consent_\\u0065poch" : "revoked", $&'),
+    raw.replace('"source_code_commit"', '"source_code_commit":null, $&'),
+    raw.replace('"status"', '"status":"unavailable", $&'),
+    raw.replace('"count": 0', '"count": null, $&'),
+  ]) {
+    assert.deepEqual(JSON.parse(duplicate),valid)
+    assert.equal(publicRunReceipt(duplicate,branch,[producer],now),null)
+  }
+})
+
 test('missing or unapproved receipt exposes no number and no private values', () => {
   const text = runMarkdown(null)
   assert.match(text,/Historical runs are unknown, not zero/)

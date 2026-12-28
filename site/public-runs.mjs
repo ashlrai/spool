@@ -42,9 +42,13 @@ export function publicRunReceipt(raw, sourceCommit, approvedProducers, now = Dat
   if (![since,through,made,now].every(Number.isFinite) || since >= through || through > made || made > now) return null
   const days = Math.floor((day(through - 1) - day(since)) / DAY) + 1
   if (days > MAX_DAYS || value.daily.length !== days) return null
+  // JSON.parse silently overwrites duplicate keys. In v1 only keys can have
+  // a closing quote followed by a colon, even when the key name is escaped.
+  const dayKeys = ['day','count']
+  if (raw.match(/"\s*:/g)?.length !== Object.keys(value).length + days * dayKeys.length) return null
   let total = 0
   for (const [i,row] of value.daily.entries()) {
-    if (!exactKeys(row,['day','count']) || row.day !== date(day(since) + i * DAY) || !count(row.count)) return null
+    if (!exactKeys(row,dayKeys) || row.day !== date(day(since) + i * DAY) || !count(row.count)) return null
     total += row.count
     if (!Number.isSafeInteger(total)) return null
   }
