@@ -1325,7 +1325,7 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
 
   // What the last day cost comes on its own. It is asked for once, however often the page looks again.
   const cost=page.locator('main section').last()
-  await expect(cost).toHaveText('Last 24 hoursCost: about $2.00 at API prices, included in your plans; $2.00 paid with keys.')
+  await expect(cost).toHaveText('Last 24 hoursCost: about $2.00 at API prices, included in your plans; about $2.00 with API keys at API prices.')
   for(const _ of 'ab'){
     const seen=page.waitForResponse('**/api/state')
     await page.evaluate(()=>dispatchEvent(new Event('online')))
