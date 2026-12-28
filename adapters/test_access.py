@@ -1770,6 +1770,24 @@ class Readiness(unittest.TestCase):
                     (1, "Not logged in"))
 
     @unittest.skipIf(access.WINDOWS, "POSIX pipe")
+    def test_a_probe_reads_when_selector_registration_fails(self):
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(read_fd, "rb")
+        self.addCleanup(stream.close)
+        os.write(write_fd, b"Not logged in\n")
+        os.close(write_fd)
+        fake = Mock(returncode=1, stdout=stream)
+        fake.wait.return_value = 1
+        fake.poll.return_value = 1
+        selector = Mock()
+        selector.register.side_effect = OSError(1, "Operation not permitted")
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access.selectors, "DefaultSelector", return_value=selector):
+            self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root,
+                                        time.monotonic()+2), (1, "Not logged in"))
+        selector.close.assert_called_once_with()
+
+    @unittest.skipIf(access.WINDOWS, "POSIX pipe")
     def test_posix_pipe_reads_without_spawning_a_reader_thread(self):
         read_fd, write_fd = os.pipe()
         stream = os.fdopen(read_fd, "rb")

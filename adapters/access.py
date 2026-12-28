@@ -337,8 +337,13 @@ def run(exe, tool, args, folder, deadline):
                 child.stdout.fileno()
                 selector = selectors.DefaultSelector()
         if selector is not None:
+            try:
+                selector.register(child.stdout, selectors.EVENT_READ)
+            except OSError:
+                selector.close()
+                selector = None
+        if selector is not None:
             with child.stdout as stream, selector:
-                selector.register(stream, selectors.EVENT_READ)
                 pieces, received, delay = [], 0, 0.1
                 while received <= limit:
                     remaining = until - time.monotonic()
