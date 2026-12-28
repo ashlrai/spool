@@ -301,9 +301,11 @@ def parse_json(raw, too_deep, malformed, hook=None):
     try:
         return json.loads(raw.decode("utf-8"), object_pairs_hook=hook, parse_constant=reject_constant)
     except RecursionError:
-        raise Failure(too_deep) from None
+        message = too_deep
     except (UnicodeDecodeError, json.JSONDecodeError):
-        raise Failure(malformed) from None
+        message = malformed
+    # Raise outside the handler so the decoder error is not attached as context.
+    raise Failure(message) from None
 
 
 def unique(pairs):

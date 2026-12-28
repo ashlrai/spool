@@ -1279,6 +1279,7 @@ class DesktopTests(unittest.TestCase):
                 details = repr(failure.exception) + repr(vars(failure.exception))
                 self.assertNotIn(PRIVATE, details)
                 self.assertIsInstance(failure.exception, desktop.Failure)
+                self.assertIsNone(failure.exception.__context__)
 
     def test_unknown_panel_label_does_not_reach_exception(self):
         with self.assertRaises((KeyError, ValueError)) as failure:
