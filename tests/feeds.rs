@@ -70,7 +70,14 @@ exit 1
         );
     }
     fn write(&self, path: &str, body: &str) {
-        fs::write(self.0.path().join(path), body).unwrap();
+        // Rename so a running shift never reads a half-written pool or input.
+        let dest = self.0.path().join(path);
+        let tmp = dest.with_file_name(format!(
+            ".{}.tmp",
+            dest.file_name().unwrap().to_string_lossy()
+        ));
+        fs::write(&tmp, body).unwrap();
+        fs::rename(&tmp, &dest).unwrap();
     }
     fn exists(&self, path: &str) -> bool {
         self.0.path().join(path).exists()
@@ -107,7 +114,9 @@ exit 1
         self.invoke(args, 0)
     }
     fn wait(&self, ready: impl Fn(&Value) -> bool) -> Value {
-        let until = Instant::now() + Duration::from_secs(12);
+        // Each poll starts `spool queue status`. On a full computer that can take
+        // seconds, so the wait is for the queue rather than a short wall clock.
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             let status = self.queue(&["status"]);
             if ready(&status) {
