@@ -166,16 +166,28 @@ export function windowContext(s:Snapshot,id:string,now:number){
     return used!==null&&Number.isFinite(used)&&used>=0&&used<=100?100-used:null
   }
   const own=left(id),facts=other.map(key=>({key,left:left(key),name:meterName(key)}))
+  // Reservations can leave a positive reading with too few units for one worker
+  // but enough for another. Entered credits are charged in dollars.
+  const shortages=[{key:id,left:own,name:meterName(id)},...facts].flatMap(f=>{
+    const r=s.windows[f.key]
+    if(!f.left||'credit' in r||!Number.isSafeInteger(r.remaining)||r.remaining<0)return []
+    const held=new Set(routes.filter(w=>w.windows.includes(f.key)&&r.remaining<w.units))
+    if(!held.size)return []
+    return [{held,summary:'Too few units in '+f.name+' for '+(held.size===routes.length?'any route':'some routes')}]
+  })
   const empty=facts.filter(f=>f.left===0),unknown=facts.filter(f=>f.left===null),lower=facts.filter(f=>f.left!==null&&f.left>0&&own!==null&&f.left<own)
   const scope=(f:typeof facts[number])=>routes.every(w=>w.windows.includes(f.key))?'All':'Some'
   const notes=[...empty.map(f=>scope(f)+' configured routes also require exhausted '+f.name+'.'),
+    ...shortages.map(f=>f.summary+'.'),
     ...unknown.map(f=>scope(f)+' configured routes also require a reading not current: '+f.name+'.'),
     ...lower.map(f=>scope(f)+' configured routes also require '+f.name+' '+percent(f.left)+' left.')]
   if(!notes.length)return
   // Keep the rack compact; the complete evidence is in its title and the account tooltip.
-  const summary=empty.length?scope(empty[0])+' routes: '+empty[0].name+' used up':unknown.length?scope(unknown[0])+' routes: '+unknown[0].name+' not current':
+  const summary=empty.length?scope(empty[0])+' routes: '+empty[0].name+' used up':shortages.length?shortages[0].summary:
+    unknown.length?scope(unknown[0])+' routes: '+unknown[0].name+' not current':
     (scope(lower[0])==='All'?'Also required: ':'Some routes require: ')+lower[0].name+' '+percent(lower[0].left)+' left'
-  return {summary,detail:notes.join(' '),uncertain:unknown.length>0,blocked:empty.length>0,skipForecast:routes.every(w=>[...empty,...unknown].some(f=>w.windows.includes(f.key)))}
+  const skipForecast=routes.every(w=>shortages.some(f=>f.held.has(w))||[...empty,...unknown].some(f=>w.windows.includes(f.key)))
+  return {summary,detail:notes.join(' '),uncertain:unknown.length>0,blocked:empty.length>0||shortages.length>0,skipForecast}
 }
 
 /** A model-specific window must not make the whole account look exhausted. */

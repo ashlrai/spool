@@ -1,6 +1,9 @@
 import { type Page } from '@playwright/test'
 import { expect, test, visit } from './app'
 import { join } from 'node:path'
+import { windowContext } from '../src/accounts'
+import { limitedUntil } from '../src/model'
+import { offered } from './demo'
 import type { Account, Limit, Operation, Reading, Snapshot } from '../src/types'
 
 // Synthetic allowances only. No engine, account or provider is contacted.
@@ -222,6 +225,23 @@ test('the rack shows co-required windows without replacing an independent percen
   const google=rack.locator('.shelf[data-thread=gemini]>ul>li').filter({hasText:'97% left'})
   await expect(google).toContainText(/Also required: .*weekly 4.85% left/)
   await expect(google).not.toContainText(/used up/)
+})
+
+test('a positive weekly reading can still block a five-hour window',()=>{
+  const now=offered.as_of,week={...offered.windows['claude-week'],observed_remaining_bps:485,remaining:0,used:10000,reset_at:now+72*3600}
+  const short={...offered.windows['claude-short'],observed_remaining_bps:9707,remaining:9222,used:778}
+  const opus={...offered.workers.opus,state:'blocked' as const,blocked:'quota exhausted in window claude-week'}
+  const s={...offered,windows:{'claude-week':week,'claude-short':short},workers:{opus}}
+  expect(limitedUntil(s,opus)).toBe(week.reset_at)
+  const context=windowContext(s,'claude-short',now)
+  expect(context).toMatchObject({blocked:true,skipForecast:true,summary:'Too few units in Claude weekly for any route'})
+  expect(context?.detail).toContain('4.85% left')
+  expect(windowContext(s,'claude-week',now)?.skipForecast).toBe(true)
+
+  // One unit funds the smaller call, even when both workers require the same windows.
+  const workers={opus:{...opus,units:2},sonnet:offered.workers.sonnet}
+  const next={...s,workers,windows:{...s.windows,'claude-week':{...week,remaining:1,used:9999}}}
+  expect(windowContext(next,'claude-short',now)).toMatchObject({skipForecast:false,summary:'Too few units in Claude weekly for some routes'})
 })
 
 test('a model-only exhausted limit does not make the shared allowance or account exhausted',async({page})=>{
