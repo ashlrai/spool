@@ -247,7 +247,17 @@ def read_rows():
                 ) from None
         TOOLS_READY = True
         require(code == 0)
-    return json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+    # Decoding errors carry the whole panel text, so none may leave this function.
+    try:
+        return json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+    except RecursionError:
+        raise Failure(
+            "No display reading. desktop.swift printed JSON nested too deeply. " + RESTORE_OR_OFFLINE
+        ) from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise Failure(
+            "No display reading. desktop.swift did not print one UTF-8 JSON document. " + RESTORE_OR_OFFLINE
+        ) from None
 
 
 def report(rows, now, plan=None):
@@ -581,17 +591,7 @@ def main(argv):
                     "Restore the original helper in a trusted private location, or use an offline mode listed in --help."
                 )
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
-            try:
-                rows = read_rows()
-            except RecursionError:
-                raise Failure(
-                    "No display reading. desktop.swift printed JSON nested too deeply. " + RESTORE_OR_OFFLINE
-                ) from None
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                raise Failure(
-                    "No display reading. desktop.swift did not print one UTF-8 JSON document. " + RESTORE_OR_OFFLINE
-                ) from None
-            result = report(rows, int(time.time()), plan)
+            result = report(read_rows(), int(time.time()), plan)
         if output is None:
             output = json.dumps(result, separators=(",", ":"))
         try:

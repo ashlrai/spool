@@ -1270,6 +1270,16 @@ class DesktopTests(unittest.TestCase):
                 self.display([WEEK])
         self.assertEqual(calls, [])
 
+    def test_unreadable_panel_text_does_not_reach_exception(self):
+        for payload in (PRIVATE.encode() + b"\xff", PRIVATE.encode()):
+            with self.subTest(payload=payload):
+                self.read.side_effect = [payload, b""]
+                with self.assertRaises(ValueError) as failure:
+                    desktop.read_rows()
+                details = repr(failure.exception) + repr(vars(failure.exception))
+                self.assertNotIn(PRIVATE, details)
+                self.assertIsInstance(failure.exception, desktop.Failure)
+
     def test_unknown_panel_label_does_not_reach_exception(self):
         with self.assertRaises((KeyError, ValueError)) as failure:
             desktop.report([[PRIVATE, WEEK[1], WEEK[2]]], NOW)
