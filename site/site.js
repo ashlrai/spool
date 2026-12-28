@@ -53,34 +53,6 @@ for (const box of all('.copy')) {
   box.append(status)
 }
 
-/* Local email draft; visitor decides whether to send. */
-function enterpriseDraft(team, inquiry) {
-  const body = [team.trim() && `Team: ${team.trim()}`, inquiry.trim()].filter(Boolean).join('\n\n').replace(/\r\n?|\n/g, '\r\n')
-  return `mailto:support@ashlr.ai?subject=${encodeURIComponent('Spool enterprise inquiry')}&body=${encodeURIComponent(body)}`
-}
-const contact = one('#enterprise-form')
-if (contact) {
-  const team = one('#enterprise-team', contact), message = one('#enterprise-message', contact), status = one('#enterprise-status', contact)
-  message.addEventListener('input', () => message.setCustomValidity(''))
-  contact.addEventListener('submit', event => {
-    event.preventDefault()
-    if (!message.value.trim()) {
-      message.setCustomValidity('Please enter a short inquiry.')
-      message.reportValidity()
-      return
-    }
-    try {
-      const draft = document.createElement('a')
-      draft.href = enterpriseDraft(team.value, message.value)
-      draft.click()
-      status.textContent = 'Review the draft in your email app. If it did not open, use the email address above.'
-    } catch {
-      status.textContent = 'The draft could not open. You can email support@ashlr.ai directly.'
-    }
-  })
-  contact.hidden = false
-}
-
 /* Dated illustration: move beads, never numbers; pause offscreen, hidden or on reduced motion. */
 const factory = one('.factory-illustration')
 if (factory && 'IntersectionObserver' in window) {

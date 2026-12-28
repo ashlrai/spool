@@ -1,0 +1,7 @@
+.contact form:not([hidden]) {display: grid; gap: 10px; align-content: start; min-width: 0; max-width: 36em}
+.contact label {font-weight: 600; font-size: 16px}
+.contact input, .contact textarea {width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; color: var(--ink); background: var(--paper)}
+.contact textarea {resize: vertical}
+.contact .button:disabled {opacity: .65; cursor: wait}
+.contact [role=status] {overflow-wrap: anywhere; margin: 0}
+.contact [role=status]:empty {display: none}

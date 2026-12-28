@@ -45,8 +45,8 @@ should speak for themselves.
 
 ## Talk to us
 
-- Considering Spool for your organization? [Contact Ashlr](https://spoolsf.com/#contact)
-  or email support@ashlr.ai. The form opens a draft for you to review before sending.
+- Considering Spool for your organization? [Contact Ashlr](https://spoolsf.com/contact)
+  or email support@ashlr.ai. Submit the form only when ready to share your inquiry.
 - Ask, or show what you built, on [Discord](https://discord.gg/rtBcPuDJxG).
 - Report a fault or wish for something in an [issue](https://github.com/ashlrai/spool/issues).
   Leave out keys and names of accounts.
@@ -73,4 +73,7 @@ Keys stay [in the keychain](vault.md) of your computer.
 ## This website
 
 It sets no cookies, counts nobody and loads nothing from another place. It is hosted by
-Vercel. The downloads come from GitHub, where Spool is built.
+Vercel. The downloads come from GitHub, where Spool is built. If you submit the
+contact form, Ashlr receives and stores your email, inquiry and optional name
+and organization to respond. The form also uses a keyed network-address digest
+for abuse prevention. Do not include secrets or private account details.

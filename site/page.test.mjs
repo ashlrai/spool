@@ -14,6 +14,7 @@ import { persistentReceipts } from './persistent-receipts.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
 import './pace.test.mjs'
 import './stars.test.mjs'
+import './contact.test.mjs'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
@@ -64,7 +65,9 @@ test('The persistent-agent guide supplies only exact contribution receipts', () 
 })
 
 const { apps } = JSON.parse(readFileSync(at('release.json')))
-const policy = JSON.parse(readFileSync(at('vercel.json'))).headers[0].headers[0]
+const siteConfig = JSON.parse(readFileSync(at('vercel.json')))
+const policy = siteConfig.headers[0].headers[0]
+const contactPolicy = siteConfig.headers.find(rule => rule.source === '/contact' && rule.missing).headers[0]
 // Safari's engine on a Mac and Chrome's elsewhere, as in the tests of the app.
 const chrome = process.env.SPOOL_TEST_CHROME
 const browser = await engines[chrome || process.platform !== 'darwin' ? 'chromium' : 'webkit'].launch({ executablePath: chrome })
@@ -74,8 +77,8 @@ after(async () => {
 })
 
 /** Open the first page from disk, with the server's security policy. */
-async function withPage({ missing, requests, ...options }, fn, first = '') {
-  const context = await browser.newContext({ baseURL: 'https://spool.ashlr.ai', ...options })
+async function withPage({ missing, requests, canonicalContact, ...options }, fn, first = '') {
+  const context = await browser.newContext({ baseURL: canonicalContact ? 'https://spoolsf.com' : 'https://spool.ashlr.ai', ...options })
   const wrong = []
   try {
     await context.addInitScript(first)
@@ -84,12 +87,13 @@ async function withPage({ missing, requests, ...options }, fn, first = '') {
       requests?.push(pathname)
       if (missing?.test(pathname)) return route.abort()
       const name = pathname === '/' ? 'index.html' : pathname.includes('.') ? pathname : `${pathname}.html`
-      return route.fulfill({ path: join(out, name), headers: { [policy.key]: policy.value } })
+      const selected = canonicalContact && pathname === '/contact' ? contactPolicy : policy
+      return route.fulfill({ path: join(out, name), headers: { [selected.key]: selected.value } })
     })
     const page = await context.newPage()
     page.on('pageerror', error => wrong.push(error.message))
     page.on('console', line => line.type() === 'error' && wrong.push(line.text()))
-    await page.goto('/')
+    await page.goto(canonicalContact ? '/contact' : '/')
     await fn(page)
     assert.deepEqual(wrong.filter(text => !missing || !/load resource|loading/i.test(text)), [])
   } finally {
@@ -611,46 +615,86 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
-  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Enterprise inquiry opens only a local draft at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
-    const section = page.locator('#contact')
-    const form = section.locator('form'), team = form.getByLabel('Team or organization (optional)'), inquiry = form.getByLabel('What would you like to discuss? (required)'), open = form.getByRole('button', { name: 'Open email draft' })
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Enterprise inquiry requests a stored receipt at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, canonicalContact: true }, async page => {
+    const section = page.locator('#contact'), form = section.locator('form')
+    const email = form.getByLabel('Your email (required)'), name = form.getByLabel('Your name (optional)')
+    const team = form.getByLabel('Team or organization (optional)'), inquiry = form.getByLabel('What would you like to discuss? (required)')
+    const send = form.getByRole('button', { name: 'Send inquiry' }), status = section.getByRole('status')
     await section.scrollIntoViewIfNeeded()
     await expect(form).toBeVisible()
     await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toHaveAttribute('href', 'mailto:support@ashlr.ai')
-    await open.click()
-    assert.equal(await inquiry.evaluate(el => el.validity.valueMissing), true)
+    await send.click()
+    assert.equal(await email.evaluate(el => el.validity.valueMissing), true)
+    await email.fill('example@example.invalid')
     await inquiry.fill('   ')
-    await open.click()
+    await send.click()
     assert.equal(await inquiry.evaluate(el => el.validity.customError), true)
-    assert.deepEqual(await page.evaluate(() => window.contactDrafts), [])
+    assert.deepEqual(await page.evaluate(() => window.contactCalls), [])
     const requests = []
-    page.on('request', request => requests.push([request.method(), request.url(), request.postData()]))
+    page.on('request', request => requests.push(request.method()))
+    await name.fill('Synthetic Name')
     await team.fill('Synthetic & Example +?')
     await inquiry.fill('Line 1 & ? # %\nLine 2 café')
-    await open.focus()
-    await expect(open).toBeFocused()
-    await open.press('Space')
-    const drafts = await page.evaluate(() => window.contactDrafts)
-    assert.equal(drafts.length, 1)
-    const draft = new URL(drafts[0])
-    assert.equal(draft.protocol, 'mailto:')
-    assert.equal(draft.pathname, 'support@ashlr.ai')
-    assert.equal(draft.searchParams.get('subject'), 'Spool enterprise inquiry')
-    assert.equal(draft.searchParams.get('body'), 'Team: Synthetic & Example +?\r\n\r\nLine 1 & ? # %\r\nLine 2 café')
-    assert.deepEqual([...draft.searchParams.keys()], ['subject', 'body'])
-    assert.ok(drafts[0].includes('%26') && drafts[0].includes('%0D%0A') && drafts[0].includes('%23'))
-    assert.ok(requests.every(([method, url, body]) => method === 'GET' && !url.includes('Synthetic') && !body), 'the contact form makes no HTTP submission')
-    await expect(section.getByRole('status')).toContainText('Review the draft')
-    for (const field of [team, inquiry, open]) assert.ok((await field.boundingBox()).height >= 44)
+    await send.focus()
+    await expect(send).toBeFocused()
+    await send.press('Space')
+    await expect(status).toContainText('Sending')
+    await expect(form.getByRole('button', { name: 'Sending…' })).toBeDisabled()
+    await expect(email).toBeDisabled()
+    await form.evaluate(el => el.dispatchEvent(new Event('submit', { cancelable: true })))
+    assert.equal((await page.evaluate(() => window.contactCalls)).length, 1)
+    const [first] = await page.evaluate(() => window.contactCalls)
+    assert.equal(first.url, '/api/contact')
+    assert.equal(first.method, 'POST')
+    assert.deepEqual(Object.keys(first.body).sort(), ['email','idempotencyKey','message','name','team','website'])
+    assert.equal(first.body.email, 'example@example.invalid')
+    assert.equal(first.body.message, 'Line 1 & ? # %\nLine 2 café')
+    assert.equal(first.body.website, '')
+    assert.match(first.body.idempotencyKey, /^[0-9a-f-]{36}$/)
+    await page.evaluate(() => window.contactRespond({ success: true, stored: false }))
+    await expect(status).toContainText('Receipt could not be confirmed')
+    await expect(inquiry).toHaveValue(first.body.message)
+    await send.click()
+    await expect(status).toContainText('Sending')
+    assert.equal((await page.evaluate(() => window.contactCalls))[1].body.idempotencyKey, first.body.idempotencyKey)
+    await page.evaluate(() => window.contactReject())
+    await expect(status).toContainText('Receipt could not be confirmed')
+    await expect(email).toHaveValue(first.body.email)
+    await inquiry.fill('Changed inquiry')
+    await send.click()
+    await expect(status).toContainText('Sending')
+    const last = (await page.evaluate(() => window.contactCalls))[2]
+    assert.notEqual(last.body.idempotencyKey, first.body.idempotencyKey)
+    await page.evaluate(() => window.contactRespond({ success: true, stored: true, submissionId: 'CNT-1234ABCD', notified: false, replayed: false }))
+    await expect(status).toContainText('Reference: CNT-1234ABCD')
+    await expect(status).toContainText('Email notification could not be confirmed')
+    await expect(inquiry).toHaveValue('')
+    await expect(email).toHaveValue('')
+    await expect(send).toBeEnabled()
+    assert.ok(requests.every(method => method === 'GET'), 'mocked contact fetch never reaches the network')
+    for (const field of [email, name, team, inquiry, send]) assert.ok((await field.boundingBox()).height >= 44)
     assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
-  }, `window.contactDrafts = []; const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.protocol === 'mailto:') window.contactDrafts.push(this.href); else return click.call(this); }`))
+  }, `window.contactCalls = []; const realFetch = window.fetch;
+    window.fetch = (url, options) => {
+      if (url !== '/api/contact') return realFetch(url, options);
+      window.contactCalls.push({url, method:options.method, body:JSON.parse(options.body)});
+      return new Promise((resolve, reject) => {
+        window.contactRespond = body => resolve({ok:true,status:body.replayed ? 200 : 201,json:async()=>body});
+        window.contactReject = () => reject(new Error('synthetic offline'));
+      });
+    }`))
 
   test('Enterprise contact has a direct link without JavaScript', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
     const section = page.locator('#contact')
-    await expect(section.locator('form')).toBeHidden()
+    await expect(section.locator('form')).toHaveCount(0)
+    await expect(section.getByRole('link', { name: 'Send an inquiry' })).toHaveAttribute('href', '/contact')
     await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toBeVisible()
     await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toHaveAttribute('href', 'mailto:support@ashlr.ai')
-    await expect(page.getByRole('link', { name: 'Enterprise contact' })).toHaveAttribute('href', '/#contact')
+    await expect(page.getByRole('link', { name: 'Enterprise contact' })).toHaveAttribute('href', '/contact')
+    await section.getByRole('link', { name: 'Send an inquiry' }).click()
+    await expect(page).toHaveURL(/\/contact$/)
+    await expect(section.locator('form')).toBeHidden()
+    await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toHaveAttribute('href', 'mailto:support@ashlr.ai')
   }))
 
   for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Game development guide is readable from the homepage at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, reducedMotion: 'reduce', javaScriptEnabled: false }, async page => {

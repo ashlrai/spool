@@ -236,17 +236,27 @@ class Site(unittest.TestCase):
                 if attrs.get("property") == "og:image":
                     self.leads_somewhere(attrs["content"], page)
 
-    def test_enterprise_contact_requires_the_visitor_to_open_email(self):
+    def test_enterprise_contact_keeps_explicit_submission_and_direct_email(self):
         self.assertIn("contact", HOME.ids)
-        form = next(a for a in HOME.all("form") if a.get("id") == "enterprise-form")
+        self.assertFalse(HOME.all("form"))
+        self.assertIn('<a class="button" href="/contact">Send an inquiry</a>', HOME.source)
+        page = PAGES["/contact"]
+        form = next(a for a in page.all("form") if a.get("id") == "enterprise-form")
         self.assertIn("hidden", form)
         self.assertNotIn("action", form)
-        fields = [a for a in HOME.all("input") + HOME.all("textarea") if a.get("id", "").startswith("enterprise-")]
-        self.assertEqual({a["id"] for a in fields}, {"enterprise-team", "enterprise-message"})
+        fields = [a for a in page.all("input") + page.all("textarea") if a.get("id", "").startswith("enterprise-")]
+        self.assertEqual({a["id"] for a in fields}, {"enterprise-email", "enterprise-name", "enterprise-team", "enterprise-message", "enterprise-website"})
         self.assertTrue(all("name" not in a for a in fields))
         self.assertIn("required", next(a for a in fields if a["id"] == "enterprise-message"))
+        email = next(a for a in fields if a["id"] == "enterprise-email")
+        self.assertEqual(email["type"], "email")
+        self.assertIn("required", email)
+        self.assertEqual(email["maxlength"], "254")
         self.assertIn('<a href="mailto:support@ashlr.ai">support@ashlr.ai</a>', HOME.source)
-        self.assertIn('<a href="/#contact">Enterprise contact</a>', HOME.source)
+        self.assertIn('<a href="/contact">Enterprise contact</a>', HOME.source)
+        self.assertIn('<a href="mailto:support@ashlr.ai">support@ashlr.ai</a>', page.source)
+        self.assertNotRegex(HOME.source, r'/contact\.\w+\.(js|css)')
+        self.assertRegex(page.source, r'/contact\.\w+\.js')
         self.assertTrue(all("form-action 'none'" in h["value"] for r in json.loads((SITE / "vercel.json").read_text())["headers"] for h in r["headers"] if h["key"] == "Content-Security-Policy"))
 
     def test_game_development_is_a_guide_not_an_engine_integration(self):
@@ -274,7 +284,7 @@ class Site(unittest.TestCase):
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -403,7 +413,7 @@ class Site(unittest.TestCase):
                 self.assertEqual([step["position"] for step in steps], list(range(1, len(steps) + 1)))
                 self.assertEqual(steps[-1]["item"], OURS + address)
                 article = graph.get("TechArticle")
-                self.assertEqual(article is None, address in ("/docs", "/changelog"), address)
+                self.assertEqual(article is None, address in ("/docs", "/changelog", "/contact"), address)
                 if article:
                     self.assertEqual((article["url"], article["headline"]), (OURS + address, steps[-1]["name"]))
                     self.assertEqual(article["dateModified"], DAYS.get(address, "2026-01-01"))
@@ -614,7 +624,9 @@ class Site(unittest.TestCase):
         self.assertEqual(look, static_home)
         self.assertNotIn("data-latest-receipt", PAGES["/look"].source)
         self.assertNotRegex(PAGES["/look"].source, r'<script[^>]+src="/latest-numbers\.\w+\.mjs"')
-        for path in ("/about", "/contact", "/privacy"):
+        self.assertEqual(answer("/contact", "text/html"), "/contact")
+        self.assertEqual(answer("/contact"), "/contact.md")
+        for path in ("/about", "/privacy"):
             self.assertIn(answer(path), PAGES)
         for path in ("/logos.svg", "/install.sh", "/llms.txt", "/.well-known/agent-skills/index.json"):
             self.assertEqual(answer(path), path)
@@ -622,7 +634,7 @@ class Site(unittest.TestCase):
         for name in ("site.0123abcd.js", "docs.0123abcd.css"):
             self.assertIn("immutable", str([rule["headers"] for rule in config["headers"] if re.fullmatch(rule["source"], f"/{name}")]))
         for rule in config["headers"]:
-            if rule["source"] == "/((?!numbers$).+)":
+            if rule["source"] == "/((?!numbers$)(?!contact$).+)":
                 continue  # Explicit single negative lookahead for the noncanonical paths.
             self.assertNotRegex(re.sub(r"\([^()]*\)", "", rule["source"]), r"[][{}*+?]")
         # Vercel skips a build when this command succeeds.
@@ -652,20 +664,21 @@ class Site(unittest.TestCase):
         home_enabled = enabled.replace("connect-src https://spoolsf.com/api/latest-numbers;", "connect-src https://spoolsf.com/api/latest-numbers https://spoolsf.com/api/latest-stars;")
         rules = config["headers"]
         policies = [h["value"] for r in rules for h in r["headers"] if h["key"] == "Content-Security-Policy"]
-        self.assertEqual(set(policies), {strict, enabled, home_enabled})
+        contact_enabled = strict.replace("connect-src 'none'", "connect-src https://spoolsf.com/api/contact")
+        self.assertEqual(set(policies), {strict, enabled, home_enabled, contact_enabled})
         diagnostic = next(r for r in config["routes"] if r["src"] == "/" and
                           {"type": "query", "key": "look"} in r.get("has", []))
         self.assertEqual(diagnostic["dest"], "/look")
         self.assertFalse(diagnostic.get("continue", False))
         self.assertEqual(diagnostic["headers"]["Content-Security-Policy"], strict)
-        self.assertEqual(config["functions"], {"api/latest-numbers.mjs": {"maxDuration": 3}, "api/latest-stars.mjs": {"maxDuration": 3}})
+        self.assertEqual(config["functions"], {"api/latest-numbers.mjs": {"maxDuration": 3}, "api/latest-stars.mjs": {"maxDuration": 3}, "api/contact.mjs": {"maxDuration": 15}})
 
         def applies(part, host, accept, query):
             value = {"host": host, "header": accept, "query": query.get(part.get("key"))}[part["type"]]
             return value is not None and ("value" not in part or re.fullmatch(part["value"], value))
 
         for path in ("/", "/numbers", "/look", "/numbers.md", "/index.md", "/index.html", "/numbers.html",
-                     "/numbers/", "/Numbers", "/api/latest-numbers", "/api/latest-stars", "/docs/about", "/images/a.svg", "/missing"):
+                     "/numbers/", "/Numbers", "/contact", "/contact.md", "/contact.html", "/contact/", "/Contact", "/api/contact", "/api/latest-numbers", "/api/latest-stars", "/docs/about", "/images/a.svg", "/missing"):
             for host in ("spoolsf.com", "spool.ashlr.ai", "www.spoolsf.com", "preview.invalid", None):
                 for accept in ("text/html", "application/json, text/markdown", "*/*", None):
                     for query in ({}, {"look": ""}, {"look": "1"}):
@@ -673,8 +686,8 @@ class Site(unittest.TestCase):
                                     and all(applies(p, host, accept, query) for p in r.get("has", []))
                                     and not any(applies(p, host, accept, query) for p in r.get("missing", []))
                                     for h in r["headers"] if h["key"] == "Content-Security-Policy"]
-                        live = host == "spoolsf.com" and path in ("/", "/numbers") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
-                        self.assertEqual(selected, [home_enabled if live and path == "/" else enabled if live else strict], (path, host, accept, query))
+                        live = host == "spoolsf.com" and path in ("/", "/numbers", "/contact") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
+                        self.assertEqual(selected, [home_enabled if live and path == "/" else contact_enabled if live and path == "/contact" else enabled if live else strict], (path, host, accept, query))
         self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
 
 
