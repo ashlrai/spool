@@ -343,7 +343,7 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 .footer-egg > summary:focus-visible {outline-offset: -4px}
 .footer-egg .huge {display: block}
 .footer-terminal {max-width: 31rem; margin: 16px auto 40px; padding: 20px 12px; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font-size:14px}
-.footer-terminal pre {margin: 0 auto 18px; width: max-content; padding:0; white-space:pre; font: clamp(10px,3vw,13px)/1 ui-monospace,monospace; color:#a2afff}
+.footer-terminal pre {margin: 0 auto 18px; width: max-content; padding:0; white-space:pre; text-align:left; font: 600 clamp(9px,2.85vw,14px)/1 ui-monospace,monospace; color:#a2afff}
 .footer-terminal p {margin: 10px auto; max-width: 36ch}
 .footer-terminal .sf-equation {font: 500 clamp(14px,4vw,18px)/1.6 ui-monospace,monospace}
 
