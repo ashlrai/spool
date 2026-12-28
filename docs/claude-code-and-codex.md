@@ -1,8 +1,38 @@
 # Use Claude Code and Codex together
 
-Put both plans into one pool. Spool gives each job to the plan that would lose
-something first, lets the other one take over when it is used up, and can have one
-judge what the other wrote.
+Claude Code and Codex can work on the same project with their separate sign-ins.
+Spool puts the workers into one pool, chooses an eligible one for each job, and
+lets your project's checks decide whether its answer is usable. You can also have
+one agent review what the other wrote.
+
+## One repository, two independent jobs
+
+Suppose a Python project has two known bugs: an empty average raises an error, and
+names with spaces produce the wrong URL slug. The corresponding regression tests
+already exist and fail for those cases.
+
+| Job | File it may change | Check that must pass |
+| --- | --- | --- |
+| Fix the empty average | `mean.py` | `python3 -m unittest test_mean` |
+| Fix name-to-slug conversion | `slug.py` | `python3 -m unittest test_slug` |
+
+By hand, start Claude Code in one Git worktree and Codex in another, with a separate
+branch for each task. Run each check in its own worktree, review the diffs, and run
+all the relevant checks again on the combined changes before merging.
+
+With Spool, make two [missions](protocol.md#the-mission), one for each row. Include
+the relevant source and test files in each, but make only its own implementation
+file writable. Give each mission a goal, its check and a budget. Add them to the
+same queue with separate IDs. When you are ready to start the authorized workers,
+`--jobs 2` on [queue work](queue.md) limits the shift to two jobs at once; it does
+not guarantee that two workers or their allowances are available. You can pin a
+worker with `allow_resources`, or let Spool choose from the permitted pool.
+
+Spool works on copies of the named files. It checks each proposed change and records
+the result. When a result is verified, you can review its patch. Your checkout is not edited;
+separate passing patches still need combined project checks before you merge them.
+A handoff can preserve check feedback and the earlier patch as far as they fit, not
+the other agent's conversation. See [what a handoff preserves](all-in.md#what-a-handoff-preserves).
 
 ## Connect both
 
@@ -41,9 +71,11 @@ You need not say who does it. **Why** in the status does:
 claude goes first because its allowance resets soonest.
 ```
 
-If Claude's plan ends in the middle, Codex goes on. It gets the last change that was tried,
-but not Claude's session. Give the job a `budget` for one more call than it needs, or it
-ends there. To keep a job with one of them, add `"allow_resources": ["codex"]` to its file.
+If Claude's call has ended and Codex is eligible, the job can move to Codex within its
+remaining budget. It can get the last change that was tried and check feedback as far as
+they fit, but not Claude's session. A broken-off call that may still be working stays
+uncertain instead of being handed over. To keep a job with one worker, add
+`"allow_resources": ["codex"]` to its file.
 
 ## Let one judge the other
 
@@ -68,7 +100,8 @@ You can also keep working in Claude Code or Codex and let it give jobs to the ot
 
 ## Know what it may spend
 
-`--all-in` uses both plans to their end. It never uses an API that you pay by use, unless you
-add `--allow api`. A provider that sells extra usage may still charge for the call that
-crosses the line, so switch that off first. [What all-in may
+`--all-in` permits the enabled plans, credits and other computers in your pool, within
+the mission's limits and the workers' availability. It does not permit a metered API unless
+you add `--allow api`. A provider that sells extra usage may still charge for the call that
+crosses the line, so switch that off or set a hard limit first. [What all-in may
 spend](all-in.md#what-you-allow) has the whole list.
