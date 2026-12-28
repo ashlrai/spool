@@ -371,35 +371,35 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
         row = tuple(row)
+        require(all(isinstance(cell, str) for cell in row))
+        row = tuple(map(str.__str__, row))
         for cell in row:
-            require(isinstance(cell, str))
             cell_text(cell, 256)
         if row in seen:
             raise AmbiguousGrant()
         seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
-            left, total = cents(str.__str__(balance))
-            scopes = scope_parts(str.__str__(scope))
-            if str.__str__(name) != grant or "API" not in scopes:
+            left, total = cents(balance)
+            scopes = scope_parts(scope)
+            if name != grant or "API" not in scopes:
                 continue
             matched = True
         else:
             received, state, balance, expires = row
-            state = str.__str__(state)
-            left, total = cents(str.__str__(balance))
+            left, total = cents(balance)
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.
-                start = when(str.__str__(received))
+                start = when(received)
                 require(start <= now)
                 if expires != "-":
-                    end = when(str.__str__(expires))
+                    end = when(expires)
                     require(start <= end and (state != "Expired" or end <= now))
                 continue
             require(state == "Active")
             scopes = ("API",)
-        start = when(str.__str__(received))
-        end = when(str.__str__(expires))
+        start = when(received)
+        end = when(expires)
         require(start <= now and start <= end)
         if end <= now:
             continue

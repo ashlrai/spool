@@ -3177,6 +3177,21 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(result, expected)
 
+    def test_grant_cells_cannot_borrow_validation_from_another_row(self):
+        class Name(str):
+            def __hash__(self):
+                return 1
+
+            def __eq__(self, other):
+                return isinstance(other, Name)
+
+        rows = [
+            [Name("Promo"), "$40 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"],
+            [Name("Other\nGrant"), "$40 of $100", "API", "Jan 6, 2030", "Dec 1, 2029"],
+        ]
+        with self.assertRaises(ValueError):
+            D["grants"]("anthropic", rows, ZONE, NOW, "Promo")
+
     def test_grant_balances_never_borrow_another_rows_amounts(self):
         class Disguised(str):
             def __hash__(self):
