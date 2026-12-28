@@ -650,6 +650,8 @@ def main():
             bwrap = None if sys.platform == "darwin" else find_bubblewrap(folders)
         except OSError as error:
             parser.exit(69, f"Could not start the fence: {error}\n")
+        with suppress(OSError):  # The launcher may have set it not to block. A full pipe would then end the server.
+            os.set_blocking(1, True)
         serve(folders, folders[given[0]], bwrap)
         try:
             print(end="", flush=True)

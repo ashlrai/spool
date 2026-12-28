@@ -392,6 +392,27 @@ class CommandTests(unittest.TestCase):
                 os.close(writer)
         self.assertEqual((done.returncode, done.stderr), (0, b""))
 
+    def test_a_slow_agent_gets_every_reply_through_a_pipe_that_does_not_block(self):
+        with tempfile.TemporaryDirectory() as place, tempfile.TemporaryFile() as asked:
+            room = os.path.join(place, "room")
+            os.mkdir(room)
+            Path(place, "bwrap").write_text(NO_FENCE)
+            Path(place, "bwrap").chmod(0o755)
+            asked.write(b'{"id": 1, "method": "ping"}\n' * 10000)
+            asked.seek(0)
+            reader, writer = os.pipe()
+            os.set_blocking(writer, False)
+            with open(reader, "rb") as replies, subprocess.Popen(
+                    [*FENCE, "--write", room, "--serve"], stdin=asked, stdout=writer,
+                    stderr=subprocess.PIPE, env=dict(os.environ, PATH=place)) as server:
+                os.close(writer)
+                said = os.read(reader, 1)
+                time.sleep(0.2)  # Meanwhile, the pipe is full.
+                said += replies.read()
+                errors = server.stderr.read()
+        self.assertEqual((server.returncode, errors), (0, b""))
+        self.assertEqual(said, b'{"jsonrpc": "2.0", "id": 1, "result": {}}\n' * 10000)
+
     def test_it_takes_a_program_or_serves_a_folder(self):
         for words in [], ["--write", "."], ["--serve"], ["--write", ".", "--serve", "--", "true"]:
             said = io.StringIO()
