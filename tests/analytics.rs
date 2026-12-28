@@ -802,8 +802,8 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
     assert_eq!(
         spend["summary"],
         "Cost: about $12.90 at API prices, included in your plans; about $0.50 from credits; \
-         $0.10 paid with keys. For nothing: about $8.00 at API prices, included in your plans; \
-         about $0.50 from credits; $0.10 paid with keys."
+         about $0.10 with API keys at API prices. For nothing: about $8.00 at API prices, included in your plans; \
+         about $0.50 from credits; about $0.10 with API keys at API prices."
     );
     let plan = &spend["accounts"]["plan"];
     let expected = json!({"calls":2,"tokens":10*M+M/5,"input_tokens":3*M,"cached_tokens":4*M,

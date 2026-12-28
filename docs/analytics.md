@@ -165,14 +165,15 @@ Both begin with the version that writes them down, in `queue/arrived.jsonl` and
 
 ## See what it costs
 
-**Spend** adds up the tokens of all calls, also those of the leader and of tests, and what
-they cost at the public prices of the models' makers. The app shows it in
+**Spend** adds up the tokens of all calls, also those of the leader and of tests, and their
+estimated cost at public prices, not a provider bill. The app shows it in
 **Insights → Spend**. Different kinds of money are never one sum:
 
 - **Included** is an estimate. Your plans include this work, and with an API key it would
   have cost about that much. With it you can compare models, and see what a plan is worth.
-- **Paid** went through an API key and **Credit** through API credits. The provider's
-  bill can still differ.
+- **Paid** means calls routed through an API key and **Credit** through API credits.
+  Their amounts are also estimates at published prices, not charges reported by the
+  provider. A zero estimate is not proof that the provider charged nothing.
 - A model on your own computer has no price for tokens. It takes disk, memory, power and
   a computer that is slower meanwhile, and none of that is in these sums.
 

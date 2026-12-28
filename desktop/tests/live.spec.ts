@@ -96,13 +96,13 @@ test('Live adds up what the calls cost, also while an agent works',async({page,n
   await expect(card('silent').locator('small')).toHaveCount(0)
   // What a plan includes and what a key paid stay apart. An open call may still tell more, so it is not missing.
   const sum=page.locator('.liveView .intro')
-  await expect(sum).toContainText('6 calls in the last hour. They took 600K tokens, about $3.25, included in your plans and $0.40 paid with keys')
+  await expect(sum).toContainText('6 calls in the last hour. They took 600K tokens, about $3.25, included in your plans and about $0.40 with API keys')
   await page.locator('.lanePlot .call.replied').first().hover()
   await expect(page.getByRole('tooltip')).toContainText('408.8K tokens, about $2.00, included in your plans')
   // Once a call ended without a price, the sum is not all of it.
   await show(page,[...done,run('no-price','local',at,at+200,plan)])
   await page.getByRole('button',{name:'1 day'}).click()
-  await expect(sum).toContainText('4 calls in the last day. They took 508.8K tokens, at least $2.00, included in your plans and $0.40 paid with keys')
+  await expect(sum).toContainText('4 calls in the last day. They took 508.8K tokens, at least $2.00, included in your plans and $0.40 with API keys at API prices')
 })
 
 test('Live names the app that agents use, and one press stops them all',async({page,native})=>{
