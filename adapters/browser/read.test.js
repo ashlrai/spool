@@ -634,6 +634,34 @@ test("offer capture ignores groups inside controls", () => {
   assert.equal(offer.claim_by, "");
 });
 
+test("offer capture climbs shared control ancestry once however many groups it has", () => {
+  const depth = 20;
+  const groups = Array.from({ length: 20 }, () =>
+    element("div", { role: "group", "aria-label": "2x usage and a free reset" }));
+  const holder = element("div", {}, groups);
+  const chain = [holder];
+  let branch = holder;
+  for (let i = 0; i < depth; i++) {
+    branch = element("div", {}, [branch]);
+    chain.push(branch);
+  }
+  const control = element("button", {}, [branch]);
+  let climbs = 0;
+  for (const node of [...groups, ...chain]) {
+    const parent = node.parentElement;
+    Object.defineProperty(node, "parentElement", {
+      configurable: true,
+      get() { climbs++; return parent; },
+    });
+  }
+  const p = panel([week]);
+  control.parentElement = p;
+  p.children.push(control);
+  assert.deepEqual(run("claude", [p], { offers: true }),
+    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+  assert.equal(climbs, depth + groups.length + 1);
+});
+
 test("Claude usage skips offer controls when offers are off", () => {
   const p = panel();
   let checks = 0;

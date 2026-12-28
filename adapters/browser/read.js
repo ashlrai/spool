@@ -34,6 +34,18 @@ function readDashboard(source, account, labels, offers) {
   const visible = new Map();
   const outcomes = new Map();
   const controlled = new Set();
+  const nearestControl = new Map();
+  const controlAncestor = el => {
+    if (nearestControl.has(el)) return nearestControl.get(el);
+    const path = [];
+    let p = el;
+    for (; p && !nearestControl.has(p) && !p.matches(clickable); p = p.parentElement) path.push(p);
+    let hit = null;
+    if (p) hit = nearestControl.has(p) ? nearestControl.get(p) : p;
+    if (p && !nearestControl.has(p)) nearestControl.set(p, hit);
+    for (const node of path) nearestControl.set(node, hit);
+    return hit;
+  };
 
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
@@ -98,7 +110,7 @@ function readDashboard(source, account, labels, offers) {
       const title = g.getAttribute("aria-label");
       const isItem = title === "Weekly reset";
       if (!isItem && title !== "2x usage and a free reset") continue;
-      if (g.closest(clickable) || under.has(g) || inside(g, blocked) || !rendered(g)) continue;
+      if (controlAncestor(g) || under.has(g) || inside(g, blocked) || !rendered(g)) continue;
       if (isItem) {
         if (item) return null;
         item = g;
