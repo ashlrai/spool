@@ -1673,6 +1673,26 @@ class CodexTests(unittest.TestCase):
         self.assertTrue(path.exists())
         self.assertEqual(opened.call_count, 1)
 
+    def test_a_codex_start_ended_by_a_signal_is_not_refused_or_repeated(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: -9)
+
+        said = []
+        with patch.object(hosted.subprocess, "Popen", return_value=FakeRun()) as opened, \
+                patch.object(hosted.shutil, "which", return_value=str(self.root / "codex")):
+            for _ in range(2):
+                with patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+                    said.append(hosted.answer(args))
+        self.assertEqual([each["state"] for each in said], ["unclear", "unclear"])
+        self.assertIn(hosted.PAGES["codex"], said[0]["why"])
+        self.assertTrue(path.exists())
+        self.assertEqual(opened.call_count, 1)
+
     def test_a_codex_start_timeout_says_what_to_do_next(self):
         args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
                                          seconds=10, routine=None, organization=None, most_acus=None, model=None)
