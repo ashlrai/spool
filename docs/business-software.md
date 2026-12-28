@@ -62,3 +62,4 @@ transactions, messages and production changes outside the example checks.
 
 [Get Spool](releases.md), [read the setup instructions for agents](../site/llms.txt)
 or [give a job to your agents](queue.md).
+For implementation and enterprise support, [contact Ashlr](https://spoolsf.com/contact).

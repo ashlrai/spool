@@ -30,6 +30,8 @@ source, for macOS, Linux and Windows.
 [Read the docs](docs) · [★ Star Spool on GitHub](https://github.com/ashlrai/spool) ·
 [Join Discord](https://discord.gg/rtBcPuDJxG)
 
+Building business software? [SMB, enterprise and government contracting examples](docs/business-software.md) · [Contact the team](https://spoolsf.com/contact).
+
 [![GitHub stars](https://img.shields.io/github/stars/ashlrai/spool?style=flat&logo=github&label=stars)](https://github.com/ashlrai/spool)
 [![Release asset downloads](https://img.shields.io/github/downloads/ashlrai/spool/total?style=flat&label=release%20asset%20downloads)](https://github.com/ashlrai/spool/releases)
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/rtBcPuDJxG)
