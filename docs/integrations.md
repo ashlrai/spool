@@ -113,6 +113,10 @@ upkeep status` show what waits, and `since` says since when.
 On a Mac many apps fetch their update themselves and then ask you to restart them. Spool
 sees that such an update lies ready without looking at the screen. **Detail** is
 `restart_to_update` then, and the new version takes its place once you quit the app.
+An app that has been behind for a day with nothing fetched says so on **Updates**
+and in your [inbox](inbox.md). The newest version comes from a catalog. Devin and
+Cursor have no catalog entry, so Spool reads only a feed that the app itself names
+on disk, and no web pages.
 
 If you [let it happen by itself](#let-it-happen-by-itself), Spool restarts such an app on
 this Mac in a quiet moment:

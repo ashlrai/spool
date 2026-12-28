@@ -1306,6 +1306,24 @@ impl<'a> See<'a> {
                 )
             });
         }
+        for app in upkeep::stalled(self.state, self.pool) {
+            let (name, to) = (crate::topology::title(&app.tool), &app.to);
+            out.push(Entry {
+                answers: vec![
+                    Answer::open("Look at it", "updates", &["upkeep", "status"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "updater",
+                    &format!("{}-{to}", app.tool),
+                    format!("Update {name}, which has been behind for a day with nothing fetched."),
+                    format!(
+                        "It is {} and {to} is out. Its own updater has not brought that version.",
+                        app.from
+                    ),
+                )
+            });
+        }
         for app in upkeep::stuck(self.state, self.pool) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             let run = [

@@ -95,6 +95,17 @@ impl Tool {
             && matches!(self.manager.as_str(), "app" | "homebrew-cask")
             && self.detail != "newer_release"
     }
+
+    /// The app is behind, and its own updater has not brought the new version.
+    pub fn stalled(&self) -> bool {
+        self.manager == "app"
+            && !self.restarts()
+            && self
+                .current
+                .as_deref()
+                .zip(self.available.as_deref())
+                .is_some_and(|(current, available)| newer(available, current))
+    }
     fn valid(&self) -> bool {
         self.current.as_deref().is_none_or(version)
             && self.available.as_deref().is_none_or(version)
@@ -358,6 +369,34 @@ pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
                 to: row.available?,
                 tool,
                 tried,
+            })
+        })
+        .collect()
+}
+
+/// An app that has been behind for a day, and whose own updater fetched nothing.
+pub struct Stalled {
+    pub tool: String,
+    pub from: String,
+    pub to: String,
+}
+
+pub fn stalled(state: &Path, pool: &Pool) -> Vec<Stalled> {
+    stalled_at(state, pool, now())
+}
+
+fn stalled_at(state: &Path, pool: &Pool, at: u64) -> Vec<Stalled> {
+    let report = Report::cached(state, pool, "local").ok().flatten();
+    let rows = report.into_iter().flat_map(|report| report.tools);
+    rows.filter(|(_, row)| row.stalled())
+        .filter_map(|(tool, row)| {
+            let old = row
+                .since
+                .is_some_and(|since| at.saturating_sub(since) >= 86400);
+            old.then_some(Stalled {
+                from: row.current?,
+                to: row.available?,
+                tool,
             })
         })
         .collect()

@@ -275,7 +275,8 @@ const restarts=(tool:Tool)=>isApp(tool)&&tool.state==='available'&&tool.detail!=
 function hint(tool:Tool,now:number){
   const waits=tool.since?now-tool.since:0,app=isApp(tool)
   if(restarts(tool))return 'For '+duration(waits)+(moments[tool.detail]?', '+moments[tool.detail]:'')
-  if(app&&tool.state==='running'&&waits>=86400)return 'Not downloaded for '+duration(waits)
+  const behind=app&&!!tool.current&&!!tool.available&&tool.current!==tool.available&&!restarts(tool)
+  if((behind||tool.state==='running')&&app&&waits>=86400)return 'Not downloaded for '+duration(waits)
   return advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null)
 }
 function ToolInventory({report,now}:Data){

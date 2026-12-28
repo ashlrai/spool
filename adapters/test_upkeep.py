@@ -762,11 +762,102 @@ class UpkeepTests(unittest.TestCase):
             row = self.cli("--check", "--tool", "claude-duet")["claude-duet"]
             self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
 
-    def bundle(self, app, tool, version):
+    def bundle(self, app, tool, version, **extra):
         (app / "Contents").mkdir(parents=True)
-        info = {"CFBundleIdentifier": u.APPS[tool][1], "CFBundleShortVersionString": version}
+        info = {"CFBundleIdentifier": u.APPS[tool][1], "CFBundleShortVersionString": version, **extra}
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
         return app
+
+    def test_an_app_without_a_catalog_stays_unknown_when_it_names_no_feed(self):
+        self.bundle(u.MAC_APPS / "Devin.app", "devin-desktop", "1.0.0")
+        self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
+        with patch.object(u, "read_feed", side_effect=AssertionError("the network was used")):
+            rows = self.cli("--check", "--tool", "devin-desktop", "--tool", "cursor")
+        for row in rows.values():
+            self.assertEqual((row["state"], row["detail"], row["available"]), ("manual", "use_app_updater", None))
+
+    def test_devin_reads_the_sparkle_feed_it_names(self):
+        self.bundle(
+            u.MAC_APPS / "Devin.app",
+            "devin-desktop",
+            "1.0.0",
+            SUFeedURL="https://updates.example/devin.xml",
+        )
+        feed = (
+            b'<?xml version="1.0"?><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
+            b'<channel><item><enclosure url="https://updates.example/devin.zip" '
+            b'sparkle:shortVersionString="1.2.0"/></item></channel></rss>'
+        )
+        with patch.object(u, "read_feed", return_value=feed) as read:
+            row = self.cli("--check", "--tool", "devin-desktop")["devin-desktop"]
+        read.assert_called_once_with("updates.example", "/devin.xml")
+        self.assertEqual((row["current"], row["available"], row["state"]), ("1.0.0", "1.2.0", "manual"))
+        self.assertEqual(row["detail"], "use_vendor_updater")
+
+    def test_cursor_reads_the_update_feed_named_in_its_bundle(self):
+        app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
+        resources = app / "Contents/Resources"
+        resources.mkdir()
+        (resources / "app-update.yml").write_text("provider: generic\nurl: https://updates.example/cursor\n")
+        with patch.object(u, "read_feed", return_value=b"version: 1.3.0\npath: Cursor.zip\n") as read:
+            row = self.cli("--check", "--tool", "cursor")["cursor"]
+        read.assert_called_once_with("updates.example", "/cursor/latest-mac.yml")
+        self.assertEqual((row["available"], row["detail"]), ("1.3.0", "use_vendor_updater"))
+
+    def test_cursor_reads_the_update_url_in_product_json(self):
+        app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
+        product = app / "Contents/Resources/app"
+        product.mkdir(parents=True)
+        (product / "product.json").write_text(
+            json.dumps({"updateUrl": "https://updates.example/updates", "quality": "stable", "commit": "abc1234"})
+        )
+        body = json.dumps({"productVersion": "1.4.0", "version": "deadbeef"}).encode()
+        with (
+            patch.object(u, "read_feed", return_value=body) as read,
+            patch.object(u.platform, "machine", return_value="arm64"),
+        ):
+            row = self.cli("--check", "--tool", "cursor")["cursor"]
+        read.assert_called_once_with("updates.example", "/updates/api/update/darwin-arm64/stable/abc1234")
+        self.assertEqual(row["available"], "1.4.0")
+
+    def test_a_named_feed_that_is_a_web_page_is_not_read(self):
+        self.bundle(
+            u.MAC_APPS / "Devin.app",
+            "devin-desktop",
+            "1.0.0",
+            SUFeedURL="https://updates.example/download",
+        )
+        page = b"<!DOCTYPE html><html><body>Version 1.9.0 is ready</body></html>"
+        with patch.object(u, "read_feed", return_value=page):
+            row = self.cli("--check", "--tool", "devin-desktop")["devin-desktop"]
+        self.assertNotEqual(row["available"], "1.9.0")
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
+
+    def test_an_http_feed_url_is_not_used(self):
+        self.bundle(
+            u.MAC_APPS / "Cursor.app",
+            "cursor",
+            "1.0.0",
+            SUFeedURL="http://updates.example/appcast.xml",
+        )
+        with patch.object(u, "read_feed", side_effect=AssertionError("the network was used")):
+            row = self.cli("--check", "--tool", "cursor")["cursor"]
+        self.assertEqual((row["state"], row["detail"], row["available"]), ("manual", "use_app_updater", None))
+
+    def test_a_catalog_app_does_not_read_a_feed_for_its_newest_version(self):
+        self.bundle(
+            u.MAC_APPS / "Google Chrome.app",
+            "chrome",
+            "1.0.0",
+            SUFeedURL="https://updates.example/chrome.xml",
+        )
+        with (
+            patch.object(u, "release", return_value="1.1.0") as release,
+            patch.object(u, "read_feed", side_effect=AssertionError("the network was used")),
+        ):
+            row = self.cli("--check", "--tool", "chrome")["chrome"]
+        release.assert_called_once()
+        self.assertEqual(row["available"], "1.1.0")
 
     def test_an_app_that_already_fetched_its_update_waits_for_a_restart(self):
         caches = self.home / "Library/Caches"

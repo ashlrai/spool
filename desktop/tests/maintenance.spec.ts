@@ -261,7 +261,9 @@ test('an app that has its update says that it waits for a restart, and since whe
   tools.chatgpt={...row,state:'running',detail:'process_running',since:now-600}
   tools['claude-duet']={...row,state:'available',detail:'busy_inside',since:now-3600-60}
   tools['devin-desktop']={...row,state:'failed',detail:'app_stays_open',since:now-3600}
-  fixture.tools.push('grok-bot','claude-desktop','chatgpt','claude-duet','devin-desktop')
+  tools.cursor={...row,state:'manual',detail:'use_vendor_updater',since:now-2*day-60}
+  tools['lm-studio']={...row,state:'manual',detail:'use_vendor_updater',since:now-3600}
+  fixture.tools.push('grok-bot','claude-desktop','chatgpt','claude-duet','devin-desktop','cursor','lm-studio')
   await page.goto('/')
   await visit(page,'Updates')
   const line=(name:string)=>page.getByRole('table').getByRole('row',{name})
@@ -270,6 +272,9 @@ test('an app that has its update says that it waits for a restart, and since whe
   await expect(line('ChatGPT')).toContainText('Quit and check again')
   await expect(line('Claude Duet')).toContainText(/Waits for a restart.*For 1h 1m, something works in it/)
   await expect(line('Devin')).toContainText('It did not end when asked')
+  await expect(line('Grok Build Desktop')).toContainText('Not downloaded for 2d 0h')
+  await expect(line('LM Studio')).toContainText('Use the vendor updater')
+  await expect(line('LM Studio')).not.toContainText('Not downloaded')
   await line('Grokbot').scrollIntoViewIfNeeded()
   await shot(page,'desk-updates-waiting')
 })
