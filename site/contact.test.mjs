@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {createHmac as expectedHmac} from 'node:crypto'
 import {handler as createHandler} from './api/contact.mjs'
 const endpoint='https://spoolsf.com/api/contact'
-const base={email:' test@example.com ',name:' Ada ',team:' ',message:' Hello ',idempotencyKey:'123e4567-e89b-42d3-a456-426614174000',website:''}
+const base={email:' CaseSensitive@Example.COM ',name:' Ada ',team:' ',message:' Hello ',idempotencyKey:'123e4567-e89b-42d3-a456-426614174000',website:''}
 const environment={VERCEL:'1',VERCEL_ENV:'production',SPOOL_CONTACT_BRIDGE_SECRET:'bridge-test-secret-aaaaaaaaaaaaaaaa',SPOOL_CONTACT_IP_HMAC_SECRET:'digest-test-key-bbbbbbbbbbbbbbbbbbbb'}
 const durable={success:true,stored:true,submissionId:'CNT-1234ABCD',notified:false,replayed:false}
 function req({body=base,headers={},method='POST',url=endpoint,stream}={}){
@@ -34,7 +34,7 @@ test('fixed authenticated upstream, minimal normalized body, durable result',asy
   assert.equal(options.method,'POST')
   const sent=JSON.parse(options.body)
   assert.deepEqual(Object.keys(sent).sort(),['clientIpDigest','email','idempotencyKey','message','name'])
-  assert.equal(sent.email,'test@example.com')
+  assert.equal(sent.email,'CaseSensitive@example.com')
   assert.equal(sent.name,'Ada')
   assert.equal(sent.message,'Hello')
   assert.equal(sent.idempotencyKey,base.idempotencyKey)
@@ -46,9 +46,12 @@ test('same browser idempotency key reaches upstream again with honest replay rec
   let n=0
   const {calls,run}=mock(()=>++n===1?Response.json(durable,{status:201}):Response.json({...durable,replayed:true,notified:true},{status:200}))
   await status(run,req(),201)
-  const repeated=await status(run,req(),200)
+  const repeated=await status(run,req({headers:{'x-vercel-forwarded-for':'203.0.113.3'}}),200)
   assert.deepEqual(await repeated.json(),{...durable,replayed:true,notified:true})
-  assert.equal(calls[0][1].body,calls[1][1].body)
+  const {clientIpDigest:firstIp,...first}=JSON.parse(calls[0][1].body)
+  const {clientIpDigest:secondIp,...second}=JSON.parse(calls[1][1].body)
+  assert.notEqual(firstIp,secondIp)
+  assert.deepEqual(first,second)
 })
 test('reject method, URL, query, origin, content type, and payload fields before forwarding',async()=>{
   const {calls,run}=mock()
@@ -120,12 +123,16 @@ test('generic upstream failures, strict durable receipt and bounded Retry-After'
 })
 test('hard timeout covers fetch, upstream body and request body',async()=>{
   const hang=()=>new Promise(()=>{})
-  for(const reply of [hang,()=>new Response(new ReadableStream({pull(){return hang()}}),{status:201,headers:{'content-type':'application/json'}})]){
+  let upstreamCancelled=false,requestCancelled=false
+  const stalledUpstream=()=>new Response(new ReadableStream({pull(){return hang()},cancel(){upstreamCancelled=true}}),{status:201,headers:{'content-type':'application/json'}})
+  for(const reply of [hang,stalledUpstream]){
     const {calls,run}=mock(reply);await status(run,req(),503)
     assert.equal(calls.length,1)
     assert.equal(calls[0][1].signal.aborted,true)
   }
+  assert.equal(upstreamCancelled,true)
   const {calls,run}=mock()
-  await status(run,req({stream:new ReadableStream({pull(){return hang()}})}),400)
+  await status(run,req({stream:new ReadableStream({pull(){return hang()},cancel(){requestCancelled=true}})}),400)
+  assert.equal(requestCancelled,true)
   assert.equal(calls.length,0)
 })

@@ -75,7 +75,9 @@ function normalize(body){
     const text=value.trim()
     return text.length>max?null:text||undefined
   }
-  const email=typeof body.email==='string'?body.email.trim().toLowerCase():''
+  const address=typeof body.email==='string'?body.email.trim():''
+  const at=address.lastIndexOf('@')
+  const email=at<0?address:address.slice(0,at+1)+address.slice(at+1).toLowerCase()
   const name=clean(body.name,100),team=clean(body.team,100)
   const message=typeof body.message==='string'?body.message.trim():''
   if(email.length>254||!emailPattern.test(email)||name===null||team===null||
