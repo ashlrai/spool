@@ -2408,6 +2408,33 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 1)
         self.assertEqual(Path(cli.call_args[0][1]).parent, home)
 
+    def test_unwritable_home_prefers_a_temp_folder_outside_the_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            project, spare = root / "project", root / "spare"
+            nested = project / "tmp"
+            nested.mkdir(parents=True)
+            spare.mkdir()
+            old_cwd = os.getcwd()
+            os.chdir(project)
+            try:
+                settings = {
+                    "HOME": str(root / "missing"),
+                    "TMPDIR": str(nested),
+                    "TEMP": str(spare),
+                    "TMP": "",
+                }
+                with (
+                    patch.dict(os.environ, settings),
+                    patch("integrations.tempfile.tempdir", None),
+                    patch("integrations.run_cli", return_value=b"unsupported") as cli,
+                ):
+                    scan.scan("codex", "/binary", ["codex_plugins"], 1)
+            finally:
+                os.chdir(old_cwd)
+        self.assertEqual(cli.call_count, 1)
+        self.assertEqual(Path(cli.call_args[0][1]).parent, spare)
+
     def test_default_temp_in_the_project_keeps_cli_scratch_out_of_it(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

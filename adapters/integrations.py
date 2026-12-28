@@ -661,6 +661,10 @@ def scan(cli, binary, keys, deadline, path=None):
         # With no usable temp directory, Python's default is the current one.
         with suppress(OSError):
             project = os.path.realpath(".")
+            # A folder inside the project is only the last resort.
+            fallbacks.sort(
+                key=lambda place: Path(project) in Path(os.path.realpath(place), "scratch").parents
+            )
             # A CLI can also read settings from any folder above its scratch directory.
             if os.path.realpath(tempfile.gettempdir()) == project or any(
                 os.path.isdir(temp) and Path(project) in Path(os.path.realpath(temp)).parents
