@@ -3,6 +3,16 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.40 (2026-12-28)
+
+Spool explains what is blocking a queue and when an update-hold reading has aged.
+
+### Repaired
+
+- Use the same freshness boundary for update-hold information as the rest of the queue, and distinguish historical observations from current status.
+- Explain that starting a stopped queue with only blocked jobs may recheck them but does not establish an eligible route.
+- Help people retry the offline demo or a failed usage reading without deleting their factory.
+
 ## v0.1.39 (2026-12-28)
 
 Spool keeps the Home view honest about persistent activity and preserves active factory leases during update checks.
