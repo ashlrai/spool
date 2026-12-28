@@ -2,26 +2,26 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "10fde0eb52f4251c62ae3ff8dc458d2539ed0142",
- "read_at": "2026-12-28T11:34:25Z",
+ "commit": "49df6f079f5946d3407704dbb4be997db882d775",
+ "read_at": "2026-12-28T19:15:16Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 7,
- "changes": 5575,
- "verified": 5425,
+ "changes": 5580,
+ "verified": 5430,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 3792,
  "last_7_days": {
-  "changes": 5545,
-  "verified": 5425
+  "changes": 5544,
+  "verified": 5430
  },
- "merges": 769,
- "verified_merges": 754,
+ "merges": 774,
+ "verified_merges": 759,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 68,
  "releases": 29,
- "stars": 13,
+ "stars": 17,
  "agents": [
   {
    "id": "claude",
@@ -69,7 +69,7 @@
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
-   "changes": 40
+   "changes": 42
   },
   {
    "id": "instinct",
@@ -1143,17 +1143,65 @@
     null
    ],
    [
-    "2026-12-28T11:34:25Z",
-    5575,
-    5425,
+    "2026-12-28T12:00:00Z",
+    5576,
+    5426,
+    null
+   ],
+   [
+    "2026-12-28T13:00:00Z",
+    5577,
+    5427,
+    null
+   ],
+   [
+    "2026-12-28T14:00:00Z",
+    5577,
+    5427,
+    null
+   ],
+   [
+    "2026-12-28T15:00:00Z",
+    5577,
+    5427,
+    null
+   ],
+   [
+    "2026-12-28T16:00:00Z",
+    5577,
+    5427,
+    null
+   ],
+   [
+    "2026-12-28T17:00:00Z",
+    5578,
+    5428,
+    null
+   ],
+   [
+    "2026-12-28T18:00:00Z",
+    5579,
+    5429,
+    null
+   ],
+   [
+    "2026-12-28T19:00:00Z",
+    5580,
+    5430,
+    null
+   ],
+   [
+    "2026-12-28T19:15:16Z",
+    5580,
+    5430,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-28T11:34:26Z",
-  "count": 13,
+  "observed_at": "2026-12-28T19:15:18Z",
+  "count": 17,
   "rows": [
    [
     "2026-12-23T21:22:51Z",
@@ -1176,8 +1224,8 @@
     10
    ],
    [
-    "2026-12-28T11:34:26Z",
-    13
+    "2026-12-28T19:15:18Z",
+    17
    ]
   ]
  },
@@ -2871,6 +2919,31 @@
    ],
    [
     1798455600,
+    1,
+    1
+   ],
+   [
+    1798458300,
+    1,
+    1
+   ],
+   [
+    1798459200,
+    1,
+    1
+   ],
+   [
+    1798476300,
+    1,
+    1
+   ],
+   [
+    1798479900,
+    1,
+    1
+   ],
+   [
+    1798482600,
     1,
     1
    ]
