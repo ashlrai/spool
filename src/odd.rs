@@ -805,6 +805,9 @@ impl Positions {
             !runs.is_empty(),
             "no example runs were given; pass at least one example run"
         );
+        if distinct == 1 {
+            return Self::Uniform(total, 1);
+        }
         if distinct > 1 {
             // The list may end partway through the last run.
             let width = runs[0].1;

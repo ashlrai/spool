@@ -127,6 +127,13 @@ fn empty_example_runs_say_what_to_supply() {
 }
 
 #[test]
+fn one_example_run_needs_no_table() {
+    let positions = odd::Positions::from_runs(vec![(0, 1_000)], 1, 1_000);
+    assert_eq!(position_bytes(&positions), 0);
+    assert_eq!(positions.get_with(999, || {}), 0);
+}
+
+#[test]
 fn one_example_run_needs_no_search() {
     let positions = odd::Positions::from_runs(vec![(0, 1_000)], 1, 1_000);
     let mut searched = 0;
