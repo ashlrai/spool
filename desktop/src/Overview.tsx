@@ -126,16 +126,16 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const mates=accounts.filter(a=>a.teammate?.state==='working'),accountWorks=(a:Account)=>all.some(w=>a.workers.includes(w.row.worker!))
   const local=accounts.filter(a=>mateActive(a,app.now)&&!accountWorks(a))
   const recentReports=mates.filter(a=>!local.includes(a)&&!accountWorks(a)&&mood(a,app.now)==='reported work')
+  const unconfirmed=mates.filter(a=>!local.includes(a)&&!accountWorks(a)&&!recentReports.includes(a))
   const active=all.length,total=agents.length+new Set([...mates,...local].map(a=>a.id)).size+outside.length+cloudReports.length+new Set(observed.filter(w=>w.row.disabled).map(w=>w.row.worker)).size
   const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
-  const blocked=later.some(w=>w.route),stalled=blocked&&!active&&!local.length&&!outside.length&&!cloudReports.length&&!mates.length&&!countAtWork(s)
+  const blocked=later.some(w=>w.route),stalled=blocked&&!active&&!local.length&&!outside.length&&!cloudReports.length&&!recentReports.length&&!countAtWork(s)
   const waitsHere=<Waiting key="waiting" app={app} groups={later} home/>
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const here=agents.filter(r=>!s.workers[r.worker!].target),computer=agents.filter(r=>s.workers[r.worker!].target?.kind==='computer').length,cloud=agents.length-here.length-computer
   const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' configured for cloud execution',computer&&rangeCount(computer,'agent')+' with a computer use target']
-  const reported=mates.filter(a=>!local.includes(a))
   const finishing=new Set(all.filter(w=>w.row.disabled).map(w=>w.row.worker)).size
-  const states=[stale?'Last queue reading; current status unknown':working(agents,all.filter(w=>!w.row.disabled).length),finishing&&rangeCount(finishing,'disabled agent')+' still finishing observed work',local.length&&rangeCount(local.length,'persistent agent')+' with owner-local activity reports',reported.length&&rangeCount(reported.length,'persistent agent')+' with reported evidence',outside.length&&rangeCount(outside.length,'session')+' with activity observed outside Spool',cloudReports.length&&rangeCount(cloudReports.length,'owner-local external cloud activity report')+' (provider unverified)'].filter(Boolean)
+  const states=[stale?'Last queue reading; current status unknown':working(agents,all.filter(w=>!w.row.disabled).length),finishing&&rangeCount(finishing,'disabled agent')+' still finishing observed work',local.length&&rangeCount(local.length,'persistent agent')+' with owner-local activity reports',recentReports.length&&rangeCount(recentReports.length,'persistent agent')+' with recent reported evidence',unconfirmed.length&&rangeCount(unconfirmed.length,'persistent agent')+' with unconfirmed activity',outside.length&&rangeCount(outside.length,'session')+' with activity observed outside Spool',cloudReports.length&&rangeCount(cloudReports.length,'owner-local external cloud activity report')+' (provider unverified)'].filter(Boolean)
   const busy=!stale&&(running(s)||app.working||all.some(w=>w.job.away))||outside.length>0||local.length>0||cloudReports.length>0,loop=<Loop app={app} agents={agents} all={all} local={local} outside={outside} cloudReports={cloudReports} reported={recentReports} stale={stale}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:(agents.length>0||s.accounts?.some(mapAccount))&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
@@ -148,7 +148,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const passive=questions.length===1&&entry.kind==='page'&&entry.account==='claude-duet'&&entry.provider==='claude'&&entry.waiting===0&&entry.due==null&&entry.job==null&&entry.from==null&&entry.text==null&&entry.doing==null
   const ordinaryHero=<div className="intro hero">
       <div><h1>{stalled?stale?'Last queue reading':count(later.reduce((n,w)=>n+w.jobs.length,0),'job')+' waiting':
-        active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:local.length?'Local activity':outside.length?'Outside activity':cloudReports.length?'Reported cloud activity':stale?'Last queue reading':mates.length?'Reported activity':headline(total,0)}</h1>
+        active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:local.length?'Local activity':outside.length?'Outside activity':cloudReports.length?'Reported cloud activity':stale?'Last queue reading':recentReports.length?'Reported activity':unconfirmed.length?'Persistent activity unconfirmed':headline(total,0)}</h1>
         {total?<>{passive?out:<Calm app={app} blocked={blocked}>{out}</Calm>}<p>{where.some(Boolean)&&where.filter(Boolean).join(' and ')+'. '}<span>{states.join(', ')}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
