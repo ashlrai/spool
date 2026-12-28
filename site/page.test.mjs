@@ -467,6 +467,8 @@ describe('site pages', { concurrency: 6 }, () => {
         await summary.press('Enter')
         await expect(note).toBeVisible()
         await expect(art).toHaveAttribute('aria-hidden','true')
+        await expect(art).toContainText('|__')
+        assert.ok((await art.textContent()).includes('####'), 'wordmark is character art')
         await expect(note).toContainText('SF = software factories.')
         await expect(note).toContainText('A nod to San Francisco.')
         await expect(note.getByRole('math')).toHaveAccessibleName('Weighted sum of accepted, valid outcomes')
