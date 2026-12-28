@@ -414,7 +414,8 @@ for(const mode of ['empty','tracking','local'] as const){
     await expect(dialog).not.toContainText('spool usage')
     const preview=dialog.getByRole('button',{name:'Preview first job'})
     if(mode==='local'){
-      await expect(dialog).toContainText('These agents may workOllama')
+      await expect(dialog).toContainText('Configured agentsOllama')
+      await expect(dialog).toContainText('This setup has not confirmed that they can run yet.')
       await preview.click()
       await expect.poll(()=>calls.at(-1)?.op).toBe('firstMission')
     }else{

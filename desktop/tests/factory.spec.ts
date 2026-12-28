@@ -1,6 +1,7 @@
 import { type Page } from '@playwright/test'
 import { expect, test } from './app'
-import type { Factory, Operation } from '../src/types'
+import type { Factory, Operation, Setup } from '../src/types'
+import { demo } from './demo'
 
 // Stop at the typed bridge. Folder pickers and all account operations belong
 // to the native process. Returning null simulates cancel without writing files.
@@ -131,4 +132,50 @@ test('first launch distinguishes creating, opening and contributing; cancel leav
   await page.getByRole('button',{name:'Contribute to Spool'}).click()
   await expect(page.getByText('← Back to Spool')).toBeVisible()
   expect(calls.filter(c=>c.op==='choose')).toHaveLength(1)
+})
+
+for(const kind of ['with reader setup','local only','tracking only'] as const)
+test(`factory creation distinguishes configured workers from readiness: ${kind}`,async({page})=>{
+  const local=kind==='local only',tracking=kind==='tracking only'
+  const receipt:Setup={
+    workspace:{name:'Fixture',file:'/test/factory/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:!local&&!tracking,autoRefresh:false}},
+    enabled:tracking?[]:local?['ollama']:['claude'],tracking:!local,
+    steps:local?[{id:'local-plan',why:'See whether your local model is ready',command:'synthetic local preview',contacts:['loopback']}]:[
+      {id:'usage',why:'See how much each plan has left',command:'synthetic usage view',contacts:[]},
+      {id:'install-claude',why:"Install what reads Claude's usage",command:'synthetic install step',contacts:['npm']},
+      {id:'refresh',why:'Ask each one how much is left now',command:'synthetic usage refresh',contacts:['claude']},
+      ...(tracking?[]:[{id:'forecast',why:'See who would get the first job',command:'synthetic forecast',contacts:[]}]),
+    ],
+  }
+  const errors:string[]=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await demo(page,{bootstrap:null,create:receipt})
+  await page.getByRole('button',{name:/^Create a factory/}).click()
+  const dialog=page.getByRole('dialog')
+  if(local)await dialog.getByLabel('Model ID').fill('fixture-model')
+  else{
+    await dialog.getByRole('checkbox',{name:/^Claude Code/}).check()
+    if(!tracking)await dialog.getByRole('checkbox',{name:/^Let these agents work/}).check()
+  }
+  await dialog.getByRole('button',{name:'Choose location'}).click()
+  const setup=page.getByRole('dialog',{name:'Factory created'})
+  await expect(setup).toBeVisible()
+  await expect(setup).toContainText('/test/factory/pool.json')
+  await expect(setup).not.toContainText('Your factory is ready')
+  if(tracking){
+    await expect(setup).toContainText('No agent may work yet')
+    await expect(setup.getByRole('button',{name:'View usage'})).toBeVisible()
+    await expect(setup.getByRole('button',{name:'Preview first job'})).toHaveCount(0)
+    await expect(setup).not.toContainText('Configured agents')
+  }else{
+    await expect(setup).toContainText('Configured agents')
+    await expect(setup).toContainText('This setup has not confirmed that they can run yet.')
+    await expect(setup.getByRole('button',{name:'Preview first job'})).toBeVisible()
+  }
+  await expect(setup.getByRole('button',{name:'Open fleet'})).toBeVisible()
+  await expect(setup.getByRole('button',{name:'Copy step'})).toHaveCount(local?0:1)
+  if(!local)await expect(setup).toContainText('synthetic install step')
+  await expect(setup).not.toContainText('synthetic local preview')
+  await expect(setup).not.toContainText('synthetic usage refresh')
+  expect(errors).toEqual([])
 })

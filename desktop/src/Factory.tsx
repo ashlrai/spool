@@ -199,12 +199,13 @@ export function SetupGuide({app,setup}:{app:App;setup:Setup}){
   const hasWorkers=setup.enabled.length>0
   // The app has a button for every other step.
   const installs=setup.steps.filter(step=>step.id.startsWith('install'))
-  return <Modal app={app} title={hasWorkers?'Your factory is ready':'Factory created'}>
+  return <Modal app={app} title="Factory created">
     <div className="body">
-      <div className="hint"><strong>{hasWorkers?'These agents may work':'No agent may work yet'}</strong>
+      <div className="hint"><strong>{hasWorkers?'Configured agents':'No agent may work yet'}</strong>
         <p>{hasWorkers?<WorkerNames ids={setup.enabled}/>:
           setup.tracking?'Spool shows what is left of your plans. For agents that work, create a factory and choose “Let these agents work”.':
-          'You can keep notes for your team here. For agents that work, create a factory with an account or a local model.'}</p></div>
+          'You can keep notes for your team here. For agents that work, create a factory with an account or a local model.'}</p>
+        {hasWorkers&&<p>These workers are enabled in the pool. This setup has not confirmed that they can run yet.</p>}</div>
       <Detail label="Pool file"><code>{setup.workspace.file}</code></Detail>
       {installs.length>0&&<p>This is left to do in a terminal:</p>}
       {installs.map(step=><div key={step.id} className="codeBlock"><div className="between">
