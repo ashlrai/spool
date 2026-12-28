@@ -3,6 +3,17 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.37 (2026-12-28)
+
+Spool keeps declared cloud accelerator targets distinct and helps you decide which provider updates matter to your factory.
+
+### Repaired
+
+- Distinguish provider changes and inspiration from suggested Spool compatibility checks.
+- Show distinct accelerator targets on the fleet map without inferring which hardware was allocated.
+- Count only exact anonymous run receipts, and describe executions rather than dispatches. No public total is shown until its producer is qualified.
+- Explain unreadable improvement worktrees and when the first improvement rests without landing.
+
 ## v0.1.36 (2026-12-28)
 
 Spool distinguishes blocked improvement work from active writing, reads scoped replies to confirmed teammate messages, and keeps hosted usage accounting tied to evidence.
