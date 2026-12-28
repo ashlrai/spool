@@ -118,7 +118,8 @@ def path_listings(names=None):
                         found = [entry for entry in found
                                  if (not entry.isascii() or
                                      (len(entry) in lengths and entry[:1] in firsts)) and entry.casefold() in wanted]
-                    cache[parent] = Listing(found)
+                    # Most folders hold none of these names. They need no lock and no tables.
+                    cache[parent] = Listing(found) if found or wanted is None else ()
                 except (FileNotFoundError, NotADirectoryError):
                     cache[parent] = None
                 except OSError:

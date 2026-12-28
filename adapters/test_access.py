@@ -1394,6 +1394,28 @@ class Readiness(unittest.TestCase):
             access.observe(["codex"])
         self.assertEqual(kept, [1])
 
+    def test_a_report_builds_lookup_tables_only_for_folders_that_hold_a_program(self):
+        folders = tuple(self.root / f"folder{i}" for i in range(40))
+        for folder in folders:
+            folder.mkdir()
+            (folder / "other").touch()
+        exe = folders[-1] / ("codex.exe" if access.WINDOWS else "codex")
+        exe.touch()
+        exe.chmod(0o700)
+        listings, found = [], {}
+
+        def fake_inspect(tool, deadline):
+            listings.append(access.PATH_LISTINGS.current)
+            found[tool] = access.executable(tool)
+            return IN
+
+        with patch.object(access, "SEARCH", folders), \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            access.observe()
+        self.assertEqual(found, {**dict.fromkeys(access.COMMANDS), "codex": exe})
+        built = sum(len(getattr(listings[0](folder), "folded_by_length", ())) for folder in folders)
+        self.assertLessEqual(built, len(access.COMMANDS))
+
     def test_a_report_casefolds_only_names_of_a_searched_length(self):
         folded = []
 
