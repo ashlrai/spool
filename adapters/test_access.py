@@ -886,6 +886,19 @@ class Readiness(unittest.TestCase):
                 with self.assertRaises(access.Unavailable):
                     access.environment(location, status)
 
+    def test_windows_environment_resolves_a_shared_scratch_home_once(self):
+        folder = self.root / "scratch"
+        resolved = []
+
+        def realpath(path):
+            resolved.append(path)
+            return str(path)
+
+        with patch.object(access, "WINDOWS", True), \
+                patch.object(os.path, "realpath", side_effect=realpath):
+            access.environment(folder, False)
+        self.assertEqual(resolved, [folder])
+
     def test_windows_environment_rejects_relative_or_unc_system_folders(self):
         with patch.object(access, "WINDOWS", True):
             for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
