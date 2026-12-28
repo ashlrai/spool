@@ -338,6 +338,16 @@ class GlmTests(unittest.TestCase):
         self.response.read.assert_not_called()
         self.assertEqual(self.connection.close.call_count, 3)
 
+    def test_missing_endpoint_inside_a_successful_http_reply_names_the_problem(self):
+        data = {"code": 404, "msg": PRIVATE, "success": False}
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(
+                    data,
+                    *args,
+                    reason="The quota endpoint was not found. Check Z.ai's quota API documentation before retrying.",
+                )
+
     def test_http_timeout_status_says_to_retry_without_reading_the_body(self):
         for status in (408, 504):
             with self.subTest(status=status):

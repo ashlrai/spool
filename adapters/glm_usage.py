@@ -141,6 +141,8 @@ def refuse(status):
         raise QuotaError("Z.ai does not take this key. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again.")
     if status == 429:
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
+    if status == 404:
+        raise QuotaError("The quota endpoint was not found. Check Z.ai's quota API documentation before retrying.")
     if status in (408, 504):
         raise QuotaError("The quota service timed out. Try again later.")
 
@@ -171,8 +173,6 @@ def fetch(connections=None, *, key=None):
         response = connection.getresponse()
         status = response.status
         refuse(status)
-        if status == 404:
-            raise QuotaError("The quota endpoint was not found. Check Z.ai's quota API documentation before retrying.")
         if status != 200:
             raise QuotaError(NO_READING)
         size = response.length
