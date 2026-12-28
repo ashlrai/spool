@@ -899,6 +899,20 @@ class Readiness(unittest.TestCase):
             access.environment(folder, False)
         self.assertEqual(resolved, [folder])
 
+    def test_windows_environment_rejects_system_folder_links_to_network_shares(self):
+        linked = r"C:\linked"
+        real = os.path.realpath
+
+        def realpath(path):
+            return r"\\server\share" if path == linked else real(path)
+
+        with patch.object(access, "WINDOWS", True), \
+                patch.object(os.path, "realpath", side_effect=realpath):
+            for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
+                with self.subTest(key=key), patch.dict(os.environ, {key: linked}):
+                    with self.assertRaises(access.Unavailable):
+                        access.environment(self.root, True)
+
     def test_windows_environment_rejects_relative_or_unc_system_folders(self):
         with patch.object(access, "WINDOWS", True):
             for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):

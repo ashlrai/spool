@@ -254,7 +254,8 @@ def environment(folder, status):
                 env[key] = str(folder)
             elif key in os.environ:
                 value = os.environ[key]
-                require(re.match(r"[A-Za-z]:[\\/]", value))
+                require(re.match(r"[A-Za-z]:[\\/]", value) and
+                        not os.path.realpath(value).startswith("\\\\"))
                 env[key] = value
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
