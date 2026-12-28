@@ -557,8 +557,7 @@ def run_cli(command, cwd, env, deadline, found=None):
         raise FutureTimeout()
     with launching:
         # An interrupted inventory's threads go on, but must start nothing more.
-        interrupted = any(deadline is entry for entry in stopped)
-        if interrupted or time.monotonic() >= deadline:
+        if any(entry is deadline for entry in stopped) or time.monotonic() >= deadline:
             raise FutureTimeout()
         child = subprocess.Popen(
             command,
