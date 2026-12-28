@@ -1420,6 +1420,20 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(len({id(name) for name in names}), 1)
         self.assertEqual(glm_usage.short_string.cache_info().maxsize, 32)
 
+    def test_repeated_long_string_values_are_kept_once_per_response(self):
+        for name in ("m" * 1000, "\u00e9" * 200):
+            with self.subTest(name=name[:1]):
+                details = [{"modelCode": name, "usage": count} for count in range(100)]
+                raw = json.dumps(envelope(dict(MCP, usageDetails=details))).encode()
+                rows = glm_usage.limits(raw)
+                names = [item["modelCode"] for item in rows[0]["usageDetails"]]
+                self.assertEqual(names, [name] * 100)
+                self.assertEqual(len({id(kept) for kept in names}), 1)
+                self.assertEqual(glm_usage.long_string.cache_info().currsize, 0)
+                with self.assertRaises(json.JSONDecodeError):
+                    glm_usage.limits(raw + b"{")
+                self.assertEqual(glm_usage.long_string.cache_info().currsize, 0)
+
     def test_provider_text_is_not_retained_after_its_response(self):
         glm_usage.short_string.cache_clear()
         self.addCleanup(glm_usage.short_string.cache_clear)

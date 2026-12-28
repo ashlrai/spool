@@ -206,12 +206,16 @@ def short_string(text):
     return text
 
 
-def checked(text):
-    if len(text) <= 64:
-        return short_string(text)
+# Share long text only while decoding one bounded response.
+@lru_cache(maxsize=None)
+def long_string(text):
     if not text.isascii():  # ASCII has no surrogates, so it needs no encoded copy.
         text.encode("utf-8")
     return text
+
+
+def checked(text):
+    return short_string(text) if len(text) <= 64 else long_string(text)
 
 
 def unique(pairs):
@@ -293,6 +297,7 @@ def limits(raw):
         raise QuotaError("The quota response is too deeply nested. " + RETRY_FETCH)
     finally:
         long_real.cache_clear()
+        long_string.cache_clear()
         short_string.cache_clear()  # Provider text must not outlive its response.
     require(isinstance(data, dict))
     # Only a reply with a code may omit success. JSON cannot produce Ellipsis.
