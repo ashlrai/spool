@@ -33,7 +33,7 @@ test('work on your own computer has no bill, and is not called free',async({page
   await expect(rows(page,'Accounts')).toHaveCount(1)
 })
 
-test('what plans include and what was paid are never one number, and what brought nothing is told',async({page,native})=>{
+test('list-price estimates by billing class are never one number, and what brought nothing is told',async({page,native})=>{
   const some={calls:9,finished:4,tokens:5e6}
   await open(page,native,(_,days)=>({
     total:{...some,calls:30,included_micro_usd:412_400_000,credit_micro_usd:5_250_000,paid_micro_usd:3_100_000,lost_micro_usd:63_000_000,
@@ -47,7 +47,7 @@ test('what plans include and what was paid are never one number, and what brough
     days:[{...some,day_start:days[1],included_micro_usd:40_000_000,lost_micro_usd:8_000_000},{...some,day_start:days[6],paid_micro_usd:3_100_000}],
   }))
   await expect(page.locator('.lead')).toHaveText('About $412, included in your plans')
-  expect((await said(page))[1]).toMatch(/^For the work of .+, at API prices\. Also about \$5\.25 from credits and \$3\.10 paid with keys\.$/)
+  expect((await said(page))[1]).toMatch(/^For the work of .+, at published API prices, not a provider bill\. Also about \$5\.25 from credits and about \$3\.10 with API keys\.$/)
   await expect(page.locator('.summary p')).toHaveText(['Each job that passed$1.52','Each change that landed$2.30','Input from the cache92%'])
   await expect(page.locator('main')).toContainText('15% went into calls that brought nothing')
   // Days without work are in the chart too.
@@ -76,19 +76,19 @@ test('what plans include and what was paid are never one number, and what brough
   expect(last.x+last.width).toBeLessThanOrEqual(320)
 })
 
-test('money that was only paid is no estimate, and without a price the tokens speak',async({page,native})=>{
+test('API-key pricing is still an estimate, and without a price the tokens speak',async({page,native})=>{
   let more:object={paid_micro_usd:3_100_000}
   const some={calls:2,finished:1,tokens:86_900_000}
   await open(page,native,(_,days)=>({total:{...some,...more},
     days:[{...some,day_start:days[5]},{...some,day_start:days[6]}],models:[{calls:1,model:'silent',unpriced_calls:1},{...some,model:'claude-opus-5-6',unpriced_calls:1}]}))
-  await expect(page.locator('.lead')).toHaveText('$3.10 paid with keys')
-  expect((await said(page))[1]).toMatch(/^For the work of [^,]+\.$/)
+  await expect(page.locator('.lead')).toHaveText('About $3.10 with API keys')
+  expect((await said(page))[1]).toMatch(/^For the work of .+, at published API prices, not a provider bill\.$/)
   // The largest sum is the answer.
   const refresh=page.getByRole('button',{name:'Refresh spend'})
   more={paid_micro_usd:3_100_000,included_micro_usd:1_200_000}
   await refresh.click()
-  await expect(page.locator('.intro p').nth(1)).toHaveText(/, at API prices\. Also about \$1\.20, included in your plans\.$/)
-  await expect(page.locator('.lead')).toHaveText('$3.10 paid with keys')
+  await expect(page.locator('.intro p').nth(1)).toHaveText(/, at published API prices, not a provider bill\. Also about \$1\.20, included in your plans\.$/)
+  await expect(page.locator('.lead')).toHaveText('About $3.10 with API keys')
   more={unpriced_calls:2}
   await refresh.click()
   await expect(page.locator('.lead')).toHaveText('86.9M tokens, without a price')

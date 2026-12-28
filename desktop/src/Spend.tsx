@@ -8,7 +8,7 @@ import type { ActivityCall } from './types'
 import { Empty, MetricBar, useMore } from './ui'
 import './spend.css'
 
-const kinds = {included_micro_usd:['about ',', included in your plans'],credit_micro_usd:['about ',' from credits'],paid_micro_usd:['',' paid with keys']} as const
+const kinds = {included_micro_usd:['about ',', included in your plans'],credit_micro_usd:['about ',' from credits'],paid_micro_usd:['about ',' with API keys']} as const
 /** What nobody told is missing. The money of a job that passed and what was lost are at API prices, whoever paid. */
 type Row = Partial<Record<keyof typeof kinds|'tokens'|'finished'|'unpriced_calls'|'from_cache_bps'|'lost_micro_usd'|
   'per_finished_micro_usd'|'per_finished_added_lines'|'per_finished_removed_lines',number>> & {calls?:number}
@@ -24,7 +24,7 @@ const cost = (r:Row)=>paid.some(k=>r[k])?paid.reduce((n,k)=>n+(r[k]??0),0):null
 export const short = (n:number)=>n<100_000?formatNum(n):n.toLocaleString('en-US',{notation:'compact',maximumFractionDigits:1})
 const lines = (r:Row)=>r.per_finished_added_lines==null?null:'+'+formatNum(r.per_finished_added_lines)+' −'+formatNum(r.per_finished_removed_lines??0)
 
-/** An estimate and money that was paid are never one number. The largest comes first. */
+/** Keep the list-price estimates for the three billing classes separate. The largest comes first. */
 const phrases = (r:Row)=>paid.filter(k=>r[k]).sort((a,b)=>r[b]!-r[a]!).map(k=>kinds[k][0]+usd(r[k]!)+kinds[k][1])
 /** What some calls took, such as "22,300 tokens, about $0.42, included in your plans". It was more if one of them has no price. */
 export function spent(calls:Pick<ActivityCall,'end'|'tokens'|'micro_usd'|'billing'>[]){
@@ -34,11 +34,11 @@ export function spent(calls:Pick<ActivityCall,'end'|'tokens'|'micro_usd'|'billin
     row[kind]=(row[kind]??0)+(micro_usd??0)
   }
   const all=phrases(row).join(' and '), more=calls.some(c=>c.end&&c.micro_usd==null&&c.billing!=='local')
-  return [tokens&&short(tokens)+' tokens',all&&more?'at least '+all.replace(/about /g,''):all].filter(Boolean).join(', ')
+  return [tokens&&short(tokens)+' tokens',all&&more?'at least '+all.replace(/about /g,'')+(row.paid_micro_usd?' at API prices':''):all].filter(Boolean).join(', ')
 }
 function answer(s:Spending,when:string){
   const {total}=s, [first,...rest]=phrases(total)
-  if(first)return [first[0].toUpperCase()+first.slice(1),'For the work of '+when+(total.included_micro_usd||total.credit_micro_usd?', at API prices.':'.')+(rest.length?' Also '+rest.join(' and ')+'.':'')]
+  if(first)return [first[0].toUpperCase()+first.slice(1),'For the work of '+when+', at published API prices, not a provider bill.'+(rest.length?' Also '+rest.join(' and ')+'.':'')]
   if(own(total))return [(total.tokens?short(total.tokens)+' tokens':'All')+' on your own computers','For the work of '+when+'. No bill comes for it, but it takes memory, power and time.']
   return [total.tokens?short(total.tokens)+' tokens, without a price':'Nobody told what it cost','For the work of '+when+'.']
 }

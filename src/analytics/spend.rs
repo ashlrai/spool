@@ -79,12 +79,12 @@ fn each(mut sums: Sums, name: &'static str) -> Option<Sums> {
     Some(sums)
 }
 
-/// An estimate and money that was paid are never one number.
+/// Keep the list-price estimates for the three billing classes separate.
 fn money(sums: &Sums) -> String {
     let words = [
         ("about ", " at API prices, included in your plans"),
         ("about ", " from credits"),
-        ("", " paid with keys"),
+        ("about ", " with API keys at API prices"),
     ];
     let said = PAID.iter().zip(words);
     let said = said
