@@ -3,6 +3,17 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.35 (2026-12-28)
+
+Spool distinguishes a requested hosted session from a provider-confirmed running agent, and shows when remaining subscription units cannot support the next call even if the last provider reading is positive.
+
+### Repaired
+
+- Keep unconfirmed hosted starts reserved without inventing a running call or retrying the same job.
+- Explain when a required weekly or shorter window has too few units, without replacing the observed percentage or confirmed dollar evidence.
+- On Windows, explain the Python prerequisite before offering the offline demo; keep separate app installation instructions for each operating system.
+- Keep the Star link clear of the Spool wordmark on narrow screens.
+
 ## v0.1.34 (2026-12-27)
 
 Spool can read a large delivery history in bounded groups rather than stopping when the complete Git log exceeds the command transport limit. It retains the full messages, their order and the exclusions recorded by merges.
