@@ -180,11 +180,11 @@ spool teammates --resume dot
 
 | Agent | What it needs once | A change of it that is part of Spool |
 | --- | --- | --- |
-| [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Use approved connections or a Claude Code handoff; verify PR access. | [Attributed merge 652a594](https://github.com/ashlrai/spool/commit/652a594ebe3d4819fc66c4ffceb7f8b027634ae2) |
-| [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Connect the GitHub plugin to the approved repository; texting is separate. | [#118](https://github.com/ashlrai/spool/pull/118) |
-| [Instinct](https://instinct.com/) | Use its chat; verify a secure repository connection before handoff. | [#181](https://github.com/ashlrai/spool/pull/181) |
-| [Grok Bot](https://docs.grok.com/grok-bot/overview) | Connect GitHub under Connect apps with approved repository scope. |  |
-| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Create a Bot and approve its GitHub connection for this repository. | [#294](https://github.com/ashlrai/spool/pull/294) |
+| [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Use approved connections or a Claude Code handoff; verify PR access | [Attributed merge 652a594](https://github.com/ashlrai/spool/commit/652a594ebe3d4819fc66c4ffceb7f8b027634ae2) |
+| [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Connect the GitHub plugin to the approved repository; texting is separate | [#118](https://github.com/ashlrai/spool/pull/118) |
+| [Instinct](https://instinct.com/) | Use its chat; verify a secure repository connection before handoff | [#181](https://github.com/ashlrai/spool/pull/181) |
+| [Grok Bot](https://docs.grok.com/grok-bot/overview) | Connect GitHub under Connect apps with approved repository scope |  |
+| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Create a Bot and approve its GitHub connection for this repository | [#294](https://github.com/ashlrai/spool/pull/294) |
 | [Meta Muse](https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/) | Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests |  |
 | [OpenClaw](https://docs.openclaw.ai/) | Sign `gh` in on the computer where it runs. It brings a skill for GitHub |  |
 
@@ -195,7 +195,11 @@ Start Instinct in its supported iMessage conversation. Its public site does not 
 GitHub connector or token setup; only use a secure, repository-scoped connection if available,
 and verify one issue first. Do not put a token in chat.
 Grok Bot's [Connect apps instructions](https://docs.grok.com/grok-bot/computer-and-apps)
-describe its provider connection, not a Spool worker. Verify one approved issue. Devin's optional
+describe its provider connection, not a Spool worker. Verify one approved issue. Its [FAQ](https://docs.grok.com/grok-bot/faq)
+explains that bots on one user account share a cloud computer; separate screens
+do not establish separate compute or isolation. Grok Bot's [approvals](https://docs.grok.com/grok-bot/approvals-security-and-privacy)
+remain with the teammate who requested the action in the originating conversation.
+A Spool handoff or inbox answer does not establish that the provider approved it. Devin's optional
 [iMessage linking](https://docs.devin.ai/work-with-devin/bots/imessage) is in Bot settings:
 keep the one-time code private. Enterprise plans do not offer this channel.
 
