@@ -926,9 +926,49 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     assert_eq!(shown(), (Value::Null, Value::Null));
 }
 
+fn shared_plan(limit: u64) -> Outside {
+    let f = Outside::new(json!({"cloud":["sky","sea"]}));
+    let mut pool = f.read("pool.json");
+    pool["windows"] = json!({"shared":{"kind":"rolling","seconds":86400,"limit":limit}});
+    for group in ["sky", "sea"] {
+        pool["groups"][group]["windows"] = json!(["shared"]);
+    }
+    f.write("pool.json", &pool);
+    f
+}
+
+#[test]
+fn an_uncertain_start_keeps_its_shared_charge_even_when_another_worker_fits() {
+    for answer in [
+        json!({"version":1,"state":"unclear"}),
+        json!({"version":1,"state":"refused","id":"session_1"}),
+        json!({"version":2,"state":"refused"}),
+        Value::Null,
+    ] {
+        let f = shared_plan(6);
+        f.write("sky.start", &answer);
+        f.pass();
+        f.later(400);
+        f.write("sky.look", &json!({"version":1,"state":"refused"}));
+        let done = f.pass();
+        assert_eq!(
+            f.started().len(),
+            1,
+            "answer={answer:?}, starts={:?}, done={done}, ledger={}",
+            f.started(),
+            f.read(".spool/capacity.json")
+        );
+        assert_eq!(done["granted_units"], 3);
+        assert_eq!(f.taken()["improve-main-mean-1"][0], "sky");
+        let ledger = f.read(".spool/capacity.json");
+        assert_eq!(ledger["spent"]["sky"], 3);
+        assert_eq!(ledger["usage"]["shared"]["used"], 3);
+    }
+}
+
 #[test]
 fn a_start_that_was_refused_costs_nothing_and_somebody_else_gets_the_job() {
-    let f = Outside::new(json!({"cloud":["sky","sea"]}));
+    let f = shared_plan(3);
     let why = "A setting for claude is missing.";
     f.write(
         "sky.start",
@@ -942,11 +982,15 @@ fn a_start_that_was_refused_costs_nothing_and_somebody_else_gets_the_job() {
         (&done["granted_units"], f.taken()),
         (&json!(0), Value::Null)
     );
-    assert_eq!(f.read(".spool/capacity.json")["spent"]["sky"], 0);
+    let ledger = f.read(".spool/capacity.json");
+    assert_eq!(ledger["spent"]["sky"], 0);
+    assert!(ledger["usage"]["shared"].is_null(), "ledger={ledger}");
+    assert_eq!(f.started().len(), 1);
     let done = f.pass();
     let who: Vec<_> = f.started().iter().map(|s| s["worker"].clone()).collect();
     assert_eq!(who, ["sky", "sea"]);
     assert_eq!(done["granted_units"], 3);
+    assert_eq!(f.read(".spool/capacity.json")["usage"]["shared"]["used"], 3);
 }
 
 #[test]
