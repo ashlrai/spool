@@ -2770,6 +2770,16 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(204, b" \n")]
         self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="stopped"))
 
+    def test_a_look_or_stop_with_a_missing_key_says_what_to_do(self):
+        with patch.dict(os.environ, {hosted.DEVIN_KEY: ""}):
+            for action, state in (("look", "unknown"), ("stop", "by_hand")):
+                with self.subTest(action=action):
+                    said = self.say(*self.DEVIN, action)
+                    self.assertEqual(said["state"], state)
+                    self.assertIn("DEVIN_API_KEY is not set", said["why"])
+                    self.assertIn("Set it and see docs/hosted.md", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_api_distinguishes_a_malformed_key_from_a_missing_one(self):
         with patch.dict(os.environ, {hosted.GROK_KEY: ""}), self.assertRaises(hosted.Refused) as raised:
             hosted.grok("GET", "/bc-1")
