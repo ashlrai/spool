@@ -153,18 +153,30 @@ export function currentJobs(s:Snapshot){
 export const allWork=(s:Snapshot)=>[...s.queue.jobs,...s.queue.away??[]]
 /** How much of it goes on. The queue counts only its own. */
 export const countAtWork=(s:Snapshot)=>(s.queue.counts.running??0)+(s.queue.away??[]).filter(j=>j.status==='running').length
-const found=new WeakMap<Snapshot,Job[]>()
-/** Every agent asks for them, so thousands of jobs are looked through once for each snapshot. */
+const found=new WeakMap<Snapshot,Map<string,Job[]>>()
+/** Every agent asks, so group running jobs once per snapshot, in queue order. */
 function runningJobs(s:Snapshot){
-  const jobs=found.get(s)??[...currentJobs(s),...s.queue.away??[]].filter(j=>j.status==='running')
+  const saved=found.get(s)
+  if(saved)return saved
+  const jobs=new Map<string,Job[]>()
+  for(const j of [...currentJobs(s),...s.queue.away??[]]){
+    if(j.status!=='running')continue
+    const ids=new Set(j.calling?j.calling.workers:[j.writer])
+    if(!j.calling&&!j.writer&&j.action)ids.add(s.actions[j.action]?.writer)
+    for(const id of ids){
+      if(id==null)continue
+      const list=jobs.get(id)
+      if(list)list.push(j)
+      else jobs.set(id,[j])
+    }
+  }
   found.set(s,jobs)
   return jobs
 }
 /** The jobs an agent works on. An open call names its agents. Between calls, while checks run,
  * a job still belongs to its last writer, or to the one its route starts with. */
 export function jobsOf(s:Snapshot,id:string){
-  return runningJobs(s).filter(j=>j.calling?j.calling.workers.includes(id):
-    j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id))
+  return runningJobs(s).get(id)?.slice()??[]
 }
 export function recent(rows:Job[]){return [...rows].sort((a,b)=>b.updated_at-a.updated_at||b.submitted_ns-a.submitted_ns)}
 /** Jobs in these states came to an end and have a result. */

@@ -3,7 +3,7 @@ import { expect, home, test, visit } from './app'
 import { appearanceResting, glance, mateWork, mood, resting } from '../src/accounts'
 import { demo, stuck } from './demo'
 import { reportedCloudWorking } from '../src/reportedCloud'
-import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
+import { headline, jobName, jobNumber, jobSays, jobsOf, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
 import type { Account, Job, Operation, Outside, Reading, ReportedCloud, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
@@ -66,6 +66,20 @@ const moves=(page:Page)=>page.evaluate(async()=>{
   const at=()=>[...document.querySelectorAll<HTMLElement>('.bead')].map(b=>b.style.translate).join(),before=at()
   await new Promise(done=>setTimeout(done,400))
   return at()!==before
+})
+
+test('looking up every agent reads each call once per snapshot',()=>{
+  for(const n of [10,100,1000]){
+    let reads=0
+    const jobs=Array.from({length:n},(_,i)=>{
+      const j=job('job-'+i,'agent-'+i),workers=j.calling!.workers
+      j.calling={...j.calling!,get workers(){reads++;return workers}}
+      return j
+    })
+    const s={pool_sha256:jobs[0].pool_sha256,queue:{jobs}} as Snapshot
+    expect(jobs.map(j=>jobsOf(s,j.writer!).map(x=>x.id))).toEqual(jobs.map(j=>[j.id]))
+    expect(reads).toBe(n)
+  }
 })
 
 test('who works is a bead on the loop, who could stands beside it, and both lead there',async({page})=>{
