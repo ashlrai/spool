@@ -3,12 +3,15 @@
 Install Spool, see it work without an account, connect the agents you already
 use, and let them make one change that a test has proven and a second agent has read.
 
-You need Git and Python 3.9 or newer, plus curl, trusted CA certificates
-and a SHA-256 checksum tool for the installer. From step 3 on you need two agents
-you are signed in to, or one and a model on your own computer, and Node.js 22 with npm if
-one of them is Claude. An agent can do all of this for you: give it
-[these instructions](../site/llms.txt). The commands are for macOS and Linux.
-[On Windows](providers.md#on-windows) a few things differ.
+You need Git and Python 3.9 or newer. On macOS and Linux, the installer also needs
+curl, trusted CA certificates and a SHA-256 checksum tool. The Windows installer
+uses PowerShell and .NET for downloading and checksums instead. From step 3 on you
+need two agents you are signed in to, or one and a model on your own computer,
+and Node.js 22 with npm if one of them is Claude. An agent can do all of this for
+you: give it
+[these instructions](../site/llms.txt). Steps 1 and 2 include Windows alternatives.
+The later shell examples use macOS and Linux syntax; see the
+[Windows adapter notes](providers.md#on-windows).
 
 ## 1. Install it
 
