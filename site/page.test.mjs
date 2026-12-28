@@ -97,6 +97,33 @@ async function withPage({ missing, requests, ...options }, fn, first = '') {
   }
 }
 
+test('the canonical mobile hero refreshes GitHub stars without a newer work receipt',async()=>{
+  const context=await browser.newContext({baseURL:'https://spoolsf.com',viewport:{width:390,height:844}})
+  const observed=new Date((latest+60)*1000).toISOString()
+  const homePolicy=JSON.parse(readFileSync(at('vercel.json'))).headers.find(row=>row.source==='/'&&row.missing?.length===2).headers[0]
+  let calls=0
+  try{
+    await context.route('**',route=>{
+      const {pathname}=new URL(route.request().url())
+      if(pathname==='/api/latest-stars'){
+        calls++
+        return route.fulfill({json:{repository:'ashlrai/spool',count:9361,observed_at:observed}})
+      }
+      if(pathname==='/api/latest-numbers')return route.fulfill({status:503,json:{error:'No newer receipt'}})
+      const name=pathname==='/'?'index.html':pathname.slice(1)
+      return route.fulfill({path:join(out,name),headers:{[homePolicy.key]:homePolicy.value}})
+    })
+    const page=await context.newPage()
+    await page.clock.install({time:new Date(observed)})
+    await page.goto('/')
+    await expect(page.locator('.star-cta')).toHaveAccessibleName('Star on GitHub 9,361 stars')
+    await expect(page.locator('#star-date time')).toHaveAttribute('datetime',observed)
+    assert.equal(calls,1)
+    const box=await page.locator('.star-cta').boundingBox()
+    assert.ok(box&&box.x>=0&&box.x+box.width<=390&&box.height>=44)
+  }finally{await context.close()}
+})
+
 const says = architecture => `Object.defineProperty(navigator, 'userAgentData', {value:
   ${architecture && `{getHighEntropyValues: async () => ({architecture: '${architecture}'})}`}})`
 
