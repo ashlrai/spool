@@ -669,6 +669,17 @@ class Site(unittest.TestCase):
         self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
 
 
+    def test_agent_first_improvement_distinguishes_resting_from_landed(self):
+        guide = (OUT / "llms.txt").read_text()
+        first = guide.split("6. Make that one change", 1)[1].split("Step 4:", 1)[0]
+        self.assertIn('A successful first change reports "landed":1', first)
+        self.assertIn('"landed":0', first)
+        self.assertIn('spool improve status', first)
+        self.assertIn('recent', first)
+        self.assertIn('broke', first)
+        self.assertIn('Only show the diff if something landed', first)
+        self.assertNotIn('itself with "status":"resting" and "landed":1', first)
+
     def test_agent_guides_explain_the_factory_and_context_limits(self):
         text = (OUT / "llms.txt").read_text()
         for name in ("llms.txt", "agents.md"):
