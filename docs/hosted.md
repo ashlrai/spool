@@ -4,6 +4,13 @@ Claude, Codex, Devin and Grok can each work on a computer of their maker. Spool 
 complete jobs and merges what comes back proven. They build and test there, so your own
 computer has little to do.
 
+These are provider-hosted jobs, not a hosted Spool factory. The coordinating Spool instance
+still keeps the queue and checks what comes back. A provider session may continue independently,
+but that does not keep your factory available when its coordinator is offline. For browser
+control of a running factory, see [Phone](phone.md). Hosted factory continuity when your
+computer goes offline is [planned work](https://github.com/ashlrai/spool/issues/563), not
+a feature this setup provides.
+
 This builds on [a project that improves itself](improve.md) with `ship`. Make a label on
 GitHub that no bot or template sets, and add two lines to `improve.json`:
 

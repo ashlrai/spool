@@ -6,6 +6,10 @@ pause or stop. If you allow it, you can start work and ask the [leader](lead.md)
 
 It reaches the phone over [Tailscale](https://tailscale.com/download), a private
 network between your own devices. There is no Spool account and no public address.
+This is remote control of your existing factory, not a hosted factory. Keep its computer
+and remote server running and reachable; if they go offline, the phone cannot read
+current status or send controls. [Provider-hosted jobs and planned factory continuity](hosted.md)
+are separate from phone pairing.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../site/images/phone-dark.webp">
