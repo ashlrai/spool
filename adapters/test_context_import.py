@@ -1389,6 +1389,24 @@ class Import(unittest.TestCase):
                 self.convert(*self.args("markdown", self.note))
         self.assertEqual(matches, 1)
 
+    def test_letter_only_tokens_skip_entropy_scan_work(self):
+        matches = 0
+        real = converter.re.finditer
+
+        def counted(pattern, text, *args, **kwargs):
+            nonlocal matches
+            for match in real(pattern, text, *args, **kwargs):
+                matches += 1
+                yield match
+
+        note = "\n".join("g" * 36 for _ in range(20))
+        with mock.patch.object(converter.re, "finditer", side_effect=counted):
+            self.assertIsNone(converter.safe_text(note))
+        self.assertEqual(matches, 0)
+        with mock.patch.object(converter.re, "search", wraps=converter.re.search) as search:
+            self.assertIsNone(converter.safe_text(note))
+        self.assertEqual(search.call_count, 0)
+
     def test_high_entropy_scan_stops_after_sixteen_distinct_characters(self):
         class Text(str):
             steps = 0

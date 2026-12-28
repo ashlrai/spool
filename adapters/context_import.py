@@ -151,14 +151,14 @@ def safe_text(text):
     require(not SENSITIVE.search(normalized), "sensitive_content")
     speakers = SPEAKER.finditer(normalized)
     require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
-    for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
+    for match in re.finditer(r"(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_=-]{36,})"
+                             r"[A-Za-z+/_=-]*[0-9][A-Za-z0-9+/_=-]*", normalized):
         value = match[0]
-        if re.search(r"[0-9]", value):
-            seen = set()
-            for c in value:
-                if c not in seen:
-                    seen.add(c)
-                    require(len(seen) < 16, "sensitive_content")
+        seen = set()
+        for c in value:
+            if c not in seen:
+                seen.add(c)
+                require(len(seen) < 16, "sensitive_content")
     return encoded
 
 
