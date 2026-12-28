@@ -757,6 +757,22 @@ class DesktopTests(unittest.TestCase):
                 self.assertFalse(desktop.TOOLS_READY)
         self.assertEqual(self.killpg.call_count, 3)
 
+    def test_developer_tools_check_terminated_by_signal_is_named(self):
+        self.child.wait.return_value = 1
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(number=number):
+                self.tools.side_effect = subprocess.CalledProcessError(-number, PRIVATE)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No display reading. The Apple developer tools check was terminated by a signal. "
+                    "Try again or use an offline mode listed in --help.\n",
+                )
+                self.assertFalse(desktop.TOOLS_READY)
+
     def test_timed_out_developer_tools_check_is_named(self):
         self.child.wait.return_value = 1
         self.tools.side_effect = subprocess.TimeoutExpired(PRIVATE, 2)

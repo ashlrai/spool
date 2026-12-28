@@ -235,6 +235,14 @@ def read_rows():
                     check=True,
                     **options,
                 )
+            except subprocess.CalledProcessError as error:
+                if error.returncode >= 0:
+                    raise
+                # A stopped check says nothing about whether the tools are installed.
+                raise Failure(
+                    "No display reading. The Apple developer tools check was terminated by a signal. "
+                    + TRY_OFFLINE
+                ) from None
             except subprocess.TimeoutExpired:
                 raise Failure(
                     "No display reading. The Apple developer tools check timed out. Try again."
