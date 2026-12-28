@@ -537,6 +537,42 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
 }
 
 #[test]
+fn a_stopped_queue_distinguishes_blocked_from_ready_work_without_changing_its_action() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    let queued = f.entry("start");
+    assert_eq!(queued["ask"], "Start the agents?");
+    assert_eq!(queued["waiting"], 1);
+    assert_eq!(queued["answers"][0]["open"], "work");
+    assert_eq!(queued["answers"][0]["label"], "Start them");
+
+    f.became("one", "blocked", "no_eligible_route");
+    let blocked = f.entry("start");
+    assert_eq!(blocked["ask"], "Start the queue to recheck blocked jobs?");
+    assert!(
+        blocked["why"]
+            .as_str()
+            .unwrap()
+            .contains("does not establish an eligible route")
+    );
+    for key in ["id", "kind", "waiting", "since", "answers"] {
+        assert_eq!(blocked[key], queued[key], "{key}");
+    }
+
+    // A genuinely queued job keeps the usual prompt even with a blocked peer.
+    f.add("two", json!({}));
+    let mixed = f.entry("start");
+    assert_eq!(mixed["ask"], queued["ask"]);
+    assert_eq!(mixed["answers"], queued["answers"]);
+    assert_eq!(mixed["waiting"], 2);
+
+    f.became("one", "held", "execution_error");
+    f.became("two", "held", "execution_error");
+    assert_eq!(f.kinds(), ["held", "held"]);
+    assert!(f.calls().is_empty(), "no agent was executed");
+}
+
+#[test]
 fn a_job_that_broke_off_is_tried_again_or_cancelled() {
     let f = Factory::new(&["a"]);
     for id in ["one", "two", "three"] {
