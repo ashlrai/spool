@@ -86,7 +86,7 @@ struct Answer {
     why: Option<String>,
 }
 
-/// A session as the reports show it: a job with one call of its agent.
+/// A hosted job. Only an acknowledged start supplies a call.
 pub struct Away {
     pub job: String,
     pub worker: String,
@@ -95,7 +95,7 @@ pub struct Away {
     pub start: u64,
     /// When it handed in, or ended without that.
     pub end: Option<u64>,
-    pub outcome: &'static str,
+    pub outcome: Option<&'static str>,
     /// When its pull request was merged.
     pub passed: Option<u64>,
     /// The issue with the job, and where to look.
@@ -110,14 +110,17 @@ impl Away {
         let merged = format!("/pull/{}", offer.done.unwrap_or_default());
         let own = session.pull.as_ref().is_some_and(|p| p.ends_with(&merged));
         let (end, outcome) = match session.handed {
-            _ if alive && !open && !own => (None, "working"),
-            Some(at) => (Some(at), "replied"),
-            None if session.over && session.id.is_some() => (Some(session.looked), "stopped"),
+            // A reservation survives a lost start reply to prevent a second start.
+            _ if !session.acknowledged() => (session.handed, None),
+            _ if alive && !open && !own => (None, Some("working")),
+            Some(at) => (Some(at), Some("replied")),
+            None if session.over => (Some(session.looked), Some("stopped")),
             // Nobody knows when.
-            None => (Some(session.at), "lost"),
+            None => (Some(session.at), Some("lost")),
         };
         let status = match alive {
             _ if own => "verified",
+            true if outcome.is_none() => "uncertain",
             true => "running",
             false if open => "ended",
             // Somebody closed the job, or another answer to it was merged.
@@ -144,20 +147,26 @@ impl Away {
 
     /// The same as a job of the queue.
     pub fn view(&self) -> Value {
-        let calling = self
-            .end
-            .is_none()
+        let calling = (self.outcome == Some("working"))
             .then(|| json!({"workers":[self.worker], "role":"writer", "step":1, "at":self.start}));
-        json!({"id":self.job, "run":self.job, "status":self.status, "writer":self.worker,
-            "units":self.units, "updated_at":self.at(), "calling":calling, "away":self.issue})
+        let mut job = json!({"id":self.job, "run":self.job, "status":self.status, "writer":self.worker,
+            "units":self.units, "updated_at":self.at(), "calling":calling, "away":self.issue});
+        if self.status == "uncertain" {
+            job["reason"] = json!("unconfirmed_dispatch");
+        }
+        job
     }
 }
 
 impl Session {
+    pub(super) fn acknowledged(&self) -> bool {
+        self.id.as_deref().is_some_and(|id| !id.trim().is_empty())
+    }
+
     pub fn status(&self) -> &'static str {
         if self.over {
             "Spool waits no longer for its session."
-        } else if self.id.is_none() {
+        } else if !self.acknowledged() {
             "It was asked to start a session."
         } else if self.waits {
             "Its session waits for your answer."

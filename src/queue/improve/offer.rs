@@ -430,8 +430,12 @@ fn void(p: &Round, offer: &Offer, kept: usize) -> Result<Option<&'static str>> {
         Some("The code it is about has changed in the meantime.")
     } else if waiting.any(own) {
         Some("Something more urgent came up for the same files.")
-    } else if offer.session.is_some() {
-        Some("A session worked on it, and nothing of that was merged.")
+    } else if let Some(session) = &offer.session {
+        Some(if session.acknowledged() {
+            "A session worked on it, and nothing of that was merged."
+        } else {
+            "Spool could not confirm whether the session started."
+        })
     } else if now() >= offer.at + WEEK {
         Some("Nobody took it within a week.")
     } else if kept >= p.program.offer {
