@@ -3,6 +3,22 @@
     <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="260" alt="Spool">
 </picture>
 
+<details open>
+<summary>Hide or show the animated Spool story</summary>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/story-still-dark.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/story-still.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-dark.svg">
+  <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
+</picture>
+
+</details>
+
+*Spool’s original animated story. The night it depicts is historical, not live telemetry.*
+
+[Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg) · [Still (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still.svg) · [Still (dark)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still-dark.svg)
+
 # Spool
 
 Every coding agent is one more thread that wants something from you. Spool winds them
@@ -66,8 +82,6 @@ That record lets the [improvement loop](docs/improve.md) turn verified results i
 
 *Actual fleet map UI, using a synthetic factory. Provider-hosted sessions are distinct from planned
 hosted factory continuity ([#563](https://github.com/ashlrai/spool/issues/563)).*
-
-[Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg) · [Still (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still.svg) · [Still (dark)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still-dark.svg)
 
 ## What it is made of
 
