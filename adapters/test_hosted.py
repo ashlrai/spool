@@ -1214,6 +1214,19 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(mark.read_text(), before)
         self.assertEqual([item.name for item in mark.parent.iterdir()], [mark.name])
 
+    def test_codex_write_json_leaves_an_existing_temporary_file_alone(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        mark = hosted.codex_mark(path)
+        hosted.codex_write_json(mark, dict(at=1))
+        name = hosted.uuid.uuid4()
+        temp = mark.with_name(f"{mark.name}.{name.hex}.tmp")
+        temp.write_text("another write")
+        with patch.object(hosted.uuid, "uuid4", return_value=name):
+            hosted.codex_write_json(mark, dict(at=2))
+        self.assertEqual(temp.read_text(), "another write")
+        self.assertEqual(json.loads(mark.read_text()), dict(at=1))
+
     def test_codex_write_json_removes_nothing_after_a_good_write(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

@@ -127,7 +127,11 @@ def codex_read_text(path):
 def codex_write_json(path, data):
     temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with temp.open("x") as file:
+        file = temp.open("x")
+    except OSError:
+        return
+    try:
+        with file:
             file.write(json.dumps(data))
         temp.replace(path)
     except OSError:
