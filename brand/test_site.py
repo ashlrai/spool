@@ -599,6 +599,14 @@ class Site(unittest.TestCase):
             for path in (address, page.link("alternate")):
                 self.assertIn({"key": "Vary", "value": "Accept"}, [
                     header for rule in config["headers"] if re.fullmatch(rule["source"], path) for header in rule["headers"]])
+        # The directly addressable Markdown homepage is another format, not
+        # another canonical URL. Keep the agent response and Vary intact.
+        canonical = lambda path: [header["value"] for rule in config["headers"]
+                                  if re.fullmatch(rule["source"], path)
+                                  for header in rule["headers"] if header["key"] == "Link"]
+        self.assertEqual(canonical("/index.md"), ['<https://spoolsf.com/>; rel="canonical"'])
+        for path in ("/", "/indexXmd", "/404.md"):
+            self.assertEqual(canonical(path), [])
         # The first page can say what a browser does with it. That is the same page and one more script.
         self.assertEqual((answer("/", "text/html", {"look"}), answer("/", "text/html")), ("/look", "/"))
         look = re.sub(r'<meta name="robots" content="noindex">\s*<script src="/look\.\w+\.js"></script>\s*', "", PAGES["/look"].source)
