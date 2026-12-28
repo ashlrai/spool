@@ -390,6 +390,25 @@ fn many_alternating_examples_are_fingerprinted_once_each() {
 }
 
 #[test]
+fn a_repeated_list_in_buffers_of_its_own_is_fingerprinted_once() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let examples: Vec<Vec<u8>> = (0..5_000).map(|i| vec![(i % 100) as u8]).collect();
+    let (bytes, ranges, runs) = odd::pack_with(examples, |text| {
+        calls.set(calls.get() + 1);
+        [u64::from(text[0]), 0]
+    });
+    // Once for each distinct example, and once where the list first starts over.
+    assert_eq!(calls.get(), 101);
+    assert_eq!(runs, 100);
+    assert_eq!(bytes.len(), 100);
+    assert_eq!(ranges.len(), 5_000);
+    for (i, range) in ranges.iter().enumerate() {
+        assert_eq!(&bytes[range.clone()], &[(i % 100) as u8][..]);
+    }
+}
+
+#[test]
 fn equal_text_in_two_buffers_is_fingerprinted_once_per_buffer() {
     use std::cell::Cell;
     let calls = Cell::new(0);

@@ -941,6 +941,8 @@ fn pack_until<S: AsRef<[u8]>>(
     let mut unique: Vec<(Range<usize>, usize, [u64; 2])> = Vec::new();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut packed: HashMap<[u64; 2], usize> = HashMap::new();
+    // What last came after each distinct text. Until something did, the text itself.
+    let mut next: Vec<usize> = Vec::new();
     let mut addresses: HashMap<(usize, usize), usize> = HashMap::new();
     let mut position = 0usize;
     for text in valid {
@@ -964,6 +966,15 @@ fn pack_until<S: AsRef<[u8]>>(
         {
             *end = position;
             continue;
+        }
+        // Lists often repeat in the same order. What came next before needs no hash.
+        if let [.., (before, _), (last, _)] = runs[..] {
+            next[before] = last;
+            let id = next[last];
+            if same(id) {
+                runs.push((id, position));
+                continue;
+            }
         }
         // An address can be used again for other text, so compare the bytes too.
         let address = (
@@ -995,6 +1006,7 @@ fn pack_until<S: AsRef<[u8]>>(
         }
         let id = unique.len();
         packed.insert(key, id);
+        next.push(id);
         addresses.insert(address, id);
         let start = bytes.len();
         bytes.extend_from_slice(text);
