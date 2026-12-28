@@ -586,7 +586,17 @@ fn past_failures_do_not_block_the_only_writer_that_can_do_the_job() {
             assert_eq!(status["units"], 0);
             // One considered action is excluded by capabilities, not input size.
             // Mixed exclusions are not a canonical all-route size diagnosis.
-            assert_eq!(f.json(&["improve", "status"])["blocked_context"], json!([]));
+            let report = f.json(&["improve", "status"]);
+            assert_eq!(report["blocked_context"], json!([]));
+            let open = &report["open"][0];
+            assert_eq!(open["state"], "writing");
+            assert_eq!(open["queue_status"], "blocked");
+            assert!(
+                open["why"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No worker has begun")
+            );
             continue;
         }
         assert_eq!(asked.len(), 1, "{}", f.json(&["queue", "status"]));
@@ -684,7 +694,15 @@ fn an_oversized_area_keeps_its_request_while_disjoint_work_can_land() {
     edit(&path, |row| {
         row["why"] = json!("No eligible route at this time.")
     });
-    assert_eq!(f.json(&["improve", "status"])["blocked_context"], json!([]));
+    let generic = f.json(&["improve", "status"]);
+    assert_eq!(generic["blocked_context"], json!([]));
+    assert!(generic["open"].as_array().unwrap().iter().any(|row| {
+        row["job"] == old
+            && row["queue_status"] == "blocked"
+            && row["why"]
+                .as_str()
+                .is_some_and(|why| why.contains("No worker has begun"))
+    }));
     fs::write(&path, &original).unwrap();
     edit(&path, |row| row["binding"] = json!("0".repeat(64)));
     assert_eq!(f.json(&["improve", "status"])["blocked_context"], json!([]));

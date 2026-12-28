@@ -28,3 +28,13 @@ test('unknown or absent context evidence is not called an oversized request',asy
   await expect(page.locator('.imHolds')).not.toContainText('Input too large')
   await expect(page.locator('.imHolds')).not.toContainText('The request is frozen')
 })
+
+test('Improve separates a blocked request from active writing',async({page})=>{
+  await demo(page,{improve:{...report,open:[{...report.open[0],queue_status:'blocked',
+    why:'No eligible route at the last queue reading.'}],blocked_context:[]}},now)
+  await visit(page,'Improve')
+  const flow=page.getByRole('list',{name:'The way of a change'})
+  await expect(flow.getByRole('listitem').filter({hasText:'Being written'})).toContainText('0')
+  await expect(page.locator('.imHolds')).toContainText('1 request waiting for an eligible route')
+  await expect(page.locator('.imHolds')).not.toContainText('Input too large')
+})

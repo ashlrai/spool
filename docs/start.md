@@ -165,6 +165,10 @@ spool queue work --all-in --live --for-seconds 3600 > work.log &
 spool improve run improve.json --for-seconds 3600
 ```
 
+If no agent can take the request, `spool queue status` shows that it is blocked.
+Check `spool access` and the reason in the queue; a waiting request has not
+begun writing. The loop may end when its time is up without landing a change.
+
 One agent writes a change with a test. Spool runs your checks on the result and
 commits it to a branch of its own. The other agent then reads it and looks for
 faults. With the budget used up, the loop ends. Stop the workers and read what they
