@@ -530,16 +530,19 @@ def serve(folders, room, bwrap=None):
             elif len(deadlines) > 2 * len(calls):
                 deadlines[:] = [item for item in deadlines if item[2]() in calls]
                 heapq.heapify(deadlines)
-            flush()
-            now = time.monotonic() if deadlines else None  # Only a call that waits on time needs the clock.
-            while deadlines:
-                ends, _, reference = deadlines[0]
-                call = reference()
-                if call in calls:
-                    if ends > now:
-                        break
-                    call.stop()
-                heapq.heappop(deadlines)
+            while True:
+                now = time.monotonic() if deadlines else None  # Only a call that waits on time needs the clock.
+                while deadlines:
+                    ends, _, reference = deadlines[0]
+                    call = reference()
+                    if call in calls:
+                        if ends > now:
+                            break
+                        call.stop()
+                    heapq.heappop(deadlines)
+                if not written:
+                    break
+                flush()  # A slow agent can hold this up past the next deadline, so look again.
             wait = min(deadlines[0][0] - now if deadlines else 3600, 3600)
             watching = watching or [0, *calls]
             ready = select.select(watching, [], [], wait)[0]
