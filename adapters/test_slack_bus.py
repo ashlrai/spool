@@ -884,7 +884,7 @@ class SlackTests(unittest.TestCase):
             with patch.object(bus, "api", return_value={"messages": rows}):
                 result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual(result["imported"], 15)
-        self.assertEqual(len(reads), 15)
+        self.assertEqual(len(reads), 30)
 
     def test_repeated_reply_senders_are_keyed_once_per_page(self):
         root = "1700000000.000001"
@@ -2177,28 +2177,6 @@ class SlackTests(unittest.TestCase):
                 sender.assert_not_called()
                 api.assert_not_called()
 
-    def test_reconcile_parses_the_post_and_thread_timestamps_once(self):
-        splits = []
-
-        class Text(str):
-            def split(self, *args, **kwargs):
-                splits.append(str(self))
-                return super().split(*args, **kwargs)
-
-        root = Text("1700000000.000001")
-        posted = Text("1700000000.000002")
-        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
-                      submitted=1700000000, service_time=None, thread=root)
-        sent = dict(ts=posted, user=USER, text=BODY, thread_ts=root)
-        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None:
-                                data if action == "deliver" else packet)
-        with patch.object(bus, "pending_sender", return_value=USER):
-            with patch.object(bus, "api", return_value={"messages": [sent]}):
-                receipt = bus.reconcile(local, TOKEN, "issue", packet["expect"], posted, USER)
-        self.assertEqual(receipt["external_id"], posted)
-        self.assertEqual(splits.count(str(root)), 1)
-        self.assertEqual(splits.count(str(posted)), 1)
-
     def test_reconcile_falls_back_to_submitted_when_service_time_is_null(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
                       submitted=1700000000, service_time=None, thread=None)
@@ -2211,18 +2189,6 @@ class SlackTests(unittest.TestCase):
             self.assertEqual(receipt["external_id"], sent["ts"])
             with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
                 bus.reconcile(local, TOKEN, "issue", packet["expect"], "1699999999.999999", USER)
-
-    def test_a_pending_receipt_without_a_time_floor_holds_as_invalid_receipt(self):
-        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
-                      service_time=None, thread=None)
-        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
-        with patch.object(bus, "pending_sender") as sender, \
-                patch.object(bus, "api") as api:
-            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
-                bus.reconcile(local, TOKEN, "issue", packet["expect"],
-                              "1700000001.000000", USER)
-            sender.assert_not_called()
-            api.assert_not_called()
 
     def test_invalid_thread_timestamp_holds_before_claiming_or_calling_slack(self):
         for bad in ("not-a-timestamp", 1700000000, "1700000000.12345"):

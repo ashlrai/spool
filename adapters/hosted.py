@@ -8,8 +8,6 @@
 session did is looked for in Git, so little is asked here. See docs/hosted.md.
 """
 import argparse
-import contextlib
-import functools
 import http.client
 import json
 import os
@@ -45,8 +43,6 @@ if not globals().get("READY"):
     import runpy
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
-
-trust = functools.cache(trust)
 
 
 class Refused(Exception):
@@ -353,29 +349,23 @@ def codex_start(args, job):
 
 def codex_look(args, job):
     kept = {}  # Where the last piece ended, also when the mark cannot be written.
-    logs = {}  # Opened once, however many pieces there are.
-    rest = bytearray()  # What the last piece had after its last line end.
+    while True:
+        said = codex_step(job, kept)
+        if said:
+            return said
+
+
+def codex_step(job, kept):
+    # The log is only added to. An unfinished line is read again only when
+    # its end arrives.
     path = codex_log(job)
     try:
         codex_check_folder(path.parent)
-        checked = codex_stat(path)  # Once, too. A log that grows meanwhile is for the next look.
+        checked = codex_stat(path)
+        size = checked.st_size
     except FileNotFoundError:
         raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed. "
                            f"Open {PAGES['codex']} to check the session.") from None
-    try:
-        while True:
-            said = codex_step(path, checked, kept, logs, rest)
-            if said:
-                return said
-    finally:
-        for log in logs.values():
-            log.close()
-
-
-def codex_step(path, checked, kept, logs, rest):
-    # The log is only added to. An unfinished line is read again only when
-    # its end arrives.
-    size = checked.st_size
     mark = codex_mark(path)
     try:
         old = kept or json.loads(codex_read_text(mark))
@@ -393,18 +383,14 @@ def codex_step(path, checked, kept, logs, rest):
         return dict(state="working")
     first = seen is None
     if first:
-        at = seen = 0
+        at = seen = 0 if size <= 1 << 16 else size - (1 << 16) + 1
     fresh = data = b""
     if seen < size:
-        key = checked.st_dev, checked.st_ino
-        with contextlib.nullcontext(logs.get(key) or logs.setdefault(key, codex_read(path, checked))) as log:
-            # A turn mostly ends in the last lines, so a long piece is tried from there first.
-            # Its line can be long or have more after it, so a very long piece is tried from further back, too.
-            for tail, least in ((1 << 12, 1 << 16), (1 << 16, 1 << 20)):
-                if kept or size - seen <= least or first and tail > 1 << 12:
-                    break
-                log.seek(size - tail)
-                sample = log.read(tail)
+        with codex_read(path, checked) as log:
+            if first and seen:
+                tail = size - (1 << 12)
+                log.seek(tail)
+                sample = log.read(1 << 12)
                 possible = TURN_ENDS.search(sample) or codex_escaped(
                     sample, (b"type", b"turn.completed", b"turn.failed"))
                 if possible:
@@ -417,20 +403,24 @@ def codex_step(path, checked, kept, logs, rest):
                         codex_write_json(mark, dict(at=size, end=True, seen=size,
                                                     dev=checked.st_dev, ino=checked.st_ino))
                         return dict(state="ended")
-            most = 1 << 16
-            if first and size > 1 << 16:
-                most -= 1 << 12
-            log.seek(seen)
-            fresh = log.read(min(most, size - seen))
-            if LINE_ENDS.search(fresh):
-                data = fresh
-                if at < seen:
-                    if len(rest) < seen - at:  # An earlier look read the start of this line.
-                        log.seek(at)
-                        rest[:] = log.read(seen - at)
-                    data = bytes(rest) + fresh
+                log.seek(seen - 1)
+                boundary = LINE_ENDS.search(log.read(1))
+                log.seek(seen)
+                fresh = log.read(tail - seen) + sample
+                log.seek(size)
+                fresh += log.read()
             else:
-                rest += fresh
+                log.seek(seen)
+                fresh = log.read(1 << 16)
+            if b"\n" in fresh or b"\r" in fresh or RARE_ENDS.search(fresh):
+                data = fresh
+                if first and seen and not boundary:
+                    skipped = LINE_ENDS.search(data).end()
+                    data = data[skipped:]
+                    at += skipped
+                if at < seen:
+                    log.seek(at)
+                    data = log.read(seen - at) + fresh
     if data:
         if RARE_ENDS.search(data):
             data = data.translate(NEWLINES)
@@ -439,9 +429,8 @@ def codex_step(path, checked, kept, logs, rest):
             whole = data if end == len(data) else data[:end]
             ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
         at += end
-        rest[:] = data[end:]
     kept.update(at=at, end=ended, seen=seen + len(fresh), dev=checked.st_dev, ino=checked.st_ino)
-    if fresh and not ended and kept["seen"] < size and not first:
+    if fresh and not ended and kept["seen"] < size:
         return None
     codex_write_json(mark, kept)
     return dict(state="ended" if ended else "working")
@@ -592,11 +581,9 @@ def grok(method, path, body=None):
 
 def grok_start(args, job):
     commit = job["commit"]
-    if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit):
-        raise Refused("The job's commit is not a full hash. Run `git rev-parse <ref>` in the job's repository "
-                      "and use the full commit hash in the commit field.")
-    commit = commit.lower()
-    remote = "https://github.com/" + repository(job["remote"]).casefold()
+    if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
+        raise Refused("The commit is not a full hash.")
+    remote = "https://github.com/" + repository(job["remote"])
     # The same job always has the same identity, so it cannot begin twice.
     own = "bc-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"{remote}/{commit}/{job['job']}"))
     body = dict(agentId=own, name=job["title"], prompt=dict(text=job["task"]), autoCreatePR=True,

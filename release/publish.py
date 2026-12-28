@@ -104,14 +104,7 @@ def successor(old):
 
 
 def releases():
-    """The newest releases, down to a page with a public one. Nothing older matters to a run."""
-    page, found = 1, []
-    while True:
-        rows = api(f"/releases?per_page=10&page={page}")
-        found += rows
-        if len(rows) < 10 or any(not r["draft"] and not r["prerelease"] for r in rows):
-            return found
-        page += 1
+    return api("/releases?per_page=100")
 
 
 def drafted(tag):
@@ -163,21 +156,13 @@ def wait(what, look, minutes):
 
 def newest_build(tag, sha=None, legacy=False):
     exact = f"&head_sha={sha}" if sha else ""
-    titles = {f"Build {tag}"} | ({"Draft release"} if legacy else set())
-    page, seen = 1, 0
-    while True:
-        rows = api(f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}"
-                   f"&per_page=10&page={page}")
-        batch = rows["workflow_runs"]
-        seen += len(batch)
-        found = next((r for r in batch
-                      if r["display_title"] in titles and re.fullmatch("[a-f0-9]{40}", r["head_sha"])
-                      and (not sha or r["head_sha"] == sha)), None)
-        if found:
-            return found
-        if len(batch) < 10 or seen >= rows.get("total_count", seen):
-            return None
-        page += 1
+    rows = api(f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}&per_page=100")
+    titles = {f"Build {tag}"}
+    if legacy:
+        titles.add("Draft release")
+    return next((r for r in rows["workflow_runs"]
+                 if r["display_title"] in titles and re.fullmatch("[a-f0-9]{40}", r["head_sha"])
+                 and (not sha or r["head_sha"] == sha)), None)
 
 
 def red():
@@ -498,8 +483,7 @@ def written(before, changes):
         pool = max(working, key=lambda path: len(Path(path).parent.parts)
                    if Path(path).parent in (ROOT, *ROOT.parents) else 0)
         # All of it has to fit in one request, with room for what else is in it. The more there is, the less each one says.
-        changes = changes[:800]
-        most = 1500 if any(change["text"] for change in changes) else 0
+        changes, most = changes[:800], 1500
         payload = json.dumps(changes, indent=0, ensure_ascii=False)
         while len(payload.encode("utf-8")) > 110_000 and (most or changes):
             if most:
@@ -525,7 +509,7 @@ def written(before, changes):
         with tempfile.TemporaryDirectory() as room:
             for name, text in {**files, "mission.json": json.dumps(mission)}.items():
                 Path(room, name).write_text(text, encoding="utf-8")
-            first = f"changelog-{Path(room).name}"
+            first = f"changelog-{int(time.time())}"
             say("An agent writes what is new")
             end = time.monotonic() + PATIENCE * 60
             for job in (first, f"{first}-retry"):

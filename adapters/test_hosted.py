@@ -370,41 +370,6 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
-    def test_a_codex_look_scans_a_piece_without_line_ends_once(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.started"}\n')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        with path.open("ab") as log:
-            log.write(b"x" * 1024)
-        scans, real = [], Path.open
-
-        class Counted(bytes):
-            def __contains__(self, needle):
-                scans.append(len(self))
-                return super().__contains__(needle)
-
-        class LineEnds:
-            def __init__(self, pattern):
-                self.pattern = pattern
-
-            def search(self, data):
-                scans.append(len(data))
-                return self.pattern.search(data)
-
-        def opened(target, *args, **options):
-            file = real(target, *args, **options)
-            if target == path and "r" in (args[0] if args else "r"):
-                inner = file.read
-                file.read = lambda *most: Counted(inner(*most))
-            return file
-
-        with patch.object(Path, "open", opened), \
-                patch.object(hosted, "LINE_ENDS", LineEnds(hosted.LINE_ENDS)), \
-                patch.object(hosted, "RARE_ENDS", LineEnds(hosted.RARE_ENDS)):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        self.assertEqual(scans, [1024])
-
     def test_codex_look_keeps_the_start_of_a_long_growing_completion_line(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -442,179 +407,6 @@ class CodexTests(unittest.TestCase):
         with patch.object(Path, "open", opened):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(max(read), 1 << 16)
-
-    def test_a_later_look_at_an_ended_codex_log_that_grew_a_lot_reads_only_its_tail(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        read, real = [], Path.open
-
-        def opened(target, *args, **options):
-            file = real(target, *args, **options)
-            if target == path and "r" in (args[0] if args else "r"):
-                inner = file.read
-
-                def counted(*most):
-                    data = inner(*most)
-                    read.append(len(data))
-                    return data
-
-                file.read = counted
-            return file
-
-        # An end that is not in the tail is still found, piece by piece.
-        for more, most in ((b"", 1 << 12), (b"y\n" * (1 << 16), 5 << 20)):
-            with self.subTest(most=most):
-                path.write_bytes(b'{"type":"turn.started"}\n')
-                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-                with path.open("ab") as log:
-                    log.write((b"x" * 1022 + b"\n") * 4096 + b'{"type":"turn.completed"}\n' + more)
-                read.clear()
-                with patch.object(Path, "open", opened):
-                    self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-                self.assertTrue(0 < sum(read) <= most, sum(read))
-                self.assertLessEqual(max(read), 1 << 16)
-
-    def test_a_later_look_finds_an_end_shortly_before_the_tail_without_reading_the_whole_log(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        read, real = [], Path.open
-
-        def opened(target, *args, **options):
-            file = real(target, *args, **options)
-            if target == path and "r" in (args[0] if args else "r"):
-                inner = file.read
-
-                def counted(*most):
-                    data = inner(*most)
-                    read.append(len(data))
-                    return data
-
-                file.read = counted
-            return file
-
-        for ending in (b'{"type":"turn.failed","error":"' + b"y" * 8192 + b'"}\n',
-                       b'{"type":"turn.completed"}\n' + b"y\n" * 4096):
-            with self.subTest(ending=ending[:24]):
-                path.write_bytes(b'{"type":"turn.started"}\n')
-                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-                with path.open("ab") as log:
-                    log.write((b"x" * 1022 + b"\n") * 4096 + ending)
-                read.clear()
-                with patch.object(Path, "open", opened):
-                    self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-                self.assertTrue(0 < sum(read) <= (1 << 16) + (1 << 12), sum(read))
-                self.assertLessEqual(max(read), 1 << 16)
-
-    def test_a_first_look_finds_a_completion_before_a_long_tail(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.completed"}\n' + b"x" * (1 << 17))
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-
-    def test_a_first_look_leaves_what_the_log_gains_meanwhile_for_the_next(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.started"}\n' * 4000)
-        read, real = [], hosted.codex_read
-
-        def grown(*args):
-            file = real(*args)
-            with path.open("ab") as log:
-                log.write((b"x" * 1023 + b"\n") * 256)
-            inner = file.read
-
-            def counted(*most):
-                data = inner(*most)
-                read.append(len(data))
-                return data
-
-            file.read = counted
-            return file
-
-        with patch.object(hosted, "codex_read", grown):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        self.assertLessEqual(sum(read), 1 << 16)
-
-    def test_a_later_look_leaves_new_output_for_the_next_check(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.started"}\n')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        with path.open("ab") as log:
-            log.write(b"still working\n")
-        real = hosted.codex_read
-
-        def grown(target, checked=None):
-            file = real(target, checked)
-            if target == path:
-                with path.open("ab") as log:
-                    log.write(b'{"type":"turn.completed"}\n')
-            return file
-
-        with patch.object(hosted, "codex_read", grown):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-
-    def test_a_look_reads_a_line_cut_between_two_pieces_once(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.started"}\n')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        line = b"x" * 40000 + b"\n"
-        with path.open("ab") as log:
-            log.write(line * 16)
-        read, real = [], Path.open
-
-        def opened(target, *args, **options):
-            file = real(target, *args, **options)
-            if target == path and "r" in (args[0] if args else "r"):
-                inner = file.read
-
-                def counted(*most):
-                    data = inner(*most)
-                    read.append(len(data))
-                    return data
-
-                file.read = counted
-            return file
-
-        with patch.object(Path, "open", opened):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        # The tail is tried first, and then every piece is read.
-        self.assertEqual(sum(read), len(line) * 16 + (1 << 12))
-        # An end that is cut between two pieces is still found.
-        with path.open("ab") as log:
-            log.write(line + b'{"type":"turn.completed","text":"' + b"y" * 40000 + b'"}\n' + line * 2)
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-
-    def test_a_look_opens_a_log_that_grew_a_lot_once(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.started"}\n')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        with path.open("ab") as log:
-            log.write((b"x" * 1022 + b"\n") * 256 + b'{"type":"turn.completed"}\n')
-        with patch.object(hosted, "codex_read", wraps=hosted.codex_read) as opened:
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertEqual(sum(call.args[0] == path for call in opened.call_args_list), 1)
-
-    def test_a_look_checks_a_log_that_grew_a_lot_once(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"turn.started"}\n')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        with path.open("ab") as log:
-            log.write((b"x" * 1022 + b"\n") * 256 + b'{"type":"turn.completed"}\n')
-        checked, real = [], Path.lstat
-
-        def counted(target):
-            if target in (path.parent, path):
-                checked.append(target)
-            return real(target)
-
-        with patch.object(Path, "lstat", counted):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertEqual(checked, [path.parent, path])
 
     def test_codex_look_does_not_split_lines_that_cannot_end_a_turn(self):
         path = hosted.codex_log(self.job)
@@ -2029,7 +1821,7 @@ class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""
 
     def setUp(self):
-        self.asked, self.replies, self.contexts = [], [], []
+        self.asked, self.replies = [], []
         self.job = dict(job="offer-main-tree-12", title="tree: Repair it", task="Repair it.", commit="dc" * 20,
                         remote="git@github.com:ashlrai/spool.git", id="devin-1")
         test = self
@@ -2037,7 +1829,6 @@ class ServiceTests(unittest.TestCase):
         class Line:
             def __init__(self, host, **options):
                 test.assertEqual(options["context"].verify_mode, hosted.ssl.CERT_REQUIRED)
-                test.contexts.append(options["context"])
                 self.host = host
 
             def connect(self):
@@ -2224,9 +2015,7 @@ class ServiceTests(unittest.TestCase):
         self.job["commit"] = "refs/heads/evil"
         said = self.say("grok", "start")
         self.assertEqual(said["state"], "refused")
-        self.assertIn("commit is not a full hash", said["why"])
-        self.assertIn("git rev-parse <ref>", said["why"])
-        self.assertIn("use the full commit hash in the commit field", said["why"])
+        self.assertIn("commit", said["why"])
         self.assertEqual(self.asked, [])
 
     def test_a_grok_session_opens_the_pull_request_and_begins_once(self):
@@ -2248,31 +2037,6 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(200, dict(latestRunId="run-1")), (200, {})]
         self.assertEqual(self.say("grok", "stop")["state"], "stopped")
         self.assertEqual(self.asked[-1], ("POST", f"api.cursor.com/v1/agents/{agent}/runs/run-1/cancel", {}))
-
-    def test_a_grok_look_reuses_one_checked_context(self):
-        self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="RUNNING"))]
-        self.assertEqual(self.say("grok", "look"), dict(version=1, state="working", pull_request=None))
-        self.assertEqual(len(self.contexts), 2)
-        self.assertIs(self.contexts[0], self.contexts[1])
-
-    def test_grok_retries_use_the_same_identity_for_commit_casing(self):
-        for commit in ("dc" * 20, "dc" * 32):
-            self.replies = [(201, dict(agent=dict(id="bc-1")))] * 2
-            for spelling in (commit, commit.title()):
-                self.job["commit"] = spelling
-                self.assertEqual(self.say("grok", "start")["state"], "started")
-            first, second = [body for _, _, body in self.asked[-2:]]
-            self.assertEqual(first["repos"][0]["startingRef"], commit)
-            self.assertEqual(first, second)
-
-    def test_grok_retries_use_the_same_identity_for_repository_casing(self):
-        self.replies = [(201, dict(agent=dict(id="bc-1")))] * 2
-        for remote in ("git@github.com:Ashlrai/Spool.git", "https://github.com/ashlrai/spool"):
-            self.job["remote"] = remote
-            self.assertEqual(self.say("grok", "start")["state"], "started")
-        first, second = [body for _, _, body in self.asked]
-        self.assertEqual(first["agentId"], second["agentId"])
-        self.assertEqual(first["repos"], second["repos"])
 
     def test_a_grok_start_conflict_recovers_the_existing_session(self):
         link = "https://cursor.com/agents/bc-synthetic"

@@ -7,7 +7,6 @@ reply or stored cursor. It writes one JSON line for each message or change
 of state. A secret arrives on stdin alone, and no service error text is
 ever passed on.
 """
-from decimal import Decimal, ROUND_DOWN
 import email
 import email.policy
 from email.message import EmailMessage
@@ -233,19 +232,12 @@ class Telegram:
         self.token = field(setup, "secret", r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", "bad_secret")
         # `after` is the offset Telegram has been allowed to forget.
         # `pending` has been handed to the engine and is not stored yet.
-        try:
-            if isinstance(setup.get("cursor"), bool):
-                raise ValueError("boolean cursor")
-            self.after = max(0, int(setup.get("cursor") or 0))
-        except (TypeError, ValueError, OverflowError):
-            self.after = 0
+        self.after = int(setup.get("cursor") or 0)
         self.pending = self.after
         self.gate = threading.Condition()
 
     def confirm(self, cursor):
         try:
-            if isinstance(cursor, bool):
-                return
             cursor = int(cursor)
         except (TypeError, ValueError, OverflowError):
             return
@@ -276,8 +268,7 @@ class Telegram:
         # the engine has stored the cursor, or a crash here drops the message.
         with self.gate:
             if self.pending > self.after:
-                # `confirm` wakes this at once, so a longer wait delays nothing.
-                self.gate.wait(1)
+                self.gate.wait(0.05)
                 if self.pending > self.after:
                     return
             offset = self.after
@@ -335,15 +326,7 @@ class Discord:
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         self.app = self.name = None
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
-        cursor = setup.get("cursor")
-        try:
-            if isinstance(cursor, bool):
-                raise ValueError("boolean cursor")
-            self.after = int(recent if cursor is None else cursor)
-            if self.after < 0 or (isinstance(cursor, float) and cursor < 0):
-                raise ValueError("negative cursor")
-        except (TypeError, ValueError, OverflowError):
-            self.after = recent
+        self.after = int(setup.get("cursor") or recent)
 
     def api(self, method, path, body=None):
         status, data = call(self.host, method, "/api/v10" + path, self.headers, body)
@@ -367,8 +350,8 @@ class Discord:
         # Retried until the person can be reached, so keep what does not change.
         if self.app is None:
             self.app = self.api("GET", "/applications/@me")["id"]
-            say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
-                dict(client_id=self.app, scope="bot", permissions=0)))
+        say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
+            dict(client_id=self.app, scope="bot", permissions=0)))
         if self.name is None:
             self.name = self.api("GET", "/users/@me")["username"]
         self.room = self.channel(
@@ -388,10 +371,7 @@ class Discord:
                 if snowflake <= after:
                     continue
                 after = snowflake
-                if (m["author"]["id"] == self.person and m.get("content")
-                        and "message_snapshots" not in m):
-                    if not isinstance(m["content"], str):
-                        raise TypeError("bad text")
+                if m["author"]["id"] == self.person and m.get("content"):
                     found.append(dict(
                         id=m["id"], sender=self.person, chat=room,
                         at=((snowflake >> 22) + self.epoch) // 1000,
@@ -431,22 +411,7 @@ class Slack:
         token = field(setup, "secret", r"xoxb-[A-Za-z0-9-]{20,200}", "bad_secret")
         self.person = field(setup, "person", r"[UW][A-Z0-9]{7,23}", "bad_person")
         self.headers = {"Authorization": "Bearer " + token}
-        self.identity = self.pages = None
-        recent = f"{int(time.time()) - 600}.000000"
-        cursor = setup.get("cursor")
-        try:
-            if isinstance(cursor, bool):
-                raise ValueError("boolean cursor")
-            ts = float(cursor)
-            if ts != ts or abs(ts) == float("inf"):
-                raise ValueError("non-finite")
-            if ts < 0:
-                raise ValueError("negative cursor")
-            # Rounding up would skip messages just after the stored cursor.
-            exact = Decimal(str(cursor)).quantize(Decimal("0.000001"), ROUND_DOWN)
-            self.after = f"{exact:f}"
-        except (TypeError, ValueError, ArithmeticError):
-            self.after = recent
+        self.after = setup.get("cursor") or f"{int(time.time()) - 600}.000000"
 
     def api(self, method, get=False, **params):
         path = "/api/" + method
@@ -460,35 +425,23 @@ class Slack:
         return data
 
     def open(self):
-        # Retried until the person can be reached, so keep what does not change.
-        if self.identity is None:
-            me = self.api("auth.test")
-            self.identity = me["user"], me["team_id"]
-        name, team = self.identity
+        me = self.api("auth.test")
         self.room = self.api("conversations.open", users=self.person)["channel"]["id"]
         link = "https://slack.com/app_redirect?" + urlencode(
-            dict(team=team, channel=self.room))
-        return dict(name=name, chat=self.room, link=link)
+            dict(team=me["team_id"], channel=self.room))
+        return dict(name=me["user"], chat=self.room, link=link)
 
     def read(self):
         # The newest page comes back first. Read every page back to the cursor
         # before delivering, or a long pause keeps the latest page and loses
         # the older ones.
-        rows, cursor, seen = self.pages or ([], "", set())
-        self.pages = None
+        rows, cursor, seen = [], "", set()
         while cursor not in seen:
+            seen.add(cursor)
             query = dict(channel=self.room, oldest=self.after, limit=500)
             if cursor:
                 query["cursor"] = cursor
-            try:
-                data = self.api("conversations.history", get=True, **query)
-            except Trouble as e:
-                # Go on from this page next time. Any other state may mean the
-                # page cursor itself is no good, so that starts over.
-                if str(e) in ("offline", "slow_down"):
-                    self.pages = rows, cursor, seen
-                raise
-            seen.add(cursor)
+            data = self.api("conversations.history", get=True, **query)
             rows.extend(data["messages"])
             meta = data.get("response_metadata") or {}
             cursor = str(meta.get("next_cursor") or "")
@@ -510,10 +463,7 @@ class Slack:
                 continue
             latest = m["ts"]
             after = ts
-            if (m.get("user") == self.person
-                    and m.get("subtype") in (None, "", "file_share", "thread_broadcast")
-                    and not m.get("bot_id") and not m.get("app_id")
-                    and m.get("text")):
+            if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
                 # Slack escapes exactly these three.
                 text = m["text"]
                 if not isinstance(text, str):
@@ -671,13 +621,8 @@ class Email:
         raw = setup.get("cursor")
         if raw:
             first, sep, uid = str(raw).partition(":")
-            try:
-                self.validity, self.after = (int(first) if sep else None,
-                                            int(uid if sep else first))
-                if self.after < 0 or (self.validity is not None and self.validity <= 0):
-                    raise ValueError("bad cursor")
-            except (ValueError, OverflowError):
-                self.validity, self.after = None, 0
+            self.validity = int(first) if sep else None
+            self.after = int(uid if sep else first)
         self.subjects = {}
 
     def inbox(self):

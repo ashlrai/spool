@@ -804,14 +804,7 @@ fn a_proxy_that_rewrites_the_host_reaches_nothing_and_uses_up_no_code() {
     let token = factory.join();
     let code = factory.pair_code();
     let host = format!("127.0.0.1:{}", factory.port);
-    for proxy in [
-        "Via: 1.1 proxy.example",
-        "X-Real-IP: 203.0.113.9",
-        "X-Forwarded-Port: 443",
-        "X-Forwarded-Server: proxy.example",
-        "CF-Connecting-IP: 203.0.113.9",
-        "True-Client-IP: 203.0.113.9",
-    ] {
+    for proxy in ["Via: 1.1 proxy.example", "X-Real-IP: 203.0.113.9"] {
         let headers = format!("Host: {host}\r\nOrigin: http://{host}\r\n{proxy}\r\n");
         let (status, said) = factory.send("/api/state", &token, None, &headers);
         assert_eq!(status, 403, "{proxy}: {said}");
@@ -939,33 +932,6 @@ echo '{"Web":{"studio.tail1.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0
         assert_eq!(pair["reachable"], reachable, "{url}");
         assert_eq!(pair["connect"].is_null(), reachable, "{url}");
     }
-}
-
-#[test]
-#[cfg(unix)]
-fn pairing_lists_none_of_the_other_devices_on_the_network() {
-    use std::os::unix::fs::PermissionsExt;
-    let factory = Factory::new(&[]);
-    // Like Tailscale, it lists every other device unless told not to.
-    let script = r#"#!/bin/sh
-cd "$(dirname "$0")"
-case "$*" in
-  "serve status --json") echo '{}'; exit;;
-  *--peers=false*) ;;
-  *) for n in 1 2 3 4 5; do echo "$n" >> listed; done;;
-esac
-echo '{"Self":{"DNSName":"studio.tail1.ts.net."}}'
-"#;
-    let tool = factory.root().join("tailscale");
-    fs::write(&tool, script).unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
-    for _ in 0..3 {
-        let pair = factory.json(&["remote", "pair"]);
-        assert_eq!(pair["address"], "https://studio.tail1.ts.net");
-    }
-    let listed = fs::read_to_string(factory.root().join("listed")).unwrap_or_default();
-    let listed = listed.lines().count();
-    assert_eq!(listed, 0, "3 pairings listed {listed} other devices");
 }
 
 #[test]
@@ -1111,19 +1077,6 @@ fn static_replies_do_not_copy_the_asset() {
 }
 
 #[test]
-fn a_page_file_is_hashed_once_however_often_it_is_asked_for() {
-    let icon: &'static [u8] = include_bytes!("../brand/spool-mark.svg");
-    // All are kept until the count, so each one that was made has its own place.
-    let tags: Vec<_> = (0..32).map(|_| http::tag(icon)).collect();
-    let mut made: Vec<_> = tags.iter().map(|tag| tag.as_ptr()).collect();
-    made.sort();
-    made.dedup();
-    assert_eq!(made.len(), 1, "32 requests made {} tags", made.len());
-    // Another file still has another tag.
-    assert_ne!(http::tag(b"another file"), tags[0]);
-}
-
-#[test]
 fn a_page_file_that_a_phone_has_already_is_not_sent_again() {
     let factory = Factory::new(&[]);
     let fetch = |path: &str, extra: &str| {
@@ -1154,46 +1107,6 @@ fn a_page_file_that_a_phone_has_already_is_not_sent_again() {
     // What the factory says is never kept.
     let (head, _) = fetch("/api/state", "");
     assert!(head.contains("cache-control: no-store"), "{head}");
-}
-
-#[test]
-fn a_picture_is_asked_for_once_a_day_however_often_the_page_opens() {
-    let factory = Factory::new(&[]);
-    // For how many seconds a browser uses its copy without asking.
-    let kept = |path: &str| -> u64 {
-        let port = factory.port;
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-        stream.write_all(request.as_bytes()).unwrap();
-        let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).unwrap();
-        let reply = String::from_utf8_lossy(&reply);
-        let head = reply.split("\r\n\r\n").next().unwrap();
-        let age = head.split("max-age=").nth(1);
-        age.map_or(0, |age| age.lines().next().unwrap().parse().unwrap())
-    };
-    let pictures = [
-        "/spool.svg",
-        "/icon.png",
-        "/brands/claude.svg",
-        "/brands/codex.svg",
-    ];
-    let mut asked = 0;
-    for path in pictures {
-        let mut until = 0;
-        // The page opens once an hour.
-        for at in (0..20).map(|hour| hour * 3600) {
-            if at >= until {
-                asked += 1;
-                until = at + kept(path);
-            }
-        }
-    }
-    assert_eq!(asked, pictures.len(), "20 opens asked {asked} times");
-    // What the page does and what a factory says is never used unasked.
-    for path in ["/", "/app.js", "/worker.js", "/app.css", "/api/state"] {
-        assert_eq!(kept(path), 0, "{path}");
-    }
 }
 
 #[test]
@@ -1799,40 +1712,6 @@ fn the_server_ends_with_its_parent_and_there_is_only_one() {
     assert_eq!(factory.json(&["remote", "devices"])["serving"], false);
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn disconnecting_needs_a_readable_status_after_the_change() {
-    use std::os::unix::fs::PermissionsExt;
-    let factory = Factory::new(&[]);
-    let script = r#"#!/bin/sh
-cd "$(dirname "$0")"
-case "$*" in
-  "status --json --peers=false") echo '{"Self":{"DNSName":"studio.tail1.ts.net."}}';;
-  "serve status --json")
-    if [ -e changed ]; then
-      echo '{'
-    else
-      echo '{"Web":{"studio.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8470"}}}}}'
-    fi;;
-  *off) touch changed;;
-esac
-"#;
-    let tool = factory.root().join("tailscale");
-    fs::write(&tool, script).unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
-    let out = factory
-        .command(&["remote", "connect", "--off"])
-        .output()
-        .unwrap();
-    assert!(factory.root().join("changed").exists());
-    assert!(!out.status.success());
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        said.contains("Could not check whether Tailscale kept the change"),
-        "{said}"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn connecting_uses_the_private_network_and_never_replaces_anything() {
@@ -1842,8 +1721,8 @@ fn connecting_uses_the_private_network_and_never_replaces_anything() {
     let script = r#"#!/bin/sh
 cd "$(dirname "$0")"
 case "$*" in
-  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"Studio.tail1.ts.net."}}';;
-  "serve status --json") echo status >> statuses; cat serve.json;;
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"Studio.tail1.ts.net."}}';;
+  "serve status --json") cat serve.json;;
   *) echo "$*" >> asked
      if [ -e unapproved ]; then
        printf '\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=n1\n\n'
@@ -1889,37 +1768,19 @@ esac
         "run tailscale serve --https=443 --set-path=/ off, then connect again",
     );
     refuse(&web("http://127.0.0.1:8470", true), "Funnel");
-    // The same holds for what somebody runs in a terminal, without --bg.
-    let session = |config: &str| format!("{{\"Foreground\":{{\"n1\":{config}}}}}");
-    refuse(
-        &session(&web("http://127.0.0.1:3000", false)),
-        "already serves something else",
-    );
-    refuse(&session(&web("http://127.0.0.1:8470", true)), "Funnel");
-    // Turning it off leaves someone else's page alone and reads the status once.
+    // Turning it off leaves someone else's page alone.
     set(&web("http://127.0.0.1:3000", false));
-    fs::write(root.join("statuses"), "").unwrap();
     let off = factory.json(&["remote", "connect", "--off"]);
     assert_eq!((&off["connected"], asked().as_str()), (&json!(false), ""));
-    assert_eq!(
-        fs::read_to_string(root.join("statuses"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
 
     set("{}");
     fs::write(root.join("unapproved"), "").unwrap();
-    fs::write(root.join("statuses"), "").unwrap();
     let start = Instant::now();
     let waiting = factory.json(&["remote", "connect"]);
     assert!(start.elapsed() < Duration::from_secs(10));
     assert_eq!(waiting["connected"], false);
     let visit = "https://login.tailscale.com/f/serve?node=n1";
     assert_eq!(waiting["approve"], visit);
-    let statuses = fs::read_to_string(root.join("statuses")).unwrap();
-    assert_eq!(statuses.lines().count(), 1, "still waiting for approval");
     fs::remove_file(root.join("unapproved")).unwrap();
     let on = factory.json(&["remote", "connect"]);
     assert_eq!(
@@ -1937,13 +1798,6 @@ esac
         asked(),
         "serve --bg 8470\nserve --bg 8470\nserve --https=443 --set-path=/ off\n"
     );
-
-    // Funnel came on between the first reading and the change.
-    fs::write(root.join("next.json"), web("http://127.0.0.1:8470", true)).unwrap();
-    let out = factory.command(&["remote", "connect"]).output().unwrap();
-    assert!(!out.status.success());
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("Funnel"), "{said}");
 }
 
 /// A chat service in two files: messages go in one, replies come out of the
@@ -2501,7 +2355,7 @@ fn tailscale_gets_the_accounts_real_home_when_home_is_overridden() {
 cd "$(dirname "$0")"
 printf '%s\n' "$HOME" >> homes
 case "$*" in
-  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
   "serve status --json") echo '{}';;
 esac
 "#;
@@ -2550,7 +2404,7 @@ fn an_account_name_with_shell_syntax_runs_nothing_in_the_home_lookup() {
     let root = factory.root();
     let script = r#"#!/bin/sh
 case "$*" in
-  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
   "serve status --json") echo '{}';;
 esac
 "#;

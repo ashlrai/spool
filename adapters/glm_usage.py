@@ -43,13 +43,11 @@ MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
-DEVICE_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])", re.IGNORECASE)
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
 RETRY_FETCH = "Pipe in the original JSON response or try again with --fetch."
 MISSING_FIELD = "The quota response is missing a required field. " + RETRY_FETCH
 TOO_LARGE = "The quota response is too large. " + RETRY_FETCH
-PLAN_KEY_GUIDANCE = "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # The environment belongs to the process: one thread must not restore it while another loads.
@@ -91,35 +89,22 @@ def deadline(*_):
     raise Deadline()
 
 
-def close_connection(connection):
-    try:
-        connection.close()
-    except (Deadline, OSError, http.client.HTTPException):
-        pass  # Cleanup must not hide the timeout or quota result.
-
-
 def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
     key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
-
-    def work():
-        try:
-            return fetch(connections, key=key)
-        except BaseException:
-            connections.clear()  # A failed fetch has already closed its connection.
-            raise
-
-    pending = background(work)
+    pending = background(lambda: fetch(connections, key=key))
     try:
         return pending.result(timeout=timeout)
-    except BaseException:
-        # However the wait ends, the thread must not send the key later.
+    except FutureTimeout:
         connections.append(None)  # Stops a thread that has not listed its connection yet.
         for connection in filter(None, connections):
             connection.auto_open = 0  # A closed connection would reconnect to send the key.
-            close_connection(connection)
+            try:
+                connection.close()
+            except (OSError, http.client.HTTPException):
+                pass  # Cleanup must not hide the timeout.
         raise
 
 
@@ -149,11 +134,10 @@ def refuse(status):
 def fetch(connections=None, *, key=None):
     if key is None:
         key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
-    key = key.strip()  # A pasted key often brings a line break or a space along.
-    if not key:
-        raise QuotaError("ZAI_CODING_PLAN_KEY is not set. " + PLAN_KEY_GUIDANCE)
-    if not (len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
-        raise QuotaError("ZAI_CODING_PLAN_KEY is not valid. " + PLAN_KEY_GUIDANCE)
+    if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
+        raise QuotaError(
+            "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
+        )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
@@ -161,8 +145,6 @@ def fetch(connections=None, *, key=None):
     connection.set_debuglevel(0)
     try:
         if connections is not None:
-            if None in connections:
-                raise TimeoutError()  # The caller gave up before this connected.
             connections.append(connection)
             connection.connect()
             if None in connections:
@@ -197,7 +179,10 @@ def fetch(connections=None, *, key=None):
             raise QuotaError(NO_READING)
         return raw
     finally:
-        close_connection(connection)
+        try:
+            connection.close()
+        except (OSError, http.client.HTTPException):
+            pass  # Cleanup must not hide the quota result.
 
 
 @lru_cache(maxsize=32)
@@ -444,7 +429,7 @@ mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
 mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
 
 
-Arguments = namedtuple("Arguments", "fetch summary")
+Arguments = namedtuple("Arguments", "fetch map summary")
 
 
 @lru_cache(maxsize=8)
@@ -457,17 +442,15 @@ def parse_arguments(argv):
             period not in DURATIONS
             or period in mappings
             or not WINDOW_NAME.fullmatch(target)
-            or target.casefold() in {name.casefold() for name in mappings.values()}
-            or DEVICE_NAME.fullmatch(target)
+            or target in mappings.values()
         ):
             raise QuotaError(
                 "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
-                "with each period once and window names that differ by more than letter case. "
-                "Name windows with 1 to 96 letters, digits, "
-                "underscores or hyphens, not starting with a hyphen or naming a Windows device."
+                "with each period and window once. Name windows with 1 to 96 letters, digits, "
+                "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
-    return Arguments(args.fetch, args.summary), MappingProxyType(mappings)
+    return Arguments(args.fetch, tuple(args.map), args.summary), MappingProxyType(mappings)
 
 
 def observe(argv):
@@ -492,35 +475,22 @@ def observe(argv):
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:
-            stream = sys.stdin
-            descriptor = stream.fileno()
-            mode = os.fstat(descriptor).st_mode
-            if stat.S_ISCHR(mode) and stream.isatty():  # A pipe is never a terminal.
+            if sys.stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
-            elif stat.S_ISREG(mode):
-                problem = "Standard input is a saved file, not a fresh quota response."
-            elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
-                raise ValueError()
             else:
-                blocking = WINDOWS or os.get_blocking(descriptor)
-                if not blocking:
-                    os.set_blocking(descriptor, True)  # Or a slow writer reads as none.
-                abandoned = threading.Event()
-                try:
-                    raw = background(lambda stream=stream.buffer: (
-                        b"" if abandoned.is_set() else stream.read(MAX_BYTES + 1)
-                    )).result(timeout=10)
-                except FutureTimeout:
-                    # An idle pipe must not hold the one-shot process open, as with --fetch.
-                    problem = "No quota response arrived on stdin. The read timed out."
+                mode = os.fstat(sys.stdin.fileno()).st_mode
+                if stat.S_ISREG(mode):
+                    problem = "Standard input is a saved file, not a fresh quota response."
+                elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
+                    raise ValueError()
                 else:
-                    problem = None if raw else "No quota response arrived on stdin."
-                finally:
-                    abandoned.set()  # A queued reader must not consume a later job's input.
-                    if not blocking:
-                        os.set_blocking(descriptor, blocking)
-        except InterruptedError:
-            raise
+                    try:
+                        raw = background(lambda: sys.stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
+                    except FutureTimeout:
+                        # An idle pipe must not hold the one-shot process open, as with --fetch.
+                        problem = "No quota response arrived on stdin. The read timed out."
+                    else:
+                        problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
@@ -546,12 +516,14 @@ def observe(argv):
             found = " This reading: " + ", ".join(period + " " + state for period, state in refused.items()) + "."
             if "disabled" in refused.values():
                 raise QuotaError("A quota period is disabled. " + LOOK + found)
+            unused = "unused" in refused.values()
+            elapsed = "reset_elapsed" in refused.values()
+            invalid = "reset_invalid" in refused.values()
             raise QuotaError(
                 "A selected period or future reset is missing. " + LOOK
-                + (" An unused period has no reset yet: use the plan once, then try again." if "unused" in refused.values() else "")
-                + (" A used period has no reset time: check its reset in Z.ai, then try again with --fetch." if "reset_missing" in refused.values() else "")
-                + (" A reset time has already passed: pipe in a fresh quota response or try again with --fetch." if "reset_elapsed" in refused.values() else "")
-                + (" A reset time is invalid for its quota period: pipe in a fresh quota response or try again with --fetch." if "reset_invalid" in refused.values() else "")
+                + (" An unused period has no reset yet: use the plan once, then try again." if unused else "")
+                + (" A reset time has already passed: pipe in a fresh quota response or try again with --fetch." if elapsed else "")
+                + (" A reset time is invalid for its quota period: pipe in a fresh quota response or try again with --fetch." if invalid else "")
                 + found
             )
         return dict(sample, windows=selected)
@@ -589,7 +561,7 @@ def main(argv):
         reason = str(error)
     except (Deadline, TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
-    except (InterruptedError, KeyboardInterrupt):
+    except InterruptedError:
         reason = "The quota check was interrupted. Try again."
     except socket.gaierror:
         reason = "Could not resolve api.z.ai. Check your network and DNS settings, then try again."
@@ -608,10 +580,7 @@ def main(argv):
     except (UnicodeDecodeError, json.JSONDecodeError):
         reason = "The quota response is not valid JSON. " + RETRY_FETCH
     except Exception:
-        reason = (
-            "The quota check failed unexpectedly. Pipe in a fresh response or "
-            "try again with --fetch. If it still fails, repair glm_usage.py."
-        )
+        reason = "Check the fresh quota response and selected windows."
     else:
         return 0 if show(output) else 1
     # Spool shows this to the person.

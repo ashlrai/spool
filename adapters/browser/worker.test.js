@@ -436,25 +436,6 @@ test("timeout, malformed result and injection errors withdraw readings and clean
   }
 });
 
-test("a closed dashboard tab is not looked up again", async () => {
-  const w = worker();
-  let lookups = 0;
-  let closed = false;
-  const get = w.chrome.tabs.get;
-  w.chrome.tabs.get = async id => {
-    if (closed) lookups++;
-    return get(id);
-  };
-  const remove = w.chrome.tabs.remove;
-  w.chrome.tabs.remove = async id => {
-    await remove(id);
-    closed = true;
-  };
-  await w.click();
-  assert.deepEqual(w.sent[0].payload.rows, rows);
-  assert.equal(lookups, 0);
-});
-
 test("an offer reaches the host only with its known fields", async () => {
   const profiles = [{ ...profile, offers: true }];
   const good = { rows, weekly_reset: "Dec 25, 2:59 AM EST", boost_until: "", claim_by: "" };
@@ -544,27 +525,6 @@ test("activation while the owned tab closes invalidates matching readings", asyn
   assert.equal(w.reads.length, 2);
   assert.deepEqual(w.closed, [1]);
   assert.equal(w.sent[0].payload.rows, null);
-});
-
-test("a tab that Chrome briefly refuses to close is closed without pausing the source", async () => {
-  for (const taken of [false, true]) {
-    const w = worker();
-    const close = w.chrome.tabs.remove;
-    let tries = 0;
-    w.chrome.tabs.remove = async id => {
-      if (++tries < 3) {
-        if (taken) w.chrome.tabs.onActivated.fire({ tabId: id });
-        throw Error("Tabs cannot be edited right now");
-      }
-      await close(id);
-    };
-    await w.click();
-    assert.equal(tries, taken ? 1 : 3);
-    assert.deepEqual(w.closed, taken ? [] : [1]);
-    assert.deepEqual(w.sent[0].payload.rows, taken ? null : rows);
-    assert.deepEqual(w.session, taken ? { "paused.claude": true } : {});
-    assert.match(w.titles.at(-1), taken ? /claude: paused/ : /claude: accepted/);
-  }
 });
 
 test("no tab opens if storage cannot record a poll in progress", async () => {

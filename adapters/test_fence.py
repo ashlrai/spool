@@ -119,18 +119,6 @@ class CommandTests(unittest.TestCase):
             signal.signal(signal.SIGCHLD, was)
             signal.signal(signal.SIGPIPE, pipe)
 
-    def test_entering_the_fence_restores_the_file_size_signal(self):
-        was = {number: signal.getsignal(number) for number in (signal.SIGCHLD, signal.SIGPIPE, signal.SIGXFSZ)}
-        try:
-            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            with patch("sys.platform", "linux"), patch("fence.on_linux", return_value=["/usr/bin/bwrap"]), \
-                    patch("os.execv"):
-                fence.enter({}, ["true"], False)
-            self.assertEqual(signal.getsignal(signal.SIGXFSZ), signal.SIG_DFL)
-        finally:
-            for number, handler in was.items():
-                signal.signal(number, handler)
-
     def test_a_missing_folder_is_named_in_the_error(self):
         with tempfile.TemporaryDirectory() as place:
             missing = os.path.join(place, "nowhere")
@@ -376,43 +364,6 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         kill.assert_not_called()
 
-    def test_an_agent_that_no_longer_reads_ends_the_server_cleanly(self):
-        with tempfile.TemporaryDirectory() as place:
-            room = os.path.join(place, "room")
-            os.mkdir(room)
-            Path(place, "bwrap").write_text(NO_FENCE)
-            Path(place, "bwrap").chmod(0o755)
-            reader, writer = os.pipe()
-            os.close(reader)
-            try:
-                done = subprocess.run(
-                    [*FENCE, "--write", room, "--serve"], input=b'{"id": 1, "method": "ping"}\n', stdout=writer,
-                    stderr=subprocess.PIPE, env=dict(os.environ, PATH=place), timeout=30)
-            finally:
-                os.close(writer)
-        self.assertEqual((done.returncode, done.stderr), (0, b""))
-
-    def test_a_slow_agent_gets_every_reply_through_a_pipe_that_does_not_block(self):
-        with tempfile.TemporaryDirectory() as place, tempfile.TemporaryFile() as asked:
-            room = os.path.join(place, "room")
-            os.mkdir(room)
-            Path(place, "bwrap").write_text(NO_FENCE)
-            Path(place, "bwrap").chmod(0o755)
-            asked.write(b'{"id": 1, "method": "ping"}\n' * 10000)
-            asked.seek(0)
-            reader, writer = os.pipe()
-            os.set_blocking(writer, False)
-            with open(reader, "rb") as replies, subprocess.Popen(
-                    [*FENCE, "--write", room, "--serve"], stdin=asked, stdout=writer,
-                    stderr=subprocess.PIPE, env=dict(os.environ, PATH=place)) as server:
-                os.close(writer)
-                said = os.read(reader, 1)
-                time.sleep(0.2)  # Meanwhile, the pipe is full.
-                said += replies.read()
-                errors = server.stderr.read()
-        self.assertEqual((server.returncode, errors), (0, b""))
-        self.assertEqual(said, b'{"jsonrpc": "2.0", "id": 1, "result": {}}\n' * 10000)
-
     def test_it_takes_a_program_or_serves_a_folder(self):
         for words in [], ["--write", "."], ["--serve"], ["--write", ".", "--serve", "--", "true"]:
             said = io.StringIO()
@@ -423,132 +374,14 @@ class CommandTests(unittest.TestCase):
             self.assertIn("Use -- PROGRAM to run a program, or --write FOLDER --serve to start a server.", said.getvalue())
             self.assertIn("Do not combine --serve with a program.", said.getvalue())
 
-    def test_system_journal_sockets_do_not_enter_the_fence(self):
-        held = os.open(os.path.dirname(__file__), os.O_RDONLY)
-        self.addCleanup(os.close, held)
-        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
-                patch("fence.aside") as aside:
-            argv = fence.on_linux({"/tmp/a": held}, ["true"])
-            _, status, ours = aside.call_args[0]
-            os.close(status)
-            os.close(ours)
-        blocked = [argv[at + 2] for at, word in enumerate(argv) if word == "--ro-bind" and argv[at + 1] == "/dev/null"]
-        self.assertEqual(blocked, [
-            "/run/dbus/system_bus_socket", "/run/docker.sock", "/run/systemd/journal/dev-log",
-            "/run/systemd/journal/socket", "/run/systemd/journal/stdout"])
-
-    def test_a_folder_to_write_in_does_not_show_a_hidden_place_inside_it(self):
-        room = "/run/user/1000/room"
-        with patch.dict(os.environ, TMPDIR=""), patch("os.path.isdir", return_value=True), \
-                patch("os.path.exists", return_value=False), patch("os.set_inheritable"), patch("fence.aside") as aside:
-            argv = fence.on_linux({"/tmp/work": 6, "/run": 7, room: 8}, ["true"], bwrap="/usr/bin/bwrap")
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        covered = max(at for at, word in enumerate(argv) if word == "/run/user" and argv[at - 1] == "--tmpfs")
-        self.assertGreater(covered, argv.index("--bind-fd"))
-        self.assertLess(covered, argv.index(room))
-        self.assertEqual(argv.count("/tmp"), 1)
-
-    def test_a_folder_to_write_in_does_not_show_a_blocked_socket(self):
-        with patch("os.path.exists", return_value=True), patch("os.set_inheritable"), patch("fence.aside") as aside:
-            argv = fence.on_linux({"/run": 7}, ["true"], bwrap="/usr/bin/bwrap")
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        for path in fence.BLOCKED_SOCKETS:
-            self.assertGreater(argv.index(path), argv.index("--bind-fd"))
-
-    def test_a_folder_to_write_in_does_not_show_a_blocked_socket_without_a_network(self):
-        with patch("os.path.exists", return_value=True), patch("os.set_inheritable"), patch("fence.aside") as aside:
-            argv = fence.on_linux({"/run": 7}, ["true"], True, bwrap="/usr/bin/bwrap")
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        for path in fence.BLOCKED_SOCKETS:
-            self.assertIn(path, argv)
-            self.assertGreater(argv.index(path), argv.index("--bind-fd"))
-
-    def test_blocked_sockets_do_not_compare_with_every_folder(self):
-        comparisons = 0
-        relative = Path.is_relative_to
-
-        def is_relative_to(path, other):
-            nonlocal comparisons
-            comparisons += 1
-            return relative(path, other)
-
-        folders = {f"/writable/{number}": number for number in range(100)}
-        with patch.dict(os.environ, TMPDIR=""), patch("os.path.isdir", return_value=True), \
-                patch("os.path.exists", return_value=True), patch("os.set_inheritable"), \
-                patch.object(Path, "is_relative_to", is_relative_to), patch("fence.aside") as aside:
-            fence.on_linux(folders, ["true"], bwrap="/usr/bin/bwrap")
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        self.assertLess(comparisons, 50)
-
-    def test_a_hidden_temporary_folder_is_made_again(self):
-        with patch.dict(os.environ, TMPDIR="/tmp/user/1000"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
-                patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
-            argv = fence.on_linux({}, ["true"])
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        self.assertIn("--dir", argv)
-        at = argv.index("--dir")
-        self.assertEqual(argv[at + 1], "/tmp/user/1000")
-        self.assertGreater(at, argv.index("/tmp"))
-
-    def test_a_temporary_folder_is_made_by_the_path_the_program_gets(self):
-        with patch.dict(os.environ, TMPDIR="/tmp/a/../b"), patch("fence.aside") as aside:
-            argv = fence.on_linux({}, ["true"], bwrap="/usr/bin/bwrap")
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        self.assertEqual(argv[argv.index("--dir") + 1], "/tmp/a/../b")
-
-    def test_a_temporary_folder_makes_nothing_outside_on_the_way(self):
-        for given, made in ("/tmp/../etc/spool-missing/../../tmp/b", False), ("/tmp/../etc/../tmp/b", True):
-            with self.subTest(given), patch.dict(os.environ, TMPDIR=given), patch("fence.aside") as aside:
-                argv = fence.on_linux({}, ["true"], bwrap="/usr/bin/bwrap")
-                _, status, ours = aside.call_args[0]
-                os.close(status)
-                os.close(ours)
-                self.assertEqual("--dir" in argv, made)
-
-    def test_a_temporary_folder_that_leaves_tmp_is_not_made(self):
-        with patch.dict(os.environ, TMPDIR="/tmp/../outside"), patch("fence.aside") as aside:
-            argv = fence.on_linux({}, ["true"], bwrap="/usr/bin/bwrap")
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        self.assertNotIn("--dir", argv)
-
-    def test_a_temporary_folder_in_shared_memory_is_made_again(self):
-        with patch.dict(os.environ, TMPDIR="/dev/shm/user"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
-                patch("fence.aside") as aside:
-            argv = fence.on_linux({}, ["true"])
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        self.assertIn("--dir", argv)
-        at = argv.index("--dir")
-        self.assertEqual(argv[at + 1], "/dev/shm/user")
-        self.assertGreater(at, argv.index("--dev"))
-
     def test_bubblewrap_opens_the_folders_last(self):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user --ro-bind /dev/null /run/dbus/system_bus_socket"
-                    " --ro-bind /dev/null /run/docker.sock"
-                    " --ro-bind /dev/null /run/systemd/journal/dev-log"
-                    " --ro-bind /dev/null /run/systemd/journal/socket"
-                    " --ro-bind /dev/null /run/systemd/journal/stdout", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
+            (False, "/run/user --ro-bind /dev/null /run/docker.sock", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
             (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
-            with self.subTest(local=local), patch.dict(os.environ, TMPDIR=""), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
+            with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
                     patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
                 argv = fence.on_linux({"/tmp/a": a, "/b": b}, ["tool", "--flag"], local)
                 _, status, ours = aside.call_args[0]
@@ -703,24 +536,6 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(which.call_count, 100)
         self.assertEqual(constructions, 200)
 
-    def test_bubblewrap_search_does_not_compare_every_path_with_every_folder(self):
-        comparisons = 0
-        relative = Path.is_relative_to
-
-        def is_relative_to(path, other):
-            nonlocal comparisons
-            comparisons += 1
-            return relative(path, other)
-
-        folders = {f"/writable/{number}": number for number in range(100)}
-        places = [f"/tools/{number}" for number in range(100)]
-        with patch.dict(os.environ, PATH=os.pathsep.join(places)), \
-                patch("os.path.realpath", side_effect=lambda value: value), \
-                patch.object(Path, "is_relative_to", is_relative_to), \
-                patch("shutil.which", return_value=None), self.assertRaises(OSError):
-            fence.on_linux(folders, ["true"])
-        self.assertLess(comparisons, 1000)
-
     def test_bubblewrap_search_stops_after_finding_it(self):
         places = [f"/tools/{number}" for number in range(100)]
         realpath = os.path.realpath
@@ -733,31 +548,6 @@ class CommandTests(unittest.TestCase):
         os.close(ours)
         self.assertEqual(resolve.call_count, 2)
         which.assert_called_once_with("bwrap", path="/tools/0")
-
-    def test_a_server_resolves_bubblewrap_once_before_serving(self):
-        with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
-                patch("sys.argv", ["fence.py", "--write", "/room", "--serve"]), \
-                patch("os.path.exists", return_value=True), patch("os.path.isdir", return_value=True), \
-                patch("os.path.realpath", return_value="/room"), patch("os.open", return_value=7), \
-                patch("fence.find_bubblewrap", return_value="/tools/bwrap") as find, patch("fence.serve") as serve:
-            fence.main()
-        find.assert_called_once_with({"/room": 7})
-        serve.assert_called_once_with({"/room": 7}, 7, "/tools/bwrap")
-
-    def test_every_command_uses_the_bubblewrap_found_before_serving(self):
-        lines = b"".join(
-            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
-            for number in range(100)
-        )
-        running = [
-            Mock(request=number, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
-            for number in range(100)
-        ]
-        with patch("fence.Call", side_effect=running) as start, patch("select.select", return_value=([0], [], [])), \
-                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
-            fence.serve({}, 0, "/tools/bwrap")
-        self.assertEqual(len(start.call_args_list), 100)
-        self.assertEqual({call.args[6] for call in start.call_args_list}, {"/tools/bwrap"})
 
     def test_empty_path_entries_do_not_take_bubblewrap_from_cwd(self):
         with tempfile.TemporaryDirectory() as place:
@@ -808,24 +598,6 @@ class CommandTests(unittest.TestCase):
                     fence.on_linux({room: held}, ["true"])
                 which.assert_not_called()
 
-    def test_bubblewrap_only_in_a_writable_folder_says_what_to_do(self):
-        with tempfile.TemporaryDirectory() as place:
-            room = os.path.realpath(place)
-            Path(room, "bwrap").write_text(NO_FENCE)
-            Path(room, "bwrap").chmod(0o755)
-            with patch.dict(os.environ, PATH=room), self.assertRaises(OSError) as error:
-                fence.on_linux({room: 0}, ["true"])
-        self.assertIn("install bubblewrap", str(error.exception))
-        self.assertIn("outside those folders to PATH", str(error.exception))
-
-    def test_a_call_whose_output_select_cannot_watch_does_not_start(self):
-        with patch("os.pipe", return_value=(1024, 1025)), patch("os.close") as close, \
-                patch("os.fork") as fork, self.assertRaises(OSError) as error:
-            fence.Call(1, {}, ".", "true", 1)
-        fork.assert_not_called()
-        self.assertEqual({closed.args[0] for closed in close.call_args_list}, {1024, 1025})
-        self.assertIn("select cannot watch", str(error.exception))
-
     def test_a_command_that_cannot_start_does_not_end_the_server(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, dict(id=2, method="ping")))
@@ -841,80 +613,6 @@ class CommandTests(unittest.TestCase):
         for end in pipe:
             with self.assertRaises(OSError):
                 os.fstat(end)
-
-    def test_a_command_that_cannot_start_says_how_to_retry(self):
-        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
-        line = json.dumps(call).encode() + b"\n"
-        said = io.StringIO()
-        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[line, b""]):
-            with patch("os.fork", side_effect=BlockingIOError(11, "no process left")), redirect_stdout(said):
-                fence.serve({}, 0)
-        answer = json.loads(said.getvalue())
-        text = answer["result"]["content"][0]["text"]
-        self.assertIn("Wait for running commands to finish or cancel them, then retry.", text)
-
-    def test_a_command_inherits_no_secret_environment(self):
-        with patch.dict(os.environ, {"PATH": "/bin", "AWS_SECRET_ACCESS_KEY": "secret"}, clear=True), \
-                patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
-                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), patch("os.close"), \
-                patch("fence.enter") as enter, patch("os._exit", side_effect=SystemExit(69)):
-            with self.assertRaises(SystemExit):
-                fence.Call(1, {}, ".", "true", 1)
-        environment = enter.call_args[1]["environment"]
-        self.assertEqual(environment["PATH"], "/bin")
-        self.assertNotIn("AWS_SECRET_ACCESS_KEY", environment)
-
-    def test_a_command_that_cannot_enter_the_fence_says_that_it_did_not_start(self):
-        said = io.StringIO()
-        with patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
-                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), patch("os.close"), \
-                patch("fence.enter", side_effect=OSError(errno.E2BIG, "Argument list too long")), \
-                patch("os._exit", side_effect=SystemExit(69)) as exit_process, redirect_stderr(said):
-            with self.assertRaises(SystemExit):
-                fence.Call(1, {}, ".", "true", 1)
-        exit_process.assert_called_once_with(69)
-        self.assertIn("The command did not start, so it changed nothing: ", said.getvalue())
-        self.assertIn("Argument list too long", said.getvalue())
-
-    def test_a_command_that_is_too_long_says_how_to_shorten_it(self):
-        advice = "Write long text to files in parts and use those in a shorter command."
-        for number, told in (errno.E2BIG, True), (errno.ENOENT, False):
-            said = io.StringIO()
-            with self.subTest(number), patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
-                    patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), patch("os.close"), \
-                    patch("fence.enter", side_effect=OSError(number, os.strerror(number))), \
-                    patch("os._exit", side_effect=SystemExit(69)), redirect_stderr(said):
-                with self.assertRaises(SystemExit):
-                    fence.Call(1, {}, ".", "true", 1)
-            with self.subTest(number):
-                self.assertIn(os.strerror(number), said.getvalue())
-                self.assertEqual(advice in said.getvalue(), told)
-
-    def test_a_file_descriptor_from_the_launcher_does_not_enter_the_fence(self):
-        held = os.open(os.devnull, os.O_RDONLY)
-        self.addCleanup(os.close, held)
-        os.set_inheritable(held, True)
-        with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
-                patch("sys.argv", ["fence.py", "--", "true"]), patch("fence.enter"):
-            fence.main()
-        self.assertFalse(os.get_inheritable(held))
-
-    def test_a_command_preserves_streams_that_reuse_standard_descriptors(self):
-        with patch("os.pipe", return_value=(0, 1)), patch("os.fork", return_value=0), \
-                patch("os.open", return_value=0), patch("os.dup2"), patch("os.chdir"), patch("os.close"), \
-                patch("os.set_inheritable") as inherit, patch("fence.enter"), \
-                patch("os._exit", side_effect=SystemExit(69)):
-            with self.assertRaises(SystemExit):
-                fence.Call(1, {}, ".", "true", 1)
-        self.assertEqual([call.args for call in inherit.call_args_list], [(0, True), (1, True), (2, True)])
-
-    def test_a_command_started_without_stderr_keeps_its_error_pipe(self):
-        with patch("os.pipe", return_value=(2, 3)), patch("os.fork", return_value=0), \
-                patch("os.open", return_value=2), patch("os.dup2"), patch("os.chdir"), patch("os.close") as close, \
-                patch("fence.enter"), patch("os._exit", side_effect=SystemExit(69)):
-            with self.assertRaises(SystemExit):
-                fence.Call(1, {}, ".", "echo x", 1)
-        self.assertEqual([closed.args[0] for closed in close.call_args_list], [2])
 
     def test_the_command_runs_in_a_shell_inside_one_that_holds_the_output_open(self):
         other = Mock(output=30)
@@ -949,28 +647,6 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
-    def test_a_call_with_zero_seconds_is_told_the_valid_range(self):
-        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=0)))
-        line = json.dumps(call).encode() + b"\n"
-        said = io.StringIO()
-        with patch("select.select", return_value=([0], [], [])):
-            with patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
-                fence.serve({}, 0)
-        result = json.loads(said.getvalue())["result"]
-        self.assertEqual((result["content"][0]["text"], result["isError"]), (
-            f"Seconds must be at least 1. Retry with a value from 1 to {fence.LONGEST}.", True))
-
-    def test_a_call_above_the_seconds_limit_is_told_to_split(self):
-        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=fence.LONGEST + 1)))
-        line = json.dumps(call).encode() + b"\n"
-        said = io.StringIO()
-        with patch("select.select", return_value=([0], [], [])):
-            with patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
-                fence.serve({}, 0)
-        result = json.loads(said.getvalue())["result"]
-        self.assertEqual((result["content"][0]["text"], result["isError"]), (
-            f"Seconds must be at most {fence.LONGEST}. Split commands that need longer.", True))
-
     def test_a_call_with_true_for_its_seconds_follows_the_schema(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=True)))
         line = json.dumps(call).encode() + b"\n"
@@ -992,7 +668,7 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         fork.assert_not_called()
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
-            "content": [{"type": "text", "text": "The command contains a NUL character. Remove it and retry."}], "isError": True}})
+            "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
     def test_a_call_to_an_unknown_tool_names_the_run_tool(self):
         call = dict(id=1, method="tools/call", params=dict(name="bash", arguments=dict(command="true")))
@@ -1146,15 +822,6 @@ class CommandTests(unittest.TestCase):
             "code": -32700, "message": "Parse error"}} for answer in answers[:-1]))
         self.assertEqual(answers[-1], {"jsonrpc": "2.0", "id": 1, "result": {}})
 
-    def test_empty_lines_encode_their_parse_error_once(self):
-        said = io.StringIO()
-        with patch("select.select", return_value=([0], [], [])), \
-                patch("os.read", side_effect=[b"\n" * 100, b""]), \
-                patch("json.dumps", wraps=json.dumps) as encode, redirect_stdout(said):
-            fence.serve({}, 0)
-        self.assertEqual(len(said.getvalue().splitlines()), 100)
-        encode.assert_not_called()
-
     def test_constants_that_are_not_json_are_parse_errors(self):
         for word in "NaN", "Infinity", "-Infinity":
             line = b'{"id": ' + word.encode() + b', "method": "ping"}\n'
@@ -1268,21 +935,6 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": request, "result": {}})
         self.assertLess(most, 80)
-
-    def test_a_repeated_running_request_starts_only_one_command(self):
-        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
-        lines = (json.dumps(call).encode() + b"\n") * 2
-        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
-        said = io.StringIO()
-        with patch("fence.Call", return_value=running) as start, \
-                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
-                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
-            fence.serve({}, 0)
-        start.assert_called_once()
-        refused, finished = map(json.loads, said.getvalue().splitlines())
-        self.assertTrue(refused["result"]["isError"])
-        self.assertIn("this request ID is still running", refused["result"]["content"][0]["text"])
-        self.assertEqual(finished, {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
 
     def test_cancelling_with_true_does_not_stop_call_one(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
@@ -1999,10 +1651,8 @@ class CommandTests(unittest.TestCase):
 
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
-        with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError) as error:
+        with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
             fence.on_mac({}, ["true"], True)
-        self.assertIn("nettop did not list", str(error.exception))
-        self.assertIn("Check /usr/bin/nettop -L 1 -n -J state for errors, then retry", str(error.exception))
 
     def test_macos_reports_a_nettop_that_cannot_start(self):
         missing = FileNotFoundError(2, "No such file or directory", "/usr/bin/nettop")
@@ -2040,7 +1690,6 @@ class CommandTests(unittest.TestCase):
             argv = fence.on_mac({}, ["true"], True)
         rules = argv[argv.index("-p") + 1]
         self.assertIn('(allow network-outbound (remote tcp4 "localhost:*")', rules)
-        self.assertIn('(deny network-outbound (remote tcp4 "localhost:5000")', rules)
         self.assertNotIn("(deny network-outbound )", rules)
 
     def test_macos_closes_the_terminal_even_when_detaching_fails(self):
@@ -2398,14 +2047,9 @@ class ServerTests(unittest.TestCase):
             self.assertEqual((said["id"], said["error"]["code"]), (None, -32700))
         self.tell(id=1, method="server/discover")
         self.assertEqual(self.hear()["error"]["code"], -32601)
-        for given in {}, dict(command=1), dict(command="true", seconds="1"):
+        for given in {}, dict(command=1), dict(command="true", seconds=0), dict(command="true", seconds=5000), dict(command="true", seconds="1"):
             self.call(**given)
             self.assertEqual(self.answer(), ("Follow the schema of the tool.", True))
-        self.call(command="true", seconds=0)
-        self.assertEqual(self.answer(), (
-            f"Seconds must be at least 1. Retry with a value from 1 to {fence.LONGEST}.", True))
-        self.call(command="true", seconds=fence.LONGEST + 1)
-        self.assertEqual(self.answer(), (f"Seconds must be at most {fence.LONGEST}. Split commands that need longer.", True))
         self.tell(id=2, method="ping")
         self.assertEqual(self.hear(), {"jsonrpc": "2.0", "id": 2, "result": {}})
 

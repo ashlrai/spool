@@ -434,8 +434,8 @@ class Models:
 
     def hugging_face(self, base):
         cache = absolute(os.environ.get("XDG_CACHE_HOME"))
-        base = absolute(os.environ.get("HF_HOME")) or (os.path.join(cache, "huggingface") if cache else base)
-        for item in folders(os.path.realpath(absolute(os.environ.get("HF_HUB_CACHE")) or os.path.join(base, "hub"))):
+        base = os.environ.get("HF_HOME") or (os.path.join(cache, "huggingface") if cache else base)
+        for item in folders(os.path.realpath(os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub"))):
             if item.name.startswith("models--"):
                 self.add(item.path, item.name[8:].replace("--", "/"), "Hugging Face", weigh(item.path))
 
@@ -451,16 +451,10 @@ class Models:
                             "select model_id, max(timestamp_hour) from model_usage_hourly group by 1")
                             if type(stamp) is int and stamp >= 0}
         prefixes, ancestors = {}, set()
-
-        def know(path, row):
-            # The number tells which came first, for a path inside several.
-            prefixes.setdefault(path, (len(prefixes), row))
-            while path and path not in ancestors:
-                ancestors.add(path)
-                path = path[:path.rfind(os.sep, 0, -1) + 1]
-
-        for other, row in self.found.items():
-            know(str(other) + os.sep, row)
+        for place, (other, row) in enumerate(self.found.items()):
+            other_path = str(other) + os.sep
+            prefixes.setdefault(other_path, (place, row))
+            ancestors.update(other_path[:end + 1] for end, char in enumerate(other_path) if char == os.sep)
         roots = settings.get("model", {})
         roots = roots.get("model_dirs") if isinstance(roots, dict) else []
         if not isinstance(roots, list):
@@ -475,24 +469,21 @@ class Models:
                 self.refused[root] = f"cannot be read ({error.strerror}), check that this model folder is yours and can be read"
                 continue
             for name in names:
-                path = os.path.realpath(os.path.join(root, name)).rstrip(os.sep) + os.sep
-                row = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
-                           if char == os.sep and path[:end + 1] in prefixes), default=(0, None))[1]
+                path = os.path.realpath(os.path.join(root, name)) + os.sep
+                hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
+                           if char == os.sep and path[:end + 1] in prefixes), default=None)
+                row = hit[1] if hit else None
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
-                elif path not in ancestors and not (self.home + os.sep).startswith(path) and os.path.isdir(path):
+                elif path not in ancestors and os.path.isdir(path):
                     row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
                     if self.found.get(path[:-1]) is row:
-                        know(path, row)
+                        prefixes.setdefault(path, (len(self.found), row))
+                        ancestors.update(path[:end + 1] for end, char in enumerate(path) if char == os.sep)
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         cache = settings.get("cache", {})
         kept = absolute(cache.get("ssd_cache_dir") if isinstance(cache, dict) else None) or os.path.join(base, "kvcache")
-        kept = os.path.realpath(kept)  # The sweep knows it only by its real path.
-        if (self.home + os.sep).startswith(kept.rstrip(os.sep) + os.sep):
-            # As a model it would keep every cache in there from being cleaned.
-            self.refused[kept] = "holds a whole home folder, set a smaller folder as the cache of oMLX instead"
-            return
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 
@@ -936,8 +927,8 @@ def main():
         storage.begin()
         idle = sorted(idle, key=lambda row: (not row.dead, row.used), reverse=True)
         while idle:
-            batch, ahead, locks = [], freed, 0
-            while idle and len(batch) < BATCH and locks < 100:
+            batch, ahead = [], freed
+            while idle and len(batch) < BATCH and sum(len(row.locks) for row in batch) < 100:
                 row = idle[-1]
                 # Another disk gains nothing when this one is short of room.
                 enough = ahead >= want or want < float("inf") and row.key[0] != disk
@@ -947,7 +938,6 @@ def main():
                         idle.clear()
                         break
                     batch.append(row)
-                    locks += len(row.locks)
                     ahead += row.bytes if row.key[0] == disk else 0
                 elif ahead > freed:
                     break  # See first whether the batch frees enough.
@@ -958,8 +948,7 @@ def main():
 
     models = Models(storage.home)  # Before the sweep, which leaves what holds a model.
     own = [*storage.work(), *storage.checks(), *storage.peer_builds()]
-    # One that was taken since it was listed is not dead. It counts with the others, if they are looked at.
-    sweep(lambda: [row for row in map(storage.look, [row for row in own if row.dead]) if row and (row.dead or want == 0)])
+    sweep(lambda: map(storage.look, [row for row in own if row.dead]))
     if want != 0:
         sweep(lambda: [*map(storage.look, [row for row in own if not row.dead]), *storage.caches(models)])
         # When all that was not enough, at least tell what else takes the room.

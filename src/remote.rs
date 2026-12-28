@@ -26,7 +26,6 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::sync::OnceLock;
 use std::{
-    borrow::Cow,
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write},
@@ -342,8 +341,7 @@ fn first() -> &'static str {
 }
 
 fn private_name() -> Option<String> {
-    // Only the name of this computer counts, and a network can have thousands of others.
-    let (_, found) = tailscale(&["status", "--json", "--peers=false"])?;
+    let (_, found) = tailscale(&["status", "--json"])?;
     let name = found["Self"]["DNSName"].as_str()?;
     outside(&format!("https://{}", name.trim_end_matches('.'))).ok()
 }
@@ -369,24 +367,19 @@ fn front(host: &str) -> Option<Front> {
     let (program, config) = tailscale(&["serve", "status", "--json"])?;
     let (name, port) = host.split_once(':').unwrap_or((host, "443"));
     let key = format!("{}:{port}", name.trim_end_matches('.'));
-    let named = |field: &str| {
-        // What runs in a terminal, without --bg, has a config of its own and goes first.
-        let sessions = config["Foreground"].as_object().into_iter();
-        sessions
-            .flat_map(|all| all.values())
-            .chain([&config])
-            .filter_map(|one| one[field].as_object())
-            .flatten()
+    let named = |map: &Value| {
+        let map = map.as_object()?;
+        map.iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(&key))
             .map(|(_, v)| v.clone())
     };
-    let root = named("Web").map(|web| web["Handlers"]["/"].clone());
+    let root = named(&config["Web"]).map(|web| web["Handlers"]["/"].clone());
     Some(Front {
         program,
         proxy: root
             .filter(|root| !root.is_null())
             .map(|root| root["Proxy"].as_str().unwrap_or("other").to_owned()),
-        public: named("AllowFunnel") == Some(json!(true)),
+        public: named(&config["AllowFunnel"]) == Some(json!(true)),
     })
 }
 
@@ -435,13 +428,6 @@ fn connect(off: bool, port: u16) -> Result<Value> {
     let host = private_name().with_context(first)?;
     let before = front(&host).with_context(first)?;
     let mine = before.leads_to(port);
-    let private = |front: &Front| -> Result<()> {
-        ensure!(
-            !front.public,
-            "Tailscale Funnel makes https://{host} public. Turn Funnel off for it first"
-        );
-        Ok(())
-    };
     let mut approve = None;
     if off {
         if mine {
@@ -452,7 +438,10 @@ fn connect(off: bool, port: u16) -> Result<Value> {
             )?;
         }
     } else {
-        private(&before)?;
+        ensure!(
+            !before.public,
+            "Tailscale Funnel makes https://{host} public. Turn Funnel off for it first"
+        );
         // Serving over it would silently replace whatever the operator put there.
         ensure!(
             mine || before.proxy.is_none(),
@@ -464,15 +453,7 @@ fn connect(off: bool, port: u16) -> Result<Value> {
             approve = change(before.program, &["serve", "--bg", &port])?;
         }
     }
-    let connected = if approve.is_some() || (off && !mine) || (!off && mine) {
-        mine
-    } else {
-        let after = front(&host).context("Could not check whether Tailscale kept the change")?;
-        if !off {
-            private(&after)?;
-        }
-        after.leads_to(port)
-    };
+    let connected = front(&host).is_some_and(|f| f.leads_to(port));
     ensure!(
         connected != off || approve.is_some(),
         "Tailscale did not keep the change"
@@ -845,13 +826,12 @@ impl Server {
         }
         if !request.post
             && let Some(mut reply) = asset(&request.path)
-            && let Cow::Borrowed(file) = reply.body
         {
-            let tag = http::tag(file);
+            let tag = http::tag(&reply.body);
             if request
                 .cached
                 .as_ref()
-                .is_some_and(|c| c == "*" || c.contains(tag))
+                .is_some_and(|c| c == "*" || c.contains(&tag))
             {
                 reply.status = 304;
             }

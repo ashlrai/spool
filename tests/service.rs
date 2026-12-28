@@ -2030,15 +2030,6 @@ fn edits_reuse_the_unchanged_record() {
 }
 
 #[test]
-fn a_missing_record_at_start_is_not_created_by_the_supervisor() {
-    let place = Place::new();
-    fs::create_dir(place.at(".spool")).unwrap();
-
-    assert!(place.run(&["service", "run"]).status.success());
-    assert!(!place.at(".spool/service.json").exists());
-}
-
-#[test]
 fn a_supervisor_does_not_reread_the_record_between_rounds() {
     let place = Place::new();
     place.start("queue work --live --for-seconds 1");
@@ -2477,7 +2468,8 @@ fn start_replaces_a_sign_in_entry_that_others_can_change() {
 fn status_tells_a_person_how_the_last_run_ended() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
-    let record = r#"{"version":1,"commands":{"usage":{"args":["usage"],"since":2,"ended_at":1,"ended":"cut off"}}}"#;
+    let record =
+        r#"{"version":1,"commands":{"usage":{"args":["usage"],"ended_at":1,"ended":"cut off"}}}"#;
     fs::write(place.at(".spool/service.json"), record).unwrap();
 
     let status = place.status();
@@ -2485,53 +2477,6 @@ fn status_tells_a_person_how_the_last_run_ended() {
         says(&status, "summary", "Last run ended: cut off"),
         "{status}"
     );
-}
-
-#[test]
-fn a_saved_command_name_cannot_control_service_status() {
-    let place = Place::new();
-    fs::create_dir(place.at(".spool")).unwrap();
-    let record = json!({"version":1,"commands":{
-        "usage\u{1b}[2J":{"args":["usage"]}
-    }});
-    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
-
-    let status = place.status();
-    let summary = status["summary"].as_str().unwrap();
-    assert!(summary.contains("usage�[2J"), "{summary}");
-    assert!(!summary.contains('\u{1b}'), "{summary}");
-    assert_eq!(place.record(), record);
-}
-
-#[test]
-fn a_saved_command_argument_cannot_control_the_terminal() {
-    let place = Place::new();
-    fs::create_dir(place.at(".spool")).unwrap();
-    let record = json!({"version":1,"commands":{
-        "usage":{"args":["usage","--watch","60\u{1b}[2J"]}
-    }});
-    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
-
-    let status = place.status();
-    let summary = status["summary"].as_str().unwrap();
-    assert!(summary.contains("60�[2J"), "{summary}");
-    assert!(!summary.contains('\u{1b}'), "{summary}");
-    assert_eq!(place.record(), record);
-}
-
-#[test]
-fn last_run_status_cannot_control_the_terminal() {
-    let place = Place::new();
-    fs::create_dir(place.at(".spool")).unwrap();
-    let record = json!({"version":1,"commands":{
-        "usage":{"args":["usage"],"ended":"done\u{1b}[2J"}
-    }});
-    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
-
-    let status = place.status();
-    let summary = status["summary"].as_str().unwrap();
-    assert!(summary.contains("Last run ended: done�[2J"), "{summary}");
-    assert!(!summary.contains('\u{1b}'), "{summary}");
 }
 
 #[test]
@@ -2821,120 +2766,5 @@ fn a_retried_stop_unloads_after_a_partial_entry_removal() {
         0
     );
     assert!(place.entries().is_empty());
-    place.end();
-}
-
-#[test]
-fn a_short_command_does_not_restart_if_its_end_cannot_be_saved() {
-    let place = Place::new();
-    fs::create_dir(place.at(".spool")).unwrap();
-    fs::write(place.at("hold"), "").unwrap();
-    let fast = r#"#!/bin/sh
-case "$*" in
-*" --kept usage "*) exec cat >/dev/null;;
-esac
-sleep 1
-while [ -f hold ]; do sleep 0.05; done
-echo '{"status":"done"}'
-"#;
-    let program = place.tools().join("fast");
-    executable(&program, fast);
-    let book = json!({"version":1,"program":program,"commands":{
-        "long":{"args":["usage","--watch","60"],"seconds":600,
-            "folder":place.pool(),"pool":place.at("pool.json")},
-        "queue":{"args":["queue","work","--live"],"seconds":1,
-            "folder":place.pool(),"pool":place.at("pool.json")}
-    }});
-    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
-    let mut run = place
-        .command(&place.program(), &["service", "run"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    place.until("first shift", || {
-        place.record()["commands"]["queue"]["starts"] == 1
-    });
-
-    let lock = place.at(".spool/service-edit.lock");
-    fs::remove_file(&lock).unwrap();
-    symlink("service-edit.lock", &lock).unwrap();
-    fs::remove_file(place.at("hold")).unwrap();
-
-    let status = run.wait().unwrap();
-    assert_eq!(status.code(), Some(2));
-    assert_eq!(place.events("ended")[0]["status"], "done");
-    assert_eq!(place.events("started").len(), 2);
-}
-
-#[test]
-fn restarting_a_short_command_during_a_longer_round_batches_record_writes() {
-    let place = Place::new();
-    place.start("queue work --live --for-seconds 1");
-    let old = place.supervisor();
-    place.system("power-off");
-    place.until("end of the old one", || !kill(old, 0));
-
-    let mut book = place.record();
-    let mut long = book["commands"]["queue"].clone();
-    long["args"] = json!(["usage", "--watch", "60"]);
-    long["seconds"] = json!(600);
-    long["stops"] = Value::Null;
-    for entry in [&mut long, &mut book["commands"]["queue"]] {
-        entry["starts"] = json!(0);
-        entry["since"] = Value::Null;
-        entry["ended_at"] = Value::Null;
-        entry["ended"] = Value::Null;
-        entry["error"] = Value::Null;
-        entry["next_at"] = Value::Null;
-        entry["pause"] = json!(0);
-        entry["stopped"] = json!(false);
-        entry["after"] = json!(false);
-    }
-    book["commands"]["long"] = long;
-    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
-
-    let fast = r#"#!/bin/sh
-here=${0%/*}
-case "$*" in
-*" --kept usage "*) exec cat >/dev/null;;
-*" --kept queue "*) sleep 1; exit 0;;
-esac
-exec "$here/real" "$@"
-"#;
-    let new = place.tools().join("fast");
-    executable(&new, fast);
-    fs::rename(new, place.program()).unwrap();
-
-    let before = place
-        .events("started")
-        .into_iter()
-        .filter(|row| row["name"] == "queue")
-        .count();
-    place.system("sign-in");
-    place.until("five shifts in one round", || {
-        place
-            .events("started")
-            .into_iter()
-            .filter(|row| row["name"] == "queue")
-            .count()
-            >= before + 5
-    });
-    place.json(&["service", "stop"]);
-    place.until("end of the supervisor", || {
-        !place.events("finished").is_empty()
-    });
-    let shifts = place
-        .events("started")
-        .into_iter()
-        .filter(|row| row["name"] == "queue")
-        .count() as u64
-        - before as u64;
-    let finished = &place.events("finished")[0];
-    let writes = finished["record_writes"].as_u64().unwrap();
-    assert!(
-        writes <= shifts + 3,
-        "writes={writes} shifts={shifts}: {finished}"
-    );
     place.end();
 }

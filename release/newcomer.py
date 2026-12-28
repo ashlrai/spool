@@ -228,10 +228,7 @@ class Person:
 
     def install(self, line, program):
         code, _, log = start(*self.inside, *self.shell, line, **self.at)
-        try:
-            return code, None if code else self.look(program), log
-        except (OSError, RuntimeError) as error:
-            raise RuntimeError(f"{log}{error}\nFix the inspection error above, then run try again.") from error
+        return code, None if code else self.look(program), log
 
     def spool(self, words):
         return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
@@ -490,10 +487,9 @@ def github(route, *options, **more):
                 raise
 
 
-def written(route):
+def written(route, paginate=True):
     """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
-    # A route that names its page is read alone.
-    options = () if "?page=" in route else ("--paginate",)
+    options = ("--paginate",) if paginate else ()
     text = github(f"{route}per_page=100", *options, "--jq", AUTHORED)
     # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
     rows = [json.loads(row) for row in text.split("\n") if row]
@@ -505,13 +501,16 @@ def written(route):
 def thread(row):
     """The newest state that starts a comment, or else the body, if any does."""
     number, total = row["number"], row.get("comments")
-    if total is not None and (type(total) is not int or total < 0):
-        raise ValueError("GitHub returned an invalid comment count")
-    # Without a count, all pages are read at once.
-    pages = [""] if total is None else (f"page={page}&" for page in range((total + 99) // 100, 0, -1))
-    for page in pages:
+    if total is None:
+        said = [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
         # As in `threads`, a state further down may be text copied from outside.
-        for comment in reversed(written(f"issues/{number}/comments?{page}")): 
+        for text in reversed(said[1:]):
+            if match := STATE.match(text):
+                return [match.group(0)]
+        match = STATE.match(said[0])
+        return [match.group(0)] if match else []
+    for page in range((total + 99) // 100, 0, -1):
+        for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
             if match := STATE.match(comment["body"]):
                 return [match.group(0)]
     match = STATE.match(row["body"])
@@ -528,22 +527,11 @@ def received(folder, errors=None):
                 meta = path.lstat()
             except (FileNotFoundError, NotADirectoryError):
                 continue
-            if not stat.S_ISREG(meta.st_mode):
-                raise ValueError("not a regular file")
-            if meta.st_nlink != 1:
-                raise ValueError("linked to another file")
-            # `try` keeps no more than MOST characters of a log, and JSON needs at most 12 bytes for one.
-            limit = 12 * MOST * len(STEPS)
-            if meta.st_size > limit:
-                raise ValueError("larger than any result")
             if path.resolve() != root / system / "result.json":
                 raise ValueError("points to another file")
-            # The file may grow after lstat. Bound the read itself in bytes.
-            with path.open("rb") as file:
-                text = file.read(limit + 1)
-            if len(text) > limit:
-                raise ValueError("larger than any result")
-            row = json.loads(text.decode("utf-8"))
+            if not stat.S_ISREG(meta.st_mode):
+                raise ValueError("not a regular file")
+            row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("failed"), dict)
                     or row.get("system") != system
@@ -567,8 +555,6 @@ def threads(rows, failing):
         match = STATE.match(row["body"])
         if not match:
             continue
-        if type(row.get("number")) is not int or row["number"] < 1:
-            raise ValueError("GitHub returned an invalid issue number")
         yield row["number"], thread(row) if first or not failing else [match.group(0)]
         first = False
 

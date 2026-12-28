@@ -28,7 +28,6 @@ JSON_DEPTH = 128
 JSON_INTEGER_DIGITS = 4300
 TEXT_LIMIT = 256 * 1024
 NOTE_LIMIT = 4096
-DISK_FULL = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
 TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -177,14 +176,6 @@ def resolve_exact(path, reason):
         raise Refused(reason)
 
 
-def open_stream(fd, mode):
-    try:
-        return os.fdopen(fd, mode)
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 def open_source(path, limit):
     resolve_exact(path, "source_path")
     try:
@@ -206,7 +197,12 @@ def open_source(path, limit):
         if exc.errno in (errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", None)):
             raise Refused("source_changed")
         raise
-    return open_stream(fd, "rb"), info
+    try:
+        stream = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    return stream, info
 
 
 def source_file(path, limit, member=None):
@@ -546,14 +542,8 @@ def write_packet(path, packet):
         raise Refused("output_exists_choose_new_path")
     except PermissionError:
         raise Refused("output_not_writable_check_permissions")
-    except OSError as exc:
-        require(exc.errno != errno.EROFS, "output_read_only_choose_writable_folder")
-        require(exc.errno != errno.ENAMETOOLONG, "output_path_too_long_use_shorter_file_name")
-        if exc.errno in DISK_FULL:
-            raise Refused("output_full_free_space_and_retry")
-        raise
     try:
-        with open_stream(fd, "wb") as target:
+        with os.fdopen(fd, "wb") as target:
             view = memoryview(packet + b"\n")
             while view:
                 count = target.write(view)
@@ -562,13 +552,11 @@ def write_packet(path, packet):
                 view = view[count:]
             target.flush()
             os.fsync(target.fileno())
-    except BaseException as exc:
+    except BaseException:
         try:
             os.unlink(path)
         except OSError:
             pass
-        if isinstance(exc, OSError) and exc.errno in DISK_FULL:
-            raise Refused("output_full_free_space_and_retry")
         raise
 
 

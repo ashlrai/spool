@@ -200,18 +200,6 @@ class GlmTests(unittest.TestCase):
                 self.assertEqual(glm_usage.main(list(MAPS)), 1)
                 self.assertNotIn("use the plan once", out.getvalue())
 
-    def test_refused_map_with_a_missing_reset_explains_how_to_recover(self):
-        missing = dict(SHORT)
-        del missing["nextResetTime"]
-        for row in (missing, dict(SHORT, nextResetTime=None)):
-            for args in (MAPS, ("--fetch",) + MAPS):
-                with self.subTest(row=row, args=args):
-                    self.invoke(
-                        envelope(row, WEEK),
-                        *args,
-                        reason="A used period has no reset time: check its reset in Z.ai, then try again with --fetch.",
-                    )
-
     def test_refused_map_with_an_elapsed_reset_says_to_use_a_fresh_response(self):
         stale = dict(SHORT, nextResetTime=NOW * 1000)
         self.invoke(
@@ -931,23 +919,6 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--fetch")
         self.https.assert_not_called()
 
-    def test_whitespace_around_the_plan_key_is_not_sent_or_refused(self):
-        for windows in (glm_usage.WINDOWS, True):
-            for key in (KEY + "\n", KEY + "\r\n", " " + KEY + " "):
-                with self.subTest(windows=windows, key=key), patch.object(
-                    glm_usage, "WINDOWS", windows
-                ):
-                    glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = key
-                    self.connection.request.reset_mock()
-                    self.invoke(
-                        envelope(SHORT),
-                        "--fetch",
-                        expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-                    )
-                    self.connection.request.assert_called_once_with(
-                        "GET", "/api/monitor/usage/quota/limit", headers={"Authorization": KEY}
-                    )
-
     def test_rejected_arguments_explain_the_input_modes(self):
         for args in (
             ("--fetsh", PRIVATE),
@@ -1143,113 +1114,6 @@ class GlmTests(unittest.TestCase):
                 self.connection.request.assert_not_called()
                 step.side_effect = None
 
-    def test_interrupted_wait_does_not_send_the_key_later(self):
-        jobs = []
-
-        class Pending:
-            def result(self, timeout):
-                raise InterruptedError(PRIVATE)
-
-        def start(work):
-            jobs.append(work)
-            return Pending()
-
-        with patch.object(glm_usage, "background", start):
-            with self.assertRaises(InterruptedError):
-                glm_usage.windows_fetch(10)
-        with self.assertRaises(TimeoutError):
-            jobs[0]()
-        self.connection.request.assert_not_called()
-
-    def test_abandoned_fetch_does_not_connect_after_caller_gives_up(self):
-        jobs = []
-
-        class Pending:
-            def result(self, timeout):
-                raise glm_usage.FutureTimeout(PRIVATE)
-
-        def start(work):
-            jobs.append(work)
-            return Pending()
-
-        with patch.object(glm_usage, "background", start):
-            with self.assertRaises(glm_usage.FutureTimeout):
-                glm_usage.windows_fetch(10)
-        with self.assertRaises(TimeoutError):
-            jobs[0]()
-        self.connection.connect.assert_not_called()
-        self.connection.request.assert_not_called()
-
-    def test_failed_fetch_is_not_closed_again_by_its_wait(self):
-        self.connection.request.side_effect = InterruptedError(PRIVATE)
-        with ThreadPoolExecutor(1) as pool, patch.object(glm_usage, "background", pool.submit):
-            with self.assertRaises(InterruptedError):
-                glm_usage.windows_fetch(10)
-        self.connection.close.assert_called_once_with()
-
-    def test_keyboard_interrupt_closes_a_connected_fetch(self):
-        class Pending:
-            def result(self, timeout):
-                raise KeyboardInterrupt(PRIVATE)
-
-        def fetching(connections=None, *, key=None):
-            connections.append(self.connection)
-
-        def start(work):
-            work()
-            return Pending()
-
-        with patch.object(glm_usage, "fetch", fetching), patch.object(
-            glm_usage, "background", start
-        ):
-            with self.assertRaises(KeyboardInterrupt):
-                glm_usage.windows_fetch(10)
-        self.connection.close.assert_called_once_with()
-
-    def test_wait_ended_by_a_signal_handler_closes_a_connected_fetch(self):
-        def fetching(connections=None, *, key=None):
-            connections.append(self.connection)
-
-        for ending in (SystemExit, glm_usage.Deadline):
-
-            class Pending:
-                def result(self, timeout):
-                    raise ending(PRIVATE)
-
-            def start(work):
-                work()
-                return Pending()
-
-            self.connection.close.reset_mock()
-            self.connection.auto_open = 1
-            with self.subTest(ending=ending), patch.object(
-                glm_usage, "fetch", fetching
-            ), patch.object(glm_usage, "background", start):
-                with self.assertRaises(ending):
-                    glm_usage.windows_fetch(10)
-                self.assertEqual(self.connection.auto_open, 0)
-                self.connection.close.assert_called_once_with()
-
-    def test_interrupted_wait_closes_a_connected_fetch(self):
-        class Pending:
-            def result(self, timeout):
-                raise InterruptedError(PRIVATE)
-
-        def fetching(connections=None, *, key=None):
-            connections.append(self.connection)
-
-        def start(work):
-            work()
-            return Pending()
-
-        with patch.object(glm_usage, "fetch", fetching), patch.object(
-            glm_usage, "background", start
-        ):
-            with self.assertRaises(InterruptedError):
-                glm_usage.windows_fetch(10)
-        self.assertEqual(self.connection.auto_open, 0)
-        self.connection.close.assert_called_once_with()
-
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
@@ -1379,17 +1243,6 @@ class GlmTests(unittest.TestCase):
 
     def test_http_cleanup_error_preserves_the_quota_result(self):
         self.connection.close.side_effect = glm_usage.http.client.HTTPException(PRIVATE)
-        self.invoke(
-            envelope(SHORT),
-            "--fetch",
-            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-        )
-        self.response.status = 401
-        self.invoke(envelope(SHORT), "--fetch", reason="Set ZAI_CODING_PLAN_KEY")
-        self.assertEqual(self.connection.close.call_count, 2)
-
-    def test_deadline_during_cleanup_preserves_the_quota_result(self):
-        self.connection.close.side_effect = glm_usage.deadline
         self.invoke(
             envelope(SHORT),
             "--fetch",
@@ -1914,122 +1767,6 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), *MAPS, reason="timed out")
         self.stdin.buffer.read.assert_not_called()
 
-    def test_stdin_replacement_cannot_bypass_stream_validation(self):
-        descriptor = self.stdin.fileno.return_value
-        with tempfile.TemporaryFile(mode="w+") as other:
-            json.dump(envelope(WEEK), other)
-            other.seek(0)
-
-            def fileno():
-                glm_usage.sys.stdin = other
-                return descriptor
-
-            self.stdin.fileno.side_effect = fileno
-            with patch.object(glm_usage.sys, "stdin", self.stdin):
-                self.invoke(
-                    envelope(SHORT),
-                    expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-                )
-            self.assertEqual(other.tell(), 0)
-        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
-
-    def test_abandoned_stdin_read_does_not_consume_later_input(self):
-        for ending in (glm_usage.FutureTimeout, InterruptedError, KeyboardInterrupt):
-            work = []
-
-            class Pending:
-                def result(self, timeout):
-                    raise ending(PRIVATE)
-
-            def start(read):
-                work.append(read)
-                return Pending()
-
-            reason = "timed out" if ending is glm_usage.FutureTimeout else "interrupted"
-            with self.subTest(ending=ending), patch.object(glm_usage, "background", start):
-                self.invoke(envelope(SHORT), reason=reason)
-            self.stdin.buffer.read.return_value = json.dumps(envelope(WEEK)).encode()
-            with patch.object(glm_usage.sys, "stdin") as other:
-                self.assertEqual(work[0](), b"")
-                other.buffer.read.assert_not_called()
-            self.stdin.buffer.read.assert_not_called()
-
-    @unittest.skipIf(glm_usage.WINDOWS, "Windows already reads the descriptor once.")
-    def test_stdin_descriptor_is_read_once_per_check(self):
-        self.stdin.fileno.reset_mock()
-        for _ in range(10):
-            self.invoke(
-                envelope(SHORT),
-                expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-            )
-        self.assertEqual(self.stdin.fileno.call_count, 10)
-        self.assertEqual(self.stdin.buffer.read.call_count, 10)
-
-    def test_piped_input_is_not_asked_whether_it_is_a_terminal(self):
-        read_end, write_end = os.pipe()
-        self.addCleanup(os.close, read_end)
-        self.addCleanup(os.close, write_end)
-        self.stdin.fileno.return_value = read_end
-        for _ in range(10):
-            self.invoke(
-                envelope(SHORT),
-                expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-            )
-        self.stdin.isatty.assert_not_called()
-
-    @unittest.skipIf(glm_usage.WINDOWS, "The script leaves Windows pipes as they are.")
-    def test_non_blocking_stdin_waits_for_a_slow_writer(self):
-        read_end, write_end = os.pipe()
-        os.set_blocking(read_end, False)
-        self.stdin.fileno.return_value = read_end
-        self.stdin.buffer = open(read_end, "rb")
-        self.addCleanup(self.stdin.buffer.close)
-
-        def write():
-            with open(write_end, "wb") as pipe:
-                pipe.write(json.dumps(envelope(SHORT)).encode())
-
-        writer = threading.Timer(0.2, write)
-        writer.start()
-        self.addCleanup(writer.join)
-        self.assertEqual(
-            glm_usage.observe([])["windows"],
-            {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-        )
-
-    @unittest.skipIf(glm_usage.WINDOWS, "The script restores pipe blocking only off Windows.")
-    def test_non_blocking_stdin_keeps_its_mode_after_the_read(self):
-        read_end, write_end = os.pipe()
-        os.set_blocking(read_end, False)
-        self.stdin.fileno.return_value = read_end
-        self.stdin.buffer = open(read_end, "rb")
-        self.addCleanup(self.stdin.buffer.close)
-        with os.fdopen(write_end, "wb") as pipe:
-            pipe.write(json.dumps(envelope(SHORT)).encode())
-
-        self.assertEqual(
-            glm_usage.observe([])["windows"],
-            {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-        )
-        self.assertFalse(os.get_blocking(read_end))
-
-    @unittest.skipIf(glm_usage.WINDOWS, "Windows leaves pipe blocking unchanged.")
-    def test_blocking_stdin_needs_no_mode_changes(self):
-        read_end, write_end = os.pipe()
-        self.addCleanup(os.close, read_end)
-        self.addCleanup(os.close, write_end)
-        self.stdin.fileno.return_value = read_end
-        self.assertTrue(os.get_blocking(read_end))
-        with patch.object(glm_usage.os, "set_blocking", wraps=os.set_blocking) as change:
-            for _ in range(10):
-                self.invoke(
-                    envelope(SHORT),
-                    expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
-                )
-        self.assertEqual(change.call_count, 0)
-        self.assertEqual(self.stdin.buffer.read.call_count, 10)
-        self.assertTrue(os.get_blocking(read_end))
-
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
         self.invoke(b"", reason="terminal")
@@ -2051,25 +1788,6 @@ class GlmTests(unittest.TestCase):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
                 self.invoke(b"", *args, reason="standard input")
-        self.https.assert_not_called()
-
-    def test_interrupted_stdin_read_names_the_interruption(self):
-        self.stdin.buffer.read.side_effect = InterruptedError(PRIVATE)
-        for args in ((), ("--summary",), MAPS):
-            with self.subTest(args=args):
-                self.invoke(b"", *args, reason="interrupted. Try again.")
-        self.https.assert_not_called()
-
-    def test_keyboard_interrupt_while_waiting_for_stdin_is_explained(self):
-        class Pending:
-            def result(self, timeout):
-                raise KeyboardInterrupt(PRIVATE)
-
-        with patch.object(glm_usage, "background", lambda work: Pending()):
-            for args in ((), ("--summary",), MAPS):
-                with self.subTest(args=args):
-                    self.invoke(b"", *args, reason="interrupted. Try again.")
-        self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
     def test_closed_stdin_reports_standard_input_error(self):
@@ -2387,58 +2105,6 @@ class GlmTests(unittest.TestCase):
             reason="not starting with a hyphen",
         )
         self.stdin.buffer.read.assert_not_called()
-        self.https.assert_not_called()
-
-    def test_map_error_explains_window_names_differ_despite_letter_case(self):
-        self.invoke(
-            envelope(SHORT, WEEK),
-            "--map",
-            "5h=Plan",
-            "--map",
-            "weekly=plan",
-            reason="differ by more than letter case",
-        )
-        self.stdin.buffer.read.assert_not_called()
-        self.https.assert_not_called()
-
-    def test_map_rejects_window_names_that_collide_or_name_devices(self):
-        for first, second in (
-            ("5h=Plan", "weekly=plan"),
-            ("5h=NUL", "weekly=week"),
-            ("5h=short", "weekly=con"),
-            ("5h=COM0", "weekly=week"),
-            ("5h=short", "weekly=lpt0"),
-        ):
-            with self.subTest(first=first, second=second):
-                self.invoke(
-                    envelope(SHORT, WEEK),
-                    "--map",
-                    first,
-                    "--map",
-                    second,
-                    reason="--map 5h=WINDOW",
-                )
-        self.stdin.buffer.read.assert_not_called()
-        self.https.assert_not_called()
-
-    def test_unexpected_read_failure_says_what_happened_and_how_to_recover(self):
-        self.response.read.side_effect = ValueError(PRIVATE)
-        for text in ("failed unexpectedly", "fresh response", "repair glm_usage.py"):
-            self.invoke(envelope(SHORT), "--fetch", reason=text)
-
-    def test_missing_and_invalid_key_explain_what_is_wrong(self):
-        del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
-        self.invoke(envelope(SHORT), "--fetch", reason="ZAI_CODING_PLAN_KEY is not set.")
-        glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = ""
-        self.invoke(envelope(SHORT), "--fetch", reason="ZAI_CODING_PLAN_KEY is not set.")
-        for invalid in ("Bearer " + KEY, KEY + "\r\nextra", "x" * 1025):
-            with self.subTest(invalid=invalid[:10]):
-                glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = invalid
-                self.invoke(
-                    envelope(SHORT),
-                    "--fetch",
-                    reason="ZAI_CODING_PLAN_KEY is not valid.",
-                )
         self.https.assert_not_called()
 
 

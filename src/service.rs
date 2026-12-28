@@ -181,7 +181,7 @@ impl Order {
 }
 
 /// An order and what came of it so far.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
     #[serde(flatten)]
@@ -297,11 +297,7 @@ impl Kept {
             many => lines[0] += &format!(", started {many} times"),
         }
         lines.push(self.command());
-        if let (None, Some(ended)) = (self.since.filter(|_| alive), &self.ended) {
-            let ended: String = ended
-                .chars()
-                .map(|c| if c.is_control() { '�' } else { c })
-                .collect();
+        if let (None, Some(ended)) = (self.since, &self.ended) {
             lines.push(format!("Last run ended: {ended}"));
         }
         if self.status(alive) == "failed" {
@@ -328,11 +324,6 @@ impl Kept {
         format!("{name:wide$}  {}\n", lines.join(&gap))
     }
 
-    fn begin(&mut self, at: u64) {
-        self.starts = self.starts.saturating_add(1);
-        (self.since, self.next_at, self.after) = (Some(at), None, false);
-    }
-
     /// Writes down how a run ended and when the next one may start.
     fn finish(&mut self, status: Option<String>, error: Option<String>, quick: bool) {
         (self.since, self.ended_at, self.after) = (None, Some(now()), false);
@@ -347,7 +338,7 @@ impl Kept {
 }
 
 /// All that is kept going for one pool.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Book {
     version: u8,
@@ -640,11 +631,7 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
     let (mut commands, mut lines) = (Map::new(), String::new());
     for (name, kept) in &book.commands {
         commands.insert(name.clone(), kept.row(alive));
-        let name: String = name
-            .chars()
-            .map(|c| if c.is_control() { '�' } else { c })
-            .collect();
-        lines += &kept.text(&name, wide, alive);
+        lines += &kept.text(name, wide, alive);
     }
     let pool = pool_flag(pool, env::current_dir().ok().as_deref());
     let more = if let Some(error) = &error {
@@ -668,11 +655,7 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
                 } else {
                     format!(" in {}", quote(&kept.order.folder.to_string_lossy()))
                 };
-                let name: String = name
-                    .chars()
-                    .map(|c| if c.is_control() { '�' } else { c })
-                    .collect();
-                format!("{lead}, run{place}: {}", kept.retry(&name))
+                format!("{lead}, run{place}: {}", kept.retry(name))
             }
             Some(_) => "It also starts when you sign in.".into(),
         }
@@ -926,7 +909,6 @@ impl Run {
 }
 
 /// One change to write into the record, unless the command got a new order.
-#[derive(Clone)]
 enum Note {
     Started {
         name: String,
@@ -955,7 +937,10 @@ impl Note {
             return false;
         };
         match self {
-            Self::Started { at, .. } => kept.begin(at),
+            Self::Started { at, .. } => {
+                kept.starts = kept.starts.saturating_add(1);
+                (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
+            }
             Self::Ended {
                 status,
                 error,
@@ -1028,8 +1013,8 @@ impl<'a> Keeper<'a> {
 
     fn edit(&mut self, change: impl FnOnce(&mut Book) -> bool) -> Result<bool> {
         let _hold = hold(self.state)?;
-        let mut book = if self.marked.is_some() && stamp(&self.record) == self.marked {
-            self.book.clone()
+        let mut book = if stamp(&self.record) == self.marked {
+            std::mem::take(&mut self.book)
         } else {
             let Some(book) = self.load()? else {
                 return Ok(false);
@@ -1181,19 +1166,23 @@ impl<'a> Keeper<'a> {
                     ended.push(self.finish(&name, run, status));
                 }
             }
+            if !ended.is_empty()
+                && !self.edit(|book| {
+                    let mut changed = false;
+                    for note in ended {
+                        changed |= note.apply(book);
+                    }
+                    let before = book.commands.len();
+                    book.commands
+                        .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+                    changed || book.commands.len() != before
+                })?
+            {
+                return Ok(false);
+            }
             if !self.refresh()? {
                 return Ok(false);
             }
-            let mut preview = (!ended.is_empty()).then(|| {
-                let mut book = self.book.clone();
-                for note in &ended {
-                    note.clone().apply(&mut book);
-                }
-                book.commands
-                    .retain(|name, kept| !kept.stopped || runs.contains_key(name));
-                book
-            });
-            let current = preview.as_ref().unwrap_or(&self.book);
             let remaining = |book: &Book| {
                 let longest = book
                     .wanted()
@@ -1205,8 +1194,8 @@ impl<'a> Keeper<'a> {
             };
             // One that may start is asked about at once.
             let late = looked.is_none_or(|at| at.elapsed() >= LOOK);
-            let may_start = remaining(current) > 0;
-            let checked = if current.wanted().any(|(name, kept)| {
+            let may_start = remaining(&self.book) > 0;
+            let stops = if self.book.wanted().any(|(name, kept)| {
                 kept.order.stops.is_some()
                     && if runs.contains_key(name) {
                         late
@@ -1216,32 +1205,34 @@ impl<'a> Keeper<'a> {
             }) {
                 looked = Some(Instant::now());
                 self.stop_checks += 1;
-                queue.stop_generation()
+                queue.stop_generation()?
             } else {
-                Ok(0)
+                0
             };
-            // Even if the check failed, write down how the runs ended.
-            let stops = checked.as_ref().copied().unwrap_or(0);
-            let halted = current.wanted().any(|(_, kept)| kept.halted(stops));
-            let gone = current
-                .commands
-                .iter()
-                .any(|(name, kept)| kept.stopped && !runs.contains_key(name));
-            if halted || gone {
-                let book = preview.get_or_insert_with(|| self.book.clone());
-                for kept in book.commands.values_mut() {
-                    kept.stopped |= kept.halted(stops);
-                }
-                book.commands
-                    .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+            let gone = |name: &String, kept: &Kept| kept.stopped && !runs.contains_key(name);
+            if (self.book.wanted().any(|(_, kept)| kept.halted(stops))
+                || self
+                    .book
+                    .commands
+                    .iter()
+                    .any(|(name, kept)| gone(name, kept)))
+                && !self.edit(|book| {
+                    for kept in book.commands.values_mut() {
+                        kept.stopped |= kept.halted(stops);
+                    }
+                    book.commands.retain(|name, kept| !gone(name, kept));
+                    true
+                })?
+            {
+                return Ok(false);
             }
-            let current = preview.as_ref().unwrap_or(&self.book);
-            let left = remaining(current);
+            let left = remaining(&self.book);
             // One without an end of its own goes on until the others are done.
             let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
             self.order_checks = self.order_checks.max(runs.len());
             for (name, run) in &mut runs {
-                let same = current
+                let same = self
+                    .book
                     .commands
                     .get(name)
                     .is_some_and(|kept| !kept.stopped && kept.order == run.order);
@@ -1249,8 +1240,8 @@ impl<'a> Keeper<'a> {
                     run.child.stdin = None;
                 }
             }
-            let mut start: Vec<_> = if left > 0 && checked.is_ok() {
-                current
+            let start: Vec<_> = if left > 0 {
+                self.book
                     .wanted()
                     .filter(|(name, kept)| !runs.contains_key(*name) && kept.due())
                     .map(|(name, kept)| (name.clone(), kept.order.clone()))
@@ -1258,41 +1249,6 @@ impl<'a> Keeper<'a> {
             } else {
                 vec![]
             };
-            let mut pending = Map::new();
-            if (!ended.is_empty() || halted || gone)
-                && !self.edit(|book| {
-                    let mut changed = false;
-                    for note in ended {
-                        changed |= note.apply(book);
-                    }
-                    for kept in book.commands.values_mut() {
-                        if !kept.stopped && kept.halted(stops) {
-                            kept.stopped = true;
-                            changed = true;
-                        }
-                    }
-                    let before = book.commands.len();
-                    book.commands
-                        .retain(|name, kept| !kept.stopped || runs.contains_key(name));
-                    // Write the end and the next start together, before the
-                    // next one can run. Keep what to restore if it cannot start.
-                    start.retain(|(name, order)| {
-                        let Some(kept) = book.commands.get_mut(name) else {
-                            return false;
-                        };
-                        if kept.stopped || &kept.order != order || !kept.due() {
-                            return false;
-                        }
-                        pending.insert(name.clone(), kept.clone());
-                        kept.begin(now());
-                        true
-                    });
-                    changed || book.commands.len() != before || !start.is_empty()
-                })?
-            {
-                return Ok(false);
-            }
-            checked?;
             if !start.is_empty() && began.is_none() {
                 began = Some(Instant::now());
             }
@@ -1301,14 +1257,10 @@ impl<'a> Keeper<'a> {
             for (name, order) in start {
                 match self.begin(&name, &order, left) {
                     Ok((run, note)) => {
-                        if let Some(run) = run {
-                            let recorded = pending.remove(&name).is_some();
-                            runs.insert(name, run);
-                            if recorded {
-                                continue;
-                            }
-                        }
                         started.push(note);
+                        if let Some(run) = run {
+                            runs.insert(name, run);
+                        }
                     }
                     Err(err) => {
                         failed = Some(err);
@@ -1316,21 +1268,12 @@ impl<'a> Keeper<'a> {
                     }
                 }
             }
-            if (!pending.is_empty() || !started.is_empty())
+            if failed.is_some() {
+                runs.clear();
+            }
+            if !started.is_empty()
                 && !self.edit(|book| {
                     let mut changed = false;
-                    // Only starts that failed or were never tried remain here.
-                    for (name, old) in pending {
-                        if let Some(kept) = book.commands.get_mut(&name)
-                            && kept.order == old.order
-                        {
-                            kept.starts = old.starts;
-                            kept.since = old.since;
-                            kept.next_at = old.next_at;
-                            kept.after = old.after;
-                            changed = true;
-                        }
-                    }
                     for note in started {
                         changed |= note.apply(book);
                     }
@@ -1534,11 +1477,6 @@ fn pool_flag(pool: &Path, folder: Option<&Path>) -> String {
 }
 
 fn quote(text: &str) -> String {
-    let text: String = text
-        .chars()
-        .map(|c| if c.is_control() { '�' } else { c })
-        .collect();
-    let text = text.as_str();
     if !text.is_empty()
         && text
             .chars()
@@ -1587,35 +1525,6 @@ mod tests {
         let book = load(dir.path()).unwrap();
         assert_eq!(book.commands["queue"].command(), "spool queue work");
         assert!(!keeps(dir.path(), "queue"));
-    }
-
-    #[test]
-    fn edits_load_without_a_stamp_and_keep_the_cache_after_a_failed_store() {
-        let dir = tempfile::tempdir().unwrap();
-        let record = dir.path().join(RECORD);
-        let mut keeper = Keeper::new(dir.path(), dir.path());
-        assert!(keeper.edit(|_| false).unwrap());
-        assert_eq!(keeper.edit_reads, 1);
-
-        fs::write(
-            &record,
-            r#"{"version":1,"commands":{"usage":{"args":["usage"]}}}"#,
-        )
-        .unwrap();
-        keeper.book = keeper.load().unwrap().unwrap();
-        fs::remove_file(&record).unwrap();
-        fs::create_dir(&record).unwrap();
-        keeper.marked = stamp(&record);
-        assert!(keeper.marked.is_some());
-        assert!(
-            keeper
-                .edit(|book| {
-                    book.commands.clear();
-                    true
-                })
-                .is_err()
-        );
-        assert!(keeper.book.commands.contains_key("usage"));
     }
 
     #[test]

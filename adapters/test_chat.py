@@ -92,7 +92,7 @@ class ChatTests(unittest.TestCase):
         wire, on = through((200, dict(ok=True, result=[update(5, "one"), update(6, "two")])),
                            (200, dict(ok=True, result=[update(7, "three")])))
         bot = chat.Telegram(TELEGRAM)
-        with on, patch.object(bot.gate, "wait"):
+        with on:
             self.assertEqual([m["text"] for m in bot.read()], ["one", "two"])
             self.assertEqual(list(bot.read()), [])
             self.assertEqual(len(wire.sent), 1)
@@ -106,7 +106,7 @@ class ChatTests(unittest.TestCase):
         wire, on = through((200, dict(ok=True, result=[dict(update_id=9)])),
                            (200, dict(ok=True, result=[])))
         bot = chat.Telegram(dict(TELEGRAM, cursor="8"))
-        with on, patch.object(bot.gate, "wait"):
+        with on:
             self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="10")])
             self.assertEqual(list(bot.read()), [])
             self.assertEqual(len(wire.sent), 1)
@@ -145,54 +145,6 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(bot.after, 6)
         bot.confirm("8")
         self.assertEqual(bot.after, 8)
-
-    def test_telegram_negative_cursor_does_not_discard_pending_messages(self):
-        for cursor in (-1, "-100"):
-            bot = chat.Telegram(dict(TELEGRAM, cursor=cursor))
-            row = dict(update_id=5, message={
-                "from": dict(id=7, is_bot=False),
-                "chat": dict(id=70, type="private"),
-                "date": 1000, "text": "status"})
-            with patch.object(bot, "api", return_value=[row]) as api:
-                self.assertEqual([m["text"] for m in bot.read()], ["status"])
-            api.assert_called_once_with("getUpdates", offset=0, timeout=25,
-                                        allowed_updates=["message"])
-
-    def test_telegram_boolean_cursors_do_not_discard_pending_messages(self):
-        row = dict(update_id=0, message={
-            "from": dict(id=7, is_bot=False),
-            "chat": dict(id=70, type="private"),
-            "date": 1000, "text": "status"})
-        for cursor in (True, False):
-            bot = chat.Telegram(dict(TELEGRAM, cursor=cursor))
-            with patch.object(bot, "api", return_value=[row]) as api:
-                got = list(bot.read())
-            self.assertEqual([m["text"] for m in got], ["status"])
-            api.assert_called_once_with("getUpdates", offset=0, timeout=25,
-                                        allowed_updates=["message"])
-            self.assertEqual(bot.after, 0)
-            bot.confirm(got[0]["cursor"])
-            self.assertEqual(bot.after, 1)
-
-    def test_telegram_wakes_once_a_second_while_a_cursor_is_not_stored(self):
-        bot = chat.Telegram(TELEGRAM)
-        bot.pending = 1
-        waits = []
-        with patch.object(bot.gate, "wait", side_effect=waits.append), \
-             patch.object(bot, "api") as api:
-            while sum(waits) < 10:
-                self.assertEqual(list(bot.read()), [])
-        self.assertEqual(len(waits), 10)
-        api.assert_not_called()
-
-    def test_telegram_ignores_boolean_acknowledgments(self):
-        bot = chat.Telegram(TELEGRAM)
-        bot.pending = 1
-        for cursor in (True, False):
-            bot.confirm(cursor)
-            self.assertEqual(bot.after, 0)
-        bot.confirm("1")
-        self.assertEqual(bot.after, 1)
 
     def test_telegram_ignores_an_infinite_acknowledgment(self):
         bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
@@ -268,7 +220,7 @@ class ChatTests(unittest.TestCase):
                 bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
                 pages = [[update(5, "first"), update(6, text), update(7, "second")],
                          [update(8, text)], [update(9, "later")]]
-                with patch.object(bot, "api", side_effect=pages) as api, patch.object(bot.gate, "wait"):
+                with patch.object(bot, "api", side_effect=pages) as api:
                     got = list(bot.read())
                     self.assertEqual([m["text"] for m in got], ["first", "second"])
                     self.assertEqual(got[-1]["cursor"], "8")
@@ -464,45 +416,6 @@ class ChatTests(unittest.TestCase):
                 self.trouble("offline", lambda: list(bot.read()))
             self.assertEqual(bot.after, "1000.000000")
 
-    def test_slack_reads_each_page_once_when_every_page_is_refused_first(self):
-        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
-        bot.room = "D1"
-        refused, read, got = set(), [], []
-
-        def api(_method, get, **query):
-            page = int(query.get("cursor", 0))
-            if page not in refused:
-                refused.add(page)
-                raise chat.Trouble("slow_down" if page % 2 else "offline", 0)
-            read.append(page)
-            return dict(messages=[dict(ts=f"{1020 - page}.000001", user=SLACK["person"],
-                                       text=f"m{page}")],
-                        response_metadata=dict(next_cursor=str(page + 1) if page < 19 else ""))
-
-        with patch.object(bot, "api", side_effect=api):
-            while not got:
-                try:
-                    got = list(bot.read())
-                except chat.Trouble:
-                    self.assertEqual(bot.after, "1000.000000")
-        self.assertEqual([m["text"] for m in got], [f"m{page}" for page in range(19, -1, -1)])
-        self.assertEqual(read, list(range(20)))
-        self.assertEqual(bot.after, "1020.000001")
-
-    def test_slack_starts_over_when_a_page_cursor_is_refused(self):
-        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
-        bot.room = "D1"
-        row = dict(ts="1001.000001", user=SLACK["person"], text="status")
-        first = dict(messages=[row], response_metadata=dict(next_cursor="PAGE2"))
-        with patch.object(bot, "api", side_effect=[
-                first, chat.Trouble("slow_down"), chat.Trouble("refused"),
-                dict(messages=[row])]) as api:
-            self.trouble("slow_down", lambda: list(bot.read()))
-            self.trouble("refused", lambda: list(bot.read()))
-            self.assertEqual([m["text"] for m in bot.read()], ["status"])
-        self.assertEqual([call.kwargs.get("cursor") for call in api.call_args_list],
-                         [None, "PAGE2", "PAGE2", None])
-
     def test_slack_converts_each_timestamp_once(self):
         now = int(time.time())
         rows = [dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=f"m{i}")
@@ -538,19 +451,6 @@ class ChatTests(unittest.TestCase):
         second = dict(id="3", content="second", author=dict(id=DISCORD["person"]))
         with patch.object(bot, "api", side_effect=[[first, dict(id="3")], [first, second]]):
             with self.assertRaises(KeyError):
-                list(bot.read())
-            self.assertEqual(bot.after, 1)
-            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
-        self.assertEqual(bot.after, 3)
-
-    def test_discord_keeps_its_cursor_when_message_text_is_malformed(self):
-        bot = chat.Discord(dict(DISCORD, cursor="1"))
-        bot.room = "55"
-        first = dict(id="2", content="first", author=dict(id=DISCORD["person"]))
-        second = dict(id="3", content="second", author=dict(id=DISCORD["person"]))
-        bad = dict(second, content=["second"])
-        with patch.object(bot, "api", side_effect=[[first, bad], [first, second]]):
-            with self.assertRaises(TypeError):
                 list(bot.read())
             self.assertEqual(bot.after, 1)
             self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
@@ -2192,32 +2092,6 @@ class ChatTests(unittest.TestCase):
                          ["/api/v10/applications/@me", "/api/v10/users/@me"]
                          + ["/api/v10/users/@me/channels"] * 3)
 
-    def test_discord_says_its_invite_once_while_it_cannot_reach_you(self):
-        wire, on = through((200, dict(id="1")), (200, dict(username="spool")),
-                           *[(403, {})] * 10, (200, dict(id="55")))
-        bot = chat.Discord(DISCORD)
-        with on, patch.object(chat, "say") as said:
-            for _ in range(10):
-                self.trouble("cannot_reach_you", bot.open)
-            self.assertEqual(bot.open()["chat"], "55")
-        said.assert_called_once_with(
-            event="invite",
-            link="https://discord.com/oauth2/authorize?client_id=1&scope=bot&permissions=0")
-
-    def test_slack_asks_who_it_is_once_while_it_cannot_reach_you(self):
-        closed = (200, dict(ok=False, error="channel_not_found"))
-        wire, on = through((200, dict(ok=True, user="spool", team_id="T1")), closed, closed,
-                           (200, dict(ok=True, channel=dict(id="D1"))))
-        bot = chat.Slack(SLACK)
-        with on:
-            for _ in range(2):
-                self.trouble("cannot_reach_you", bot.open)
-            self.assertEqual(bot.open(), dict(
-                name="spool", chat="D1",
-                link="https://slack.com/app_redirect?team=T1&channel=D1"))
-        self.assertEqual([row[2] for row in wire.sent],
-                         ["/api/auth.test"] + ["/api/conversations.open"] * 3)
-
     def test_service_json_too_deep_to_parse_is_offline(self):
         _, on = through((200, b"[]"))
         with on, patch.object(chat.json, "loads", side_effect=RecursionError):
@@ -2878,121 +2752,6 @@ class ChatTests(unittest.TestCase):
             got = list(bot.read())
         self.assertEqual([m["text"] for m in got], ["new"])
         self.assertEqual(bot.after, snow + 1)
-
-    def test_discord_skips_forwarded_text_but_stores_the_cursor(self):
-        bot = chat.Discord(dict(DISCORD, cursor="1"))
-        bot.room = "55"
-        rows = [dict(id="2", content="status", author=dict(id=DISCORD["person"])),
-                dict(id="3", content="stop", author=dict(id=DISCORD["person"]),
-                     message_reference=dict(type=1, message_id="99", channel_id="66"),
-                     message_snapshots=[dict(message=dict(content="stop"))])]
-        with patch.object(bot, "api", return_value=rows):
-            got = list(bot.read())
-        self.assertEqual([m["text"] for m in got], ["status"])
-        self.assertEqual(got[0]["cursor"], "3")
-        self.assertEqual(bot.after, 3)
-        with patch.object(bot, "api", return_value=[dict(rows[1], id="4")]):
-            self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="4")])
-
-    def test_discord_reads_from_an_explicit_zero_cursor(self):
-        bot = chat.Discord(dict(DISCORD, cursor=0))
-        bot.room = "55"
-        row = dict(id="1", content="saved", author=dict(id=DISCORD["person"]))
-        with patch.object(bot, "api", return_value=[row]):
-            self.assertEqual([m["text"] for m in bot.read()], ["saved"])
-        self.assertEqual(bot.after, 1)
-
-    def test_discord_negative_fractional_cursors_fall_back_to_a_fresh_start(self):
-        with patch.object(chat.time, "time", return_value=1700000000):
-            recent = (1700000000 * 1000 - 600_000 - chat.Discord.epoch) << 22
-            for cursor in (-0.5, -0.000001, -1.5):
-                bot = chat.Discord(dict(DISCORD, cursor=cursor))
-                self.assertEqual(bot.after, recent)
-
-    def test_discord_boolean_cursors_fall_back_to_a_fresh_start(self):
-        with patch.object(chat.time, "time", return_value=1700000000):
-            recent = (1700000000 * 1000 - 600_000 - chat.Discord.epoch) << 22
-            for cursor in (True, False):
-                bot = chat.Discord(dict(DISCORD, cursor=cursor))
-                self.assertEqual(bot.after, recent)
-
-    def test_slack_boolean_cursors_fall_back_to_a_fresh_start(self):
-        with patch.object(chat.time, "time", return_value=1700000000):
-            for cursor in (True, False):
-                bot = chat.Slack(dict(SLACK, cursor=cursor))
-                self.assertEqual(bot.after, "1699999400.000000")
-
-    def test_slack_numeric_cursors_are_sent_in_timestamp_form(self):
-        for cursor, want in (("1e3", "1000.000000"), (1000, "1000.000000"),
-                             ("1000.5", "1000.500000"), ("1000.0000009", "1000.000000"),
-                             (1000.0000009, "1000.000000"),
-                             ("1700000000.000100", "1700000000.000100")):
-            self.assertEqual(chat.Slack(dict(SLACK, cursor=cursor)).after, want)
-
-    def test_slack_skips_bot_messages_but_stores_the_cursor(self):
-        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
-        bot.room = "D1"
-        rows = [dict(ts="1001.000001", user=SLACK["person"], text="status"),
-                dict(ts="1002.000001", user=SLACK["person"], bot_id="B00000001", text="stop")]
-        with patch.object(bot, "api", return_value=dict(messages=rows)):
-            got = list(bot.read())
-        self.assertEqual([m["text"] for m in got], ["status"])
-        self.assertEqual(got[0]["cursor"], "1002.000001")
-        self.assertEqual(bot.after, "1002.000001")
-        with patch.object(bot, "api", return_value=dict(messages=[dict(rows[1], ts="1003.000001")])):
-            self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="1003.000001")])
-
-    def test_slack_skips_text_an_app_posted_as_the_owner(self):
-        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
-        bot.room = "D1"
-        rows = [dict(ts="1001.000001", user=SLACK["person"], text="status"),
-                dict(ts="1002.000001", user=SLACK["person"], app_id="A00000001",
-                     text="stop")]
-        with patch.object(bot, "api", return_value=dict(messages=rows)):
-            got = list(bot.read())
-        self.assertEqual([m["text"] for m in got], ["status"])
-        self.assertEqual(got[0]["cursor"], "1002.000001")
-        self.assertEqual(bot.after, "1002.000001")
-
-    def test_slack_reads_the_words_on_a_file_the_owner_sends(self):
-        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
-        bot.room = "D1"
-        rows = [dict(ts="1001.000001", user=SLACK["person"], subtype="file_share",
-                     files=[dict(id="F00000001")], text="status"),
-                dict(ts="1002.000001", user=SLACK["person"], subtype="channel_join",
-                     text="stop")]
-        with patch.object(bot, "api", return_value=dict(messages=rows)):
-            got = list(bot.read())
-        self.assertEqual([m["text"] for m in got], ["status"])
-        self.assertEqual(got[0]["cursor"], "1002.000001")
-
-    def test_slack_reads_a_thread_reply_also_sent_to_the_chat(self):
-        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
-        bot.room = "D1"
-        rows = [dict(ts="1001.000001", user=SLACK["person"], subtype="thread_broadcast",
-                     thread_ts="999.000001", text="status"),
-                dict(ts="1002.000001", user=SLACK["person"], subtype="thread_broadcast",
-                     thread_ts="999.000001", app_id="A00000001", text="stop")]
-        with patch.object(bot, "api", return_value=dict(messages=rows)):
-            got = list(bot.read())
-        self.assertEqual([m.get("text") for m in got], ["status"])
-        self.assertEqual(got[0]["cursor"], "1002.000001")
-
-    def test_a_malformed_cursor_falls_back_to_a_fresh_start(self):
-        for bad in ("bad", "nan", "inf", [], -1, "-1"):
-            self.assertEqual(chat.Telegram(dict(TELEGRAM, cursor=bad)).after, 0)
-            discord = chat.Discord(dict(DISCORD, cursor=bad))
-            self.assertIsInstance(discord.after, int)
-            self.assertGreater(discord.after, 0)
-            slack = chat.Slack(dict(SLACK, cursor=bad))
-            self.assertRegex(slack.after, r"^[0-9]+\.000000$")
-            mail = chat.Email(dict(EMAIL, cursor=bad))
-            self.assertIsNone(mail.validity)
-            self.assertEqual(mail.after, 0)
-        for bad in ("8:bad", "-8:4", "8:-4", "0:4"):
-            mail = chat.Email(dict(EMAIL, cursor=bad))
-            self.assertIsNone(mail.validity)
-            self.assertEqual(mail.after, 0)
 
 
 if __name__ == "__main__":

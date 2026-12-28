@@ -210,19 +210,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     return null;
   } finally {
     try {
-      // Chrome refuses to close a tab while the person drags any tab. Try again shortly.
-      for (let tries = 1; !lease.closed; tries++) {
-        // Recheck at the last possible point. A changed tab also voids the sample.
-        if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
-        state.closing = true;
-        try {
-          await chrome.tabs.remove(tab.id);
-          lease.closed = true;
-        } catch (error) {
-          if (tries === 5) throw error;
-          await waitForTab(tab.id, 1000);
-        }
-      }
+      // Recheck at the last possible point. A changed tab also voids the sample.
+      if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
+      state.closing = true;
+      await chrome.tabs.remove(tab.id);
       if (owned.get(tab.id) !== state || (sampledPage && (!state.loaded || state.url !== sampledPage))) throw new Error();
     } finally {
       owned.delete(tab.id);
@@ -243,8 +234,7 @@ async function sample(profile, ticket) {
   const lease = {};
   const reading = await capture(profile, ticket, lease).catch(() => null);
   // The tab may also be gone because the person closed it or its window.
-  const open = lease.id !== undefined && lease.closed !== true &&
-    await chrome.tabs.get(lease.id).then(() => true, () => false);
+  const open = lease.id !== undefined && await chrome.tabs.get(lease.id).then(() => true, () => false);
   if (generation !== ticket) return "off";
   if (!open) await chrome.storage.session.remove([key, inc]);
   else if (lease.incognito) await chrome.storage.session.set({ [inc]: true }).catch(() => {});

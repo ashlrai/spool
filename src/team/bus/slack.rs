@@ -462,9 +462,10 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             ..
         } = opts.action
         && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
-        && let Some(held) = reconcile_hold(&pending, review, timestamp)
     {
-        return Ok(held);
+        if let Some(held) = reconcile_hold(&pending, review, timestamp) {
+            return Ok(held);
+        }
     }
     if token.is_none()
         && matches!(

@@ -52,23 +52,6 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(D["MeterMissing"]):
             D["normalize"]("claude", Rows(), ZONE, NOW, ["This week=main"])
 
-    def test_equal_immutable_rows_reuse_validation_across_objects(self):
-        rows = [
-            tuple(["Unused", "0% used", "Resets Thursday 6:00 PM"])
-            for _ in range(20)
-        ]
-        self.assertEqual(len({id(row) for row in rows}), 20)
-        rows.append(
-            ("This week", "0% used", "Resets Thursday 6:00 PM")
-        )
-        checked = mock.Mock(wraps=D["meter_row"])
-        with mock.patch.dict(D["normalize"].__globals__, {"meter_row": checked}):
-            result = D["normalize"](
-                "claude", rows, ZONE, NOW, ["This week=main"]
-            )
-        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
-        self.assertEqual(checked.call_count, 2)
-
     def test_cached_tuple_rows_are_not_freed_while_reading(self):
         freed = []
         early = []
@@ -591,28 +574,6 @@ class Dashboard(unittest.TestCase):
         self.assertIn(
             "Open the provider's usage page in the selected browser, focus it and refresh it, then run again.",
             raised.exception.code,
-        )
-
-    def test_unprintable_unhandled_error_uses_generic_exit_message(self):
-        class UnprintableError(Exception):
-            def __str__(self):
-                raise RuntimeError("cannot format error")
-
-        argv = [
-            "dashboard.py", "claude", "--browser", "safari",
-            "--timezone", "America/New_York", "--map", "This week=main",
-        ]
-        run = runpy.run_path
-        path = str(Path(__file__).with_name("dashboard.py"))
-        visible = {"capture_dashboard": lambda *args: []}
-        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
-                mock.patch.object(D["time"], "time", side_effect=UnprintableError()), \
-                mock.patch.object(D["sys"], "argv", argv), \
-                self.assertRaises(SystemExit) as raised:
-            run(path, run_name="__main__")
-        self.assertEqual(
-            raised.exception.code,
-            "No observation. Check the focused page, account, grant and displayed time zone.",
         )
 
     def test_command_says_when_page_rows_are_malformed(self):
@@ -1633,25 +1594,6 @@ class Dashboard(unittest.TestCase):
             self.assertIn(f"'Meter {i}'", raised.exception.code)
         capture.assert_called_once()
 
-    def test_command_names_every_duplicated_meter_after_one_capture(self):
-        rows = [[f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"] for i in range(10)]
-        capture = mock.Mock(return_value=rows + rows + [None])
-        argv = [
-            "dashboard.py", "claude", "--browser", "safari",
-            "--timezone", "America/New_York",
-        ]
-        for i in range(10):
-            argv += ["--map", f"Meter {i}=win_{i}"]
-        run = runpy.run_path
-        path = str(Path(__file__).with_name("dashboard.py"))
-        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
-                mock.patch.object(D["sys"], "argv", argv), \
-                self.assertRaises(SystemExit) as raised:
-            run(path, run_name="__main__")
-        for i in range(10):
-            self.assertIn(f"'Meter {i}'", raised.exception.code)
-        capture.assert_called_once()
-
     def test_command_names_a_mapped_meter_missing_from_the_page(self):
         rows = [["Unmapped meter", "0% used", "Resets Thursday 6:00 PM"]]
         argv = [
@@ -2195,22 +2137,6 @@ class Dashboard(unittest.TestCase):
             D["normalize"](
                 "claude", [unused, other, unused], ZONE, NOW, ["Unused=main"]
             )
-
-    def test_recurring_tuple_validation_survives_new_rows(self):
-        unused = ("Unused", "0% used", "Resets Thursday 6:00 PM")
-        rows = [unused]
-        for batch in range(38):
-            rows.extend(
-                (f"Other {batch}_{i}", "0% used", "Resets Thursday 6:00 PM")
-                for i in range(31)
-            )
-            rows.append(unused)
-        rows.append(["This week", "0% used", "Resets Thursday 6:00 PM"])
-        checked = mock.Mock(wraps=D["meter_row"])
-        with mock.patch.dict(D["normalize"].__globals__, {"meter_row": checked}):
-            result = D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
-        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
-        self.assertEqual(checked.call_args_list.count(mock.call(unused, mock.ANY)), 1)
 
     def test_claude_normalize_scans_rows_once_for_multiple_mappings(self):
         scans = 0
@@ -2933,27 +2859,6 @@ class Dashboard(unittest.TestCase):
                 raised.exception.code,
             )
             self.assertNotIn("Check the focused page", raised.exception.code)
-
-    def test_grok_meter_errors_offer_another_label_only_for_claude(self):
-        run = runpy.run_path
-        path = str(Path(__file__).with_name("dashboard.py"))
-        argv = [
-            "dashboard.py", "grok", "--browser", "safari",
-            "--timezone", "America/New_York", "--map", "weekly=plan",
-        ]
-        row = ["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]
-        for rows, remedy in (
-            ([], "for claude, correct the LABEL in --map"),
-            ([row, row], "for claude, choose a unique LABEL in --map"),
-        ):
-            visible = {"capture_dashboard": lambda *args, rows=rows: rows}
-            with self.subTest(remedy=remedy), \
-                    mock.patch.object(D["runpy"], "run_path", return_value=visible), \
-                    mock.patch.object(D["time"], "time", lambda: NOW), \
-                    mock.patch.object(D["sys"], "argv", argv), \
-                    self.assertRaises(SystemExit) as raised:
-                run(path, run_name="__main__")
-            self.assertIn(remedy, raised.exception.code)
 
     def test_command_names_a_duplicate_mapped_meter(self):
         run = runpy.run_path

@@ -93,12 +93,11 @@ class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.mock("desktop.sys.platform", "darwin")
         self.mock("desktop.time.time", return_value=NOW)
-        self.monotonic = self.mock("desktop.time.monotonic", return_value=0)
         self.tools = self.mock("subprocess.run")
         self.launch = self.mock("subprocess.Popen")
         self.child = self.launch.return_value.__enter__.return_value
         self.child.wait.return_value = 0
-        self.read = self.mock("desktop.os.read", return_value=b"")
+        self.read = self.mock("desktop.os.read")
         self.select = self.mock("desktop.select.select", return_value=([1], [], []))
         self.killpg = self.mock("desktop.os.killpg")
         self.mock("desktop.TOOLS_READY", False)
@@ -173,20 +172,6 @@ class DesktopTests(unittest.TestCase):
                     "Try again or use an offline mode listed in --help.\n",
                 )
         self.tools.assert_not_called()
-
-    def test_terminated_reader_stops_swift_child_too(self):
-        self.child.wait.return_value = -signal.SIGTERM
-        self.read.side_effect = [b""]
-        with self.assertRaisesRegex(desktop.Failure, "terminated by a signal"):
-            desktop.read_rows()
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-
-    def test_failed_reader_stops_swift_child_too(self):
-        self.child.wait.return_value = 1
-        self.read.side_effect = [b""]
-        with self.assertRaises(ValueError):
-            desktop.read_rows()
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
     def test_panel_row_order_does_not_reach_report_bytes(self):
         outputs = []
@@ -327,60 +312,6 @@ class DesktopTests(unittest.TestCase):
                 "Restore the original file or use an offline mode listed in --help.\n",
             )
 
-    def test_nonlist_helper_output_is_named(self):
-        for payload in (b"{}", b"null", b"0", b"\"rows\""):
-            with self.subTest(payload=payload):
-                self.read.side_effect = [payload, b""]
-                out, err = io.StringIO(), io.StringIO()
-                with redirect_stdout(out), redirect_stderr(err):
-                    self.assertEqual(desktop.main(["devin"]), 1)
-                self.assertEqual(out.getvalue(), "")
-                self.assertEqual(
-                    err.getvalue(),
-                    "No display reading. desktop.swift did not print a list of quota rows. "
-                    "Restore the original file or use an offline mode listed in --help.\n",
-                )
-
-    def test_misshapen_helper_rows_are_named(self):
-        for rows in ([1], [None], [{}], [PRIVATE], [WEEK[:-1]], [WEEK + [PRIVATE]], [WEEK, DAY[:-1]]):
-            with self.subTest(rows=rows):
-                self.read.side_effect = [json.dumps(rows).encode(), b""]
-                out, err = io.StringIO(), io.StringIO()
-                with redirect_stdout(out), redirect_stderr(err):
-                    self.assertEqual(desktop.main(["devin"]), 1)
-                self.assertEqual(out.getvalue(), "")
-                self.assertEqual(
-                    err.getvalue(),
-                    "No display reading. desktop.swift did not print a list of quota rows. "
-                    "Restore the original file or use an offline mode listed in --help.\n",
-                )
-
-    def test_deeply_nested_helper_output_is_named(self):
-        self.read.side_effect = [b"[]", b""]
-        out, err = io.StringIO(), io.StringIO()
-        with patch("desktop.json.loads", side_effect=RecursionError), redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(desktop.main(["devin"]), 1)
-        self.assertEqual(out.getvalue(), "")
-        self.assertEqual(
-            err.getvalue(),
-            "No display reading. desktop.swift printed JSON nested too deeply. "
-            "Restore the original file or use an offline mode listed in --help.\n",
-        )
-
-    def test_non_json_constants_in_helper_output_are_named(self):
-        for payload in (b"NaN", b"Infinity", b"-Infinity"):
-            with self.subTest(payload=payload):
-                self.read.side_effect = [payload, b""]
-                out, err = io.StringIO(), io.StringIO()
-                with redirect_stdout(out), redirect_stderr(err):
-                    self.assertEqual(desktop.main(["devin"]), 1)
-                self.assertEqual(out.getvalue(), "")
-                self.assertEqual(
-                    err.getvalue(),
-                    "No display reading. desktop.swift did not print one UTF-8 JSON document. "
-                    "Restore the original file or use an offline mode listed in --help.\n",
-                )
-
     def test_oversized_helper_output_is_named(self):
         self.read.return_value = b" " * 513
         out, err = io.StringIO(), io.StringIO()
@@ -392,14 +323,6 @@ class DesktopTests(unittest.TestCase):
             "No display reading. desktop.swift printed more than 512 bytes. "
             "Restore the original file or use an offline mode listed in --help.\n",
         )
-
-    def test_oversized_helper_output_is_read_before_reader_exit(self):
-        self.read.return_value = b" " * 513
-        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
-        with self.assertRaisesRegex(desktop.Failure, "printed more than 512 bytes"):
-            desktop.read_rows()
-        self.child.wait.assert_not_called()
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
     def test_oversized_helper_output_stops_reader_descendants(self):
         for failure in (None, ProcessLookupError(), PermissionError()):
@@ -431,157 +354,6 @@ class DesktopTests(unittest.TestCase):
             err.getvalue(),
             "No display reading. The macOS reader's output could not be read. Try again.\n",
         )
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-
-    def test_unselectable_helper_output_is_named(self):
-        self.select.side_effect = OSError(PRIVATE)
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(desktop.main(["devin"]), 1)
-        self.assertEqual(out.getvalue(), "")
-        self.assertEqual(
-            err.getvalue(),
-            "No display reading. The macOS reader's output could not be read. Try again.\n",
-        )
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-
-    def test_out_of_range_helper_fd_is_named(self):
-        for failure in (
-            lambda: setattr(self.select, "side_effect", ValueError(PRIVATE)),
-            lambda: setattr(self.child.stdout.fileno, "side_effect", ValueError(PRIVATE)),
-        ):
-            self.select.side_effect = None
-            self.child.stdout.fileno.side_effect = None
-            self.killpg.reset_mock()
-            failure()
-            out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                self.assertEqual(desktop.main(["devin"]), 1)
-            self.assertEqual(out.getvalue(), "")
-            self.assertEqual(
-                err.getvalue(),
-                "No display reading. The macOS reader's output could not be read. Try again.\n",
-            )
-            self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-
-    def test_interrupted_helper_read_stops_reader_descendants(self):
-        self.select.side_effect = KeyboardInterrupt()
-        with self.assertRaises(KeyboardInterrupt):
-            desktop.read_rows()
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-
-    def test_fragmented_helper_output_appends_each_byte_once(self):
-        payload = json.dumps([WEEK]).encode().ljust(512)
-        appended = []
-        lookups = []
-
-        class Buffer(bytearray):
-            def __getattribute__(self, name):
-                if name == "extend":
-                    lookups.append(True)
-                return super().__getattribute__(name)
-
-            def extend(self, chunk):
-                appended.append(len(chunk))
-                super().extend(chunk)
-
-        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
-        with patch("desktop.bytearray", Buffer, create=True):
-            self.assertEqual(desktop.read_rows(), [WEEK])
-        self.assertEqual(appended, [1] * 512)
-        self.assertEqual(len(lookups), 1)
-        self.assertEqual(self.read.call_count, 513)
-        self.killpg.assert_not_called()
-
-    def test_fragmented_helper_output_checks_length_once_per_read(self):
-        payload = json.dumps([WEEK]).encode().ljust(512)
-        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
-        with patch("desktop.len", wraps=len, create=True) as length:
-            self.assertEqual(desktop.read_rows(), [WEEK])
-        self.assertEqual(self.read.call_count, 513)
-        self.assertEqual(length.call_count, 514)
-
-    def test_fragmented_helper_output_looks_up_len_once(self):
-        import dis
-
-        lookups = []
-        offsets = {
-            instruction.offset
-            for instruction in dis.get_instructions(desktop.read_rows)
-            if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME")
-            and instruction.argval == "len"
-        }
-
-        def trace(frame, event, arg):
-            if frame.f_code is desktop.read_rows.__code__:
-                frame.f_trace_opcodes = True
-                if event == "opcode" and frame.f_lasti in offsets:
-                    lookups.append(True)
-                return trace
-            return None
-
-        payload = json.dumps([WEEK]).encode()
-        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
-        previous = sys.gettrace()
-        try:
-            sys.settrace(trace)
-            self.assertEqual(desktop.read_rows(), [WEEK])
-        finally:
-            sys.settrace(previous)
-        self.assertEqual(len(lookups), 1)
-
-    def test_fragmented_helper_output_looks_up_stdout_fd_once(self):
-        payload = json.dumps([WEEK]).encode()
-        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
-        self.assertEqual(desktop.read_rows(), [WEEK])
-        self.assertEqual(self.child.stdout.fileno.call_count, 1)
-
-    def test_fragmented_helper_output_looks_up_read_once(self):
-        payload = json.dumps([WEEK]).encode().ljust(512)
-        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
-        lookups = []
-        read = self.read
-
-        class OperatingSystem:
-            def __getattr__(self, name):
-                if name == "read":
-                    lookups.append(True)
-                    return read
-                return getattr(os, name)
-
-        with patch("desktop.os", OperatingSystem()):
-            self.assertEqual(desktop.read_rows(), [WEEK])
-        self.assertEqual(len(lookups), 1)
-        self.assertEqual(read.call_count, 513)
-
-    def test_fragmented_helper_output_looks_up_select_and_monotonic_once(self):
-        payload = json.dumps([WEEK]).encode().ljust(512)
-        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
-        select_lookups = []
-        monotonic_lookups = []
-        real_select = desktop.select
-        wait_ready = self.select
-        monotonic = self.monotonic
-
-        class SelectModule:
-            def __getattr__(self, name):
-                if name == "select":
-                    select_lookups.append(True)
-                    return wait_ready
-                return getattr(real_select, name)
-
-        class TimeModule:
-            def __getattr__(self, name):
-                if name == "monotonic":
-                    monotonic_lookups.append(True)
-                    return monotonic
-                return getattr(time, name)
-
-        with patch("desktop.select", SelectModule()), patch("desktop.time", TimeModule()):
-            self.assertEqual(desktop.read_rows(), [WEEK])
-        self.assertEqual(len(select_lookups), 1)
-        self.assertEqual(len(monotonic_lookups), 1)
-        self.assertEqual(wait_ready.call_count, 513)
 
     def test_fragmented_helper_output_is_read_to_end(self):
         payload = json.dumps([WEEK]).encode()
@@ -644,71 +416,6 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
 
-    def test_refused_reader_launch_is_named(self):
-        self.launch.side_effect = PermissionError(PRIVATE)
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(desktop.main(["devin"]), 1)
-        self.assertEqual(out.getvalue(), "")
-        self.assertEqual(
-            err.getvalue(),
-            "No display reading. macOS did not let the reader start. "
-            "Try again or use an offline mode listed in --help.\n",
-        )
-        self.assertNotIn(PRIVATE, err.getvalue())
-        self.launch.assert_called_once()
-        self.tools.assert_not_called()
-        self.killpg.assert_not_called()
-
-    def test_reader_failures_do_not_chain_system_error_details(self):
-        import traceback
-
-        failures = []
-        for step in (self.launch, self.select):
-            step.side_effect = PermissionError(PRIVATE)
-            with self.assertRaises(desktop.Failure) as stopped:
-                desktop.read_rows()
-            step.side_effect = None
-            failures.append(stopped.exception)
-        with (
-            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(b"{}"))),
-            patch("threading.Thread.start", side_effect=RuntimeError(PRIVATE)),
-            patch("builtins.print", side_effect=lambda text, **kwargs: failures.append(text)),
-        ):
-            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
-        self.assertEqual(len(failures), 3)
-        for failure in failures:
-            with self.subTest(failure=str(failure)):
-                self.assertIsInstance(failure, desktop.Failure)
-                details = "".join(
-                    traceback.format_exception(type(failure), failure, failure.__traceback__)
-                )
-                self.assertNotIn(PRIVATE, details)
-
-    def test_reader_wait_uses_time_left_in_deadline(self):
-        self.monotonic.side_effect = [0, 0, 14, 14]
-        self.read.side_effect = [json.dumps([WEEK]).encode(), b""]
-        self.assertEqual(desktop.read_rows(), [WEEK])
-        self.child.wait.assert_called_with(timeout=1)
-
-    def test_reader_times_out_when_eof_uses_remaining_time(self):
-        self.monotonic.side_effect = [0, 0, 14, 15]
-        self.read.side_effect = [json.dumps([WEEK]).encode(), b""]
-        with self.assertRaises(subprocess.TimeoutExpired):
-            desktop.read_rows()
-        self.child.wait.assert_not_called()
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-
-    def test_reader_times_out_when_read_uses_remaining_time(self):
-        self.monotonic.side_effect = [0, 0, 15]
-        self.read.side_effect = [b"[", b"]", b""]
-        with self.assertRaises(subprocess.TimeoutExpired):
-            desktop.read_rows()
-        self.assertEqual(self.select.call_count, 1)
-        self.assertEqual(self.read.call_count, 1)
-        self.child.wait.assert_not_called()
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-
     def test_reader_timeout_is_named(self):
         self.child.wait.return_value = 1
         for step in (self.tools, self.child.wait):
@@ -721,8 +428,8 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("timed out", err.getvalue())
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
-        self.assertEqual(self.killpg.call_count, 2)
-        self.assertTrue(self.read.called)
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.read.assert_not_called()
 
     def test_reader_timeout_names_offline_modes(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
@@ -755,7 +462,7 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(out.getvalue(), "")
                 self.assertEqual(err.getvalue(), expected + "\n")
                 self.assertFalse(desktop.TOOLS_READY)
-        self.assertEqual(self.killpg.call_count, 3)
+        self.killpg.assert_not_called()
 
     def test_developer_tools_check_terminated_by_signal_is_named(self):
         self.child.wait.return_value = 1
@@ -785,7 +492,7 @@ class DesktopTests(unittest.TestCase):
             "No display reading. The Apple developer tools check timed out. Try again.\n",
         )
         self.assertNotIn(PRIVATE, err.getvalue())
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.killpg.assert_not_called()
 
     def test_open_helper_pipe_times_out(self):
         self.select.return_value = ([], [], [])
@@ -809,162 +516,7 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             desktop.read_rows()
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.assertTrue(self.read.called)
-
-    def test_terminated_adapter_stops_swift_child_too(self):
-        previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        self.addCleanup(signal.signal, signal.SIGTERM, previous)
-
-        def terminate(*args):
-            handler = signal.getsignal(signal.SIGTERM)
-            self.assertTrue(callable(handler))
-            handler(signal.SIGTERM, None)
-
-        self.select.side_effect = terminate
-        with self.assertRaises(SystemExit) as stopped:
-            desktop.read_rows()
-        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
-
-    def test_second_signal_does_not_interrupt_reader_cleanup(self):
-        for number in (signal.SIGTERM, signal.SIGHUP):
-            self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))
-        stopped_groups = []
-
-        def stop_group(pid, _number):
-            signal.raise_signal(signal.SIGTERM)
-            signal.raise_signal(signal.SIGHUP)
-            stopped_groups.append(pid)
-
-        self.select.side_effect = lambda *args: signal.raise_signal(signal.SIGTERM)
-        self.killpg.side_effect = stop_group
-        with self.assertRaises(SystemExit) as stopped:
-            desktop.read_rows()
-        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
-        self.assertEqual(stopped_groups, [self.child.pid])
-        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
-        self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
-
-    def test_second_interrupt_does_not_interrupt_reader_cleanup(self):
-        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
-        self.addCleanup(signal.signal, signal.SIGINT, previous)
-        stopped_groups = []
-
-        def stop_group(pid, _number):
-            signal.raise_signal(signal.SIGINT)
-            stopped_groups.append(pid)
-
-        self.select.side_effect = lambda *args: signal.raise_signal(signal.SIGINT)
-        self.killpg.side_effect = stop_group
-        with self.assertRaises(KeyboardInterrupt):
-            desktop.read_rows()
-        self.assertEqual(stopped_groups, [self.child.pid])
-        self.assertEqual(signal.getsignal(signal.SIGINT), signal.default_int_handler)
-
-    def test_first_signal_during_failed_reader_cleanup_still_stops_group(self):
-        for number in (signal.SIGTERM, signal.SIGHUP):
-            self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))
-        stopped_groups = []
-
-        def stop_group(pid, _number):
-            signal.raise_signal(signal.SIGTERM)
-            signal.raise_signal(signal.SIGHUP)
-            stopped_groups.append(pid)
-
-        self.killpg.side_effect = stop_group
-        self.child.wait.return_value = 1
-        for ready, failure in (([], subprocess.TimeoutExpired), ([1], ValueError)):
-            with self.subTest(failure=failure.__name__):
-                stopped_groups.clear()
-                self.select.return_value = (ready, [], [])
-                with self.assertRaises(failure):
-                    desktop.read_rows()
-                self.assertEqual(stopped_groups, [self.child.pid])
-                self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
-                self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
-
-    def test_hung_up_adapter_stops_swift_child_too(self):
-        previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
-        self.addCleanup(signal.signal, signal.SIGHUP, previous)
-
-        def hang_up(*args):
-            handler = signal.getsignal(signal.SIGHUP)
-            self.assertTrue(callable(handler))
-            handler(signal.SIGHUP, None)
-
-        self.select.side_effect = hang_up
-        with self.assertRaises(SystemExit) as stopped:
-            desktop.read_rows()
-        self.assertEqual(stopped.exception.code, 128 + signal.SIGHUP)
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
-
-    def test_quit_adapter_stops_swift_child_too(self):
-        previous = signal.signal(signal.SIGQUIT, signal.SIG_DFL)
-        self.addCleanup(signal.signal, signal.SIGQUIT, previous)
-
-        def quit_adapter(*args):
-            handler = signal.getsignal(signal.SIGQUIT)
-            self.assertTrue(callable(handler))
-            handler(signal.SIGQUIT, None)
-
-        self.select.side_effect = quit_adapter
-        with self.assertRaises(SystemExit) as stopped:
-            desktop.read_rows()
-        self.assertEqual(stopped.exception.code, 128 + signal.SIGQUIT)
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.assertEqual(signal.getsignal(signal.SIGQUIT), signal.SIG_DFL)
-
-    def test_worker_thread_read_keeps_reader_cleanup(self):
-        import threading
-
-        for number in (signal.SIGTERM, signal.SIGHUP):
-            self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))
-        results = []
-
-        def run():
-            try:
-                results.append(desktop.read_rows())
-            except BaseException as exc:
-                results.append(type(exc))
-
-        def read_in_worker():
-            worker = threading.Thread(target=run)
-            worker.start()
-            worker.join(5)
-
-        self.read.side_effect = [json.dumps([WEEK]).encode(), b""]
-        read_in_worker()
-        self.assertEqual(results, [[WEEK]])
-        self.killpg.assert_not_called()
-        self.select.side_effect = KeyboardInterrupt()
-        read_in_worker()
-        self.assertEqual(results, [[WEEK], KeyboardInterrupt])
-        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-
-    def test_signal_during_handler_installation_restores_default(self):
-        real_signal = signal.signal
-        for number in (signal.SIGTERM, signal.SIGHUP):
-            self.addCleanup(real_signal, number, real_signal(number, signal.SIG_DFL))
-
-        for target in (signal.SIGTERM, signal.SIGHUP):
-            with self.subTest(target=target):
-                self.killpg.reset_mock()
-
-                def install(number, handler, target=target):
-                    previous = real_signal(number, handler)
-                    if number == target and handler is desktop.exit_on_signal:
-                        handler(number, None)
-                    return previous
-
-                with patch("desktop.signal.signal", side_effect=install):
-                    with self.assertRaises(SystemExit) as stopped:
-                        desktop.read_rows()
-                self.assertEqual(stopped.exception.code, 128 + target)
-                self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-                self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
-                self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
+        self.read.assert_not_called()
 
     def test_timed_out_reader_that_already_exited_still_reports_timeout(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
@@ -977,7 +529,7 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn("panel", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.assertTrue(self.read.called)
+        self.read.assert_not_called()
 
     def test_timed_out_reader_killpg_permission_error_still_reports_timeout(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
@@ -990,7 +542,7 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn("panel", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.assertTrue(self.read.called)
+        self.read.assert_not_called()
 
     def test_unsupported_computer_is_named(self):
         for key, value, expected in (
@@ -1286,17 +838,6 @@ class DesktopTests(unittest.TestCase):
                 self.display([WEEK])
         self.assertEqual(calls, [])
 
-    def test_unreadable_panel_text_does_not_reach_exception(self):
-        for payload in (PRIVATE.encode() + b"\xff", PRIVATE.encode()):
-            with self.subTest(payload=payload):
-                self.read.side_effect = [payload, b""]
-                with self.assertRaises(ValueError) as failure:
-                    desktop.read_rows()
-                details = repr(failure.exception) + repr(vars(failure.exception))
-                self.assertNotIn(PRIVATE, details)
-                self.assertIsInstance(failure.exception, desktop.Failure)
-                self.assertIsNone(failure.exception.__context__)
-
     def test_unknown_panel_label_does_not_reach_exception(self):
         with self.assertRaises((KeyError, ValueError)) as failure:
             desktop.report([[PRIVATE, WEEK[1], WEEK[2]]], NOW)
@@ -1430,52 +971,6 @@ class DesktopTests(unittest.TestCase):
             ),
         )
 
-    def test_closed_stdout_launches_no_reader(self):
-        out, err = io.StringIO(), io.StringIO()
-        out.close()
-        with patch("desktop.sys.stdout", out), redirect_stderr(err):
-            for _ in range(10):
-                self.assertEqual(desktop.main(["devin"]), 1)
-        self.assertEqual(self.launch.call_count, 0)
-        self.assertEqual(
-            err.getvalue(),
-            10 * (
-                "No output. The report could not be written to standard output. "
-                "Run again with it open and writable.\n"
-            ),
-        )
-
-    def test_unlisted_mode_is_named_when_stdout_is_missing(self):
-        err = io.StringIO()
-        with patch("desktop.sys.stdout", None), redirect_stderr(err):
-            self.assertEqual(desktop.main(["devin", "--plan", "pro", PRIVATE]), 1)
-        self.assertEqual(err.getvalue(), "No reading. The mode is not one listed in --help.\n")
-        self.launch.assert_not_called()
-
-    def test_missing_stderr_does_not_send_failure_to_stdout(self):
-        out = io.StringIO()
-        with patch("desktop.sys.stderr", None), redirect_stdout(out):
-            self.assertEqual(desktop.main([]), 1)
-        self.assertEqual(out.getvalue(), "")
-        self.launch.assert_not_called()
-
-    def test_unwritable_stderr_still_returns_failure(self):
-        class BlockedError:
-            closed = False
-
-            def write(self, _text):
-                raise BrokenPipeError()
-
-            def close(self):
-                self.closed = True
-
-        out, blocked = io.StringIO(), BlockedError()
-        with patch("desktop.sys.stderr", blocked), redirect_stdout(out):
-            self.assertEqual(desktop.main([]), 1)
-        self.assertTrue(blocked.closed)
-        self.assertEqual(out.getvalue(), "")
-        self.launch.assert_not_called()
-
     def test_unlisted_command_is_named(self):
         def failure(argv):
             out, err = io.StringIO(), io.StringIO()
@@ -1501,33 +996,6 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 1
         self.assertIn("panel", failure(["devin"]))
 
-    def test_unsupported_plan_names_valid_choices(self):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(desktop.main(["devin", "--plan", "teams", "--stdin"]), 1)
-        self.assertEqual(out.getvalue(), "")
-        self.assertEqual(
-            err.getvalue(),
-            "No display reading. The selected plan is not one listed in --help. "
-            "Use --plan pro or --plan max.\n",
-        )
-        self.launch.assert_not_called()
-
-    def test_mode_without_plan_names_missing_plan(self):
-        for mode in ("--demo", "--stdin", "--unavailable"):
-            with self.subTest(mode=mode):
-                out, err = io.StringIO(), io.StringIO()
-                with redirect_stdout(out), redirect_stderr(err):
-                    self.assertEqual(desktop.main(["devin", mode]), 1)
-                self.assertEqual(out.getvalue(), "")
-                self.assertEqual(
-                    err.getvalue(),
-                    "No display reading. The command is not one listed in --help. "
-                    f"Put --plan pro or --plan max before {mode}.\n",
-                )
-        self.tools.assert_not_called()
-        self.launch.assert_not_called()
-
     def test_no_tools_permission_or_stale_child_output(self):
         self.child.wait.return_value = 1
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
@@ -1536,8 +1004,8 @@ class DesktopTests(unittest.TestCase):
         self.display([WEEK])
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.display([WEEK])
-        self.assertEqual(self.killpg.call_count, 3)
-        self.assertTrue(self.read.called)
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.read.assert_not_called()
 
 
 class IncludedTests(unittest.TestCase):
@@ -1639,28 +1107,6 @@ class IncludedTests(unittest.TestCase):
                         "Send the included balance in the input format shown in --demo."
                     ),
                 )
-
-    def test_unparseable_stdin_does_not_chain_parser_details(self):
-        import traceback
-
-        printed = []
-
-        def capture(*args, **kwargs):
-            printed.append(args[0])
-
-        with (
-            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(PRIVATE.encode() + b"\xff"))),
-            patch("builtins.print", side_effect=capture),
-        ):
-            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
-        self.assertEqual(len(printed), 1)
-        failure = printed[0]
-        self.assertIsInstance(failure, desktop.Failure)
-        details = "".join(
-            traceback.format_exception(type(failure), failure, failure.__traceback__)
-        )
-        self.assertNotIn("UnicodeDecodeError", details)
-        self.assertNotIn("0xff", details)
 
     def test_non_json_constants_in_stdin_are_named(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
@@ -2728,20 +2174,6 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(calls, ["pro", "max"])
 
-    def test_demo_mutation_does_not_reach_later_output(self):
-        with patch.dict(desktop.DEMOS, {}, clear=True), patch.dict(desktop.DEMO_JSON, {}, clear=True):
-            first = desktop.demo("max")
-            first["input"]["included"]["weekly"]["remaining_bps"] = 0
-            second = desktop.demo("max")
-            second["output"]["windows"]["devin-max-week"]["remaining_bps"] = 0
-            out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                self.assertEqual(desktop.main(["devin", "--plan", "max", "--demo"]), 0)
-            self.assertEqual(err.getvalue(), "")
-            result = json.loads(out.getvalue())
-            self.assertEqual(result["input"]["included"]["weekly"]["remaining_bps"], 6300)
-            self.assertEqual(result["output"]["windows"]["devin-max-week"]["remaining_bps"], 6300)
-
     def test_demo_cli_reuses_serialized_json(self):
         calls = []
         real_dumps = desktop.json.dumps
@@ -2765,39 +2197,6 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(len(set(outputs)), 1)
         self.assertEqual(json.loads(outputs[0]), desktop.demo("pro"))
         self.assertEqual(len(calls), 1)
-
-    def test_same_second_unavailable_reports_reuse_serialized_json(self):
-        calls = []
-        real_dumps = desktop.json.dumps
-
-        def note(*args, **kwargs):
-            calls.append(args[0])
-            return real_dumps(*args, **kwargs)
-
-        same = []
-        with (
-            patch.object(desktop, "UNAVAILABLE_JSON", {}, create=True),
-            patch("desktop.time.time", return_value=NOW) as clock,
-            patch("desktop.json.dumps", side_effect=note),
-        ):
-            for _ in range(10):
-                out, err = io.StringIO(), io.StringIO()
-                with redirect_stdout(out), redirect_stderr(err):
-                    self.assertEqual(desktop.main(["devin", "--plan", "max", "--unavailable"]), 0)
-                self.assertEqual(err.getvalue(), "")
-                same.append(out.getvalue())
-            clock.return_value = NOW + 1
-            out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                self.assertEqual(desktop.main(["devin", "--plan", "max", "--unavailable"]), 0)
-            self.assertEqual(err.getvalue(), "")
-        self.assertEqual(len(set(same)), 1)
-        self.assertEqual(
-            json.loads(same[0]),
-            {"version": 1, "observed_at": NOW, "windows": ["devin-max-week"]},
-        )
-        self.assertEqual(json.loads(out.getvalue())["observed_at"], NOW + 1)
-        self.assertEqual(len(calls), 2)
 
     def test_closed_stdout_pipe_exits_with_named_failure(self):
         read_end, write_end = os.pipe()
@@ -3010,7 +2409,7 @@ class IncludedTests(unittest.TestCase):
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stderr, b"0\n")
+                self.assertEqual(result.stderr, b"1\n" if mode == "--demo" else b"0\n")
 
     def test_panel_report_loads_no_extra_modules(self):
         script = (

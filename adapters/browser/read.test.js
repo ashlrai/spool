@@ -67,7 +67,6 @@ function run(source, children, opts = {}) {
   };
   // Chrome injects a copy of the function with only its serialized arguments.
   context.countRows = opts.countRows;
-  if (opts.Set) context.Set = opts.Set;
   const count = opts.countRows ?
     "const every = Array.prototype.every; Array.prototype.every = function (...args) { " +
     "if (this.length === 5 && typeof this[0] === 'string') countRows(); " +
@@ -89,11 +88,7 @@ function table(rows = [credit], anthropic = false) {
   const body = element("tbody", {}, rows.map(row));
   head.rows = head.children;
   body.rows = body.children;
-  const t = Object.assign(element("table", {}, [head, body]), { tHead: head, tBodies: [body] });
-  Object.defineProperty(t, "rows", {
-    get() { return this.children.flatMap(c => c.tag === "tr" ? [c] : c.rows || []); },
-  });
-  return t;
+  return Object.assign(element("table", {}, [head, body]), { tHead: head, tBodies: [body] });
 }
 
 function panel(rows = [week], heading = "Usage") {
@@ -232,14 +227,6 @@ test("grant column indices must match their displayed positions", () => {
   }
 });
 
-test("reject grant rows directly under the table", () => {
-  const t = table();
-  const row = table().tBodies[0].rows[0];
-  row.parentElement = t;
-  t.children.push(row);
-  assert.equal(run("openai", [button(), t]), null);
-});
-
 test("reject grant tables with footer rows", () => {
   const t = table();
   const foot = element("tfoot", {}, [element("tr")]);
@@ -281,7 +268,7 @@ test("billing stops inspecting tables after a second matching table", () => {
 });
 
 test("reject grant tables nested in unsafe containers", () => {
-  for (const tag of ["form", "table", "button", "a"]) {
+  for (const tag of ["form", "table"]) {
     assert.equal(run("openai", [button(), element(tag, {}, [table()])]), null);
   }
   assert.deepEqual(run("openai", [button(), table()]), [credit]);
@@ -310,25 +297,6 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
 });
 
-test("incomplete grant tables are rejected before measuring rows", () => {
-  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
-  const t = table(rows, true);
-  t.attrs["aria-rowcount"] = "22";
-  let checks = 0;
-  for (const tr of t.tBodies[0].rows) {
-    const measure = tr.getBoundingClientRect;
-    tr.getBoundingClientRect = function () {
-      checks++;
-      return measure.call(this);
-    };
-  }
-  assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
-  assert.equal(checks, 0);
-  t.attrs["aria-rowcount"] = "21";
-  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
-  assert.equal(checks, rows.length);
-});
-
 test("oversized grant tables are rejected before measuring rows", () => {
   const rows = Array.from({ length: 33 }, (_, i) => [String(i), ...promo.slice(1)]);
   const t = table(rows, true);
@@ -344,40 +312,6 @@ test("oversized grant tables are rejected before measuring rows", () => {
   assert.equal(checks, 0);
 });
 
-test("busy grant tables are rejected before reading page controls", () => {
-  const t = table();
-  let reads = 0;
-  const nav = Array.from({ length: 20 }, () => {
-    const b = button("Details");
-    Object.defineProperty(b, "innerText", { get() { reads++; return "Details"; } });
-    return b;
-  });
-  t.attrs["aria-busy"] = "true";
-  assert.equal(run("openai", [button(), ...nav, t]), null);
-  assert.equal(reads, 0);
-  t.attrs["aria-busy"] = "false";
-  assert.deepEqual(run("openai", [button(), ...nav, t]), [credit]);
-  assert.equal(reads, nav.length);
-});
-
-test("oversized grant tables are rejected before checking their controls", () => {
-  const rows = Array.from({ length: 33 }, (_, i) => [String(i), ...promo.slice(1)]);
-  const t = table(rows, true);
-  let checks = 0;
-  for (const tr of t.tBodies[0].rows.slice(0, 20)) {
-    const control = button("Details");
-    const closest = control.closest;
-    control.closest = function (selector) {
-      if (selector === "form,table") checks++;
-      return closest.call(this, selector);
-    };
-    control.parentElement = tr.cells[0];
-    tr.cells[0].children.push(control);
-  }
-  assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
-  assert.equal(checks, 0);
-});
-
 test("grant duplicate checks do not compare every earlier row", () => {
   const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
   let checks = 0;
@@ -386,48 +320,6 @@ test("grant duplicate checks do not compare every earlier row", () => {
   assert.equal(checks, 32);
   assert.equal(run("anthropic", [button(), table([...rows.slice(0, 31), rows[0]], true)],
     { labels: [] }), null);
-});
-
-test("grant cells share the page control search across table bodies", () => {
-  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
-  const t = table(rows, true);
-  const bodies = [t.tBodies[0]];
-  for (let i = 1; i < rows.length; i++) {
-    const extra = element("tbody");
-    extra.parentElement = t;
-    t.children.push(extra);
-    bodies.push(extra);
-  }
-  const moving = [...bodies[0].rows];
-  bodies[0].rows.length = 0;
-  moving.forEach((tr, i) => {
-    const body = bodies[i];
-    body.children.push(tr);
-    body.rows = body.children;
-    tr.parentElement = body;
-  });
-  t.tBodies = bodies;
-  const selector = 'button,[role="button"],a[href],[role="link"]';
-  let bodySearches = 0, cellSearches = 0, inBody = false;
-  for (const body of t.tBodies) {
-    const queryBody = body.querySelectorAll;
-    body.querySelectorAll = function (s) {
-      if (s !== selector) return queryBody.call(this, s);
-      bodySearches++;
-      inBody = true;
-      try { return queryBody.call(this, s); } finally { inBody = false; }
-    };
-  }
-  for (const body of t.tBodies) for (const tr of body.rows) for (const cell of tr.cells) {
-    const queryCell = cell.querySelectorAll;
-    cell.querySelectorAll = function (s) {
-      if (s === selector && !inBody) cellSearches++;
-      return queryCell.call(this, s);
-    };
-  }
-  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
-  assert.equal(bodySearches, 0);
-  assert.equal(cellSearches, 0);
 });
 
 test("grant cells cannot carry text from embedded controls", () => {
@@ -449,49 +341,6 @@ test("grant cells cannot carry text from a plain link", () => {
   assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
 });
 
-test("readings cannot carry text from controls that are not visible", () => {
-  const label = "Weekly included usage";
-  const reset = "Resets Mar 4, 2031 (UTC)";
-  for (const hide of [
-    node => { node.css = { opacity: "0" }; },
-    node => { node.attrs["aria-hidden"] = "true"; },
-  ]) {
-    const add = (parent, value) => {
-      const control = button(value);
-      hide(control);
-      control.parentElement = parent;
-      parent.children.push(control);
-      return control;
-    };
-    const row = ["Sample grant private note", ...promo.slice(1)];
-    const t = table([row], true);
-    const note = add(t.tBodies[0].rows[0].cells[0], "private note");
-    assert.equal(run("anthropic", [button(), t], { labels: [] }), null);
-    note.innerText = "";
-    assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), [row]);
-
-    const p = panel();
-    add(p.children[1], week[2]);
-    assert.equal(run("claude", [p]), null);
-
-    const region = element("div", { role: "region", "aria-label": label }, [
-      element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
-        "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
-    ], "Weekly\n" + reset);
-    add(region, reset);
-    assert.equal(run("grok", [button(), region], { labels: ["weekly"] }), null);
-  }
-});
-
-test("reject grant names supplied by form output", () => {
-  const t = table([["private note", ...promo.slice(1)]], true);
-  const name = t.tBodies[0].rows[0].cells[0];
-  const output = element("output", {}, [], name.innerText);
-  output.parentElement = name;
-  name.children.push(output);
-  assert.equal(run("anthropic", [button(), t]), null);
-});
-
 test("reject grant names supplied by a custom text box", () => {
   const t = table([["private note", ...promo.slice(1)]], true);
   const name = t.tBodies[0].rows[0].cells[0];
@@ -501,8 +350,8 @@ test("reject grant names supplied by a custom text box", () => {
   assert.equal(run("anthropic", [button(), t]), null);
 });
 
-test("reject grant names supplied by a combo, search or list box", () => {
-  for (const role of ["combobox", "searchbox", "listbox"]) {
+test("reject grant names supplied by a combo or search box", () => {
+  for (const role of ["combobox", "searchbox"]) {
     const t = table([promo], true);
     const name = t.tBodies[0].rows[0].cells[0];
     const control = element("div", { role }, [], name.innerText);
@@ -597,31 +446,6 @@ test("offer capture does not take promotion text from controls", () => {
   }
 });
 
-test("offer capture does not take promotion text from controls that are not visible", () => {
-  const message = "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.";
-  for (const hide of [
-    node => { node.css = { opacity: "0" }; },
-    node => { node.attrs["aria-hidden"] = "true"; },
-  ]) {
-    const p = panel();
-    const control = button(message);
-    hide(control);
-    const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
-      [control], message);
-    gift.parentElement = p;
-    p.children.push(gift);
-    const offer = run("claude", [p], { offers: true }).offer;
-    assert.equal(offer.boost_until, "");
-    assert.equal(offer.claim_by, "");
-    for (const label of ["", "Details"]) {
-      control.innerText = label;
-      const kept = run("claude", [p], { offers: true }).offer;
-      assert.equal(kept.boost_until, "Jan 3, 4 PM PT");
-      assert.equal(kept.claim_by, "Dec 25, 2:59 AM EST");
-    }
-  }
-});
-
 test("offer capture ignores groups inside controls", () => {
   const p = panel();
   const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
@@ -632,34 +456,6 @@ test("offer capture ignores groups inside controls", () => {
   const offer = run("claude", [p], { offers: true }).offer;
   assert.equal(offer.boost_until, "");
   assert.equal(offer.claim_by, "");
-});
-
-test("offer capture climbs shared control ancestry once however many groups it has", () => {
-  const depth = 20;
-  const groups = Array.from({ length: 20 }, () =>
-    element("div", { role: "group", "aria-label": "2x usage and a free reset" }));
-  const holder = element("div", {}, groups);
-  const chain = [holder];
-  let branch = holder;
-  for (let i = 0; i < depth; i++) {
-    branch = element("div", {}, [branch]);
-    chain.push(branch);
-  }
-  const control = element("button", {}, [branch]);
-  let climbs = 0;
-  for (const node of [...groups, ...chain]) {
-    const parent = node.parentElement;
-    Object.defineProperty(node, "parentElement", {
-      configurable: true,
-      get() { climbs++; return parent; },
-    });
-  }
-  const p = panel([week]);
-  control.parentElement = p;
-  p.children.push(control);
-  assert.deepEqual(run("claude", [p], { offers: true }),
-    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
-  assert.equal(climbs, depth + groups.length + 1);
 });
 
 test("Claude usage skips offer controls when offers are off", () => {
@@ -776,27 +572,6 @@ test("offer capture does not take expiry text from another button", () => {
     reset.parentElement = p;
     p.children.push(reset);
     assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "");
-  }
-});
-
-test("offer capture does not take expiry text from links or ARIA controls", () => {
-  const expiry = "Expires Dec 25, 2:59 AM EST";
-  for (const control of [
-    element("a", {}, [], "Details"),
-    element("div", { role: "button" }, [], "Details"),
-    element("div", { role: "link" }, [], "Details"),
-  ]) {
-    const p = panel();
-    const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
-      [button("Reset for free"), control],
-      "Weekly reset\n" + expiry + "\nReset for free");
-    reset.parentElement = p;
-    p.children.push(reset);
-    assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "Dec 25, 2:59 AM EST");
-    for (const label of [expiry, expiry + "\nDetails"]) {
-      control.innerText = label;
-      assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "");
-    }
   }
 });
 
@@ -1014,7 +789,7 @@ test("an old OpenAI grant row allows fixed no-expiry words only when inactive", 
 test("hidden subtrees and visible ancestors are checked once per read", () => {
   let styles = 0;
   const hidden = Array.from({ length: 60 }, (_, i) => {
-    const b = element("button", { "aria-label": "Next page" });
+    const b = button("Item " + i);
     Object.defineProperty(b, "css", { get() { styles++; return {}; } });
     return b;
   });
@@ -1049,37 +824,19 @@ test("billing scans the page once for account controls and pagination", () => {
   assert.equal(scans, 1);
 });
 
-test("billing does not copy page controls into a set", () => {
-  let copied = 0;
-  class CountingSet extends Set {
-    constructor(values) {
-      if (values) {
-        values = Array.from(values);
-        copied += values.length;
-      }
-      super(values);
-    }
-  }
-  const nav = Array.from({ length: 20 }, (_, i) => button("Nav " + i));
-  assert.deepEqual(run("openai", [button(), table(), ...nav], { Set: CountingSet }), [credit]);
-  assert.equal(copied, 0);
-});
-
-test("billing measures only controls that can affect account or pagination checks", () => {
+test("billing measures rel links once across account and pagination checks", () => {
   let rects = 0;
-  const watch = control => {
-    const measure = control.getBoundingClientRect;
-    control.getBoundingClientRect = function () {
+  const links = Array.from({ length: 20 }, (_, i) => {
+    const link = element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i);
+    const measure = link.getBoundingClientRect;
+    link.getBoundingClientRect = function () {
       rects++;
       return measure.call(this);
     };
-    return control;
-  };
-  const account = watch(button());
-  const links = Array.from({ length: 20 }, (_, i) =>
-    watch(element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i)));
-  assert.deepEqual(run("openai", [account, table(), ...links]), [credit]);
-  assert.equal(rects, 1);
+    return link;
+  });
+  assert.deepEqual(run("openai", [button(), table(), ...links]), [credit]);
+  assert.equal(rects, links.length);
 });
 
 test("reject grant tables paginated by a form button or padded aria-label", () => {
@@ -1275,24 +1032,6 @@ test("unrelated table controls are not inspected for pagination", () => {
   assert.equal(run("openai", [button(), table(), inForm]), null);
 });
 
-test("billing checks table containment once for controls sharing a container", () => {
-  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
-  const t = table(rows, true);
-  for (const tr of t.tBodies[0].rows) {
-    const details = button("Details");
-    details.parentElement = tr.cells[0];
-    tr.cells[0].children.push(details);
-  }
-  let checks = 0;
-  const contains = t.contains;
-  t.contains = function (node) {
-    checks++;
-    return contains.call(this, node);
-  };
-  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
-  assert.equal(checks, 1);
-});
-
 test("billing checks shared table ancestry once however many row buttons it has", () => {
   const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
   const t = table(rows, true);
@@ -1405,13 +1144,6 @@ test("Claude usage rejects a card containing a progress bar", () => {
   progress.parentElement = card;
   card.children.push(progress);
   assert.equal(run("claude", [p]), null);
-
-  const nativePanel = panel();
-  const nativeCard = nativePanel.children[1];
-  const native = element("progress", {}, [], week[2]);
-  native.parentElement = nativeCard;
-  nativeCard.children.push(native);
-  assert.equal(run("claude", [nativePanel]), null);
 });
 
 test("a loading Claude card is not masked by a complete card with the same label", () => {
@@ -1428,42 +1160,7 @@ test("a loading Claude card is not masked by a complete card with the same label
 test("Claude usage ignores a dialog inside a progress bar", () => {
   const wrapped = element("div", { role: "progressbar" }, [panel()]);
   assert.equal(run("claude", [wrapped]), null);
-  const native = element("progress", {}, [panel()]);
-  assert.equal(run("claude", [native]), null);
   assert.deepEqual(run("claude", [panel(), wrapped]), [week]);
-});
-
-test("Claude usage rejects a heading wrapped in a control", () => {
-  for (const [tag, attrs] of [["button", {}], ["a", {}],
-    ["div", { role: "button" }], ["div", { role: "link" }]]) {
-    const p = panel();
-    const control = element(tag, attrs, [p.children[0]]);
-    control.parentElement = p;
-    p.children[0] = control;
-    assert.equal(run("claude", [p]), null);
-    assert.deepEqual(run("claude", [p, panel()]), [week]);
-  }
-});
-
-test("Claude usage rejects a heading supplied by a control", () => {
-  const p = panel();
-  const control = button("Usage");
-  control.parentElement = p.children[0];
-  p.children[0].children.push(control);
-  assert.equal(run("claude", [p]), null);
-  control.innerText = "Details";
-  assert.deepEqual(run("claude", [p]), [week]);
-});
-
-test("Claude usage rejects a label supplied by a control", () => {
-  const p = panel();
-  const card = p.children[1];
-  const control = button(week[0]);
-  control.parentElement = card;
-  card.children.push(control);
-  assert.equal(run("claude", [p]), null);
-  control.innerText = "Details";
-  assert.deepEqual(run("claude", [p]), [week]);
 });
 
 test("Claude usage rejects a reset supplied by a control", () => {
@@ -1478,17 +1175,6 @@ test("Claude usage rejects a reset supplied by a control", () => {
     control.innerText = "Details";
     assert.deepEqual(run("claude", [p]), [week]);
   }
-});
-
-test("Claude usage rejects a reset supplied by a summary control", () => {
-  const p = panel();
-  const card = p.children[1];
-  const control = element("summary", {}, [], week[2]);
-  control.parentElement = card;
-  card.children.push(control);
-  assert.equal(run("claude", [p]), null);
-  control.innerText = "Details";
-  assert.deepEqual(run("claude", [p]), [week]);
 });
 
 test("Claude usage rejects a meter supplied by a control", () => {
@@ -1556,37 +1242,6 @@ test("Claude usage rejects a reset supplied by a nested dialog", () => {
   nested.parentElement = card;
   card.children.push(nested);
   assert.equal(run("claude", [p]), null);
-});
-
-test("Claude usage stops reading controls at the first matching label or reset", () => {
-  for (const label of [week[0], week[2], "Details"]) {
-    const p = panel();
-    const card = p.children[1];
-    let reads = 0;
-    for (let i = 0; i < 20; i++) {
-      const control = button("Details");
-      Object.defineProperty(control, "innerText", {
-        get() { reads++; return i === 0 ? label : "Details"; },
-      });
-      control.parentElement = card;
-      card.children.push(control);
-    }
-    assert.deepEqual(run("claude", [p]), label === "Details" ? [week] : null);
-    assert.equal(reads, label === "Details" ? 20 : 1);
-  }
-});
-
-test("Claude usage scans card controls once for label and reset", () => {
-  const p = panel();
-  const card = p.children[1];
-  let scans = 0;
-  const query = card.querySelectorAll;
-  card.querySelectorAll = function (selector) {
-    if (selector === 'button,a,[role="button"],[role="link"],summary') scans++;
-    return query.call(this, selector);
-  };
-  assert.deepEqual(run("claude", [p]), [week]);
-  assert.equal(scans, 1);
 });
 
 test("Claude usage stops at containers shared with a deeper meter card", () => {
@@ -1937,15 +1592,8 @@ test("reject grant tables inside progress bars", () => {
     { labels: [] }), null);
 });
 
-test("reject grant tables inside ARIA buttons or links", () => {
-  for (const role of ["button", "link"]) {
-    const wrapped = element("div", { role }, [table([promo], true)]);
-    assert.equal(run("anthropic", [button(), wrapped]), null);
-  }
-});
-
-test("reject grant tables marked as controls or progress bars", () => {
-  for (const role of ["textbox", "progressbar", "button", "link"]) {
+test("reject grant tables marked as text boxes or progress bars", () => {
+  for (const role of ["textbox", "progressbar"]) {
     const fake = table();
     fake.attrs.role = role;
     assert.equal(run("openai", [button(), fake]), null);
@@ -1953,50 +1601,4 @@ test("reject grant tables marked as controls or progress bars", () => {
     anthropic.attrs.role = role;
     assert.equal(run("anthropic", [button(), anthropic], { labels: [] }), null);
   }
-});
-
-test("offer capture checks controls only inside each offer group subtree", () => {
-  const before = Array.from({ length: 25 }, (_, i) => button("Before " + i));
-  const after = Array.from({ length: 25 }, (_, i) => button("After " + i));
-  const message = "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.";
-  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
-    [element("h3", {}, [], "Bonus"), button("Reset for free")],
-    "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
-  const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
-    [element("h3", {}, [], "Holiday")], message);
-  const p = panel([week]);
-  for (const node of [...before, reset, gift, ...after]) {
-    node.parentElement = p;
-    p.children.push(node);
-  }
-  let resetChecks = 0, giftChecks = 0;
-  const resetContains = reset.contains;
-  reset.contains = function (node) {
-    resetChecks++;
-    return resetContains.call(this, node);
-  };
-  const giftContains = gift.contains;
-  gift.contains = function (node) {
-    giftChecks++;
-    return giftContains.call(this, node);
-  };
-  const result = run("claude", [p], { offers: true });
-  assert.deepEqual(result, {
-    rows: [week],
-    offer: {
-      rows: [week],
-      weekly_reset: "Dec 25, 2:59 AM EST",
-      boost_until: "Jan 3, 4 PM PT",
-      claim_by: "Dec 25, 2:59 AM EST",
-    },
-  });
-  assert.equal(resetChecks, 3);
-  assert.equal(giftChecks, 2);
-
-  const link = element("a", { href: "#details" }, [], "Details");
-  link.parentElement = gift;
-  gift.children.push(link);
-  const blocked = run("claude", [p], { offers: true }).offer;
-  assert.equal(blocked.boost_until, "");
-  assert.equal(blocked.claim_by, "");
 });

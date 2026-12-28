@@ -325,22 +325,6 @@ class StorageTests(unittest.TestCase):
             self.assertFalse(row.dead)
         self.assertTrue((unit / "1/target/debug/spool").exists())
 
-    def test_a_build_taken_by_a_check_during_a_sweep_counts_once(self):
-        (self.root / "clones/app").mkdir(parents=True)
-        unit = self.cache(self.root / "clones/app") / "built/unit"
-        look = storage.Storage.look
-
-        def meanwhile(told, row):
-            if row.path == str(unit / "1") and row.dead:
-                now = storage.time.time()
-                os.utime(unit / "1.json", (now, now))
-            return look(told, row)
-
-        with patch.object(storage.Storage, "look", meanwhile):
-            for args, items in (((), 2), (("--free", 0), 1)):
-                os.utime(unit / "1.json")  # It is listed as dead again.
-                self.assertEqual(self.sweep(*args, hours=3)["kinds"]["checks"]["items"], items)
-
     def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"
@@ -469,27 +453,6 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(any(folder.exists() for folder in folders))
         self.assertEqual(len(shifted), 40)
         self.assertEqual(sum(shifted), 0)
-
-    def test_a_batch_counts_each_rows_locks_once(self):
-        folders = [self.target(f"{n}/target") for n in range(32)]
-        reads = []
-        look = storage.Storage.look
-
-        class Counting(list):
-            def __len__(self):
-                reads.append(1)
-                return super().__len__()
-
-        def counting(told, row):
-            row = look(told, row)
-            if row is not None:
-                row.locks = Counting(row.locks)
-            return row
-
-        with patch.object(storage.Storage, "look", counting):
-            self.assertEqual(self.freed("--free", "all"), {"caches"})
-        self.assertFalse(any(folder.exists() for folder in folders))
-        self.assertEqual(len(reads), 32)
 
     def test_many_removals_ask_once_what_is_open(self):
         folders = [self.target(f"{n}/target") for n in range(20)]
@@ -2423,16 +2386,6 @@ class StorageTests(unittest.TestCase):
         os.chdir(self.root)
         self.assertNotIn("another-job", self.models())
 
-    def test_a_relative_hugging_face_folder_does_not_reach_the_working_directory(self):
-        self.file(self.root / "cache/huggingface/hub/models--org--name/snapshots/1/model.safetensors")
-        self.file(self.root / "job/models--org--decoy/snapshots/1/model.safetensors")
-        self.file(self.root / "job/hub/models--org--other/snapshots/1/model.safetensors")
-        self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.root)
-        for name in ("HF_HUB_CACHE", "HF_HOME"):
-            with self.subTest(name=name), patch.dict(os.environ, {name: "job"}):
-                self.assertEqual(list(self.models()), ["org/name"])
-
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
@@ -2541,34 +2494,6 @@ class StorageTests(unittest.TestCase):
         self.assertIn(str(base / "kvcache"), models.found)
         self.assertNotIn("job", models.found)
 
-    @unittest.skipUnless(POSIX, "links")
-    def test_omlx_prompts_in_the_temp_folder_behind_a_link_are_no_leftover(self):
-        prompts = self.file(self.temp / "prompts/1", BLOCK * 6)
-        image = self.file(self.temp / "image.iso", BLOCK * 6)
-        link = self.root / "linked"
-        link.symlink_to(self.temp, target_is_directory=True)
-        self.file(self.home / ".omlx/settings.json", json.dumps({
-            "cache": {"ssd_cache_dir": str(link / "prompts")}
-        }).encode())
-        self.assertIn("Earlier prompts", self.models())
-        self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
-        self.assertTrue(prompts.exists())
-        self.assertFalse(image.exists())
-
-    @unittest.skipUnless(POSIX, "links")
-    def test_omlx_does_not_take_a_whole_home_folder_for_a_model(self):
-        base = self.home / ".omlx"
-        (base / "models").mkdir(parents=True)
-        (base / "models/all").symlink_to(self.root, target_is_directory=True)
-        for cache, refused in (({}, []), ({"ssd_cache_dir": str(self.root)}, [str(self.root)])):
-            with self.subTest(cache=cache):
-                folder = self.target()
-                self.file(base / "settings.json", json.dumps({"cache": cache}).encode())
-                report = self.sweep("--free", "all")
-                self.assertEqual(report["models"], [])
-                self.assertEqual(list(report["refused"]), refused)
-                self.assertFalse(folder.exists())
-
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         self.file(self.home / ".omlx/usage.sqlite3", b"")
@@ -2576,29 +2501,6 @@ class StorageTests(unittest.TestCase):
             report = self.sweep("--free", 0)
         self.assertEqual([row["name"] for row in report["models"]], ["own"])
         self.assertEqual(report["refused"], {})
-
-    @unittest.skipUnless(POSIX, "absolute paths")
-    def test_omlx_records_shared_parents_once(self):
-        models = storage.Models(str(self.home))
-        shared = "/" + "/".join(["kept"] * 40)
-        for n in range(100):
-            models.add(f"{shared}/{n}", str(n), "LM Studio", 10 * storage.MB)
-        added = []
-
-        class Counting(set):
-            def add(self, value):
-                added.append(value)
-                super().add(value)
-
-            def update(self, values):
-                for value in values:
-                    self.add(value)
-
-        with patch.object(storage, "set", Counting, create=True):
-            models.omlx(str(self.home / ".omlx"))
-        self.assertEqual(len(models.found), 100)
-        self.assertEqual(len(added), 141)
-        self.assertEqual(len(set(added)), 141)
 
     def test_omlx_reads_the_list_of_known_models_once(self):
         class Counting(dict):

@@ -283,53 +283,6 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.tags, {done[3]: NEW})
         self.assertFalse([d for d in self.did if d.startswith(("git tag -m", "git push --quiet origin refs/tags/"))])
 
-    def test_the_newest_build_lookup_reads_ten_rows_instead_of_a_hundred(self):
-        tag = f"v{self.now}"
-        build = dict(display_title=f"Build {tag}", head_sha=NEW)
-        noise = [dict(display_title=f"Build v9.9.{number}", head_sha=NEW) for number in range(99)]
-        rows = [build, *noise]
-        read = []
-
-        def api(route):
-            size = int(route.split("per_page=", 1)[1].split("&", 1)[0])
-            page = int(route.rsplit("&page=", 1)[1]) if "&page=" in route else 1
-            batch = rows[(page - 1) * size:page * size]
-            read.extend(batch)
-            return dict(total_count=len(rows), workflow_runs=batch)
-
-        with patch.object(publish, "api", api):
-            self.assertIs(publish.newest_build(tag, NEW), build)
-        self.assertEqual(len(read), 10)
-
-        deep = dict(display_title=f"Build {tag}", head_sha=NEW)
-        rows = noise[:15] + [deep] + noise[15:19]
-        read.clear()
-        with patch.object(publish, "api", api):
-            self.assertIs(publish.newest_build(tag, NEW), deep)
-        self.assertEqual(len(read), 20)
-
-    def test_the_list_of_releases_is_read_only_down_to_the_last_public_one(self):
-        rows = [self.draft(f"v0.1.{number}", False) for number in range(200, 0, -1)]
-        read = []
-
-        def api(route):
-            size = int(re.search(r"per_page=(\d+)", route)[1])
-            found = re.search(r"[?&]page=(\d+)", route)
-            page = int(found[1]) if found else 1
-            batch = rows[(page - 1) * size:page * size]
-            read.extend(batch)
-            return batch
-
-        with patch.object(publish, "api", api):
-            self.assertIs(publish.drafted("v0.1.200"), rows[0])
-            self.assertEqual(len(read), 10)
-            # Withdrawn ones on top do not hide the last public one.
-            for row in rows[:12]:
-                row["prerelease"] = True
-            read.clear()
-            self.assertIs(publish.drafted("v0.1.188"), rows[12])
-            self.assertEqual(len(read), 20)
-
     def test_a_build_begins_before_the_checks_have_ended(self):
         with patch.object(publish, "wait", side_effect=publish.ReleaseError("the packages and the checks ended")) as wait:
             with self.assertRaisesRegex(publish.ReleaseError, "ended"):
@@ -1598,52 +1551,6 @@ class PublishTests(unittest.TestCase):
         for folders in ((around, here), (here, around)):
             self.assertEqual(written({}, "verified", factories=[(name, "working") for name in folders]), "Better.")
             self.assertEqual({argv[2] for argv in asked[1:]}, {f"{here}/pool.json"})
-
-    def test_release_notes_started_in_the_same_second_have_distinct_job_ids(self):
-        jobs = []
-
-        def run(*argv, **_):
-            if argv[1] == "factories":
-                return json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]})
-            if argv[3:5] == ("queue", "add"):
-                jobs.append(argv[argv.index("--id") + 1])
-                return "{}"
-            if argv[3:5] == ("queue", "status"):
-                return '{"status": "verified"}'
-            return '{"edits": {"entry.md": "Better."}}'
-
-        with patch.multiple(publish, ROOT=self.root, run=run), \
-                patch.object(publish.time, "sleep"), patch.object(publish.time, "time", return_value=123):
-            for _ in range(2):
-                self.assertEqual(publish.written("v0.1.0", []), "Better.")
-        self.assertEqual(len(set(jobs)), 2)
-
-    def test_empty_change_text_is_not_copied_to_fit_long_titles(self):
-        slices, captured = [], {}
-
-        class Text(str):
-            def __getitem__(self, key):
-                slices.append(key)
-                return super().__getitem__(key)
-
-        changes = [dict(commit="1" * 8, title="T" * 200, text=Text("")) for _ in range(800)]
-
-        def run(*argv, **_):
-            if argv[1] == "factories":
-                return json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]})
-            if "add" in argv:
-                captured["changes"] = (Path(argv[5]).parent / "changes.json").read_text(encoding="utf-8")
-            if "status" in argv:
-                return '{"status": "verified"}'
-            if "patch" in argv:
-                return '{"edits": {"entry.md": "Better."}}'
-            return "{}"
-
-        with patch.multiple(publish, ROOT=self.root, run=run), patch.object(publish.time, "sleep"):
-            self.assertEqual(publish.written("v0.1.0", changes), "Better.")
-        self.assertEqual(len(slices), 0)
-        self.assertLessEqual(len(captured["changes"].encode("utf-8")), 110_000)
-        self.assertEqual(json.loads(captured["changes"]), changes[:400])
 
     def test_a_lost_answer_does_not_end_the_wait_but_many_in_a_row_do(self):
         row = dict(status="completed", conclusion="success", html_url="u")

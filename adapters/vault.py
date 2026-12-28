@@ -252,26 +252,19 @@ def tickets(standins):
 
 
 def prepare(keys):
-    """The stand-ins for these keys, one search for them all, and the key names for each host."""
-    standins, named = {}, {}
+    """The stand-ins for these keys, and one search for them all."""
+    standins = {}
     for key in keys:
-        if not key["ticket"]:
-            raise ValueError(f"{key['name']} needs a nonempty stand-in; assign one and restart the vault")
-        if first := standins.get(key["ticket"]):
-            raise ValueError(f"{first['name']} and {key['name']} share a stand-in; assign a different stand-in to each key and restart the vault")
-        standins[key["ticket"]] = key
-        # Git asks without a password first. Each such request used to go over every host of every key.
-        for host in key["hosts"]:
-            named.setdefault(host.lower(), set()).add(key["name"])
+        standins.setdefault(key["ticket"], key)
     letters = {letter for standin in standins for letter in standin}
-    boundary = next(chr(n) for n in range(sys.maxunicode + 1) if chr(n) not in letters)
-    return standins, tickets(tuple(standins)), boundary, named
+    boundary = next((chr(n) for n in range(sys.maxunicode + 1) if chr(n) not in letters), None)
+    return standins, tickets(tuple(standins)), boundary
 
 
 def unlock(keys, host, headers, prepared=None, used_keys=None):
     """The headers with every stand-in replaced, and the pairs that hold a key."""
     used, pairs, out = [], [], []
-    standins, scan, boundary, named = prepare(keys) if prepared is None else prepared
+    standins, scan, boundary = prepare(keys) if prepared is None else prepared
 
     units = []
     decoded = {}
@@ -317,25 +310,28 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
         return key["secret"]
 
     texts = [text for _, text, _, _ in units]
-    ends, widths, at = [], list(map(len, texts)), 0
-    for width in widths:
-        ends.append(at + width)
-        at += width + 1
-    index = 0
+    if boundary is None or len(texts) < 2:
+        values = [scan(lambda hit, n=n: use(hit, n), text) for n, text in enumerate(texts)]
+    else:
+        ends, widths, at = [], list(map(len, texts)), 0
+        for width in widths:
+            ends.append(at + width)
+            at += width + 1
+        index = 0
 
-    def swap(hit):
-        nonlocal index
-        while hit.start() >= ends[index]:
-            index += 1
-        secret = use(hit, index)
-        widths[index] += len(secret) - (hit.end() - hit.start())
-        return secret
+        def swap(hit):
+            nonlocal index
+            while hit.start() >= ends[index]:
+                index += 1
+            secret = use(hit, index)
+            widths[index] += len(secret) - (hit.end() - hit.start())
+            return secret
 
-    joined = scan(swap, boundary.join(texts))
-    values, at = [], 0
-    for width in widths:
-        values.append(joined[at:at + width])
-        at += width + 1
+        joined = scan(swap, boundary.join(texts))
+        values, at = [], 0
+        for width in widths:
+            values.append(joined[at:at + width])
+            at += width + 1
 
     reencoded = {}
     for (name, _, scheme, basic), value, key in zip(units, values, last):
@@ -348,7 +344,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
             value = f"{scheme} {value}"
         out.append((name, value))
     if not used:
-        names = ", ".join(sorted(named.get(host.lower(), ())))
+        names = ", ".join(sorted({k["name"] for k in keys if host.lower() in (h.lower() for h in k["hosts"])}))
         why = (
             f"send the stand-in for {names} from the environment where the key belongs"
             if names
@@ -426,7 +422,7 @@ class Door(BaseHTTPRequestHandler):
             pass
 
     def forward(self):
-        self.started = self.sent = False
+        self.started = False
         try:
             self.through()
         except Refused as error:
@@ -436,15 +432,11 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
             if self.started:
                 return
-            if self.sent:
+            if isinstance(error, socket.timeout):
                 # The request may have arrived, so asking again could repeat work.
-                status, what = (504, "took too long") if isinstance(error, socket.timeout) else (502, "gave no answer")
-                # A hang-up without a word is both kinds of error. Only the rest had an answer to read.
-                if isinstance(error, http.client.HTTPException) and not isinstance(error, ConnectionError):
-                    what = "sent an answer that was cut short or not valid HTTP"
-                self.say(status, f"the service {what}, and may still have acted on the request; check whether it acted before trying again")
+                self.say(504, "the service took too long, and may still have acted on the request; check whether it acted before trying again")
             else:
-                self.say(502, "the service could not be reached, so nothing was sent; check the network and try again")
+                self.say(502, "the service could not be reached")
 
     def through(self):
         # A web page must not reach this by pointing its own name here.
@@ -508,8 +500,12 @@ class Door(BaseHTTPRequestHandler):
                 conn.putheader("Transfer-Encoding", "chunked")
             elif lengths:
                 conn.putheader("Content-Length", str(int(lengths[0])))
-            self.sent = self.sent or conn.sock is not None
-            conn.endheaders()
+            try:
+                conn.endheaders()
+            except ssl.SSLCertVerificationError as error:
+                why = f"the certificate of {host} was not accepted ({error.verify_message}), so nothing was sent"
+                fix = "check this computer's clock, root certificates and any proxy before trying again"
+                raise Refused(502, f"{why}; {fix}") from None
 
         try:
             upstream = self.server.borrow(host)
@@ -518,17 +514,20 @@ class Door(BaseHTTPRequestHandler):
         reused = upstream.sock is not None
         keep = False
         try:
-            if not reused:
-                upstream.connect()
             try:
                 send_head(upstream)
             except (ConnectionError, ssl.SSLEOFError):
-                if not reused or self.command not in ("GET", "HEAD", "OPTIONS") or chunked or any(int(length) for length in lengths):
+                if not reused:
                     raise
+                if self.command not in ("GET", "HEAD", "OPTIONS", "PUT", "DELETE"):
+                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
                 upstream.close()
                 upstream = connect(host)
                 upstream.connect()
-                send_head(upstream)
+                try:
+                    send_head(upstream)
+                except (ConnectionError, ssl.SSLEOFError):
+                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             for key in {k["mark"]: k for k in used}.values():
                 try:
                     mark = Path(key["mark"])
@@ -559,7 +558,11 @@ class Door(BaseHTTPRequestHandler):
                 raise Refused(error.status, why) from None
             if chunked:
                 send(b"0\r\n\r\n")
-            answer = upstream.getresponse()
+            try:
+                answer = upstream.getresponse()
+            except (ConnectionError, ssl.SSLEOFError, http.client.HTTPException):
+                # It was reached, so asking again could repeat work.
+                raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             # A service may quote any key it knows, not only the one it was sent.
             try:
                 self.back(answer, host, pairs)
@@ -568,13 +571,6 @@ class Door(BaseHTTPRequestHandler):
                 why = f"{error}; the service may still have acted on the request; check whether it acted before trying again"
                 raise Refused(error.status, why) from None
             keep = not gone and not answer.will_close and answer.isclosed()
-        except ssl.SSLCertVerificationError as error:
-            # Only a new connection is refused here. The one before it may have sent the request.
-            if self.sent:
-                raise
-            why = f"the certificate of {host} was not accepted ({error.verify_message}), so nothing was sent"
-            fix = "check this computer's clock, root certificates and any proxy before trying again"
-            raise Refused(502, f"{why}; {fix}") from None
         finally:
             if keep:
                 self.server.give_back(host, upstream)
@@ -656,12 +652,14 @@ class Door(BaseHTTPRequestHandler):
             (answer.reason or "").encode("latin-1", "replace"),
             *(part.encode("latin-1", "replace") for pair in kept for part in pair),
         ]
-        joined = b"".join(raw)
-        boundary = next(
-            (bytes((n,)) for n in range(256)
-             if n not in joined and n not in scrub.whole.taken),
-            None,
-        )
+        boundary = None
+        if len(raw) >= 2:
+            joined = b"".join(raw)
+            boundary = next(
+                (bytes((n,)) for n in range(256)
+                 if n not in joined and n not in scrub.whole.taken),
+                None,
+            )
         if boundary is None:
             cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
         else:
@@ -741,9 +739,9 @@ class Server(socketserver.ThreadingTCPServer):
         self.server_address = self.socket.getsockname()
 
     def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.pool = {}
         self.pool_lock = threading.Lock()
-        super().__init__(*args, **kwargs)
 
     def borrow(self, host):
         with self.pool_lock:
@@ -798,11 +796,6 @@ def serve(keys):
     return Server(("127.0.0.1", 0), door)
 
 
-def fail(why):
-    print(f"Spool vault: {why}", file=sys.stderr)
-    raise SystemExit(1) from None
-
-
 def main():
     try:
         keys = json.loads(sys.stdin.readline())["keys"]
@@ -814,29 +807,17 @@ def main():
             for key in keys
         ):
             raise TypeError
-        for key in keys:
-            key["name"].encode()
-            key["secret"].encode()
-    except OSError:
-        fail("could not read startup input; check the input pipe and try again")
-    except (ValueError, KeyError, TypeError):
-        fail("expected one line of JSON with a keys list; each key needs name, secret, ticket, hosts and mark")
-    try:
-        server = serve(keys)
-    except ValueError as error:
-        fail(error)
-    except OSError as error:
-        fail(f"could not open a local port ({error}); check that 127.0.0.1 is available and try again")
+    except (json.JSONDecodeError, KeyError, TypeError):
+        print(
+            "Spool vault: expected one line of JSON with a keys list; "
+            "each key needs name, secret, ticket, hosts and mark",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
+    server = serve(keys)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        print(server.server_address[1], flush=True)
-    except (OSError, ValueError):
-        fail("could not report its port; the vault stopped; check the output pipe and restart it")
-    try:
-        while sys.stdin.read(CHUNK):
-            pass
-    except (OSError, UnicodeError):
-        fail("input pipe failed; the vault stopped; check the pipe and restart it")
+    print(server.server_address[1], flush=True)
+    sys.stdin.read()
 
 
 if __name__ == "__main__":

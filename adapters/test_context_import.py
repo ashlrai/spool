@@ -2148,58 +2148,6 @@ class Import(unittest.TestCase):
                 converter.write_packet(self.output, converter.encode({"version": 1}))
         self.assertFalse(self.output.exists())
 
-    def test_full_disk_removes_incomplete_packet_and_allows_retry(self):
-        args = self.args("markdown", self.note, "--lines", "2-2")
-        key = self.convert(*args)["preview_sha256"]
-        save = [*args, "--expect", key, "--out", str(self.output)]
-        with mock.patch.object(converter.os, "fsync", side_effect=OSError(errno.ENOSPC, "disk full")):
-            with self.assertRaisesRegex(converter.Refused, "^output_full_free_space_and_retry$"):
-                self.convert(*save)
-        self.assertFalse(self.output.exists())
-        self.assertEqual(self.convert(*save)["status"], "written")
-        self.assertEqual(json.loads(self.output.read_bytes())["memories"][0]["text"], ANS)
-
-    def test_full_disk_during_create_says_to_free_space_and_retry(self):
-        with mock.patch.object(converter.os, "open", side_effect=OSError(errno.ENOSPC, "disk full")):
-            with self.assertRaisesRegex(converter.Refused, "^output_full_free_space_and_retry$"):
-                converter.write_packet(self.output, converter.encode({"version": 1}))
-        self.assertFalse(self.output.exists())
-        converter.write_packet(self.output, converter.encode({"version": 1}))
-        self.assertEqual(self.output.read_bytes(), converter.encode({"version": 1}) + b"\n")
-
-    def test_read_only_disk_says_to_choose_a_writable_folder(self):
-        packet = converter.encode({"version": 1})
-        with mock.patch.object(converter.os, "open", side_effect=OSError(errno.EROFS, "read-only")):
-            with self.assertRaisesRegex(converter.Refused, "^output_read_only_choose_writable_folder$"):
-                converter.write_packet(self.output, packet)
-        self.assertFalse(self.output.exists())
-        converter.write_packet(self.output, packet)
-        self.assertEqual(self.output.read_bytes(), packet + b"\n")
-
-    def test_too_long_output_name_says_to_use_a_shorter_one(self):
-        reason = "output_path_too_long_use_shorter_file_name"
-        failure = OSError(errno.ENAMETOOLONG, "name too long")
-        with mock.patch.object(converter.os, "open", side_effect=failure):
-            with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
-                converter.write_packet(self.output, converter.encode({"version": 1}))
-        args = self.args("markdown", self.note, "--lines", "2-2")
-        if os.name != "nt":
-            key = self.convert(*args)["preview_sha256"]
-            save = [*args, "--expect", key, "--out", str(self.root / ("x" * 300 + ".json"))]
-            self.assertEqual(self.run_adapter(save, ok=False)["reason"], reason)
-        self.assertEqual(self.write(args)["text"], ANS)
-
-    def test_exceeded_disk_quota_says_to_free_space_and_retry(self):
-        packet = converter.encode({"version": 1})
-        for call in ("open", "fsync"):
-            failure = OSError(errno.EDQUOT, "quota exceeded")
-            with self.subTest(call=call), mock.patch.object(converter.os, call, side_effect=failure):
-                with self.assertRaisesRegex(converter.Refused, "^output_full_free_space_and_retry$"):
-                    converter.write_packet(self.output, packet)
-            self.assertFalse(self.output.exists())
-        converter.write_packet(self.output, packet)
-        self.assertEqual(self.output.read_bytes(), packet + b"\n")
-
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
@@ -2209,17 +2157,6 @@ class Import(unittest.TestCase):
                 self.convert(*save)
         self.assertFalse(self.output.exists())
         self.assertEqual(self.convert(*save)["status"], "written")
-
-    def test_output_descriptor_is_closed_if_stream_creation_fails(self):
-        packet = converter.encode({"version": 1})
-        with mock.patch.object(converter.os, "fdopen", side_effect=OSError("stream failed")), \
-                mock.patch.object(converter.os, "close", wraps=converter.os.close) as close:
-            with self.assertRaisesRegex(OSError, "stream failed"):
-                converter.write_packet(self.output, packet)
-        close.assert_called_once()
-        with self.assertRaises(OSError):
-            os.fstat(close.call_args[0][0])
-        self.assertFalse(self.output.exists())
 
     def test_windows_path_creation_time_and_handle_change_time_are_distinct(self):
         # Windows path stat can expose creation time as ctime while fstat

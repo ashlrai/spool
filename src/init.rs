@@ -107,42 +107,26 @@ import stat
 
 expected = b"def free_slots(total, busy):\n    return max(0, total - busy)\n"
 path = "slots.py"
-size = len(expected)
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-def mismatch():
-    os.write(2, b"slots.py does not match the requested repair; change total + busy to total - busy and preserve all other text\n")
-    raise SystemExit(1)
 try:
     info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
-        mismatch()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
+        raise SystemExit(1)
     identity = (info.st_dev, info.st_ino)
-    # On Windows lstat can report creation time where fstat reports change time.
-    path_ctime = info.st_ctime_ns
     fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     try:
         info = os.fstat(fd)
-        if (info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
-            mismatch()
-        modified = info.st_mtime_ns
-        changed = info.st_ctime_ns
+        if (info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
+            raise SystemExit(1)
         offset = 0
-        while offset < size:
-            try:
-                chunk = os.read(fd, size + 1 - offset)
-            except InterruptedError:
-                continue
+        while offset < len(expected):
+            chunk = os.read(fd, len(expected) + 1 - offset)
             if not chunk or not expected.startswith(chunk, offset):
-                mismatch()
+                raise SystemExit(1)
             offset += len(chunk)
         info = os.fstat(fd)
-        if info.st_nlink != 1 or info.st_size != size or info.st_mtime_ns != modified or info.st_ctime_ns != changed:
-            mismatch()
-        info = os.lstat(path)
-        if ((info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1 or info.st_size != size
-                or info.st_mtime_ns != modified or info.st_ctime_ns != path_ctime):
-            mismatch()
+        if info.st_nlink != 1 or info.st_size != len(expected):
+            raise SystemExit(1)
     finally:
         os.close(fd)
 except OSError as error:
@@ -181,10 +165,9 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
     }
     // Ollama serves its cloud models on an OpenAI-compatible port too.
     // An absolute path names a file, whatever its ending.
-    let suffix = name.as_bytes().get(name.len().saturating_sub(6)..).unwrap();
+    let lower = name.to_ascii_lowercase();
     ensure!(
-        name.starts_with('/')
-            || !(suffix.eq_ignore_ascii_case(b"-cloud") || suffix.eq_ignore_ascii_case(b":cloud")),
+        name.starts_with('/') || !(lower.ends_with("-cloud") || lower.ends_with(":cloud")),
         "choose a local Ollama model"
     );
     Ok(())
@@ -192,62 +175,43 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
 
 fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     ensure!(specs.len() <= 16, "at most 16 readers per team");
-    let mut hosts: Vec<&str> = Vec::new();
+    let mut hosts = BTreeSet::new();
     let mut peers = Vec::new();
     let mut errors = Vec::new();
     for spec in specs {
-        if spec.chars().any(char::is_control) {
-            errors.push("--peer cannot contain control characters".into());
-            continue;
-        }
-        let Some((alias, model)) = spec.split_once('=') else {
-            errors.push(format!(
-                "missing '=' in {spec}; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL"
-            ));
-            continue;
-        };
+        let (alias, model) = spec.split_once('=').with_context(|| {
+            format!("missing '=' in {spec}; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL")
+        })?;
         let (host, port) = if let Some((host, raw)) = alias.split_once('@') {
-            let port = raw
-                .parse::<u16>()
-                .ok()
-                .filter(|&port| port > 0 && raw.bytes().all(|b| b.is_ascii_digit()));
-            let Some(port) = port else {
-                errors.push(format!(
+            let port = if raw.bytes().all(|b| b.is_ascii_digit()) {
+                raw.parse::<u16>().ok().filter(|&port| port > 0)
+            } else {
+                None
+            }
+            .with_context(|| {
+                format!(
                     "invalid peer port in {spec}; use ALIAS@PORT=MODEL with port 1 through 65535"
-                ));
-                continue;
-            };
+                )
+            })?;
             (host, Some(port))
         } else {
             (alias, None)
         };
-        if let Err(error) = crate::spec::ssh_alias(host) {
-            errors.push(format!("--peer {spec}: {error}"));
-            continue;
-        }
-        if !host
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
-        {
-            errors.push(format!(
-                "--peer {host}: expected an SSH alias starting with a letter or digit"
-            ));
-            continue;
-        }
-        if hosts.iter().any(|seen| seen.eq_ignore_ascii_case(host)) {
-            errors.push(format!(
-                "duplicate SSH alias {host}; remove or rename one --peer"
-            ));
-            continue;
-        }
-        hosts.push(host);
-        if model.is_empty() {
-            errors.push(format!(
-                "missing model for peer {host}; use --peer {alias}=MODEL"
-            ));
-            continue;
-        }
+        crate::spec::ssh_alias(host)?;
+        ensure!(
+            host.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric()),
+            "expected an SSH alias starting with a letter or digit"
+        );
+        ensure!(
+            hosts.insert(host.to_ascii_lowercase()),
+            "duplicate SSH alias {host}; remove or rename one --peer"
+        );
+        ensure!(
+            !model.is_empty(),
+            "missing model for peer {host}; use --peer {alias}=MODEL"
+        );
         if port.is_none() && model.starts_with('/') && !model.starts_with("//") && model.len() > 1 {
             errors.push(format!(
                 "--peer {host}: an absolute model path needs a peer port; use --peer {host}@PORT=MODEL"
@@ -930,11 +894,13 @@ pub fn init(options: Options) -> Result<Value> {
         ensure!(
             name.len() <= 128
                 && name
-                    .get(..4)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("glm-"))
-                && name[4..].split(['.', '-']).all(|part| {
-                    !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
-                }),
+                    .to_ascii_lowercase()
+                    .strip_prefix("glm-")
+                    .is_some_and(|id| {
+                        id.split(['.', '-']).all(|part| {
+                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
+                        })
+                    }),
             "expected a GLM model ID from your Coding Plan"
         );
     }
@@ -972,64 +938,72 @@ pub fn init(options: Options) -> Result<Value> {
         parent.display()
     );
     let root = parent_dir.join(name);
-    let devin_workspace = devin_workspace
-        .map(|path| -> Result<String> {
-            // A trailing slash or dot would make the symlink check follow the link.
-            let path: PathBuf = path.components().collect();
-            let shown = path.display();
-            let missing = || {
+    // A trailing slash or dot would make the symlink check follow the link.
+    let devin_workspace: Option<PathBuf> = devin_workspace.map(|path| path.components().collect());
+    let devin_workspace = if let Some(path) = &devin_workspace {
+        ensure!(
+            path.is_absolute(),
+            "--devin-workspace must be an absolute path; pass the full path to an empty pre-trusted directory"
+        );
+        let info = match fs::symlink_metadata(path) {
+            Ok(info) => info,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!(
+                    "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
+                    path.display()
+                );
+            }
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!(
+                    "--devin-workspace {} cannot be accessed; check its permissions",
+                    path.display()
+                )));
+            }
+        };
+        ensure!(
+            !info.file_type().is_symlink(),
+            "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
+        );
+        ensure!(
+            !info.is_file(),
+            "--devin-workspace {} is a file; choose an empty directory trusted by Devin",
+            path.display()
+        );
+        ensure!(
+            info.is_dir(),
+            "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
+            path.display()
+        );
+        let real = path.canonicalize().with_context(|| {
+            format!(
+                "--devin-workspace {} cannot be accessed; check its permissions",
+                path.display()
+            )
+        })?;
+        let first = fs::read_dir(&real)
+            .and_then(|mut entries| entries.next().transpose())
+            .with_context(|| {
                 format!(
-                    "--devin-workspace {shown} must be an existing directory; create an empty directory and trust it in Devin first"
+                    "--devin-workspace {} cannot be read; check its permissions",
+                    path.display()
                 )
-            };
-            let inaccessible = || {
-                format!("--devin-workspace {shown} cannot be accessed; check its permissions")
-            };
-            ensure!(
-                path.is_absolute(),
-                "--devin-workspace must be an absolute path; pass the full path to an empty pre-trusted directory"
-            );
-            let info = fs::symlink_metadata(&path).map_err(|error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    anyhow::anyhow!(missing())
-                } else if error.kind() == std::io::ErrorKind::NotADirectory {
-                    anyhow::anyhow!("--devin-workspace {shown} has a non-directory path component; choose an existing empty directory trusted by Devin")
-                } else {
-                    anyhow::Error::new(error).context(inaccessible())
-                }
             })?;
-            ensure!(
-                !info.file_type().is_symlink(),
-                "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
-            );
-            ensure!(
-                !info.is_file(),
-                "--devin-workspace {shown} is a file; choose an empty directory trusted by Devin"
-            );
-            ensure!(
-                info.is_dir(),
-                "--devin-workspace {shown} is not a directory; choose an empty directory trusted by Devin"
-            );
-            let real = path.canonicalize().with_context(inaccessible)?;
-            let first = fs::read_dir(&real)
-                .and_then(|mut entries| entries.next().transpose())
-                .with_context(|| {
-                    format!("--devin-workspace {shown} cannot be read; check its permissions")
-                })?;
-            ensure!(
-                first.is_none(),
-                "--devin-workspace must be empty; {shown} contains files or folders. Choose or create an empty directory trusted by Devin"
-            );
-            ensure!(
-                !root.starts_with(&real),
-                "the kit directory cannot be inside --devin-workspace; choose another folder for the kit or workspace"
-            );
-            Ok(real
-                .to_str()
+        ensure!(
+            first.is_none(),
+            "--devin-workspace must be empty; choose or create an empty directory trusted by Devin"
+        );
+        ensure!(
+            !root.starts_with(&real),
+            "the kit directory cannot be inside --devin-workspace; choose another folder for the kit or workspace"
+        );
+        Some(
+            real.to_str()
                 .context("expected a UTF-8 Devin workspace")?
-                .to_owned())
-        })
-        .transpose()?;
+                .to_owned(),
+        )
+    } else {
+        None
+    };
     let script = root.join("worker.py");
     let script_text = script.to_str().context("expected a UTF-8 path")?;
     let mut pool = starter_pool(
@@ -1213,29 +1187,19 @@ pub fn init(options: Options) -> Result<Value> {
     if console {
         console_folder(&root.join(".spool"))?;
     }
-    let write = |name: &str, content: &str| {
-        let path = root.join(name);
-        fs::write(&path, content).with_context(|| format!("cannot write {}", path.display()))
-    };
     if claude_cli {
         create_private(&root.join("claude-usage"))?;
         for (name, content) in CLAUDE_USAGE {
-            write(name, content)?;
+            fs::write(root.join(name), content)?;
         }
     }
     let mut scripts = kit::SCRIPTS.to_vec();
     scripts.retain(|(name, _)| claude_cli || *name != kit::CLAUDE);
     kit::put(&root, &scripts, Map::new())?;
-    let worker_sha256 = scripts
-        .iter()
-        .find_map(|(name, content)| {
-            (*name == "worker.py").then(|| digest(AsRef::<[u8]>::as_ref(*content)))
-        })
-        .context("starter kit is missing worker.py")?;
-    write("slots.py", SOURCE)?;
-    write("check.py", CHECK)?;
-    write(
-        ".gitignore",
+    fs::write(root.join("slots.py"), SOURCE)?;
+    fs::write(root.join("check.py"), CHECK)?;
+    fs::write(
+        root.join(".gitignore"),
         ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n",
     )?;
     mission.snapshot(&root)?;
@@ -1290,7 +1254,7 @@ pub fn init(options: Options) -> Result<Value> {
         "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": enabled,
-        "peers":peer_info, "worker": script, "worker_sha256":worker_sha256, "contacted":false,
+        "peers":peer_info, "worker": script, "worker_sha256":digest(&fs::read(&script)?), "contacted":false,
         "pool_sha256": hash(&pool)?, "steps": steps, "next": steps[0].command,
         "team_plan": steps.iter().find(|s| s.id == "team-plan").map(|s| &s.command)
     }))

@@ -1565,38 +1565,6 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(bus.main(cmd), 2)
         self.assertIn("SPOOL --pool POOL bus status before retrying", errors.getvalue())
 
-    def test_unwritten_result_says_what_to_do_for_its_state(self):
-        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
-               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
-        for state in ("preview", "submitted"):
-            with redirect_stdout(None), redirect_stderr(io.StringIO()) as errors, \
-                    patch.object(bus, "bridge", return_value=(0, {"state": state})):
-                self.assertEqual(bus.main(cmd), 2)
-            self.assertIn("preview or held state means this run wrote no claim, so run it again",
-                          errors.getvalue())
-            self.assertIn("claim was written, so do not submit again", errors.getvalue())
-
-    def test_unwritten_uncertain_claim_says_to_queue_a_new_message(self):
-        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
-               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
-        with redirect_stdout(None), redirect_stderr(io.StringIO()) as errors, \
-                patch.object(bus, "bridge", return_value=(2, {"state": "claim_uncertain"})):
-            self.assertEqual(bus.main(cmd), 2)
-        self.assertIn("claim_uncertain state means nothing was sent", errors.getvalue())
-        self.assertIn("queue it as a new message", errors.getvalue())
-        self.assertIn("if it shows no claim, submit again", errors.getvalue())
-
-    def test_unwritten_unavailable_result_says_how_to_recover(self):
-        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
-               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
-        with redirect_stdout(None), redirect_stderr(io.StringIO()) as errors, \
-                patch.object(bus, "bridge", side_effect=RuntimeError("PRIVATE")):
-            self.assertEqual(bus.main(cmd), 2)
-        self.assertIn("state: unavailable", errors.getvalue())
-        self.assertIn("unavailable state may have written a claim", errors.getvalue())
-        self.assertIn("only if Messages has no copy", errors.getvalue())
-        self.assertNotIn("PRIVATE", errors.getvalue())
-
     def test_closed_output_and_error_pipes_still_return_an_exit_status(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]

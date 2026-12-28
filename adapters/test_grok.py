@@ -55,15 +55,6 @@ class GrokTests(unittest.TestCase):
             "application/json" if h == "Content-Type" else default
         )
         reply.read.return_value = json.dumps({"items": items}).encode()
-
-        class Headers:
-            def get_all(self, name, default=None):
-                value = reply.getheader(name, None)
-                if value is None:
-                    return default
-                return [value]
-
-        reply.headers = Headers()
         client = Mock()
         client.getresponse.return_value = reply
         self.network.side_effect = [client]
@@ -395,53 +386,6 @@ print(commands[tuple(sys.argv[2:])])
         response.read.assert_called_once_with(response.length + 1)
         self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
 
-    def test_declared_cloud_length_bounds_reads_without_response_length(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        length = len(response.read.return_value)
-        response.getheader.side_effect = lambda h, default="": (
-            str(length) if h == "Content-Length" else
-            "application/json" if h == "Content-Type" else default
-        )
-        result = self.invoke(["cloud"])
-        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
-        response.read.assert_called_once_with(length + 1)
-        self.assertLess(response.read.call_args.args[0] * 10, grok.LIMIT + 1)
-
-    def test_transfer_encoding_is_read_once_with_a_declared_length(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        length = str(len(response.read.return_value))
-        response.getheader.side_effect = lambda h, default="": (
-            length if h == "Content-Length" else
-            "application/json" if h == "Content-Type" else default
-        )
-        result = self.invoke(["cloud"])
-        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
-        reads = [
-            call for call in response.getheader.call_args_list
-            if call.args[0] == "Transfer-Encoding"
-        ]
-        self.assertEqual(len(reads), 1)
-
-    def test_content_length_is_stripped_once_for_each_cloud_reply(self):
-        strips = [0]
-
-        class Length(str):
-            def strip(self):
-                strips[0] += 1
-                return super().strip()
-
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        length = Length(str(len(response.read.return_value)))
-        response.getheader.side_effect = lambda h, default="": (
-            length if h == "Content-Length" else
-            "application/json" if h == "Content-Type" else default
-        )
-        self.assertEqual(self.invoke(["cloud"])["state"], "ok")
-        self.assertEqual(strips[0], 1)
-
     def test_declared_length_must_match_the_received_body(self):
         client = self.reply(200, [{"id": MODEL}])
         response = client.getresponse.return_value
@@ -453,25 +397,6 @@ print(commands[tuple(sys.argv[2:])])
         response.read.assert_called_once()
         client.close.assert_called_once()
 
-    def test_duplicate_content_lengths_are_rejected_before_reading(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        first = str(len(response.read.return_value))
-        second = str(len(response.read.return_value) + 1)
-        response.headers.get_all = Mock(
-            side_effect=lambda name, default=None: (
-                [first, second] if name == "Content-Length" else
-                ["application/json"] if name == "Content-Type" else default
-            )
-        )
-        response.getheader.side_effect = lambda h, default="": (
-            first if h == "Content-Length" else
-            "application/json" if h == "Content-Type" else default
-        )
-        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
-        response.read.assert_not_called()
-        client.close.assert_called_once()
-
     def test_overlong_content_length_is_rejected_before_reading(self):
         client = self.reply(200, [{"id": MODEL}])
         response = client.getresponse.return_value
@@ -481,59 +406,6 @@ print(commands[tuple(sys.argv[2:])])
         )
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         response.read.assert_not_called()
-
-    def test_unsupported_transfer_encoding_is_rejected_before_reading(self):
-        for encoding in ("gzip", "identity", "gzip, chunked"):
-            client = self.reply(200, [{"id": MODEL}])
-            response = client.getresponse.return_value
-            response.getheader.side_effect = lambda h, default="": (
-                encoding if h == "Transfer-Encoding" else
-                "application/json" if h == "Content-Type" else default
-            )
-            self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
-            response.read.assert_not_called()
-            client.close.assert_called_once()
-
-    def test_duplicate_transfer_encodings_are_rejected_before_reading(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        response.headers.get_all = Mock(
-            side_effect=lambda name, default=None: (
-                ["chunked", "gzip"] if name == "Transfer-Encoding" else
-                ["application/json"] if name == "Content-Type" else default
-            )
-        )
-        response.getheader.side_effect = lambda h, default="": (
-            "chunked" if h == "Transfer-Encoding" else
-            "application/json" if h == "Content-Type" else default
-        )
-        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
-        response.read.assert_not_called()
-        client.close.assert_called_once()
-
-    def test_conflicting_http_framing_is_rejected_before_reading(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        response.getheader.side_effect = lambda h, default="": (
-            str(len(response.read.return_value)) if h == "Content-Length" else
-            "chunked" if h == "Transfer-Encoding" else
-            "application/json" if h == "Content-Type" else default
-        )
-        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
-        response.read.assert_not_called()
-        client.close.assert_called_once()
-
-    def test_conflicting_response_and_declared_lengths_are_rejected_before_reading(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        response.length = len(response.read.return_value)
-        response.getheader.side_effect = lambda h, default="": (
-            str(response.length + 1) if h == "Content-Length" else
-            "application/json" if h == "Content-Type" else default
-        )
-        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
-        response.read.assert_not_called()
-        client.close.assert_called_once()
 
     def test_malformed_content_length_is_rejected_before_reading(self):
         client = self.reply(200, [{"id": MODEL}])
@@ -562,21 +434,6 @@ print(commands[tuple(sys.argv[2:])])
         )
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         client.getresponse.return_value.read.assert_not_called()
-
-    def test_duplicate_content_types_are_rejected_before_reading(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        response.headers.get_all = Mock(
-            side_effect=lambda name, default=None: (
-                ["application/json", "text/html"] if name == "Content-Type" else default
-            )
-        )
-        response.getheader.side_effect = lambda h, default="": (
-            "application/json" if h == "Content-Type" else default
-        )
-        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
-        response.read.assert_not_called()
-        client.close.assert_called_once()
 
     def test_identity_content_encoding_is_case_insensitive(self):
         client = self.reply(200, [{"id": MODEL}])
@@ -1217,19 +1074,6 @@ print(commands[tuple(sys.argv[2:])])
         run.assert_called_once()
         scan.assert_not_called()
 
-    def test_a_plain_home_skips_path_parsing(self):
-        if grok.WINDOWS:
-            self.skipTest("the SYSTEMROOT check parses a path")
-        with (
-            patch("grok.shutil.which", return_value=str(self.root / "grok")),
-            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"{}"]),
-            patch("grok.local_scan", return_value=True),
-            patch("grok.Path", wraps=Path) as path,
-        ):
-            result = self.invoke(["inventory", "--usage"])
-        self.assertEqual(result["usage"], "unrecognized")
-        path.assert_not_called()
-
     def test_userprofile_outranks_home_on_windows(self):
         shadow = self.root / "shadow"
         shadow.mkdir()
@@ -1354,31 +1198,6 @@ print(commands[tuple(sys.argv[2:])])
             full = self.invoke(["inventory", "--usage"])
         self.assertEqual((dry["cli"], dry["usage"]), ("timeout", "offline"))
         self.assertEqual((full["cli"], full["usage"]), ("timeout", "timeout"))
-
-    def test_a_broken_cli_output_pipe_is_reported_as_unsupported(self):
-        class Pipe(io.BytesIO):
-            def read(self, size=-1):
-                raise OSError("broken output pipe")
-
-        if grok.WINDOWS:
-            os.environ["SYSTEMROOT"] = str(self.root)
-        name = "grok.exe" if grok.WINDOWS else "grok"
-
-        def spawn(command, **kwargs):
-            child = Mock()
-            child.stdout = Pipe()
-            return child
-
-        with (
-            patch("grok.shutil.which", return_value=str(self.root / name)),
-            patch("grok.subprocess.Popen", side_effect=spawn),
-            patch("grok.stop_child") as stop,
-        ):
-            dry = self.invoke(["inventory"])
-            full = self.invoke(["inventory", "--usage"])
-        self.assertEqual((dry["cli"], dry["usage"]), ("unsupported", "offline"))
-        self.assertEqual((full["cli"], full["usage"]), ("unsupported", "unsupported"))
-        self.assertEqual(stop.call_count, 2)
 
     def test_a_cli_with_a_bad_executable_format_is_unsupported(self):
         if grok.WINDOWS:

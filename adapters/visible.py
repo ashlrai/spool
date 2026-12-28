@@ -435,8 +435,9 @@ def _read(browser, script, url, limit, *extra):
                               stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
-            data = bytearray()
+            data = b""
             errors = []
+            stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
 
             def stop():
@@ -445,37 +446,24 @@ def _read(browser, script, url, limit, *extra):
                 except ProcessLookupError:
                     pass
 
-            def drain(pipe):
+            def drain():
                 try:
-                    while len(data) <= utf8_limit and (chunk := os.read(pipe.fileno(), utf8_limit + 1 - len(data))):
-                        data.extend(chunk)
+                    while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
+                        data += chunk
                         if len(data) > utf8_limit:
                             stop()
                 except OSError as error:
                     errors.append(error)
                     stop()
 
-            deadline = time.monotonic() + 5
-            reader = threading.Thread(target=drain, args=(process.stdout,), daemon=True)
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
             try:
-                reader.start()
-            except RuntimeError:  # Leaving Popen would wait for the child without a deadline.
+                status = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
                 stop()
-                raise _Problem("The computer could not start another thread, so the browser was not "
-                               "read. Close some programs and retry.") from None
-
-            try:
-                status = process.wait(timeout=max(0, deadline - time.monotonic()))
-                reader.join(max(0, deadline - time.monotonic()))
-                if reader.is_alive():
-                    raise subprocess.TimeoutExpired(argv, 5)
-            except BaseException:  # Leaving Popen on an interrupt does not stop the child.
-                stop()
-                reader.join(0.1)
-                # Closing a pipe still being read would let another file take its number.
-                if reader.is_alive():
-                    process.stdout = None
                 raise
+            reader.join()
             if errors:
                 raise errors[0]
             if status != 0 and len(data) <= utf8_limit:
@@ -501,18 +489,6 @@ _NO_OBSERVATION = (
 )
 
 
-_DOLLARS = r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?"
-
-
-def _percentage(value):
-    """The number and direction of a shown percentage up to 100, or None."""
-    match = re.fullmatch(r"((?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,9})?)%(?: (used|remaining))?", value)
-    if not match:
-        return None
-    percent = Fraction(match[1])
-    return (percent, match[2]) if percent <= 100 else None
-
-
 def read_visible(browser, url, label):
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
@@ -523,7 +499,11 @@ def read_visible(browser, url, label):
     try:
         # The page reads runs of spaces as one, so the label must too.
         value = _read(browser, _SCRIPT, url, 64, " ".join(label.split()))
-        require(re.fullmatch(_DOLLARS, value) or _percentage(value))
+        require(re.fullmatch(
+            r"(?:\$(?:0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.[0-9]{2})?"
+            r"|(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,9})?%(?: (?:used|remaining))?)", value))
+        if "%" in value:
+            require(Fraction(value.split("%", 1)[0]) <= 100)
         return value
     except Exception as error:
         message = _problem(error, "--url page", _NO_OBSERVATION)
@@ -543,10 +523,12 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
-    name = " ".join(account.split()) if isinstance(account, str) and account.isprintable() else ""
-    if account is not None and (not name or len(account) > 128):
-        raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
-    extra = [name] if name else []
+    extra = []
+    if account is not None:
+        name = " ".join(account.split()) if isinstance(account, str) and account.isprintable() else ""
+        if not (0 < len(name) <= 128 and name.isprintable()):
+            raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
+        extra.append(name)
     try:
         url, width = _PROFILES[source]
         rows = json.loads(_read(browser, _PROGRAMS[source, account is not None], url, 8192, *extra))
@@ -555,15 +537,9 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(isinstance(row, list) and len(row) == width)
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
-                require(row[0] in _LABELS)
-                require(re.fullmatch(
-                    r"Resets (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) "
-                    r"(?:[1-9]|1[0-2]):[0-5][0-9] [AP]M", row[2]))
-                percent = _percentage(row[1])
-                require(percent and percent[1] != "remaining")
-            else:
-                require(re.fullmatch(_DOLLARS + "(?: / " + _DOLLARS + ")?",
-                                     row[2 if source == "openai" else 1]))
+                require(row[0] in _LABELS and row[2].startswith("Resets ") and row[2][7:].strip())
+                match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
+                require(match and Fraction(match[1] + (match[2] or "")) <= 100)
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
@@ -575,27 +551,18 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 
 def remaining(value, args):
-    dollars = re.fullmatch(_DOLLARS, value)
-    percentage = _percentage(value)
     if args.limit_cents is not None:
-        if percentage:
-            raise _Problem("The visible value is a percentage. Check --label, or use "
-                           "--percent-used or --percent-remaining, then retry.")
-        require(dollars)
-        cents = int(dollars[1].replace(",", "")) * 100 + int(dollars[2] or 0)
+        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
+        require(match)
+        cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
         if cents > args.limit_cents:
             raise _Problem("The visible balance exceeds --limit-cents. Check the original grant "
                            "and --limit-cents, then retry.")
         return cents * 10000 // args.limit_cents
-    if dollars:
-        raise _Problem("The visible value is a dollar amount. Check --label, or use "
-                       "--limit-cents, then retry.")
-    require(percentage)
-    percent, shown = percentage
-    direction = "used" if args.percent_used else "remaining"
-    if shown not in (None, direction):
-        raise _Problem(f"The visible percentage says {shown}, but --percent-{direction} "
-                       "was selected. Check --label and the percentage direction, then retry.")
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
+    require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
+    percent = Fraction(match[1] + (match[2] or ""))
+    require(percent <= 100)
     return int((100 - percent if args.percent_used else percent) * 100)
 
 

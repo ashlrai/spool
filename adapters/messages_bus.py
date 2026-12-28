@@ -283,14 +283,7 @@ def main(argv=None):
         close(sys.stdout)
         try:
             print("The result could not be written (state: %s). "
-                  "Check the local receipt with SPOOL --pool POOL bus status before retrying. "
-                  "A preview or held state means this run wrote no claim, so run it again with "
-                  "a writable standard output. A submitted state means the claim was written, "
-                  "so do not submit again. A claim_uncertain state means nothing was sent; if the "
-                  "receipt shows the claim, queue it as a new message; if it shows no claim, submit again. "
-                  "An unavailable state may have "
-                  "written a claim; if the receipt shows none, run it again, otherwise do not retry "
-                  "the same message, and queue it as a new message only if Messages has no copy of it."
+                  "Check the local receipt with SPOOL --pool POOL bus status before retrying."
                   % result["state"], file=sys.stderr, flush=True)
         except (OSError, ValueError, KeyboardInterrupt):
             close(sys.stderr)

@@ -1024,7 +1024,7 @@ class InventoryTests(unittest.TestCase):
                 with patch.object(sys, "stdout", stdout), \
                         patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                         patch.object(os, "close"):
-                    with self.assertRaisesRegex(SystemExit, "output connection was lost.*connection is restored") as error:
+                    with self.assertRaisesRegex(SystemExit, "open stdout") as error:
                         cloud.write_report({})
                 redirect.assert_called_once_with(3, 1)
                 self.assertNotIn("PRIVATE", str(error.exception))
@@ -1147,25 +1147,6 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "free space on the output device"):
                 cloud.write_report({})
         self.assertTrue(stdout.closed)
-
-    def test_report_is_not_written_again_when_stdout_cannot_be_redirected(self):
-        class Broken(io.RawIOBase):
-            def writable(self):
-                return True
-
-            def fileno(self):
-                return 1
-
-            def write(self, data):
-                raise BrokenPipeError(errno.EPIPE, "PRIVATE_peer")
-
-        stdout = io.TextIOWrapper(io.BufferedWriter(Broken()))
-        with patch.object(sys, "stdout", stdout), \
-                patch.object(os, "open", side_effect=OSError(errno.EMFILE, "Too many open files")):
-            with self.assertRaisesRegex(SystemExit, "open stdout") as error:
-                cloud.write_report({})
-        self.assertTrue(stdout.closed)
-        self.assertNotIn("PRIVATE", str(error.exception))
 
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:

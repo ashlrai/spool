@@ -55,8 +55,6 @@ class Failure(ValueError):
 TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
-TRY_OFFLINE = "Try again or use an offline mode listed in --help."
-RESTORE_OR_OFFLINE = "Restore the original file or use an offline mode listed in --help."
 TOOLS_READY = False
 ERROR_MAPS = {}
 
@@ -71,7 +69,8 @@ def error_map():
             mapping[process.CalledProcessError] = TOOLS_ERROR
             # The tools check or Swift helper never finished, so the panel may be fine.
             mapping[process.TimeoutExpired] = (
-                "No display reading. The macOS reader timed out. " + TRY_OFFLINE
+                "No display reading. The macOS reader timed out. "
+                "Try again or use an offline mode listed in --help."
             )
         ERROR_MAPS[process] = mapping
     return mapping
@@ -80,14 +79,6 @@ def error_map():
 def require(ok):
     if not ok:
         raise ValueError()
-
-
-def discard(stream):
-    # Closing drops unwritten text, which shutdown would flush again and exit 120.
-    try:
-        stream.close()
-    except (AttributeError, OSError, ValueError):
-        pass
 
 
 def regular_file(path):
@@ -121,16 +112,6 @@ def regular_file(path):
     return True
 
 
-def exit_on_signal(number, _frame):
-    # A second signal must not interrupt the cleanup that stops the reader group.
-    for other in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
-        if signal.getsignal(other) == exit_on_signal:
-            signal.signal(other, signal.SIG_IGN)
-    if number == signal.SIGINT:
-        raise KeyboardInterrupt()
-    raise SystemExit(128 + number)
-
-
 def read_rows():
     global TOOLS_READY
     import subprocess
@@ -142,90 +123,29 @@ def read_rows():
         "cwd": "/",
     }
     # A working Swift shim is itself proof that developer tools are ready.
-    try:
-        reader = subprocess.Popen(
-            ["/usr/bin/swift", str(HELPER)],
-            stdout=subprocess.PIPE,
-            # swift runs the script in a child process, so a timeout must stop the group.
-            start_new_session=True,
-            **options,
-        )
-    except FileNotFoundError:
-        raise
-    except OSError:
-        raise Failure(
-            "No display reading. macOS did not let the reader start. " + TRY_OFFLINE
-        ) from None
-    with reader as child:
-        raw = bytearray()
-        monotonic = time.monotonic
-        deadline = monotonic() + 15
-        # The reader's new session misses these signals sent to this adapter, so unwind and stop it.
-        defaults = {
-            signal.SIGINT: signal.default_int_handler,
-            signal.SIGTERM: signal.SIG_DFL,
-            signal.SIGHUP: signal.SIG_DFL,
-            signal.SIGQUIT: signal.SIG_DFL,
-        }
-        caught = []
-        code = None
+    with subprocess.Popen(
+        ["/usr/bin/swift", str(HELPER)],
+        stdout=subprocess.PIPE,
+        # swift runs the script in a child process, so a timeout must stop the group.
+        start_new_session=True,
+        **options,
+    ) as child:
+        def stop():
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
         try:
-            for number, default in defaults.items():
-                if signal.getsignal(number) == default:
-                    # Record first: the signal can arrive as soon as its handler is installed.
-                    caught.append(number)
-                    try:
-                        signal.signal(number, exit_on_signal)
-                    except ValueError:
-                        caught.pop()
-                        break  # Only the main thread may set handlers.
-            try:
-                fd = child.stdout.fileno()
-                read = os.read
-                extend = raw.extend
-                wait_ready = select.select
-                length = len
-                fds = [fd]
-                empty = []
-                while (size := length(raw)) <= 512:
-                    remaining = deadline - monotonic()
-                    if remaining <= 0 or not wait_ready(fds, empty, empty, remaining)[0]:
-                        raise subprocess.TimeoutExpired(child.args, 15)
-                    chunk = read(fd, 513 - size)
-                    if not chunk:
-                        break
-                    extend(chunk)
-            except (OSError, ValueError):
-                raise Failure(
-                    "No display reading. The macOS reader's output could not be read. Try again."
-                ) from None
-            if length(raw) > 512:
-                # Oversized helper output is a desktop.swift problem, not a panel problem.
-                raise Failure(
-                    "No display reading. desktop.swift printed more than 512 bytes. " + RESTORE_OR_OFFLINE
-                )
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(child.args, 15)
-            code = child.wait(timeout=remaining)
-            if code < 0:
-                raise Failure(
-                    "No display reading. The macOS reader was terminated by a signal. " + TRY_OFFLINE
-                )
-        finally:
-            try:
-                if code != 0:
-                    # Even a first signal must not interrupt stopping a failed reader's group.
-                    for number in caught:
-                        signal.signal(number, signal.SIG_IGN)
-            finally:
-                if code != 0:
-                    try:
-                        os.killpg(child.pid, signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        pass
-                for number in caught:
-                    signal.signal(number, defaults[number])
+            code = child.wait(timeout=15)
+        except BaseException:
+            stop()
+            raise
+        if code < 0:
+            raise Failure(
+                "No display reading. The macOS reader was terminated by a signal. "
+                "Try again or use an offline mode listed in --help."
+            )
         if code != 0 and not TOOLS_READY:
             try:
                 subprocess.run(
@@ -251,31 +171,47 @@ def read_rows():
                 raise
             except OSError:
                 raise Failure(
-                    "No display reading. The Apple developer tools check could not start. " + TRY_OFFLINE
+                    "No display reading. The Apple developer tools check could not start. "
+                    "Try again or use an offline mode listed in --help."
                 ) from None
         TOOLS_READY = True
         require(code == 0)
-    return parse_json(
-        raw,
-        "No display reading. desktop.swift printed JSON nested too deeply. " + RESTORE_OR_OFFLINE,
-        "No display reading. desktop.swift did not print one UTF-8 JSON document. " + RESTORE_OR_OFFLINE,
-    )
+        raw = b""
+        deadline = time.monotonic() + 15
+        while len(raw) <= 512:
+            ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
+            if not ready:
+                stop()
+                raise subprocess.TimeoutExpired(child.args, 15)
+            try:
+                chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+            except OSError:
+                raise Failure(
+                    "No display reading. The macOS reader's output could not be read. Try again."
+                )
+            if not chunk:
+                break
+            raw += chunk
+        if len(raw) > 512:
+            stop()
+            # Oversized helper output is a desktop.swift problem, not a panel problem.
+            raise Failure(
+                "No display reading. desktop.swift printed more than 512 bytes. "
+                "Restore the original file or use an offline mode listed in --help."
+            )
+    return json.loads(raw.decode("utf-8"))
 
 
 def report(rows, now, plan=None):
-    if not isinstance(rows, list) or not all(
-        isinstance(row, list) and len(row) == 3 for row in rows
-    ):
-        raise Failure(
-            "No display reading. desktop.swift did not print a list of quota rows. " + RESTORE_OR_OFFLINE
-        )
-    require(1 <= len(rows) <= 2)
+    require(isinstance(rows, list) and 1 <= len(rows) <= 2)
     windows = {}
     for row in rows:
+        require(isinstance(row, list) and len(row) == 3)
         label, value, hint = row
         if not all(isinstance(part, str) for part in row):
             raise Failure(
-                "No display reading. desktop.swift printed a quota row with a nontext value. " + RESTORE_OR_OFFLINE
+                "No display reading. desktop.swift printed a quota row with a nontext value. "
+                "Restore the original file or use an offline mode listed in --help."
             )
         # A failed lookup would carry unknown panel text in its KeyError.
         require(label in LABELS)
@@ -302,18 +238,6 @@ def report(rows, now, plan=None):
 
 def reject_constant(value):
     raise json.JSONDecodeError("Invalid JSON constant", value, 0)
-
-
-def parse_json(raw, too_deep, malformed, hook=None):
-    # Decoding errors carry the whole input text, so none may leave this function.
-    try:
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=hook, parse_constant=reject_constant)
-    except RecursionError:
-        message = too_deep
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        message = malformed
-    # Raise outside the handler so the decoder error is not attached as context.
-    raise Failure(message) from None
 
 
 def unique(pairs):
@@ -429,30 +353,27 @@ def normalize(data, plan, now):
 
 DEMOS = {}
 DEMO_JSON = {}
-UNAVAILABLE_JSON = {}
-
-
-def cached_demo(plan):
-    cached = DEMOS.get(plan)
-    if cached is None:
-        # Use a fixed historical clock and an envelope rejected by spool observe.
-        now = 1_700_000_000
-        example = {
-            "version": 1,
-            "plan": plan,
-            "observed_at": now,
-            "included": {"weekly": {"remaining_bps": 6300, "reset_at": now + 4 * 86400}},
-        }
-        if plan == "pro":
-            example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
-        cached = DEMOS[plan] = {"demo": True, "input": example, "output": normalize(example, plan, now)}
-    return cached
 
 
 def demo(plan):
     import copy
 
-    return copy.deepcopy(cached_demo(plan))
+    cached = DEMOS.get(plan)
+    if cached is not None:
+        return cached
+    # Use a fixed historical clock and an envelope rejected by spool observe.
+    now = 1_700_000_000
+    example = {
+        "version": 1,
+        "plan": plan,
+        "observed_at": now,
+        "included": {"weekly": {"remaining_bps": 6300, "reset_at": now + 4 * 86400}},
+    }
+    if plan == "pro":
+        example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
+    result = {"demo": True, "input": example, "output": normalize(example, plan, now)}
+    DEMOS[plan] = result
+    return result
 
 
 def main(argv):
@@ -464,22 +385,11 @@ def main(argv):
             # -OO strips the docstring, and a help request must still never read the panel.
             output = __doc__ or "No help text under -OO. Run again without it."
         elif argv != ["devin"]:
-            modes = ("--demo", "--stdin", "--unavailable")
-            if len(argv) == 2 and argv[0] == "devin" and argv[1] in modes:
-                raise Failure(
-                    "No display reading. The command is not one listed in --help. "
-                    f"Put --plan pro or --plan max before {argv[1]}."
-                )
-            require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"])
-            if argv[2] not in PLANS:
-                raise Failure(
-                    "No display reading. The selected plan is not one listed in --help. "
-                    "Use --plan pro or --plan max."
-                )
-            if len(argv) == 4 and argv[3] not in modes:
-                raise Failure("No reading. The mode is not one listed in --help.")
+            require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
             plan = argv[2]
-        if sys.stdout is None or getattr(sys.stdout, "closed", False):
+        if output is not None:
+            pass
+        elif sys.stdout is None:
             # No report can be delivered, so launch no reader and consume no input.
             output = ""
         elif output is None and len(argv) == 4:
@@ -487,7 +397,7 @@ def main(argv):
             if argv[3] == "--demo":
                 output = DEMO_JSON.get(plan)
                 if output is None:
-                    output = DEMO_JSON[plan] = json.dumps(cached_demo(plan), separators=(",", ":"))
+                    output = DEMO_JSON[plan] = json.dumps(demo(plan), separators=(",", ":"))
             elif argv[3] == "--stdin":
                 import threading
 
@@ -544,7 +454,7 @@ def main(argv):
                     raise Failure(
                         "No reading. Standard input could not be read. "
                         "Run again with it open and readable."
-                    ) from None
+                    )
                 if timed_out:
                     raise Failure(
                         "No reading. Standard input did not finish within 15 seconds. "
@@ -564,25 +474,28 @@ def main(argv):
                         "No reading. Standard input contains no balance. "
                         "Send the included balance shown in --demo, then close standard input."
                     )
-                data = parse_json(
-                    raw,
-                    "No reading. The input JSON is nested too deeply. Compare it with --demo.",
-                    "No reading. The input is not one UTF-8 JSON document. Compare it with --demo.",
-                    unique,
-                )
+                try:
+                    data = json.loads(
+                        raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant
+                    )
+                except RecursionError:
+                    raise Failure(
+                        "No reading. The input JSON is nested too deeply. Compare it with --demo."
+                    )
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    raise Failure(
+                        "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
+                    )
                 result = normalize(data, plan, time.time())
+            elif argv[3] == "--unavailable":
+                result = {
+                    "version": 1,
+                    "observed_at": int(time.time()),
+                    "windows": list(PLANS[plan].values()),
+                }
             else:
-                observed = int(time.time())
-                cached = UNAVAILABLE_JSON.get(plan)
-                if cached is None or cached[0] != observed:
-                    result = {
-                        "version": 1,
-                        "observed_at": observed,
-                        "windows": list(PLANS[plan].values()),
-                    }
-                    cached = UNAVAILABLE_JSON[plan] = (observed, json.dumps(result, separators=(",", ":")))
-                output = cached[1]
-        elif output is None:
+                raise Failure("No reading. The mode is not one listed in --help.")
+        else:
             message = (
                 "No display reading. This computer is not macOS. "
                 "Use an offline mode listed in --help."
@@ -600,26 +513,32 @@ def main(argv):
                     "Restore the original helper in a trusted private location, or use an offline mode listed in --help."
                 )
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
-            result = report(read_rows(), int(time.time()), plan)
+            try:
+                rows = read_rows()
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise Failure(
+                    "No display reading. desktop.swift did not print one UTF-8 JSON document. "
+                    "Restore the original file or use an offline mode listed in --help."
+                )
+            result = report(rows, int(time.time()), plan)
         if output is None:
             output = json.dumps(result, separators=(",", ":"))
         try:
             require(sys.stdout is not None)
             print(output, flush=True)
         except (OSError, ValueError):
-            discard(sys.stdout)
+            # Closing drops unwritten text, which shutdown would flush again and exit 120.
+            try:
+                sys.stdout.close()
+            except (AttributeError, OSError, ValueError):
+                pass
             raise Failure(
                 "No output. The report could not be written to standard output. "
                 "Run again with it open and writable."
             ) from None
         return 0
     except Exception as exc:
-        if sys.stderr is not None:
-            text = exc if isinstance(exc, Failure) else error_map().get(type(exc), message)
-            try:
-                print(text, file=sys.stderr, flush=True)
-            except (OSError, ValueError):
-                discard(sys.stderr)
+        print(exc if isinstance(exc, Failure) else error_map().get(type(exc), message), file=sys.stderr)
         return 1
 
 

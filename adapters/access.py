@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Event, Lock, Thread, local
+from threading import Lock, Thread, local
 import time
 
 
@@ -25,7 +25,6 @@ PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
 NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
-ERRORS = r"error|failed|cannot|denied|locked|unavailable|unable|timeout|timed out|expired|revoked|invalid|unauthorized|forbidden|unauthenticated|offline"
 # Those that have a command which tells it and asks no model.
 COMMANDS = {
     "codex": (("login", "status"), rf"codex-cli ({VERSION})"),
@@ -46,7 +45,6 @@ SEARCH = local_folders(map(Path, os.environ.get("PATH", "").split(os.pathsep)))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
 SEARCH = local_folders(Path(os.path.realpath(p)) for p in SEARCH)
 PATH_LISTINGS = local()
-SYSTEM_FOLDERS = ("SystemRoot", "APPDATA", "LOCALAPPDATA")
 
 
 class Unavailable(Exception):
@@ -152,10 +150,6 @@ def posix_home():
         return ""
 
 
-def real_paths(*paths):
-    return tuple(map(os.path.realpath, paths))
-
-
 def cached(fn):
     cache, lock = [], Lock()
 
@@ -243,7 +237,7 @@ def background(fn, *args):
 def environment(folder, status):
     # Identity and help probes use an empty home. Only the exact documented
     # status command can see the host's default profile via the official CLI.
-    home = getattr(PATH_LISTINGS, "env_home", Path.home)() if status else folder
+    home = Path.home() if status else folder
     require(folder.is_absolute() and home.is_absolute())
     require(not WINDOWS or not os.path.realpath(folder).startswith("\\\\"))
     require(not WINDOWS or home == folder or not os.path.realpath(home).startswith("\\\\"))
@@ -252,14 +246,13 @@ def environment(folder, status):
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                NO_COLOR="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     if WINDOWS:
-        resolvers = getattr(PATH_LISTINGS, "system_paths", {})
-        for key in SYSTEM_FOLDERS:
+        for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
             if not status and key != "SystemRoot":
                 env[key] = str(folder)
             elif key in os.environ:
                 value = os.environ[key]
                 require(re.match(r"[A-Za-z]:[\\/]", value) and
-                        not resolvers.get(key, os.path.realpath)(value).startswith("\\\\"))
+                        not os.path.realpath(value).startswith("\\\\"))
                 env[key] = value
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
@@ -287,36 +280,23 @@ def run(exe, tool, args, folder, deadline):
             rule += " (deny network-inbound) (deny network-bind)"
         else:
             rule += " (deny network*)"
-        env_home = getattr(PATH_LISTINGS, "env_home", Path.home)
-        profile = Path(env["HOME"]) if status and "HOME" in env else env_home()
+        profile = Path(env["HOME"]) if status and "HOME" in env else Path.home()
         require(profile.is_absolute())
-        os_profile = Path(getattr(PATH_LISTINGS, "home", posix_home)() or profile)
+        os_profile = Path(posix_home() or profile)
         require(os_profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
-        # A report's scratch folder was made inside a resolved one. Another caller's may be a link.
-        profile, os_profile = getattr(PATH_LISTINGS, "real_paths", real_paths)(profile, os_profile)
-        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + profile,
-                "-D", "OSPROFILE=" + os_profile,
-                "-D", "SCRATCH=" + (str(folder) if hasattr(PATH_LISTINGS, "real_paths") else os.path.realpath(folder)), "-p", rule, *argv]
+        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile),
+                "-D", "OSPROFILE=" + os.path.realpath(os_profile),
+                "-D", "SCRATCH=" + os.path.realpath(folder), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     require(until > time.monotonic())
-    stopped, launches = getattr(PATH_LISTINGS, "report", None) or (Event(), set())
-    # Registered before the launch, so an interrupt can wait for a child that is still starting.
-    launch, child = Future(), None
-    launches.add(launch)
-    try:
-        require(not stopped.is_set())
-        child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT if status or tool == "agy" else subprocess.DEVNULL,
-                                 start_new_session=not WINDOWS,
-                                 creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
-    finally:
-        launch.set_result(child)
-        if child is None:
-            launches.discard(launch)
-    limit = 96 * 1024 if not status or tool == "grok" else 16 * 1024
+    child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT if status or tool == "agy" else subprocess.DEVNULL,
+                             start_new_session=not WINDOWS,
+                             creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+    limit = 16 * 1024 if status else 96 * 1024
 
     def read(pieces, lock):
         with child.stdout as stream:
@@ -404,8 +384,6 @@ def run(exe, tool, args, folder, deadline):
             with suppress(OSError):
                 child.stdout.close()
         raise
-    finally:
-        launches.discard(launch)
 
 
 def unique(pairs):
@@ -429,29 +407,22 @@ def classify(tool, code, text):
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and type(data.get("loggedIn")) is bool)
         require(data["loggedIn"] == signed_in)
-        require(not data.get("error"))
         require(not signed_in or data.get("authMethod") != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
-        warnings = rf"(?:WARNING: (?![^\r\n]*\b(?i:{ERRORS}|could not (?!create PATH\b))\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
+        warnings = rf"(?:WARNING: (?![^\r\n]*\b(?i:error|failed|denied|locked|unavailable|unable|timeout|timed out|expired|revoked|invalid|unauthorized|forbidden|unauthenticated|offline)\b)[^\r\n]*could not create PATH[^\r\n]*(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (r"Logged in using (?=[^\r\n]*\S)[^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
-        require(code == 0)
-        signed_in, error = None, False
-        # One error tells as much as many. Its match runs on to the next line that can be a claim.
+        said, error = [], False
         for found in re.finditer(
                 r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with (?=[^\r\n]*\S[ \t]*\.\r?$)[^\r\n]{1,512})\.\r?$"
-                r"|(?m:^(You are (?:not authenticated|using XAI_API_KEY|logged in with)[^\r\n]*)\r?$)"
-                rf"|(?i:\b(?:{ERRORS}|could not)\b)[^\n]*(?:\n(?!You are )[^\n]*)*", text):
-            require(not found.group(2))
-            if claim := found.group(1):
-                require(signed_in is None)
-                signed_in = claim != "not authenticated"
+                r"|(?i:\b(?:error|failed)\b)", text):
+            if found.group(1):
+                said.append(found.group(1))
             else:
                 error = True
-            # A sign-out with an error is already unusable.
-            require(signed_in is not False or not error)
-        require(signed_in is not None)
+        require(code == 0 and len(said) == 1)
+        signed_in = said != ["not authenticated"]
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
@@ -470,7 +441,9 @@ def classify(tool, code, text):
             # With network disabled the CLI still identifies its login method.
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
-            require(not re.search(rf"\b(?:logged in|authenticated|signed in|{ERRORS})\b|could not|timed out", body, re.I))
+            require(not re.search(r"\b(?:logged in|(?:un)?authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden"
+                                  r"|failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
+                                  r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
         # Work does not extend it. Its maker asks for a new one three days before the last moment.
@@ -554,37 +527,25 @@ def inspect(tool, deadline):
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    stopped, launches = Event(), set()
-    # Every probe of this report shares these, so each is looked up once.
-    shared = dict(report=(stopped, launches), current=path_listings(names), user=cached(posix_user),
-                  home=cached(posix_home), env_home=cached(Path.home), real_paths=cached(real_paths),
-                  system_paths={key: cached(os.path.realpath) for key in SYSTEM_FOLDERS})
+    entries = path_listings(names)
+    user = cached(posix_user)
 
     def probe(name):
-        vars(PATH_LISTINGS).update(shared)
+        PATH_LISTINGS.current = entries
+        PATH_LISTINGS.user = user
         try:
             return inspect(name, end)
         finally:
-            vars(PATH_LISTINGS).clear()
+            del PATH_LISTINGS.current
+            del PATH_LISTINGS.user
 
+    probes = {name: background(probe, name) for name in names}
     providers = {}
-    try:
-        probes = {name: background(probe, name) for name in names}
-        for name, probe in probes.items():
-            try:
-                providers[name] = probe.result(timeout=max(0, end + 0.5 - time.monotonic()))
-            except Exception:
-                providers[name] = result()
-    except KeyboardInterrupt:
-        # Ctrl-C does not reach a probe's own session, and no deadline outlives this process.
-        stopped.set()
-        for launch in tuple(launches):
-            # No time limit: a launch given up on can still start a child.
-            with suppress(OSError):
-                child = launch.result()
-                if child:
-                    child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
-        raise
+    for name, probe in probes.items():
+        try:
+            providers[name] = probe.result(timeout=max(0, end + 0.5 - time.monotonic()))
+        except Exception:
+            providers[name] = result()
     return {"version": 1, "observed_at": int(time.time()), "platform": PLATFORM, "providers": providers}
 
 
@@ -594,40 +555,15 @@ if __name__ == "__main__":
         sys.stderr = open(os.devnull, "w")
 
     def closed_pipe(kind, why="standard output is closed"):
-        with suppress(OSError, ValueError):
-            print(f"access.py could not write its {kind}: {why or 'output failed'}. Run it again with a writable output.",
+        with suppress(OSError):
+            print(f"access.py could not write its {kind}: {why}. Run it again with a writable output.",
                   file=sys.stderr)
-        with suppress(AttributeError, OSError):
+        with suppress(OSError):
             sys.stdout.close()
         raise SystemExit(1)
 
-    def write(kind, text):
-        when = "before it wrote"
-        try:
-            # Closed before Python started, it is None and print() drops the text without an error.
-            if sys.stdout is None:
-                raise BrokenPipeError()
-            body = text()
-            # From here on, some or all of it can reach the destination.
-            when = "while writing"
-            print(body, flush=True)
-        except BrokenPipeError:
-            closed_pipe(kind)
-        except KeyboardInterrupt:
-            with suppress(OSError, ValueError):
-                print(f"access.py was interrupted {when} its {kind}. Run it again.", file=sys.stderr)
-            raise SystemExit(130)
-        except ValueError:
-            if not sys.stdout.closed:
-                raise
-            closed_pipe(kind)
-        except OSError as error:
-            closed_pipe(kind, error.strerror or str(error))
-
     helping = sys.argv[1:] in (["-h"], ["--help"])
-    # Positions only: a rejected argument can be private.
-    wrong = [str(i) for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)]
-    if helping or wrong:
+    if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
         names = ", ".join(COMMANDS)
         checks = ", ".join(tool + " " + " ".join(args) for tool, (args, _) in COMMANDS.items())
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
@@ -653,12 +589,19 @@ if __name__ == "__main__":
                  "before relying on it. "
                  f"The commands are: {checks}.")
         if helping:
-            write("usage", lambda: usage)
+            try:
+                print(usage, flush=True)
+            except BrokenPipeError:
+                closed_pipe("usage")
             raise SystemExit(0)
-        with suppress(OSError, ValueError):
-            print(f"No programs were checked: not a valid name in argument {', '.join(wrong)}. "
-                  "Correct it and run access.py again. Names must start with a lowercase letter and contain "
+        with suppress(OSError):
+            print("No programs were checked: names must start with a lowercase letter and contain "
                   "only lowercase letters, digits or hyphens, up to 32 characters.", file=sys.stderr)
             print(usage, file=sys.stderr)
         raise SystemExit(2)
-    write("report", lambda: json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
+    try:
+        print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
+    except BrokenPipeError:
+        closed_pipe("report")
+    except OSError as error:
+        closed_pipe("report", error.strerror)

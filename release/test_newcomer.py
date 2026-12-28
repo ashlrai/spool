@@ -527,23 +527,6 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(list(newcomer.received(room)), [row])
         self.assertEqual(checks, [])
 
-    def test_rejected_result_types_need_no_path_resolution(self):
-        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
-            for system in newcomer.SYSTEMS:
-                folder = Path(room) / system
-                folder.mkdir()
-                (folder / "result.json").mkdir()
-            resolved = []
-            real_resolve = Path.resolve
-
-            def resolve(path, *args, **kwargs):
-                resolved.append(path)
-                return real_resolve(path, *args, **kwargs)
-
-            with patch.object(Path, "resolve", resolve):
-                self.assertEqual(list(newcomer.received(room)), [])
-            self.assertEqual(resolved, [Path(room)])
-
     def test_a_result_cannot_speak_for_another_system(self):
         row = {"system": FEDORA, "failed": {}}
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
@@ -556,17 +539,17 @@ class IssueTests(unittest.TestCase):
         row = {"system": FEDORA, "failed": {"demo": "no Python"}}
         scans, reads = 0, 0
         real_scandir = os.scandir
-        real_open = Path.open
+        real_read_text = Path.read_text
 
         def counted_scandir(*args, **kwargs):
             nonlocal scans
             scans += 1
             return real_scandir(*args, **kwargs)
 
-        def counted_open(path, *args, **kwargs):
+        def counted_read_text(path, *args, **kwargs):
             nonlocal reads
             reads += 1
-            return real_open(path, *args, **kwargs)
+            return real_read_text(path, *args, **kwargs)
 
         with tempfile.TemporaryDirectory() as room:
             folder = Path(room) / FEDORA
@@ -577,7 +560,7 @@ class IssueTests(unittest.TestCase):
                 nested.mkdir()
                 (nested / "result.json").write_text(json.dumps(row), encoding="utf-8")
             with patch.object(os, "scandir", counted_scandir), \
-                    patch.object(Path, "open", counted_open), \
+                    patch.object(Path, "read_text", counted_read_text), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(list(newcomer.received(room)), [row])
         self.assertEqual(scans, 0)
@@ -693,58 +676,6 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(issue["body"].count("### "), 1)
             self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
-    def test_a_result_hard_link_cannot_read_another_jobs_file(self):
-        row = {"system": FEDORA, "failed": {}}
-        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
-            outside = Path(room) / "other-job.json"
-            outside.write_text(json.dumps(row), encoding="utf-8")
-            folder = Path(room) / "results" / FEDORA
-            folder.mkdir(parents=True)
-            os.link(outside, folder / "result.json")
-            with patch.object(Path, "open", side_effect=AssertionError("must not read another job")):
-                self.assertEqual(list(newcomer.received(folder.parent)), [])
-
-    def test_a_result_larger_than_any_that_try_writes_is_not_read(self):
-        # Nothing else fails when there is no result, so these are the most logs at once.
-        steps = [step for step in newcomer.STEPS if step != "result"]
-        largest = {"system": DEBIAN, "failed": dict.fromkeys(steps, "\U0001f600" * newcomer.MOST)}
-        flood = {"system": FEDORA, "failed": {"demo": "x" * 10**6}}
-        errors = {}
-        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
-            for row in (largest, flood):
-                folder = Path(room) / row["system"]
-                folder.mkdir()
-                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
-            self.assertEqual(list(newcomer.received(room, errors)), [largest])
-        self.assertEqual(list(errors), [FEDORA])
-        self.assertIn("larger than any result", errors[FEDORA])
-
-    def test_a_result_that_grows_after_lstat_is_rejected(self):
-        row = {"system": FEDORA, "failed": {}}
-        other = {"system": DEBIAN, "failed": {}}
-        errors = {}
-        limit = 12 * newcomer.MOST * len(newcomer.STEPS)
-        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
-            for result in (row, other):
-                folder = Path(room) / result["system"]
-                folder.mkdir()
-                (folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
-            growing = Path(room) / FEDORA / "result.json"
-            real_lstat = Path.lstat
-
-            def lstat(path):
-                meta = real_lstat(path)
-                if path == growing:
-                    # Valid JSON still, but now larger than the metadata says.
-                    with path.open("ab") as file:
-                        file.write(b" " * (limit + 1))
-                return meta
-
-            with patch.object(Path, "lstat", lstat):
-                self.assertEqual(list(newcomer.received(room, errors)), [other])
-        self.assertEqual(list(errors), [FEDORA])
-        self.assertIn("larger than any result", errors[FEDORA])
-
     def test_a_result_symlink_cannot_read_another_file_in_its_folder(self):
         row = {"system": FEDORA, "failed": {"demo": "not a result log"}}
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
@@ -772,11 +703,11 @@ class IssueTests(unittest.TestCase):
             os.mkfifo(folder / "result.json")
             reads = []
 
-            def opening(path, *args, **kwargs):
+            def read_text(path, *args, **kwargs):
                 reads.append(path)
                 raise OSError("read would block")
 
-            with patch.object(Path, "open", opening):
+            with patch.object(Path, "read_text", read_text):
                 self.assertEqual(list(newcomer.received(room)), [])
             self.assertEqual(reads, [])
 
@@ -929,22 +860,6 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(pages, ["issues/3/comments?page=10&per_page=100"])
         self.assertEqual(read, 1)
         self.assertEqual(sent, [])
-
-    def test_page_names_are_only_made_until_the_newest_state(self):
-        marker = "<!-- newcomer {} -->"
-        issue = {"number": 3, "body": "<!-- newcomer old -->", "comments": 100000}
-        generated = []
-
-        def counted(*args):
-            for page in range(*args):
-                generated.append(page)
-                yield page
-
-        with patch.object(newcomer, "range", counted, create=True), \
-                patch.object(newcomer, "written", return_value=[{"body": marker}]) as written:
-            self.assertEqual(newcomer.thread(issue), [marker])
-        written.assert_called_once_with("issues/3/comments?page=1000&")
-        self.assertEqual(generated, [1000])
 
     def test_a_thread_keeps_only_its_newest_state(self):
         marker = "<!-- newcomer {} -->"
@@ -1230,30 +1145,6 @@ class IssueTests(unittest.TestCase):
             self.assertIn("without a text body", message)
             self.assertIn("then run report again with the same result directory", message)
 
-    def test_report_explains_when_github_returns_an_invalid_issue_number(self):
-        for number in (None, 0, -1, True, "3"):
-            row = {"body": "<!-- newcomer {} -->", "comments": 0}
-            if number is not None:
-                row["number"] = number
-            with self.subTest(number=number), tempfile.TemporaryDirectory() as room, \
-                    patch.dict(os.environ, GITHUB_RUN_ID="7"), \
-                    patch.object(newcomer, "github", return_value=json.dumps(row) + "\n") as github:
-                message = newcomer.main(["report", room])
-            self.assertIn("GitHub returned an invalid issue number", message)
-            self.assertIn("then run report again with the same result directory", message)
-            self.assertEqual(github.call_count, 1)
-
-    def test_report_explains_when_github_returns_an_invalid_comment_count(self):
-        for count in ("1", -1, True, []):
-            row = {"number": 3, "body": "<!-- newcomer {} -->", "comments": count}
-            with self.subTest(count=count), tempfile.TemporaryDirectory() as room, \
-                    patch.dict(os.environ, GITHUB_RUN_ID="7"), \
-                    patch.object(newcomer, "github", return_value=json.dumps(row) + "\n") as github:
-                message = newcomer.main(["report", room])
-            self.assertIn("GitHub returned an invalid comment count", message)
-            self.assertIn("then run report again with the same result directory", message)
-            self.assertEqual(github.call_count, 1)
-
     def test_report_includes_gh_stderr_when_github_call_fails(self):
         error = newcomer.subprocess.CalledProcessError(1, ["gh", "api"], stderr="gh: HTTP 403: rate limit exceeded\n")
         with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
@@ -1296,7 +1187,7 @@ class IssueTests(unittest.TestCase):
             folder = Path(room) / FEDORA
             folder.mkdir()
             (folder / "result.json").write_text("{}", encoding="utf-8")
-            with patch.object(Path, "open", side_effect=OSError(text)):
+            with patch.object(Path, "read_text", side_effect=OSError(text)):
                 self.assertEqual(list(newcomer.received(room)), [])
         out = log.getvalue()
         self.assertIn("error\n:\u200b:error:\u200b:bad", out)
@@ -1310,7 +1201,7 @@ class IssueTests(unittest.TestCase):
             folder = Path(room) / FEDORA
             folder.mkdir()
             (folder / "result.json").write_text("{}", encoding="utf-8")
-            with patch.object(Path, "open", side_effect=OSError("::error::bad\nx ##[add-mask]secret")):
+            with patch.object(Path, "read_text", side_effect=OSError("::error::bad\nx ##[add-mask]secret")):
                 self.assertEqual(list(newcomer.received(room)), [])
         out = log.getvalue()
         self.assertIn("Cannot read ", out)
@@ -2142,27 +2033,6 @@ class PersonTests(unittest.TestCase):
         self.assertNotIn("After:  None", failed["app"])
         self.assertIn(changed, failed["app"])
 
-
-    def test_a_successful_repeat_install_keeps_its_log_when_inspection_fails(self):
-        self.installer = (
-            'if [ -e ~/.local/bin/spool ]; then echo "repeat install spoke"; fi; '
-            'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
-        )
-        real_look = newcomer.Person.look
-        reads = {}
-
-        def look(person, program):
-            reads[program] = reads.get(program, 0) + 1
-            if program == person.program and reads[program] == 2:
-                raise RuntimeError("inspection broke")
-            return real_look(person, program)
-
-        with patch.object(newcomer.Person, "look", look):
-            failed = self.tried()
-        self.assertEqual(list(failed), ["again"])
-        self.assertIn("repeat install spoke", failed["again"])
-        self.assertIn("inspection broke", failed["again"])
-        self.assertIn("Fix the inspection error above, then run try again.", failed["again"])
 
     def test_successful_repeat_inspection_failure_keeps_other_checks(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")

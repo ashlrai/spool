@@ -7,7 +7,7 @@ import Carbon
 import Foundation
 
 enum PanelError: Error, Equatable {
-    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeCopies, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants, redeemCharge, tooManyWindows
+    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeCopies, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
     var stopsPolling: Bool {
         self == .chromeNotRunning || self == .chromeCopies || self == .tooManyWindows || self == .accessibility || self == .automation
     }
@@ -93,7 +93,7 @@ func permitted(_ n: AXUIElement, site: UsageSite = .claude) -> Bool {
 }
 func windowList<Element>(_ windows: [Element]?) throws -> [Element] {
     let windows = try windows.unwrap()
-    try check(windows.count <= 32, .tooManyWindows)
+    try check(windows.count <= 32)
     return windows
 }
 func findAreas<Element>(_ windows: [Element], role: (Element) -> String,
@@ -619,8 +619,7 @@ func grantRows<Element: Equatable>(
         try check(matches(data[openAI ? 0 : 4],date))
         if openAI { try check(["Active","Inactive","Expired"].contains(data[1])) }
         if !(openAI && data[1] != "Active" && data[3] == "-") {
-            let deadline = data[3].replacingOccurrences(of:#" 0(?=[1-9][,:])"#,with:" ",options:.regularExpression)
-            try check(matches(data[3],date) && deadlines.insert([deadline]).inserted)
+            try check(matches(data[3],date) && deadlines.insert([data[3]]).inserted)
         }
         result.append(data)
     }
@@ -698,7 +697,7 @@ func chromeScript(_ fallback: String, timeout: Int = 2, _ body: String) -> Strin
 
 extension UsageSite {
     var findUsageTab: String { chromeScript("{}", """
-        if (count of windows) > 32 then return {"crowded"}
+        if (count of windows) > 32 then return {}
         set found to {}
         repeat with w in windows
             if mode of w is "normal" then
@@ -789,7 +788,6 @@ final class ChromeUsage {
     func lookup() throws -> UsageTab? {
         let result = try execute(site.findUsageTab)
         if result.numberOfItems == 1, result.atIndex(1)?.stringValue == "absent" { return nil }
-        try check(result.numberOfItems != 1 || result.atIndex(1)?.stringValue != "crowded", .tooManyWindows)
         guard result.numberOfItems == 5, let window = result.atIndex(1)?.stringValue,
               let tab = result.atIndex(2)?.stringValue, let url = result.atIndex(3)?.stringValue,
               let loading = result.atIndex(4)?.booleanValue else { throw PanelError.unavailable }
@@ -1121,8 +1119,10 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             if !inButton && ["AXStaticText","AXHeading"].contains(r) { proseNodes.append(n) }
             // A failed read is not an empty group: a charge could be in it.
             // Check the very list that is walked, so it is read only once.
-            let kids = try children(n)
-            try check(kids.count + todo.count <= 1800)
+            let read = attr(n,"AXChildren") as? [AXUIElement]
+            try check(!["AXGroup","AXList","AXScrollArea"].contains(r) || read != nil)
+            let kids = read ?? []
+            try check(kids.count <= 512 && kids.count + todo.count <= 1800)
             todo.append(contentsOf: kids.map { ($0, inButton || r == "AXButton") })
         }
         try check(todo.isEmpty)
@@ -1145,8 +1145,8 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         try check(prose.contains("weekly") && prose.contains("reset") && prose.count < 1500)
         // A charge can be named by the dialog, a picture or a group, not only in prose.
         let labels=try ([modal]+items).flatMap{try nameParts($0)}
-            .filter{!$0.isEmpty}.joined(separator:" ").lowercased()
-        try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","upgrading","charge","charging","pay","paid","purchas","bill","subscri","credit","enabl","cost","fee","pric","dollar","usd","not free"].contains(where:{labels.contains($0)}), .redeemCharge)
+            .joined(separator:" ").lowercased()
+        try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable","cost","fee","price","dollar"].contains(where:{labels.contains($0)}))
         let controls=items.filter{role($0)=="AXButton"}
         var confirmButtons=[AXUIElement]()
         for control in controls {
@@ -1219,11 +1219,7 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .accountMismatch:
         return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button exactly, including its Unicode form, and that only one matching account button is shown; copy the button text into `browser.json` and try again.\n"
     case .partialGrants:
-        return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again. If there are more than 32 rows, read the page once in Safari with dashboard.py and pass its output to `spool observe`. Run `python3 -I dashboard.py --help` in the pool's folder for instructions.\n"
-    case .redeemCharge:
-        return "Spool stopped before confirming a free weekly reset on \(page) because the confirmation did not look free: it mentioned cost, payment, buying, upgrading or a currency amount. No confirmation was pressed. Inspect the dialog in Chrome; confirm it yourself only if it is the free weekly reset you intended, and otherwise close it. Do not retry while the wording is unchanged.\n"
-    case .tooManyWindows:
-        return "Google Chrome has more than 32 windows, too many for Spool to search for \(page). Close windows until at most 31 remain, so there is room to open that page, then try again.\n"
+        return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again.\n"
     case .unavailable:
         if arguments.first == "--redeem-free" {
             return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
@@ -1246,8 +1242,8 @@ func claudeReadExitCode(_ arguments: [String], _ error: Error) -> Int32 {
     case .chromeNotRunning: return 43
     case .chromeActive: return 44
     case .pageMissing: return 45
-    case .unavailable, .chromeCopies, .tooManyWindows: return 46
-    case .arguments, .accountInput, .accountMismatch, .partialGrants, .redeemCharge: return 1
+    case .unavailable, .chromeCopies: return 46
+    case .arguments, .accountInput, .accountMismatch, .partialGrants: return 1
     }
 }
 
