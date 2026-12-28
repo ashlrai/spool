@@ -1578,6 +1578,14 @@ class CommandTests(unittest.TestCase):
         self.assertIn("what follows is the end", text)
         self.assertIn("write long output to a file and read that file in parts", text.lower())
 
+    def test_output_left_out_does_not_split_a_character(self):
+        said = ("\u00e9" * (fence.KEPT // 2) + "x").encode()
+        call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said[-fence.KEPT:], 0)])
+        with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
+            text = fence.Call.result(call)["content"][0]["text"]
+        self.assertIn("The first 2 bytes of its output are left out", text)
+        self.assertEqual(text.partition("\n")[2], "\u00e9" * (fence.KEPT // 2 - 1) + "x")
+
     def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
         reads = 0
 

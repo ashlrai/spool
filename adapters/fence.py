@@ -431,10 +431,11 @@ class Call:
         text = (f"Stopped after {self.seconds:g} seconds, with all that it started. Changes already made are kept. Check them before retrying."
                 + (f" For longer commands, set seconds up to {LONGEST}." if self.seconds < LONGEST else " It already had the most time allowed.")
                 + " Split commands that need longer.") if late else f"Exit code {code if code >= 0 else 128 - code}."
+        kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept)
         if self.size > KEPT:
-            text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end. Write long output to a file and read that file in parts."
-        kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept).decode(errors="replace")
-        return {"content": [{"type": "text", "text": text + "\n" + kept}], "isError": late or code != 0}
+            kept = re.sub(rb"^[\x80-\xbf]{1,3}", b"", kept)  # The cut can be inside a character. Its rest says nothing.
+            text += f" The first {self.size - len(kept)} bytes of its output are left out; what follows is the end. Write long output to a file and read that file in parts."
+        return {"content": [{"type": "text", "text": text + "\n" + kept.decode(errors="replace")}], "isError": late or code != 0}
 
 
 def serve(folders, room, bwrap=None):
