@@ -426,17 +426,12 @@ def codex_step(path, checked, kept, logs):
                     data = log.read(seen - at) + fresh
     if data:
         if RARE_ENDS.search(data):
-            lines = data.translate(NEWLINES).splitlines(True)
-            if lines and not lines[-1].endswith((b"\n", b"\r")):
-                data = data[:-len(lines.pop())]
-            ended = any(codex_events(lines, "turn.completed", "turn.failed"))
-            at += len(data)
-        else:
-            end = len(data) if data.endswith((b"\n", b"\r")) else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
-            if end and (TURN_ENDS.search(data) or codex_escaped(data, (b"type", b"turn.completed", b"turn.failed"))):
-                whole = data if end == len(data) else data[:end]
-                ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
-            at += end
+            data = data.translate(NEWLINES)
+        end = len(data) if data.endswith((b"\n", b"\r")) else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+        if end and (TURN_ENDS.search(data) or codex_escaped(data, (b"type", b"turn.completed", b"turn.failed"))):
+            whole = data if end == len(data) else data[:end]
+            ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
+        at += end
     kept.update(at=at, end=ended, seen=seen + len(fresh), dev=checked.st_dev, ino=checked.st_ino)
     if fresh and not ended and kept["seen"] < size and not first:
         return None
