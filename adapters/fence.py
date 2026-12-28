@@ -54,9 +54,6 @@ RULES = """(version 1)
 (allow network-outbound (literal "/private/var/run/mDNSResponder"))
 (deny mach-lookup)
 (deny mach-register)
-(allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))
-(allow mach-lookup (global-name "com.apple.FSEvents") (global-name "com.apple.system.opendirectoryd.libinfo")
-  (global-name (string-append (param "NAME") "-")))
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/ptmx") (subpath "/dev/fd")
   (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
 """
@@ -69,7 +66,9 @@ LOCAL = """(deny network-outbound mach-lookup mach-register)
 (deny network-outbound (remote unix-socket))
 (allow network-outbound (remote tcp4 "localhost:*") (remote tcp6 "localhost:*") (remote udp4 "localhost:*") (remote udp6 "localhost:*"))
 {}
-(allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))
+"""
+# Open with and without a network. They come after the rules that close all services.
+SERVICES = """(allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))
 (allow mach-lookup (global-name "com.apple.FSEvents") (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name (string-append (param "NAME") "-")))
 """
@@ -195,6 +194,7 @@ def on_mac(folders, program, local=False):
         rules.append(LOCAL.format(others and f"(deny network-outbound {others})"))  # Without a port, it would refuse all.
     else:  # It checks the certificates of https for programs such as gh.
         rules.append('(allow mach-lookup (global-name "com.apple.trustd.agent"))\n')
+    rules.append(SERVICES)
     for number, folder in enumerate(folders):
         rules.append(FOLDER.format(f"FOLDER{number}"))
         settings += ["-D", f"FOLDER{number}={folder}"]
