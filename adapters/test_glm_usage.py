@@ -393,6 +393,17 @@ class GlmTests(unittest.TestCase):
                 )
                 step.side_effect = None
 
+    def test_clean_tls_closure_says_to_retry(self):
+        for step in (self.connection.request, self.response.read):
+            with self.subTest(step=step):
+                step.side_effect = ssl.SSLZeroReturnError(PRIVATE)
+                self.invoke(
+                    envelope(SHORT),
+                    "--fetch",
+                    reason="dropped during the quota check. Try again.",
+                )
+                step.side_effect = None
+
     def test_oversized_http_line_says_to_retry(self):
         self.connection.getresponse.side_effect = glm_usage.http.client.LineTooLong(PRIVATE)
         for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):
