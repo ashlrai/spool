@@ -173,6 +173,8 @@ def fetch(connections=None, *, key=None):
         response = connection.getresponse()
         status = response.status
         refuse(status)
+        if status in (301, 302, 303, 307, 308):
+            raise QuotaError("The quota endpoint returned a redirect. Check Z.ai's quota API documentation before retrying.")
         if status != 200:
             raise QuotaError(NO_READING)
         size = response.length

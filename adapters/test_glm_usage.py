@@ -1293,6 +1293,19 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--fetch", reason="timed out")
         self.connection.close.assert_called_once_with()
 
+    def test_quota_redirect_says_to_check_the_endpoint_before_retrying(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                self.connection.request.reset_mock()
+                self.response.status = status
+                self.invoke(
+                    envelope(SHORT),
+                    "--fetch",
+                    reason="The quota endpoint returned a redirect. Check Z.ai's quota API documentation before retrying.",
+                )
+                self.connection.request.assert_called_once()
+        self.response.read.assert_not_called()
+
     def test_reject_redirect_http_error_partial_oversize_timeout(self):
         for status in (302, 307, 400, 401, 500):
             self.response.status = status
