@@ -59,6 +59,12 @@
       ]
     },
     {
+      "source": "/index(\\.md)",
+      "headers": [
+        { "key": "Link", "value": "<https://spoolsf.com/>; rel=\"canonical\"" }
+      ]
+    },
+    {
       "source": "/ahead.json",
       "headers": [
         { "key": "Content-Type", "value": "application/speculationrules+json" },
