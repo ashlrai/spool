@@ -1481,6 +1481,16 @@ class Readiness(unittest.TestCase):
             access.observe(["codex"])
         self.assertEqual(folded, ["Codex"])
 
+    def test_a_report_checks_no_files_in_path_folders_that_do_not_exist(self):
+        plain = self.root / "plain"
+        plain.touch()
+        folders = (*(self.root / f"gone{i}" for i in range(20)), plain)
+        with patch.object(access, "SEARCH", folders), \
+                patch.object(os.path, "isfile", wraps=os.path.isfile) as is_file:
+            report = access.observe()
+        self.assertEqual(report["providers"], dict.fromkeys(access.COMMANDS, MISSING))
+        self.assertEqual(is_file.call_count, 0)
+
     def test_observe_scans_path_folders_once_for_all_providers(self):
         folders = [self.root / f"folder{i}" for i in range(10)]
         for folder in folders:

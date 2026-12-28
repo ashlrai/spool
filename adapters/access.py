@@ -121,7 +121,8 @@ def path_listings(names=None):
                     # Most folders hold none of these names. They need no lock and no tables.
                     cache[parent] = Listing(found) if found or wanted is None else ()
                 except (FileNotFoundError, NotADirectoryError):
-                    cache[parent] = None
+                    # No folder, so no program. None would check for each file in it.
+                    cache[parent] = ()
                 except OSError:
                     cache[parent] = PermissionError
             if cache[parent] is PermissionError:
