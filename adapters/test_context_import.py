@@ -1921,6 +1921,16 @@ class Import(unittest.TestCase):
                              encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_npmrc_auth_credentials_are_refused(self):
+        args = self.args("markdown", self.note)
+        for prefix in ("  ", "//registry.example.invalid/:"):
+            self.note.write_text("Registry settings\n" + prefix + "_auth=dXNlcjpzZWNyZXQ=\n",
+                                 encoding="utf-8")
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("Read the npm _auth setting from the keychain.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_npm_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Registry uses npm_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ", encoding="utf-8")
