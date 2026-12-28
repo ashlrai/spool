@@ -867,6 +867,48 @@ fn whoever_has_only_the_command_line_can_go_back() {
 }
 
 #[test]
+fn a_moved_pool_does_not_hide_a_live_lease_from_the_updater() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.json(&tool, &["--pool", "pool.json", "queue", "work"]);
+    let lease = fs::File::open(computer.path(".spool/software.lock")).unwrap();
+    lease.lock_shared().unwrap();
+    fs::rename(computer.path("pool.json"), computer.path("moved.json")).unwrap();
+    computer.release();
+    let check = || {
+        computer.later();
+        computer.json(&tool, &["upkeep", "keep"]);
+    };
+    check();
+    let status = || computer.json(&tool, &["upkeep", "status"])["spool"].clone();
+    assert_eq!(status()["ready"], json!(newer()));
+    assert_eq!(status()["works"], true);
+    // The app also refreshes the factory list between passes.
+    let refresh = || {
+        assert_eq!(computer.json(&tool, &["factories"])["factories"], json!([]));
+        assert_eq!(status()["works"], true);
+    };
+    refresh();
+    check();
+    assert_eq!(version(&tool), OLD);
+    drop(lease);
+
+    let worker = computer.path(".spool/queue/worker.lock");
+    let shift = fs::File::open(&worker).unwrap();
+    shift.lock().unwrap();
+    refresh();
+    drop(shift);
+    fs::remove_file(&worker).unwrap();
+    std::os::unix::fs::symlink("missing", &worker).unwrap();
+    refresh();
+    fs::remove_file(&worker).unwrap();
+    assert_eq!(status()["works"], false);
+    check();
+    assert_eq!(version(&tool), newer());
+}
+
+#[test]
 fn a_long_shift_makes_a_pause_for_an_update_and_goes_on_with_its_time() {
     let computer = Computer::new();
     let tool = computer.tool("home");

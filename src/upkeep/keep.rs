@@ -599,7 +599,7 @@ pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     let mut record = base.as_deref().map(Record::load).unwrap_or_default();
     // This can change at any moment, so the record does not say it.
     let works = record.waits()
-        && factories::known(None)
+        && factories::registered()
             .iter()
             .any(|one| super::works(&one.state()));
     for place in record.places.values_mut() {
