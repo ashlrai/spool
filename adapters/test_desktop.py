@@ -1458,6 +1458,18 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 1
         self.assertIn("panel", failure(["devin"]))
 
+    def test_unsupported_plan_names_valid_choices(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin", "--plan", "teams", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. The selected plan is not one listed in --help. "
+            "Use --plan pro or --plan max.\n",
+        )
+        self.launch.assert_not_called()
+
     def test_mode_without_plan_names_missing_plan(self):
         for mode in ("--demo", "--stdin", "--unavailable"):
             with self.subTest(mode=mode):

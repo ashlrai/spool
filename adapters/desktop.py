@@ -446,7 +446,12 @@ def main(argv):
                     "No display reading. The command is not one listed in --help. "
                     f"Put --plan pro or --plan max before {argv[1]}."
                 )
-            require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
+            require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"])
+            if argv[2] not in PLANS:
+                raise Failure(
+                    "No display reading. The selected plan is not one listed in --help. "
+                    "Use --plan pro or --plan max."
+                )
             if len(argv) == 4 and argv[3] not in modes:
                 raise Failure("No reading. The mode is not one listed in --help.")
             plan = argv[2]
