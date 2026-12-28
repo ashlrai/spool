@@ -2637,6 +2637,12 @@ class ServiceTests(unittest.TestCase):
                 self.assertIn("does not recognize", said["why"])
                 self.assertIn(hosted.PAGES["devin"], said["why"])
 
+    def test_a_status_does_not_repeat_an_api_key(self):
+        self.replies = [(200, dict(status="bad " + KEY))]
+        said = self.say(*self.DEVIN, "look")
+        self.assertEqual(said["state"], "unknown")
+        self.assertIn("[hidden]", said["why"])
+
     def test_an_unrecognized_devin_status_is_not_called_working(self):
         self.replies = [(200, dict(status="UNRECOGNIZED"))]
         said = self.say(*self.DEVIN, "look")

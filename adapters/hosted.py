@@ -543,7 +543,11 @@ def started(maker, session_id, link=None):
 def status_is_working(maker, now, working, ended):
     found = now.get("status")
     if not isinstance(found, str) or found not in working + ended:
-        raise InvalidReply(f"{maker} returned the session status {repr(found)[:80]}, which Spool does not "
+        shown = repr(found)
+        for key in sorted((os.environ.get(name, "") for name in (CLAUDE_KEY, DEVIN_KEY, GROK_KEY)), key=len, reverse=True):
+            if key:
+                shown = shown.replace(key, "[hidden]")
+        raise InvalidReply(f"{maker} returned the session status {shown[:80]}, which Spool does not "
                            f"recognize. Open {PAGES[maker]} to check the session.")
     return found in working
 
