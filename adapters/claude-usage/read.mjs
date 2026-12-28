@@ -365,13 +365,11 @@ export async function collect(query, options, config) {
     let observed;
     let sample;
     let skipped = 0;
-    let complete = false;
     const missed = () => (!sent ? "Spool sent" : answered ? "it finished" : "it answered");
     const events = (async function* () {
       try {
         yield* stream;
       } catch {
-        if (complete) return;
         throw late(
           `Claude Code lost the connection before ${missed()} /usage. ` + RETRY,
         );
@@ -465,7 +463,6 @@ export async function collect(query, options, config) {
       if (report == null) throw told(NO_PLAN);
       sample ??= observation(report, options, observed);
       const models = names && (await Promise.race([names, undefined]));
-      complete = true;
       return models ? { ...sample, models: { claude: models } } : sample;
     }
     throw late(`Claude Code closed the connection before ${missed()} /usage. ` + RETRY);
