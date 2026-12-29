@@ -56,7 +56,7 @@ function factory(){
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
   const state={workspace,snapshot,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,maintenanceBusy:false,lost:false,readLost:false,last:null as unknown,
-    halfDone:false,gone:false,foreign:'',answer:Promise.resolve() as Promise<unknown>,
+    halfDone:false,gone:false,foreign:'',answer:Promise.resolve() as Promise<unknown>,upkeepReply:Promise.resolve(),
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
     calls.push(req)
@@ -78,12 +78,13 @@ function factory(){
       case 'models':return {...header,offered:[],work:[]}
       case 'upkeep':{
         const p=state.policy
-        return {...header,spool:state.spool,tools,machines,source_supported:true,maintaining:state.maintenanceBusy,
+        const report={...header,spool:state.spool,tools,machines,source_supported:true,maintaining:state.maintenanceBusy,
           authorized:!!p&&workspace.maintenance===approval,policy_sha256:p?approval:null,last:state.last,next_at:p?0:null,
           policy:p&&{version:1,pool_sha256:pool,hosts:p.fleet?['local','studio']:['local'],tools:p.tools,
             integrations:p.integrations,cleanup:p.cleanup,news:p.news,news_readers:p.newsReaders,spool_cli:p.spoolCli,
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
           checked:req.refresh?{...header,machines}:undefined}
+        return state.upkeepReply.then(()=>report)
       }
       case 'updateItself':return state.spool=req.on===undefined?{...state.spool,asks:false,agreed:true,ready:state.spool.latest}:{...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
       case 'restart':
@@ -354,6 +355,48 @@ test('without a trusted factory the page still says whether Spool is current',as
 /** The app says this once a minute. */
 const tell=(page:Page,spool:Renewal)=>page.evaluate(detail=>{window.dispatchEvent(new CustomEvent('spool-update',{detail}))},spool)
 const minutes=(page:Page,n:number)=>page.clock.fastForward(n*60_000)
+
+test('Updates withdraws Restart now when work begins for the same staged version',async({page,fixture})=>{
+  const [local,studio]=fixture.spool.computers
+  const read=(works:boolean)=>{
+    const waits='0.2.0 is ready for the app. It starts once '+(works?'the agents make a pause':'nobody uses the old one')
+    const here={...local,waits}
+    fixture.spool={...fixture.spool,latest:'0.2.0',ready:'0.2.0',works,answer:waits+'.',computers:[here,studio]}
+    // The app announces only this computer. Updates also knows about the others.
+    return tell(page,{...fixture.spool,computers:[here]})
+  }
+  await page.clock.install()
+  await page.goto('/')
+  await read(false)
+  await visit(page,'Updates')
+  const itself=page.getByRole('region',{name:'Spool itself'}),restart=button(itself,'Restart now')
+  const check=button(itself,'Check for updates')
+  await expect(check).toBeEnabled()
+  await expect(restart).toBeVisible()
+  // A poll has seen the idle factory but its reply is still on the way.
+  let release=()=>{}
+  fixture.upkeepReply=new Promise(done=>{release=done})
+  await page.clock.fastForward(20_000)
+  await expect.poll(()=>fixture.calls.filter(c=>c.op==='upkeep').length).toBe(2)
+  await expect(check).toBeDisabled()
+  await read(true)
+  await expect(restart).toHaveCount(0)
+  await expect(itself).toContainText('It starts once the agents make a pause.')
+  await expect(itself).toContainText('Worker 0.1.0')
+  await shot(page,'desk-updates-working')
+  release()
+  await expect(check).toBeEnabled()
+  await expect(restart).toHaveCount(0)
+  // A later poll sees work too. The next idle announcement should refresh it at once.
+  studio.has='Worker 0.1.1'
+  await page.clock.fastForward(20_000)
+  await expect(itself).toContainText(studio.has)
+  await expect(restart).toHaveCount(0)
+  await read(false)
+  await expect(restart).toBeVisible()
+  await expect(itself).toContainText('It starts once nobody uses the old one.')
+  expect(fixture.calls.filter(c=>['restart','work','updateItself','maintain','maintenance'].includes(c.op)||c.op==='upkeep'&&c.refresh)).toEqual([])
+})
 
 test('a restart waits until nobody uses the app and nothing would be lost',async({page,fixture})=>{
   const restarts=()=>fixture.calls.filter(c=>c.op==='restart')
