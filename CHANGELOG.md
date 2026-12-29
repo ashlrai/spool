@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.52 (2026-12-29)
+
+Spool keeps activity visible in Live even when it comes from outside the factory.
+
+### Repaired
+
+- Show fresh outside and reported cloud activity in Live, separate from observed Spool calls. Expired or invalid reports cannot appear as current work.
+- Keep long activity summaries visible in the smallest companion window without changing normal-size placement.
+
 ## v0.1.51 (2026-12-29)
 
 Spool keeps its update readiness current even when a fleet reading arrives late.
