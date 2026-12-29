@@ -17,7 +17,7 @@ type Tool = {
 type Machine = {observed_at:number; platform:string; tools:Record<string,Tool>; scan_failed?:false}
 type Inventory = Machine|{scan_failed:true; previous?:Machine|null}|null
 type Policy = {
-  hosts:string[]; tools:string[]; integrations:boolean; cleanup?:boolean
+  pool_sha256:string; hosts:string[]; tools:string[]; integrations:boolean; cleanup?:boolean
   news?:boolean; news_readers?:string[]; improve?:{with:{mission:string}}
   spool_cli:boolean; spool_desktop:boolean; source:boolean; interval_hours:number
 }
@@ -37,7 +37,8 @@ type Report = {
   maintaining:boolean; next_at:number|null; last:Last|null; checked?:Check; spool:Renewal
 }
 type Props = {app:App}
-type Data = {report:Report; now:number}
+type Data = {report:Report; now:number; unavailable:boolean}
+const digest=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
 const names:Record<string,string>={
   agy:'Antigravity',claude:'Claude Code',codex:'Codex CLI',grok:'Grok Build TUI',devin:'Devin CLI',
   gemini:'Gemini CLI',ollama:'Ollama',lms:'LM Studio CLI','cursor-cli':'Grok Build CLI (former Cursor CLI)',
@@ -202,29 +203,34 @@ type Administration=Data&{
   app:App;
   allIn:boolean; busy:boolean; running:boolean; onSave:(p:Maintenance|null)=>void; onRun:()=>void
 }
-function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administration){
+function Schedule({app,report,now,unavailable,allIn,busy,running,onSave,onRun}:Administration){
   const [view,set]=useLasting<'edit'|'revoke'|null>('upkeep.view',null)
   const {policy:p,authorized,last,next_at:next}=report
   const active=authorized&&p
+  // The session can explain a mismatch. Only the bridge says what is approved now.
+  const pin=app.session?.maintenance
   const open=()=>set('edit'), close=()=>set(null)
   return <section className="upScheduleBox" aria-label="Automatic maintenance">
     <div className="upLine">
       <h2 className="inlineName"><CalendarClock size={18}/>Automatic maintenance</h2>
-      {running?<State state="available" text="Running"/>:active?<State state="current" text="Approved on this device"/>:
+      {unavailable?<State state="unknown" text="Status unavailable"/>:
+        running?<State state="available" text="Running"/>:active?<State state="current" text="Approved on this device"/>:
         p?<State state="held" text="Review required"/>:<State state="missing" text="Off"/>}
     </div>
     {p?<div className="upFacts">
-      <div><small>Scope</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(', ')}</small></div>
+      <div><small>{unavailable?'Last reported scope':'Scope'}</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(', ')}</small></div>
       <div><small>Frequency</small><b>{interval(p.interval_hours)}</b></div>
       <div><small>Last completed run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'None recorded'}</b></div>
       <div><small>{last?.retry?'Next retry':'Next run'}</small>
-        <b title={active&&next?absolute(next):undefined}>{!active?'Off':running?'In progress':next==null?'—':next<=now?'When idle':'In '+until(next,now)}</b>
+        <b title={!unavailable&&active&&next?absolute(next):undefined}>{unavailable?'Unknown':!active?'Off':running?'In progress':next==null?'—':next<=now?'When idle':'In '+until(next,now)}</b>
       </div>
-    </div>:<p>Choose the tools and machines Spool can maintain when the factory is idle.</p>}
+    </div>:!unavailable&&<p>Choose the tools and machines Spool can maintain when the factory is idle.</p>}
     <HoldReceipt app={app} report={report} now={now}/>
-    {p&&!active&&<p className="upAttention">Saved, but not yet allowed on this computer. Review the scope to let it run here.</p>}
-    {active&&<p className="caption">Runs while Spool is open and the factory is idle.</p>}
-    {last?.retry&&<p className="upAttention">Part of the last run was unavailable. Spool schedules another attempt after 15 minutes.</p>}
+    {!unavailable&&p&&!active&&<p className="upAttention">{digest(pin)&&pin!==report.policy_sha256?
+      'The saved policy differs from the one approved on this device.':
+      'This device has no matching approval. The scope may be unchanged.'} You can review the scope without approving it.</p>}
+    {!unavailable&&active&&<p className="caption">Runs while Spool is open and the factory is idle.</p>}
+    {last?.retry&&<p className="upAttention">Part of the last run was unavailable.{!unavailable&&active&&' Spool schedules another attempt after 15 minutes.'}</p>}
     {last&&<Receipt last={last}/>}
     {view==='edit'?<Editor app={app} report={report} allIn={allIn} busy={busy} cancel={close} save={onSave}/>:
      view==='revoke'?<div className="upFooter">
@@ -233,7 +239,7 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
          <button className="btn upDanger" disabled={busy} onClick={()=>onSave(null)}>Confirm removal</button>
        </div>
      </div>:
-     <div className="upLine upControls">
+     !unavailable&&<div className="upLine upControls">
        <div className="upActions">
          <button className={active?'btn':'btn primary'} disabled={busy} onClick={open}>
            <SlidersHorizontal size={15}/>{active?'Edit scope':p?'Review scope':'Set up maintenance'}
@@ -279,7 +285,7 @@ function hint(tool:Tool,now:number){
   if((behind||tool.state==='running')&&app&&waits>=86400)return 'Not downloaded for '+duration(waits)
   return advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null)
 }
-function ToolInventory({report,now}:Data){
+function ToolInventory({report,now,unavailable}:Data){
   const hosts=hostsOf(report)
   const [selected,select]=useLasting('upkeep.host','local')
   const host=hosts.includes(selected)?selected:'local'
@@ -331,8 +337,8 @@ function ToolInventory({report,now}:Data){
                 <td className="upTarget"><ArrowRight size={13} aria-hidden/><span className={state==='available'?'blue':''}>{tool?.available??'—'}</span></td>
                 <td className="upStatus">{tool?<State state={state} text={restarts(tool)?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
                   {extra&&<small>{extra}</small>}</td>
-                <td className="upScope"><span className={selected&&report.authorized?'good':'secondary'}>
-                  {selected?report.authorized?'Approved':'Selected':'Excluded'}</span>
+                <td className="upScope"><span className={!unavailable&&selected&&report.authorized?'good':'secondary'}>
+                  {unavailable?'Unknown':selected?report.authorized?'Approved':'Selected':'Excluded'}</span>
                   {!!checked&&<small title={absolute(checked)}>{elapsed(checked,now)}</small>}
                 </td>
               </tr>
@@ -343,6 +349,11 @@ function ToolInventory({report,now}:Data){
 }
 
 type Action='status'|'check'|'run'
+function validStatus({as_of:at,pool_sha256:pool,policy,policy_sha256:hash,authorized,maintaining}:Report){
+  return Number.isSafeInteger(at)&&at>0&&at<=Math.floor(Date.now()/1000)&&digest(pool)&&
+    typeof authorized==='boolean'&&typeof maintaining==='boolean'&&
+    (policy===null?hash===null&&!authorized:policy?.pool_sha256===pool&&digest(hash))
+}
 const messages:Record<string,string>={
   complete:'Maintenance pass finished. Review the results below.',
   disabled:'Maintenance has been disabled.',deferred:'Deferred until the queue has stopped and every agent call has ended.',
@@ -362,7 +373,7 @@ function Board({app}:Props){
     pending.current=true
     const request=++sequence.current
     start(action)
-    if(action!=='status'){say('');fail('')}
+    if(action!=='status')say('')
     try{
       if(action==='run'){
         const result=await call<{status:string}>({op:'maintain',ifDue:false})
@@ -373,6 +384,7 @@ function Board({app}:Props){
       const next=await call<Report>({op:'upkeep',refresh:action==='check'})
       if(request!==sequence.current)return
       if(next.checked&&next.checked.pool_sha256!==next.pool_sha256)throw Error('The factory changed during this check. Check again.')
+      if(!validStatus(next)){fail('Could not verify maintenance status on this device.');return}
       set(old=>({...next,atStart,checked:next.checked??(old?.pool_sha256===next.pool_sha256?old.checked:undefined)}))
       if(action==='check'){
         const failed=Object.values(next.checked?.machines??{}).filter(m=>m?.scan_failed).length
@@ -380,7 +392,7 @@ function Board({app}:Props){
       }
       fail('')
     }catch(e){
-      if(request===sequence.current)fail(e instanceof Error?e.message:String(e))
+      if(request===sequence.current)fail(action==='status'?'Could not read maintenance settings on this device.':e instanceof Error?e.message:String(e))
     }finally{
       if(request===sequence.current){pending.current=false;start(null)}
     }
@@ -401,20 +413,23 @@ function Board({app}:Props){
     :report?.spool??local
   const running=busy==='run'||!!report?.maintaining
   const mismatch=!!report&&!!app.snapshot&&app.snapshot.pool_sha256!==report.pool_sha256
+  // Local status polls every 20 seconds. As with the queue, age the reading on screen.
+  const problem=mismatch?'The factory changed. Reload its status before continuing.':error||
+    (report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
     {spool?<Itself app={app} spool={spool}><button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
       <RefreshCw className={busy==='check'?'spin':''} size={15}/>{busy==='check'?'Checking…':spool.failed?'Try again':'Check for updates'}
     </button></Itself>:<h1>Updates</h1>}
-    {(error||mismatch)?<div className="upLine upError" role="alert"><span>{mismatch?'The factory changed. Reload its status before continuing.':error}</span>
-      <button className="btn" disabled={locked} onClick={()=>void load('status')}>Retry</button></div>:
+    {problem?<div className="upLine upError" role="alert"><span>{problem}</span>
+      <button className="btn" title="Read local maintenance settings again" disabled={!!busy||app.pendingOp} onClick={()=>void load('status')}>Retry</button></div>:
      message&&<div className="upMessage" role="status">{message}</div>}
-    {!report?!error&&<Spin text="Reading maintenance settings…"/>:
+    {!report||mismatch?!problem&&<Spin text="Reading maintenance settings…"/>:
       <>
         <WhatsNew app={app} locked={locked||mismatch}/>
-        <Schedule app={app} key={report.policy_sha256??'none'} report={report} now={app.now} allIn={!!session?.access.allIn} busy={locked||mismatch||!!error}
+        <Schedule app={app} key={report.policy_sha256??'none'} report={report} now={app.now} allIn={!!session?.access.allIn} unavailable={!!problem} busy={locked||!!problem}
           running={running} onSave={p=>void app.configureMaintenance(p)} onRun={()=>void load('run')}/>
-        <ToolInventory report={report} now={app.now}/>
+        <ToolInventory report={report} now={app.now} unavailable={!!problem}/>
       </>}
   </div>
 }
