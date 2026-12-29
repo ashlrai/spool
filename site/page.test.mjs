@@ -207,6 +207,29 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   })
 
+  for (const width of [320, 1440]) test(`Both architecture choices are clear and keyboard reachable at ${width}px`, () => withPage({ viewport: { width, height: 900 }, javaScriptEnabled: false }, async page => {
+    await page.locator('#get').scrollIntoViewIfNeeded()
+    const mac = page.getByLabel('macOS')
+    await mac.focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByLabel('Windows')).toBeChecked()
+    const links = page.locator('.files a:visible')
+    await expect(links).toHaveCount(2)
+    await expect(links.nth(0)).toContainText('Intel and AMD')
+    await expect(links.nth(1)).toContainText('Arm')
+    for (const link of await links.all()) {
+      await expect(link.locator('b')).toBeVisible()
+      const box = await link.boundingBox()
+      assert.ok(box && box.width > 0 && box.height >= 44 && box.x >= 0 && box.x + box.width <= width + 1)
+    }
+    await links.nth(0).focus()
+    // macOS WebKit requires Option-Tab to include links in keyboard navigation.
+    await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await expect(links.nth(1)).toBeFocused()
+    await expect(page.locator('.keys')).toContainText('A vault run is not a sandbox')
+    await expect(page.locator('.keys a[href="/docs/vault"]')).toHaveText('Read what the vault protects.')
+  }))
+
   for (const [width, height] of [[320, 568], [375, 548], [390, 664], [430, 932], [844, 390], [820, 1180]]) {
     test(`On a screen of ${width} by ${height} each part has its whole picture beside or above its words`, () => withPage({ viewport: { width, height }, reducedMotion: 'reduce' }, async page => {
       await expect(page.locator('.hole.live')).toHaveCount(4)
