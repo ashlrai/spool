@@ -255,8 +255,8 @@ const works = [
   ['Apps for many agents', 'Come as you are. Spool goes on from the workspaces you have there.',
     JSON.parse(read('adapters/workbenches.json')).map(({ name, mark, folder }) => ({ name, mark, how: `Connect an agent with one of its workspaces as the project. They are in \`${folder}\`.`, page: 'docs/providers.md#go-on-from-another-app' }))],
   ['Models', 'With a key, with a plan, or at home without either. DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
-  ['Chat', 'Ask how it goes, give a job a hint, start or stop work.', others.chat],
-  ['Where it runs', 'Your computers, approved SSH peers and authorized hosted sessions. Spool reads processor use, memory and disk pressure. Compatible NVIDIA GPUs can serve models through Ollama; Ollama manages the GPU.', others.places],
+  ['Chat', 'Pair a private chat to check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'resource'],
+  ['Where it runs', 'Queue, run and check.\nUse spare capacity on your computers or authorize a cloud worker. Check your plan. Keep Spool online for the queue and checks. A hosted Spool factory is planned.', others.places, 'resource place'],
 ]
 // The app says which marks have one color. Those turn white in the dark.
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
@@ -266,21 +266,24 @@ const logo = mark => {
   write(`marks/${mark}.svg`, read(`desktop/public/brands/${mark}.svg`))
   return `<img${mono.has(mark) ? ' class="ink"' : ''} src="${src}" alt="" width="28" height="28" loading="lazy">`
 }
-const worksRow = ({ name, mark, how, page, grokFamily, former }, persistent) => {
+// The example vault diagram needs one mark outside the provider cards.
+write('marks/supabase.svg', read('desktop/public/brands/supabase.svg'))
+const worksRow = ({ name, mark, how, page, grokFamily, former }, className) => {
   const [file, part] = page.split('#')
-  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${persistent ? ' class="persistent-agent"' : grokFamily ? ' class="grok-family"' : ''}${former ? ` aria-description="${safe(former)}"` : ''}>${logo(mark)}${safe(name)}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
+  const kind = grokFamily ? 'grok-family' : className
+  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${kind ? ` class="${kind}"` : ''}${former ? ` aria-description="${safe(former)}"` : ''}>${logo(mark)}${safe(name)}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
 }
 // The homepage groups persistent agents by what they are. The guide and llms.txt keep
 // the separate evidence of which agents contributed; a place here is not that claim.
 const persistentHome = 'One shared list of work, even when an agent lives in its own app. Each joins in the way its maker supports.'
-facts['works with'] = works.map(([name, about, rows]) => {
+facts['works with'] = works.map(([name, about, rows, className]) => {
   const persistent = name === 'Persistent agents'
-  return `<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}</p></div><ul>${rows.map(row => worksRow(row, persistent)).join('')}</ul></section>`
+  return `<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}</p></div><ul>${rows.map(row => worksRow(row, persistent ? 'persistent-agent' : className)).join('')}</ul></section>`
 }).join('\n      ')
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */
-const frame = read('site/index.html'), map = []
+const frame = read('site/index.html').replace(/<!--[^]*?-->/g, ''), map = []
 facts['factory illustration'] = factoryIllustration(read('docs/images/loop.svg'))
 function page(file, address, { title, about, nodes, main, words, article = true }) {
   const name = address === '/' ? 'index' : address.slice(1), picture = words ? `/cards/${name}.png` : '/og.png'

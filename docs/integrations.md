@@ -15,6 +15,20 @@ nothing then. None of the three runs a model.
 
 ## Inspect saved Google Colab metadata
 
+[Google AI Ultra](https://support.google.com/googleone/answer/16286513?hl=en)
+offers premium GPU access and longer background runs to eligible members.
+[Google's plan table](https://one.google.com/about/google-ai-plans/) lists 1,000 Colab
+compute units per month for Ultra 5x and 2,000 for Ultra 20x. The benefit is available
+on the web to members aged 18 or over in supported countries. It excludes trials
+and applies only to the plan manager in a family group.
+[GPU types and runtime availability vary](https://research.google.com/colaboratory/faq.html)
+even with units left.
+
+Run the notebook in Colab. Spool can inspect saved settings offline, but it cannot
+reserve a GPU, start a notebook or check your balance. A GPU for a
+[Devin session](hosted.md#devin-gpus) or a [local model](providers.md#local-models)
+has its own setup.
+
 Pipe a saved [subscription](https://developers.google.com/colab/api/reference/rest/v1beta/TopLevel/getSubscription)
 or [runtime specs](https://developers.google.com/colab/api/reference/rest/v1beta/runtimespecs/list)
 response into Spool. Try this synthetic example with Python 3.9 or newer installed.
@@ -28,6 +42,8 @@ JSON
 ```
 
 To combine responses from one account, put them under `subscription` and `specs` as above.
+The import recognizes the GPU labels `T4`, `L4`, `G4`, `A100` and `H100`.
+It cannot infer a Google AI plan from a Colab subscription tier.
 The two accelerator labels are optional. Supply an observation only for hardware measured
 inside the guest. Spool marks it as your report. Eligibility and a request prove no allocation.
 Missing eligibility, current availability, allocation and unit balance stay unknown.

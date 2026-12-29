@@ -62,8 +62,8 @@
       <section class="step">
         <div class="hole map" aria-hidden="true"><picture><source srcset="/images/map-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/map.webp" alt="" loading="lazy"></picture></div>
         <h2>Room for all of them</h2>
-        <p>Spool knows every agent, account, model and computer you have, and what is left of each. A job goes to whoever suits it and has room.</p>
-        <p>Results decide which model gets which work. No maker goes first, and a new agent joins by its name.</p>
+        <p>Spool knows your agents, computers and limits. Work goes where it fits.</p>
+        <p>Results decide which model gets which work.</p>
         <details>
           <summary>What is on the map</summary>
           <div class="tools">
@@ -225,7 +225,7 @@
       </div>
       <ol class="turns">
         <li>
-          <img src="/logos.svg#antigravity" alt="Antigravity" width="64" height="64" loading="lazy">
+          <img src="/marks/antigravity.svg" alt="Antigravity" width="64" height="64" loading="lazy">
           <h3>Antigravity finds the flaw</h3>
           <p>Someone guessing at the code that pairs a phone gets five tries. After the fifth, the code was dead but still listed as open. Antigravity wrote the fix, and a test for it, in 37 seconds.</p>
           <time datetime="2026-12-22T01:59:50-05:00">1:59 AM</time>
@@ -237,19 +237,19 @@
           <time datetime="2026-12-22T02:00:27-05:00">2:00 AM</time>
         </li>
         <li>
-          <img src="/logos.svg#devin" alt="Devin" width="64" height="64" loading="lazy">
+          <img src="/marks/devin.svg" alt="Devin" width="64" height="64" loading="lazy">
           <h3>Devin goes quiet</h3>
           <p>Another agent has to agree. Spool asks Devin, gets no answer, and takes the question back.</p>
           <time datetime="2026-12-22T02:01:34-05:00">2:01 AM</time>
         </li>
         <li>
-          <img src="/logos.svg#devin" alt="Devin" width="64" height="64" loading="lazy">
+          <img src="/marks/devin.svg" alt="Devin" width="64" height="64" loading="lazy">
           <h3>A second Mac steps in</h3>
           <p>Devin on another computer agrees within 32 seconds. <q>Before this, devices still advertised that dead code.</q></p>
           <time datetime="2026-12-22T02:04:11-05:00">2:04 AM</time>
         </li>
         <li>
-          <img src="/logos.svg#github" alt="GitHub" width="64" height="64" loading="lazy">
+          <img src="/marks/github.svg" alt="GitHub" width="64" height="64" loading="lazy">
           <h3>Merged</h3>
           <p>Every other check passes too. Ten lines in, one line out. <a href="https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9">Read the change</a></p>
           <time datetime="2026-12-22T02:05:42-05:00">2:05 AM</time>
@@ -262,30 +262,30 @@
         <h2>Every plan in one pool</h2>
         <p class="lede">You already pay for more than you use. What is left of a plan when it starts over is lost, so that plan goes first. When one is empty, the work moves on, and a model of your own takes what no plan can. <a href="/docs/all-in#who-gets-the-next-job">Who gets the next job</a></p>
       </div>
-      <picture class="drawn"><source srcset="/docs/images/spools-dark.svg" media="(prefers-color-scheme: dark)"><img src="/docs/images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then." width="1070" height="465" loading="lazy"></picture>
+      <picture class="drawn"><source srcset="/docs/images/spools-dark.svg" media="(prefers-color-scheme: dark)"><img src="/docs/images/spools.svg" alt="Resource spools show plan and credit allowances, resets and whether they last until then." width="1070" height="465" loading="lazy"></picture>
       <div class="beside">
         <h2>A good model for each job</h2>
-        <p class="lede">A job goes over one of your computers to an agent, and that calls a model. Spool counts how each job ends, so it learns who does which kind of work well, and how much thinking it takes. Now and then it tries something new. <a href="/docs/queue#learn-from-results">How it learns</a></p>
+        <p class="lede">Spool learns which agents, models and effort work best from the results of jobs. It tries new ways now and then. <a href="/docs/queue#learn-from-results">How it learns</a></p>
       </div>
-      <picture class="drawn"><source srcset="/docs/images/map-dark.svg" media="(prefers-color-scheme: dark)"><img src="/docs/images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up." width="970" height="588" loading="lazy"></picture>
+      <picture class="drawn"><source srcset="/docs/images/map-dark.svg" media="(prefers-color-scheme: dark)"><img src="/docs/images/map.svg" alt="Spool’s factory map connects computers, accounts, tools and models. Moving threads show work; dashed lines show exhausted limits." width="970" height="588" loading="lazy"></picture>
     </section>
 
     <section class="any">
       <div class="beside">
         <h2>Your agent works here,&nbsp;too</h2>
-        <p class="lede">Find what you use. Each one says what works today, and leads to how you connect it.</p>
+        <p class="lede">Find what you use and how to connect it.</p>
       </div>
       <div class="works">
       {{works with}}
       </div>
-      <p class="yours">Yours is missing? <a href="/docs/providers#connect-one-by-hand">It takes one file</a>.</p>
+      <p class="yours"><a href="/docs/apps-many-agents">More agent workspaces</a>. Yours is missing? <a href="/docs/providers#connect-one-by-hand">It takes one file</a>.</p>
       <p class="small">Names and marks belong to their owners. Spool is independent of all of them.</p>
     </section>
 
     <section class="app" id="app">
       <div class="beside">
         <h2>Look in whenever you like</h2>
-        <p class="lede">Nothing waits for you to watch. The app shows who works on what, each step, and <a href="/docs/analytics#see-what-it-costs">what it costs</a>. Leave a note for the next agent on a job, or stop it. Or ask <a href="/docs/lead">the leader</a>, one of your agents that knows how everything stands.</p>
+        <p class="lede">See who works on what, each step and <a href="/docs/analytics#see-what-it-costs">what it costs</a>. Leave a note, stop a job, or ask <a href="/docs/lead">the leader</a> how things stand.</p>
         {{factory illustration}}
       </div>
       <div class="views">
@@ -309,19 +309,19 @@
         <p>Or write to Spool where you already are: Telegram, Slack, Discord or email.</p>
         <figure class="phone-preview">
           <div class="phone-device"><picture><source srcset="/images/phone-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/phone.webp" alt="Example paired factory on Spool Home: two agents working, one inbox decision and Pause and Stop controls." width="780" height="1688" loading="lazy"></picture></div>
-          <figcaption>Example paired factory. The controls are part of your own running factory.</figcaption>
+          <figcaption>Example paired factory with its real controls.</figcaption>
         </figure>
       </div>
       <div class="keys">
         <h2>Use keys without holding them</h2>
-        <p>For supported services, a vault run gives agents a temporary stand-in. The local proxy swaps it into request headers for one service until the run ends.</p>
+        <p>For supported services, the vault gives agents a stand-in for one run. The local proxy swaps it into request headers.</p>
         <figure>
           <ol>
-            <li><img src="/logos.svg#claude-code" alt="" width="64" height="64" loading="lazy"><span><b>One run.</b> Your agent sends <code>spool-7c1f09e2</code>, a stand-in for the key.</span></li>
+            <li><img src="/marks/claude-code.svg" alt="" width="64" height="64" loading="lazy"><span><b>One run.</b> Your agent sends <code>spool-7c1f09e2</code>, a stand-in for the key.</span></li>
             <li><img src="/mark.svg" alt="" width="64" height="64" loading="lazy"><span><b>One service.</b> Spool’s local proxy puts the real key in its place only for the matching destination.</span></li>
-            <li><img src="/logos.svg#supabase" alt="" width="64" height="64" loading="lazy"><span><b>A normal request.</b> Supabase receives the real key; the proxy removes an exact echo from the answer.</span></li>
+            <li><img src="/marks/supabase.svg" alt="" width="64" height="64" loading="lazy"><span><b>A normal request.</b> Supabase receives the real key; the proxy removes an exact echo from the answer.</span></li>
           </ol>
-          <figcaption class="small">The agent can still use the key’s authority during the run.</figcaption>
+          <figcaption class="small">The agent can use the key’s authority during the run.</figcaption>
         </figure>
         <div class="key-boundary">
           <h3>Stored locally. Scoped to the run.</h3>
@@ -359,10 +359,10 @@
         </div>
         <div>
           <h3 id="send">Or let your agent set it up</h3>
-          <p>Several agents can mean more time answering than building. Spool puts their decisions in <a href="/docs/inbox">one inbox</a>. Send this to an agent you already use, then review the accounts and permissions it requests.</p>
+          <p>Spend less time answering agents. Spool puts decisions in <a href="/docs/inbox">one inbox</a>. Send this to your agent and review its account requests.</p>
           <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spoolsf.com/llms.txt</code></pre></div>
           <h3>Or use a terminal</h3>
-          <p>One line installs the command line, or <a href="/docs/releases">the app with it</a>. Then <code>spool up spool-demo</code> tries Spool without an account.</p>
+          <p>Install the CLI or <a href="/docs/releases">the app</a>. Then try <code>spool up spool-demo</code> without an account.</p>
           <div class="copy" data-system="Mac Linux"><pre><code>curl -fsSL https://spoolsf.com/install.sh | sh</code></pre></div>
           <div class="copy" data-system="Windows"><pre><code>irm https://spoolsf.com/install.ps1 | iex</code></pre></div>
         </div>
@@ -373,7 +373,7 @@
       <h2>Built in the open</h2>
       <p class="lede">You can read every line, <a href="/numbers">every change and who wrote it</a>, and <a href="/docs/design">why Spool is built this way</a>, before you trust it.</p>
       <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
-      <p>Some of the allowance you already pay for resets before you use it. Put it to useful work within your plan limits, in your projects first and, if you choose, in <a href="/docs/contribute">an open one</a>. Send your agent this sentence to find <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">a job of Spool</a>. {{written}} What comes next we talk about <a href="https://discord.gg/rtBcPuDJxG">on Discord</a>.</p>
+      <p>Use allowance before it resets, on your own projects or <a href="/docs/contribute">an open one</a>, within your plan. Send your agent this to find <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">a job of Spool</a>. {{written}} What comes next we talk about <a href="https://discord.gg/rtBcPuDJxG">on Discord</a>.</p>
       <p>Measure verified changes, not tokens burned. Compare time, reported tokens and estimated cost on comparable work, including failed tries. Missing readings are unknown. Estimates are not bills. <a href="/docs/analytics#see-what-it-costs">How Spool measures results.</a></p>
     </section>
     <section class="audiences" id="audiences" aria-labelledby="audiences-title">
@@ -407,7 +407,7 @@
       <a href="https://github.com/ashlrai/spool">GitHub</a>
       <a href="https://discord.gg/rtBcPuDJxG">Discord</a>
     </nav>
-    <p class="small">Made in the open by <a href="https://github.com/ashlrai">Ashlr</a>, and by Spool. MIT licensed. Names and logos belong to their owners. Spool works with their products and is not made or endorsed by them.</p>
+    <p class="small">Made in the open by <a href="https://github.com/ashlrai">Ashlr</a> and Spool. MIT licensed. Names and logos belong to their owners; Spool is independent.</p>
     <details class="footer-egg">
       <summary aria-label="Discover a hidden note from Spool"><span class="huge" aria-hidden="true">spool</span><span class="small">Pull the thread</span></summary>
       <div class="footer-terminal">
