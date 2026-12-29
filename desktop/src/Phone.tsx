@@ -33,24 +33,27 @@ export function PhoneAccess({app}:{app:App}){
   const [chosen,setDraft]=useState<PhonePolicy>()
   const draft=chosen??{start:true,leaders:app.leaders}
   const [pair,setPair]=useState<PhonePairing>()
+  const [pairChecked,setPairChecked]=useState(false)
   const [approve,setApprove]=useState<string|null>(null)
   const [busy,setBusy]=useState('')
   const [tab,setTab]=useState<'page'|'chats'>('page')
   const [error,setError]=useState('')
-  const alive=useRef(true)
+  const alive=useRef(true),generation=useRef(0)
   // One request at a time, so a late reply can never undo a newer choice.
   const queue=useRef<Promise<unknown>>(Promise.resolve())
   const run=useCallback(<T,>(what:string,work:()=>Promise<T>,done:(value:T)=>void)=>{
+    const turn=generation.current,current=()=>alive.current&&turn===generation.current
     if(what){setBusy(what);setError('')}
-    queue.current=queue.current.then(work).then(v=>{if(alive.current)done(v as T)},
-      e=>{if(alive.current&&what)setError(e instanceof Error?e.message:String(e))})
-      .finally(()=>{if(alive.current&&what)setBusy('')})
+    queue.current=queue.current.then(work).then(v=>{if(current())done(v as T)},
+      e=>{if(current()&&what)setError(e instanceof Error?e.message:String(e))})
+      .finally(()=>{if(current()&&what)setBusy('')})
   },[])
-  const fresh=useCallback(()=>run('Making a code',()=>call<PhonePairing>({op:'phonePair'}),setPair),[call,run])
+  const fresh=useCallback(()=>run('Making a code',()=>call<PhonePairing>({op:'phonePair'}),p=>{setPair(p);setPairChecked(false)}),[call,run])
   useEffect(()=>{
     alive.current=true
+    setPair(undefined);setPairChecked(false);setStatus(undefined)
     run('Checking',()=>call<PhoneStatus>({op:'phone'}),s=>{setStatus(s);if(s.running)fresh()})
-    return()=>{alive.current=false}
+    return()=>{alive.current=false;generation.current++}
   },[call,run,fresh])
 
   const on=!!status?.running
@@ -58,12 +61,14 @@ export function PhoneAccess({app}:{app:App}){
   // Watch for the phone that scans the code while this is open.
   useEffect(()=>{
     if(!on)return
-    const timer=setInterval(()=>run('',()=>call<PhoneStatus>({op:'phone'}),setStatus),2500)
+    const timer=setInterval(()=>run('',()=>call<PhoneStatus>({op:'phone'}),s=>{setStatus(s);setPairChecked(true)}),2500)
     return()=>clearInterval(timer)
   },[on,call,run])
-  const joined=!!pair&&status?.pairing_expires_at==null&&phones.some(d=>d.paired_at>=pair.expires_at-600)
+  // Only a successful read after this pair was made can say it is no longer current.
+  const known=pairChecked&&(status?.pairing_expires_at===null||typeof status?.pairing_expires_at==='number'&&Number.isSafeInteger(status.pairing_expires_at)&&status.pairing_expires_at>0)
+  const joined=!!pair&&known&&status?.pairing_expires_at===null&&phones.some(d=>d.paired_at>=pair.expires_at-600)
   const newest=joined?phones.reduce((a,b)=>b.paired_at>a.paired_at?b:a):undefined
-  const lapsed=!!pair&&!joined&&status?.pairing_expires_at!==pair.expires_at&&Date.now()/1000>=pair.expires_at
+  const lapsed=!!pair&&!joined&&known&&status?.pairing_expires_at!==pair.expires_at
 
   const save=(policy:PhonePolicy|null)=>run(policy?on?'Saving':'Turning on':'Turning off',()=>call<PhoneStatus>({op:'phoneAccess',policy}),s=>{
     setStatus(s);if(!policy){setPair(undefined);setApprove(null)}else if(s.running&&!pair)fresh()
@@ -112,7 +117,7 @@ export function PhoneAccess({app}:{app:App}){
             </>:null}
             <button className="btn primary" disabled={!!busy} onClick={connect}>{busy==='Connecting'?<Spin text="Connecting"/>:<><Link2 size={14}/>{approve?'Connect again':'Connect'}</>}</button>
           </>:lapsed?<>
-            <h3>That code has expired</h3>
+            <h3>{Date.now()/1000>=pair.expires_at?'That code has expired':'That code is no longer available'}</h3>
             <p>Each code works once, for ten minutes.</p>
             <button className="btn primary" disabled={!!busy} onClick={fresh}>Make a new code</button>
           </>:<>

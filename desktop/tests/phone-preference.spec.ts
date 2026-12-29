@@ -20,3 +20,59 @@ test('a single allowed leader does not claim a completed answer',async({page})=>
   await expect(row).not.toContainText('more allowed')
   await expect(row).not.toContainText('Answered by')
 })
+
+for(const loss of ['exhausted','rotated','expired','paired'] as const)test('pairing status can recover an unavailable code without inventing a pairing: '+loss,async({page})=>{
+  const at=1_790_000_000, expires=at+600
+  let pairs=0,reads=0,fail=false
+  const pair=()=>({link:'https://fixture.invalid/pair',address:'https://fixture.invalid',code:`synthetic-${pairs}`,expires_at:expires+(pairs-1)*600,qr:['01','10'],reachable:true,connect:null})
+  const status={running:true,policy:{start:true,leaders:['opus']},devices:[] as {id:string;name:string;login:null;chat:false;paired_at:number;seen_at:number}[],address:'https://fixture.invalid',error:null,pairing_expires_at:null as number|null|undefined}
+  await page.clock.install({time:at*1000})
+  await page.exposeFunction('phoneFixture',({request:r}:{request:import('../src/types').Operation})=>{
+    if(r.op==='phone'){reads++;if(fail)throw Error('Synthetic read unavailable');return status}
+    if(r.op==='phonePair'){pairs++;return pair()}
+    return null
+  })
+  // Retain the ordinary demo for every non-phone operation, and replace only the two synthetic reads.
+  await demo(page,{phone:null,phonePair:null},at)
+  await page.evaluate(()=>{
+    const shell=window as unknown as {demoFactory:(frame:unknown)=>Promise<unknown>;phoneFixture:(frame:unknown)=>Promise<unknown>}
+    const old=shell.demoFactory
+    shell.demoFactory=(frame:unknown)=>['phone','phonePair'].includes((frame as {request:{op:string}}).request.op)?shell.phoneFixture(frame):old(frame)
+  })
+  await visit(page,'Phone access')
+  const sheet=page.getByRole('dialog',{name:'Phone access'}), code=sheet.getByLabel('Pairing code'), qr=sheet.getByRole('img',{name:'QR code that opens the pairing page'})
+  await expect(code).toHaveText('synthetic-1')
+  await expect(qr).toBeVisible()
+  expect(pairs).toBe(1)
+  // The first returned code can be newer than the previously received status.
+  await expect(sheet.getByRole('button',{name:'Make a new code'})).toHaveCount(0)
+  status.pairing_expires_at=expires
+  await page.clock.fastForward(3000)
+  await expect.poll(()=>reads).toBeGreaterThan(1)
+  await expect(code).toHaveText('synthetic-1')
+  // A failed status read is not evidence that the current code no longer exists.
+  fail=true;await page.clock.fastForward(3000);await expect.poll(()=>reads).toBeGreaterThan(2)
+  await expect(code).toHaveText('synthetic-1');fail=false
+  status.pairing_expires_at=undefined
+  const before=reads;await page.clock.fastForward(3000);await expect.poll(()=>reads).toBeGreaterThan(before)
+  await expect(code).toHaveText('synthetic-1')
+  if(loss==='paired')status.devices=[{id:'synthetic-phone',name:'Fixture phone',login:null,chat:false,paired_at:at+10,seen_at:at+10}]
+  status.pairing_expires_at=loss==='rotated'?expires+30:null
+  if(loss==='expired')await page.clock.setFixedTime((at+601)*1000)
+  await page.clock.fastForward(3000)
+  if(loss==='paired'){
+    await expect(sheet.getByRole('heading',{name:'Fixture phone is paired'})).toBeVisible()
+    await expect(sheet.getByRole('button',{name:'Pair another phone'})).toBeVisible()
+  }else{
+    await expect(sheet.getByRole('heading',{name:loss==='expired'?'That code has expired':'That code is no longer available'})).toBeVisible()
+    await expect(sheet.getByRole('button',{name:'Make a new code'})).toBeVisible()
+    await expect(sheet.getByRole('heading',{name:'Fixture phone is paired'})).toHaveCount(0)
+  }
+  await expect(code).toHaveCount(0);await expect(qr).toHaveCount(0)
+  expect(pairs).toBe(1)
+  if(loss!=='paired'){
+    await sheet.getByRole('button',{name:'Make a new code'}).click()
+    await expect(code).toHaveText('synthetic-2')
+    expect(pairs).toBe(2)
+  }
+})
