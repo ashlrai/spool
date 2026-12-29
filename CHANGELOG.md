@@ -3,6 +3,23 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.49 (2026-12-29)
+
+Spool makes the first fleet reading independent of window visibility and keeps install receipts in the right place.
+
+### Repaired
+
+- Read a selected factory once when the desktop starts hidden, without polling hidden windows or making live usage probes while hidden.
+- Preserve the original pending read and the selected factory's generation when visibility changes.
+
+### Development
+
+- Keep installation receipts in their system directories for zero, one or many uploaded artifacts; report missing or failed checks accurately.
+
+### Documentation
+
+- Use the existing JSON mission protocol with the OpenAI Agents SDK, keeping its sessions and traces distinct from verified engineering outcomes.
+
 ## v0.1.48 (2026-12-29)
 
 Spool makes agent activity and update readiness more precise.
