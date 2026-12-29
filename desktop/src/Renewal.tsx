@@ -128,6 +128,7 @@ export function Itself({app,spool,children}:{app:App;spool:Renewal;children?:Rea
       <div><h1>{head}</h1><p>{answer.slice(head.length+2)}</p></div>
       <div className="upActions">{children}<RestartNow app={app} spool={spool} kind="btn"/></div>
     </div>
+    {spool.ready&&on===true&&!spool.works&&<p className="caption">Automatic restart also waits for {spool.agreed?'1 minute':'5 minutes (1 minute when hidden)'} of inactivity, no open dialogs or unsaved text, and unfinished app operations to end. After an update restart, another automatic attempt can wait up to an hour.</p>}
     <ul className="upComputers">{computers.map(c=><li key={c.id} title={c.id==='local'?undefined:c.id}>
       <Host name={c.id==='local'?null:c.id}/><div>{c.has}</div>{c.waits&&!answer.includes(c.waits)&&<p>{c.waits}</p>}</li>)}</ul>
     {computers.length>1&&!app.session?.access.allIn&&<p className="caption">Spool looks after the other computers once you give it <button className="link" onClick={()=>app.open({type:'access'})}>all-in access</button>.</p>}

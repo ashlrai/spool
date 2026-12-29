@@ -463,6 +463,11 @@ test('Updates withdraws Restart now when work begins for the same staged version
   const check=button(itself,'Check for updates')
   await expect(check).toBeEnabled()
   await expect(restart).toBeVisible()
+  const conditions=itself.getByText('Automatic restart also waits for', {exact:false})
+  await expect(conditions).toContainText('5 minutes (1 minute when hidden) of inactivity')
+  await expect(conditions).toContainText('no open dialogs or unsaved text')
+  await expect(conditions).toContainText('unfinished app operations to end')
+  await expect(conditions).toContainText('another automatic attempt can wait up to an hour')
   // A poll has seen the idle factory but its reply is still on the way.
   let release=()=>{}
   fixture.upkeepReply=new Promise(done=>{release=done})
@@ -471,6 +476,7 @@ test('Updates withdraws Restart now when work begins for the same staged version
   await expect(check).toBeDisabled()
   await read(true)
   await expect(restart).toHaveCount(0)
+  await expect(conditions).toHaveCount(0)
   await expect(itself).toContainText('It starts once the agents make a pause.')
   await expect(itself).toContainText('Worker 0.1.0')
   await shot(page,'desk-updates-working')
@@ -485,6 +491,9 @@ test('Updates withdraws Restart now when work begins for the same staged version
   await read(false)
   await expect(restart).toBeVisible()
   await expect(itself).toContainText('It starts once nobody uses the old one.')
+  fixture.spool={...fixture.spool,agreed:true}
+  await tell(page,fixture.spool)
+  await expect(conditions).toContainText('1 minute of inactivity')
   expect(fixture.calls.filter(c=>['restart','work','updateItself','maintain','maintenance'].includes(c.op)||c.op==='upkeep'&&c.refresh)).toEqual([])
 })
 

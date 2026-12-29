@@ -12,7 +12,7 @@ export default defineConfig({
   expect: {timeout: 12_000},
   fullyParallel: true,
   workers: Number(process.env.SPOOL_TEST_WORKERS) || '50%',
-  reporter: 'list',
+  reporter: [['list'],['./tests/check-evidence.ts']],
   use: {
     // Answered from `dist` by tests/app.ts. Nothing listens there.
     baseURL: 'http://127.0.0.1:1421',
