@@ -27,9 +27,13 @@ def require(ok, message):
 
 
 def verify(binary, root):
+    # As in newest::ask, a check must not start detached upkeep. It can write
+    # the pool's inventory after the last command exits.
+    env = dict(os.environ, SPOOL_FROM_APP="1")
+
     def raw(*args):
         result = subprocess.run(
-            [binary, *args], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=180
+            [binary, *args], cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=180
         )
         if result.returncode:
             raise RuntimeError(f"{args} exited {result.returncode}: {result.stderr[:800]!r}")
@@ -118,7 +122,7 @@ def verify(binary, root):
     require(edits["solution.py"].encode() == original.replace(b"total + busy", b"total - busy"),
             "wrong replacement")
     require((project / "solution.py").read_bytes() == original, "repair edited the source")
-    print(f"{raw('--version').decode().strip()} passed starter, queue, community, demo and repair checks")
+    return raw("--version").decode().strip()
 
 
 if __name__ == "__main__":
@@ -126,4 +130,5 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="spool smoke ") as directory:
-        verify(args.binary.resolve(strict=True), Path(directory))
+        version = verify(args.binary.resolve(strict=True), Path(directory))
+    print(f"{version} passed starter, queue, community, demo and repair checks")
