@@ -349,8 +349,10 @@ const messages:Record<string,string>={
   not_due:'Maintenance is not due yet.',
 }
 function Board({app}:Props){
-  const {call,session}=app
-  const [report,set]=useState<Report|null>(null)
+  const {call,session,spool:local}=app
+  const announced=useRef(local)
+  useEffect(()=>{announced.current=local},[local])
+  const [report,set]=useState<(Report&{atStart:Renewal|null})|null>(null)
   const [busy,start]=useState<Action|null>(null)
   const [error,fail]=useState('')
   const [message,say]=useState('')
@@ -367,10 +369,11 @@ function Board({app}:Props){
         if(request!==sequence.current)return
         say(messages[result.status]??'Maintenance needs review.')
       }
+      const atStart=announced.current
       const next=await call<Report>({op:'upkeep',refresh:action==='check'})
       if(request!==sequence.current)return
       if(next.checked&&next.checked.pool_sha256!==next.pool_sha256)throw Error('The factory changed during this check. Check again.')
-      set(old=>({...next,checked:next.checked??(old?.pool_sha256===next.pool_sha256?old.checked:undefined)}))
+      set(old=>({...next,atStart,checked:next.checked??(old?.pool_sha256===next.pool_sha256?old.checked:undefined)}))
       if(action==='check'){
         const failed=Object.values(next.checked?.machines??{}).filter(m=>m?.scan_failed).length
         say(failed?count(failed,'machine')+' could not be checked. Review the inventory below.':'Update check finished.')
@@ -389,8 +392,13 @@ function Board({app}:Props){
     const poll=setInterval(()=>{if(!document.hidden)void load('status')},20000)
     return ()=>{clearInterval(poll);sequence.current++;pending.current=false}
   },[load,session])
-  const {on,ready}=app.spool??{},spool=report?.spool??app.spool
-  useEffect(()=>void load('status'),[load,on,ready])
+  const {on,ready,works}=local??{}
+  useEffect(()=>void load('status'),[load,on,ready,works])
+  // A read begun before work was announced cannot offer a restart, even if it
+  // arrives later. The app's announcement says nothing about other computers.
+  const spool=local?.works&&report?.spool.ready&&!report.spool.works&&report.atStart!==local
+    ?{...local,computers:[...local.computers.filter(c=>c.id==='local'),...report.spool.computers.filter(c=>c.id!=='local')]}
+    :report?.spool??local
   const running=busy==='run'||!!report?.maintaining
   const mismatch=!!report&&!!app.snapshot&&app.snapshot.pool_sha256!==report.pool_sha256
   const locked=!!busy||running||app.pendingOp
