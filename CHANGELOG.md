@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.50 (2026-12-29)
+
+Spool gives a clearer way to recover a pairing code that is no longer available.
+
+### Repaired
+
+- When a newer phone-status reading shows a pairing code was exhausted, expired or replaced, stop showing its unusable QR and manual code and offer a new one explicitly.
+- Preserve a newly made code until a subsequent status reading, distinguish unavailable readings from invalidation, and ignore replies from an earlier selected factory.
+
 ## v0.1.49 (2026-12-29)
 
 Spool makes the first fleet reading independent of window visibility and keeps install receipts in the right place.
