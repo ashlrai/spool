@@ -284,7 +284,9 @@ facts['works with'] = works.map(([name, about, rows, className]) => {
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */
 const frame = read('site/index.html').replace(/<!--[^]*?-->/g, ''), map = []
-facts['factory illustration'] = factoryIllustration(read('docs/images/loop.svg'))
+const factory = factoryIllustration(JSON.parse(read('site/factory-loop.json')))
+for (const id of factory.marks) write(`marks/${id}.svg`, read(`desktop/public/brands/${id}.svg`))
+facts['factory illustration'] = factory.figure
 function page(file, address, { title, about, nodes, main, words, article = true }) {
   const name = address === '/' ? 'index' : address.slice(1), picture = words ? `/cards/${name}.png` : '/og.png'
   if (words) write(picture, card(words))

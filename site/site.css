@@ -127,7 +127,7 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .hole .gap {stroke: var(--paper); stroke-width: 29}
   .hole .front {stroke: var(--dye)}
   .hole .on {stroke: var(--bead); stroke-width: 12.8; stroke-linecap: round; stroke-dasharray: 0 15.6}
-  .live > :not(canvas) {display: none}
+  .hole.live > :not(canvas) {display: none}
 /* Reduced motion keeps a finished picture. */
   .calm canvas {opacity: 0; transition: opacity 1.2s}
   .calm canvas.seen {opacity: 1}
@@ -228,43 +228,61 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .drawn {display: block; margin: 56px var(--edge) 0}
 .drawn img {display: block; width: 100%; max-width: 1280px; height: auto}
 .pool .drawn + .beside {margin-top: 110px}
-.app .drawn {margin: 0}
-.app .drawn img {width: 294px}
-.app .factory-illustration {width: min(100%, 294px); min-width: 0; color: var(--ink)}
+.fleet-capture picture {display: block; max-width: 1280px; margin-inline: auto; overflow-x: auto; overscroll-behavior-inline: contain}
+.fleet-capture, .views figcaption {text-align: center}
+.fleet-capture input, .fleet-capture label, .fleet-capture figcaption span {display: none}
+@media (max-width: 1111px) {
+  .fleet-capture input {display: inline-block; accent-color: var(--dye)}
+  .fleet-capture label {display: inline-block; padding: 12px 8px; font-size: 16px; font-weight: 600; cursor: pointer}
+  .fleet-capture input:checked ~ picture img {min-width: 1156px}
+  .fleet-capture input:checked ~ figcaption span {display: inline}
+}
+@media (max-width: 900px) {
+  .views {justify-content: center}
+  .views img {max-width: 435px; margin-inline: auto}
+}
+.app .factory-illustration {width: min(100%, 440px); margin: 0; min-width: 0; color: var(--ink); justify-self: center}
+@media (min-width: 901px) {
+  .app .beside {grid-template-columns: minmax(0, 1.15fr) minmax(380px, 1fr); row-gap: 24px}
+  .app .lede {grid-column: 1; align-self: start}
+  .app .factory-illustration {grid-area: 1 / 2 / 3 / 3; align-self: center}
+}
 .factory-loop {display: block; width: 100%; height: auto; overflow: hidden}
 .factory-rear {stroke: var(--behind)}
 .factory-front {stroke: var(--dye)}
-.factory-bead rect {fill: var(--bead); stroke: var(--line); stroke-width: .45}
-.factory-bead text {fill: currentColor}
-.factory-rings {display: flex; justify-content: center; align-items: flex-start; gap: 8px; position: relative; margin-top: 12px; padding-bottom: 37px}
-.factory-rings details {flex: 0 1 44px; min-width: 0}
+.factory-bead circle {fill: var(--bead)}
+.factory-bead text {fill: currentColor; font-variant-numeric: tabular-nums}
+.factory-report circle {stroke: currentColor; stroke-dasharray: 2.2 1.5}
+.factory-illustration foreignObject img {width: 100%; height: 100%; object-fit: contain}
+.factory-rings {display: grid; grid-template-columns: repeat(8, 44px); justify-content: center; gap: 4px; position: relative; margin-top: 12px; padding-bottom: 44px}
+@media (max-width: 422px) {.factory-rings {grid-template-columns: repeat(4, 44px); column-gap: 12px}}
 .factory-rings summary {display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; list-style: none; border-radius: 50%}
 .factory-rings summary::-webkit-details-marker {display: none}
-.factory-rings svg {display: block; width: 38px; height: 38px}
-.factory-ring-track, .factory-ring-value {fill: none; stroke-width: 3.5}
+.factory-rings svg {display: block; width: 36px; height: 36px; overflow: visible}
+.factory-rings circle {fill: none; stroke-width: 4}
 .factory-ring-track {stroke: #c6cdff}
 .factory-ring-value {stroke: var(--dye); stroke-linecap: round}
-.factory-detail, .factory-rings details:not([open]) summary:focus-visible::after {
-  position: absolute; top: 48px; left: 0; right: 0; text-align: center; font-size: 13px;
-  line-height: 1.3; color: var(--ink); background: var(--wash); padding: 5px; border-radius: 8px
+.factory-rings .factory-unread {stroke: #9ba1c2; stroke-width: 1.5; stroke-dasharray: 3 3}
+.factory-detail, .factory-hint, .factory-rings summary::after {
+  display: grid; place-items: center; position: absolute; inset: auto 0 0; min-height: 40px;
+  text-align: center; font-size: 13px; line-height: 1.35; color: var(--ink); background: var(--wash); border-radius: 8px
 }
+.factory-hint {color: var(--soft); background: transparent}
+.factory-detail {z-index: 1}
+.factory-rings summary::after {z-index: 2; pointer-events: none}
 .factory-rings details:not([open]) summary:focus-visible::after {content: attr(data-tip)}
-@media (hover: hover) {
-  .factory-rings details:not([open]) summary:hover::after {
-    content: attr(data-tip); position: absolute; z-index: 1; top: 48px; left: 0; right: 0; text-align: center;
-    font-size: 13px; line-height: 1.3; color: var(--ink); background: var(--wash); padding: 5px; border-radius: 8px
-  }
-}
-.factory-illustration figcaption {margin-top: 4px; font-size: 13px; line-height: 1.4}
+@media (hover: hover) {.factory-rings details:not([open]) summary:hover::after {content: attr(data-tip)}}
+.factory-illustration figcaption {margin: 0; font-size: 13px; line-height: 1.4; text-align: center}
 .factory-pause {border: 0; background: transparent; color: var(--soft); cursor: pointer; width: 44px; height: 44px; padding: 0; vertical-align: middle; font-size: 15px; opacity: .7}
 .factory-pause:is(:hover,:focus-visible) {opacity:1}
 .factory-pause[hidden] {display: none}
 @media (prefers-color-scheme: dark) {
-  .factory-rear {stroke: var(--behind); stroke-opacity: .42}
-  .factory-front {stroke: var(--behind)}
-  .factory-ring-track {stroke: #505b81}
+  .factory-rear {stroke-opacity: .42}
+  .factory-front, .factory-ring-value {stroke: var(--behind)}
+  .factory-ring-track {stroke: #2f3344}
+  #factory-ink feFlood {flood-color: #fff}
+  .factory-rings .factory-unread {stroke: #626880}
 }
-@media (min-width: 1100px) {.app .beside {grid-template-columns: 1fr 1fr 294px; align-items: start}}
 
 .pair {display: grid; grid-template-columns: 1fr 1fr; gap: 72px; padding-inline: var(--edge)}
 .pair > div {display: grid; align-content: start; gap: 22px}
@@ -400,10 +418,8 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 }
 @media (max-width: 600px) {
   .files {grid-template-columns: minmax(0,1fr)}
-  .pool .drawn {margin-right: 0; overflow: auto hidden}
-  .pool .drawn img {width: 760px; max-width: none}
-  .views picture {display: block; height: 420px; margin-right: calc(-1 * var(--edge)); overflow: auto hidden; border: 1px solid var(--line); border-right: 0; border-radius: 16px 0 0 16px}
-  .views img {width: 1152px; max-width: none; margin: -50px 0 0 -162px; border: 0; border-radius: 0}
+  .pool picture.drawn {margin-right: 0; overflow: auto hidden}
+  .pool picture.drawn img {width: 760px; max-width: none}
 }
 
 .lost main {display: grid; align-content: center; justify-items: start; gap: 28px; min-height: 100vh; padding: 100px var(--edge) 60px}

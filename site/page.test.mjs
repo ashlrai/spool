@@ -503,36 +503,66 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
-  test('The factory illustration uses its dated public source, not a changing reading', async () => {
+  test('The example factory uses the app capture and the shipped product marks', async () => {
     const { factoryIllustration } = await import('./factory-illustration.mjs')
-    const archive = readFileSync(at('../docs/images/loop.svg'), 'utf8')
-    const dark = readFileSync(at('../docs/images/loop-dark.svg'), 'utf8')
-    const markup = factoryIllustration(archive)
-    assert.equal(factoryIllustration(dark), markup)
-    for (const changed of [
-      archive.replace('December 23, 2026', 'December 24, 2026'),
-      archive.replace('>4</text>', '>7</text>'),
-      archive.replace('stroke-dasharray="8, 100"', 'stroke-dasharray="9, 100"'),
-      archive.replace('symbol id="mark-zai"', 'symbol id="mark-x"'),
-    ]) assert.throws(() => factoryIllustration(changed))
-    assert.equal([...markup.matchAll(/<symbol id="factory-mark-/g)].length, 7)
-    assert.ok(!markup.includes('data:font') && !markup.includes('https://') && !markup.includes('<animate'))
+    const data = JSON.parse(readFileSync(at('factory-loop.json')))
+    const brand = id => readFileSync(at('../desktop/public/brands/' + id + '.svg'), 'utf8')
+    const { figure, marks } = factoryIllustration(data)
+    assert.equal(data.version, '0.1.44')
+    assert.equal(marks.length, 12)
+    for (const id of marks) assert.equal(readFileSync(join(out, 'marks', id + '.svg'), 'utf8'), brand(id))
+    assert.equal([...figure.matchAll(/<img [^>]*loading="lazy"/g)].length, 17)
+    assert.ok(!figure.includes('data:font') && !figure.includes('https://') && !figure.includes('<animate'))
+    for (const edit of [
+      d => { d.beads[0].seat = d.beads[1].seat },
+      d => { d.beads[0].mark = '../elsewhere' },
+      d => { d.beads.at(-1).count = 1 },
+      d => { d.rings[0].left[0] = 101 },
+    ]) {
+      const copy = structuredClone(data)
+      edit(copy)
+      assert.throws(() => factoryIllustration(copy), /Review the example factory/)
+    }
   })
 
-  test('The dated factory moves full vector marks only while visible, and can be paused', () => withPage(phone, async page => {
+  test('The example factory moves distinct marks only while visible, and can be paused', () => withPage(phone, async page => {
     const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
     const marks = () => beads.evaluateAll(items => items.map(el => el.getAttribute('transform')).join(';'))
-    await expect(figure).toContainText('Archived view, not live usage')
-    await expect(beads).toHaveCount(4)
-    assert.deepEqual(await beads.locator('text').allTextContents(), ['4', '9', '5', '5'])
-    assert.deepEqual(await beads.locator('use').evaluateAll(items => items.map(el => el.getAttribute('href'))),
-      ['#factory-mark-zai', '#factory-mark-devin', '#factory-mark-grok', '#factory-mark-gemini'])
-    assert.ok(await beads.locator('use').evaluateAll(items => items.every(el => el.getBBox().width > 0 && el.getBBox().height > 0)))
+    await expect(figure).toContainText('18 jobs in an example factory')
+    await expect(beads).toHaveCount(9)
+    await expect(figure.locator('.factory-report')).toHaveCount(3)
+    await expect(figure.locator('.factory-report text')).toHaveCount(0)
+    assert.deepEqual(await beads.locator('text').allTextContents(), ['4', '3', '4', '3', '2', '2'])
+    assert.deepEqual(await beads.locator('img').evaluateAll(items => items.map(el => el.getAttribute('src'))),
+      ['codex','devin','claude-code','antigravity','qwen','grok','chatgpt-dot','claude-duet','instinct'].map(id => '/marks/' + id + '.svg'))
+    // Check a whole turn, including the crossing, against the recorded Home positions and bead size.
+    const distances = await figure.evaluate(el => {
+      const front = el.querySelector('.factory-front'), rear = el.querySelector('.factory-rear')
+      const turn = front.getTotalLength(), length = turn + rear.getTotalLength()
+      const point = at => at < turn ? front.getPointAtLength(at) : rear.getPointAtLength(length - at)
+      const beads = [...el.querySelectorAll('.factory-bead')]
+      let clearance = Infinity, drift = 0
+      for (let step = 0; step < 360; step++) {
+        const spots = beads.map(b => point(length * ((Number(b.dataset.phase) + step / 360) % 1)))
+        spots.forEach(({ x, y }, i) => {
+          const { e, f } = beads[i].transform.baseVal.getItem(0).matrix
+          if (!step) drift = Math.max(drift, Math.hypot(x - e, y - f))
+          for (const p of spots.slice(0, i)) clearance = Math.min(clearance, Math.hypot(x - p.x, y - p.y))
+        })
+      }
+      const diameter = Math.max(...beads.map(b => {
+        const circle = b.querySelector('circle')
+        return 2 * circle.r.baseVal.value + (b.classList.contains('factory-report') ? 1 : 0)
+      }))
+      return { clearance, drift, diameter }
+    })
+    assert.ok(distances.drift < .3 && distances.clearance > distances.diameter, JSON.stringify(distances))
     const initial = await marks()
     await wait(150)
     assert.equal(await marks(), initial, 'no offscreen animation')
     await figure.scrollIntoViewIfNeeded()
     await expect.poll(marks).not.toBe(initial)
+    await expect.poll(() => beads.locator('img').evaluateAll(items => items.every(el => el.naturalWidth > 0))).toBe(true)
     await figure.getByRole('button', {name: 'Pause motion'}).click()
     const stopped = await marks()
     await wait(150)
@@ -544,6 +574,13 @@ describe('site pages', { concurrency: 6 }, () => {
     const away = await marks()
     await wait(150)
     assert.equal(await marks(), away, 'offscreen animation stops')
+    await figure.scrollIntoViewIfNeeded()
+    await expect.poll(marks).not.toBe(away)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect(figure.locator('.factory-pause')).toBeHidden()
+    const still = await marks()
+    await wait(150)
+    assert.equal(await marks(), still, 'changing the motion preference stops playback')
   }))
 
   // Native disclosure only: true monospaced characters, not stretched artwork.
@@ -615,20 +652,70 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await marks(), before)
     await expect(figure.locator('.factory-pause')).toBeHidden()
     const ring = figure.locator('summary')
-    await expect(ring).toHaveCount(4)
+    await expect(ring).toHaveCount(8)
+    await expect(ring.nth(0).locator('.factory-ring-value')).toHaveCount(2)
+    await expect(ring.nth(1).locator('.factory-ring-track')).toHaveCount(1)
+    await expect(ring.nth(1).locator('.factory-ring-value')).toHaveCount(0)
+    await expect(ring.nth(7).locator('.factory-unread')).toHaveCount(1)
     for (const control of await ring.all()) {
       const {width, height, x} = await control.boundingBox()
       assert.ok(width >= 44 && height >= 44 && x >= 0 && x + width <= options.viewport.width)
     }
-    assert.ok(await ring.locator('use').evaluateAll(items => items.every(el => el.getBBox().width > 0 && el.getBBox().height > 0)))
-    await ring.nth(1).focus()
-    await expect(ring.nth(1)).toBeFocused()
-    await ring.nth(1).press('Enter')
-    await expect(figure.locator('details[open]')).toContainText('Claude, ring 1: 8% left')
-    await ring.nth(3).click()
-    await expect(figure.locator('details').nth(3)).toHaveAttribute('open', '')
-    await expect(figure.locator('details').nth(3)).toContainText('Qwen: 98.85% left')
+    await expect(ring.locator('img')).toHaveCount(8)
+    await expect.poll(() => ring.locator('img').evaluateAll(items => items.every(el => el.naturalWidth > 0))).toBe(true)
+    await ring.first().focus()
+    await expect(ring.first()).toBeFocused()
+    await ring.first().press('Enter')
+    await expect(figure.locator('details[open]')).toContainText('Claude, Weekly: 54% left, 5 hours: 81% left')
+    await ring.nth(2).click()
+    await expect(figure.locator('details').nth(2)).toHaveAttribute('open', '')
+    await expect(figure.locator('details').nth(2)).toContainText('Codex, Weekly: 68% left')
+    await ring.last().click()
+    await expect(figure.locator('details').last()).toContainText('Gemma, no limit set')
+    if (options.javaScriptEnabled !== false) {
+      await ring.last().press('Escape')
+      await expect(figure.locator('details[open]')).toHaveCount(0)
+    }
   }))
+
+  for (const [width, colorScheme, deviceScaleFactor] of [[320, 'dark', 2], [390, 'light', 1], [820, 'light', 2], [1440, 'dark', 2], [1440, 'light', 1]]) {
+    test(`Example images fit at ${width}px, ${colorScheme}, ${deviceScaleFactor}x`, () => withPage({
+      viewport: { width, height: 860 }, colorScheme, deviceScaleFactor, reducedMotion: 'reduce',
+    }, async page => {
+      const check = async (selector, name, pixels) => {
+        const img = page.locator(selector + ' img')
+        await img.scrollIntoViewIfNeeded()
+        await expect(img).toBeVisible()
+        await expect.poll(() => img.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
+        await img.evaluate(img => img.decode())
+        const actual = await img.evaluate(img => [new URL(img.currentSrc).pathname, img.naturalWidth, img.naturalHeight])
+        const suffix = (width <= 900 && name !== 'fleet' ? '-narrow' : deviceScaleFactor > 1 ? '@2x' : '') + (colorScheme === 'dark' ? '-dark' : '')
+        assert.deepEqual(actual, ['/images/workshop/' + name + suffix + '.webp', ...pixels])
+        await expect(img).toHaveAttribute('loading', 'lazy')
+        const rect = await img.boundingBox()
+        assert.ok(Math.abs(rect.width / rect.height - pixels[0] / pixels[1]) < .01)
+      }
+      await check('.fleet-capture', 'fleet', [1156 * deviceScaleFactor, 839 * deviceScaleFactor])
+      const map = page.locator('.fleet-capture picture')
+      assert.ok(await map.evaluate(el => el.scrollWidth <= el.clientWidth))
+      const zoom = page.getByLabel('Zoom map')
+      if (width < 1000) {
+        await zoom.check()
+        assert.ok(await map.evaluate(el => el.scrollWidth > el.clientWidth))
+        await map.focus()
+        await map.press('ArrowRight')
+        await expect.poll(() => map.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+        await zoom.uncheck()
+        assert.ok(await map.evaluate(el => el.scrollWidth <= el.clientWidth))
+      } else await expect(zoom).toBeHidden()
+      const desktop = [1440 * deviceScaleFactor, 900 * deviceScaleFactor]
+      await check('.views .live', 'live', width <= 900 ? [768,1782] : desktop)
+      await page.locator('.views label[for=changes]').click()
+      await check('.views .changes', 'changes', width <= 900 ? [820,1480] : desktop)
+      await expect(page.locator('.views .live')).toBeHidden()
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    }))
+  }
 
   test('Further down the page winds the thread', () => withPage(phone, async page => {
     const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
@@ -659,6 +746,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const story = files.findIndex(name => name.startsWith('story.')), loaded = files.filter(name => name !== 'text.woff2') // The tests' own.
     assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
     assert.ok(!loaded.includes('logos.svg'), 'load individual marks, not the entire vector sheet')
+    assert.ok(!loaded.some(name => name.startsWith('images/workshop/')), loaded.join())
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 

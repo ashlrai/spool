@@ -1,8 +1,23 @@
 # README application captures
 
-## Current application UI (v0.1.35)
+## Current loop, Live and fleet map (v0.1.44)
 
-The Home, Live and fleet map WebP images were captured on December 28, 2026 from
+The loop, Live, fleet and Changes captures use the actual desktop renderer at
+[`e87ed621e24a2e2729f0724cb1bc44bebac14bd2`](https://github.com/ashlrai/spool/commit/e87ed621e24a2e2729f0724cb1bc44bebac14bd2).
+The isolated example in `desktop/tests/site-factory.ts` supplies 18 jobs,
+six grouped tool marks, three separate owner-local activity reports and eight
+resource rings. The Live and fleet images are reused from `site/images/workshop`.
+No live factory, account or provider was contacted.
+
+The light and dark 840 × 604 GIFs each show one complete 4.32-second turn,
+with 144 distinct frames (33⅓ fps), then settle. They sample every third
+original frame, at approximately 62.5× actual animation speed. PNG stills
+are the exact first frame. These are time-lapses of the synthetic example,
+not production performance. The reduced-motion source remains static.
+
+## Retained Home image and historical v0.1.35 captures
+
+The retained Home and previous Live and fleet map WebP images were captured on December 28, 2026 from
 exact source [`b4cf12e728ac06622a0da544afab69776740737b`](https://github.com/ashlrai/spool/commit/b4cf12e728ac06622a0da544afab69776740737b).
 The built desktop UI was served from disk using the locked Vite build and the
 synthetic IPC fixture in `desktop/tests/demo.ts`; no native packaged app,

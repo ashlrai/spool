@@ -1,0 +1,174 @@
+{
+  "version": "0.1.44",
+  "seats": 11,
+  "front": "M242 63A39 39 0 1 0 274.36 123.77L303.64 80.23A39 39 0 1 1 336 141",
+  "back": "M242 63A39 39 0 0 1 274.36 80.23L303.64 123.77A39 39 0 0 0 336 141",
+  "beads": [
+    {
+      "mark": "codex",
+      "mono": false,
+      "seat": 0,
+      "x": 241.98,
+      "y": 62.99,
+      "count": 4,
+      "report": false,
+      "label": "Codex (GPT-6.3-Astra extra high): 4 jobs"
+    },
+    {
+      "mark": "devin",
+      "mono": true,
+      "seat": 5,
+      "x": 314.38,
+      "y": 69.49,
+      "count": 3,
+      "report": false,
+      "label": "Devin VM (SWE 2.1 max): 3 jobs"
+    },
+    {
+      "mark": "claude-code",
+      "mono": false,
+      "seat": 8,
+      "x": 344.15,
+      "y": 140.09,
+      "count": 4,
+      "report": false,
+      "label": "Claude Code (Opus 5.6 high): 4 jobs"
+    },
+    {
+      "mark": "antigravity",
+      "mono": false,
+      "seat": 2,
+      "x": 214.06,
+      "y": 129.19,
+      "count": 3,
+      "report": false,
+      "label": "Antigravity (Gemini 4 Neon high): 3 jobs"
+    },
+    {
+      "mark": "qwen",
+      "mono": true,
+      "seat": 6,
+      "x": 357.48,
+      "y": 69.49,
+      "count": 2,
+      "report": false,
+      "label": "Local server (Qwen Coder 30B): 2 jobs"
+    },
+    {
+      "mark": "grok",
+      "mono": true,
+      "seat": 10,
+      "x": 278.52,
+      "y": 86.46,
+      "count": 2,
+      "report": false,
+      "label": "Grok (Grok 4.7): 2 jobs"
+    },
+    {
+      "mark": "chatgpt-dot",
+      "mono": true,
+      "seat": 3,
+      "x": 256.2,
+      "y": 138.28,
+      "count": 0,
+      "report": true,
+      "label": "OpenAI Dot, working (owner-local activity report; provider session unverified)"
+    },
+    {
+      "mark": "claude-duet",
+      "mono": false,
+      "seat": 7,
+      "x": 374.24,
+      "y": 109.21,
+      "count": 0,
+      "report": true,
+      "label": "Claude Duet, working (owner-local activity report; provider session unverified)"
+    },
+    {
+      "mark": "instinct",
+      "mono": true,
+      "seat": 1,
+      "x": 206.06,
+      "y": 86.83,
+      "count": 0,
+      "report": true,
+      "label": "Instinct, working (owner-local activity report; provider session unverified)"
+    }
+  ],
+  "rings": [
+    {
+      "mark": "claude-code",
+      "mono": false,
+      "label": "Claude subscription, ready, Weekly: 54% left, resets in 2d 1h, 5 hours: 81% left, resets in 2h 0m",
+      "resting": false,
+      "left": [
+        54,
+        81
+      ]
+    },
+    {
+      "mark": "zai",
+      "mono": true,
+      "label": "GLM Lite subscription, used up, Weekly: 0% left, resets in 2h 35m",
+      "resting": true,
+      "left": [
+        0
+      ]
+    },
+    {
+      "mark": "codex",
+      "mono": false,
+      "label": "Codex subscription, ready, Weekly: 68% left, resets in 3d 0h",
+      "resting": false,
+      "left": [
+        68
+      ]
+    },
+    {
+      "mark": "grok",
+      "mono": true,
+      "label": "Grok subscription, ready, Weekly: 31% left, resets in 4d 0h",
+      "resting": false,
+      "left": [
+        31
+      ]
+    },
+    {
+      "mark": "antigravity",
+      "mono": false,
+      "label": "Antigravity, ready, 5 hours: 42% left, resets in 1h 0m, Weekly: 77% left, resets in 6d 0h",
+      "resting": false,
+      "left": [
+        42,
+        77
+      ]
+    },
+    {
+      "mark": "devin",
+      "mono": true,
+      "label": "Devin, ready, Weekly: 92% left, resets in 5d 0h",
+      "resting": false,
+      "left": [
+        92
+      ]
+    },
+    {
+      "mark": "anthropic",
+      "mono": true,
+      "label": "Anthropic organization, ready, 62% left, ends in 12d 0h",
+      "resting": false,
+      "left": [
+        62
+      ]
+    },
+    {
+      "mark": "gemma",
+      "mono": true,
+      "label": "Gemma, ready",
+      "resting": false,
+      "left": [
+        null
+      ]
+    }
+  ]
+}
