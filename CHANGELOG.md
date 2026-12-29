@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.51 (2026-12-29)
+
+Spool keeps its update readiness current even when a fleet reading arrives late.
+
+### Repaired
+
+- Preserve a newer local update receipt when a deferred fleet read would restore an old staged version, restart offer or update switch state.
+- Keep remote computer readings in the factory they describe. Do not change the native worker or restart barriers.
+
 ## v0.1.50 (2026-12-29)
 
 Spool gives a clearer way to recover a pairing code that is no longer available.
