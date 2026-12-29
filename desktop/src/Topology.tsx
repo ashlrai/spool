@@ -112,8 +112,8 @@ function ComputerTip({name,sample,reading,runs}:{name:string;sample:ComputeSampl
   </div>
 }
 
-function MapSpot({n,i,active,query,s,now,used,sample,reading,slim,at,faded,say,onPick,setOver,setActive}:{
-  n:Spot;i:number;active:string|null;query:string;s:Snapshot;now:number;used:boolean
+function MapSpot({n,i,active,query,s,now,current,sample,reading,slim,at,faded,say,onPick,setOver,setActive}:{
+  n:Spot;i:number;active:string|null;query:string;s:Snapshot;now:number;current:boolean
   sample:ComputeSample|null;reading:Reading
   slim:boolean;at:{x:number;width:number};faded:string
   say:(n:Spot)=>{mode:Mode;state:string;brief:string;text:string;since?:string;bad?:Row[];own?:{words?:string;say?:string;agents:number;tip?:ReactNode}}
@@ -135,7 +135,7 @@ function MapSpot({n,i,active,query,s,now,used,sample,reading,slim,at,faded,say,o
     :n.column===0?[model??n.name,n.name,known?sample?.processor:reading?.detail??unread,text].filter(Boolean).join('\n')
     :[n.name,tool,state,text,since,look,you?.words,you?.say].filter(Boolean).join(', ')
   const tip=useTip(()=>target?<div className="accountTip"><header><Icon size={20}/><span><b>{n.name}</b><small>{targetKind}</small></span></header><p>{state}. {text}. Launch host: {launches}. The route is declared by the pool. A reported session belongs to its worker; its actual provider machine and capacity are not observed.</p></div>:n.column===0?<ComputerTip name={n.name} sample={sample} reading={reading} runs={agents(n.rows.length)}/>
-    :<AccountTip s={s} a={account!} now={now} used={used} outside={you?.tip}/>,!(n.column===0||account))
+    :<AccountTip s={s} a={account!} now={now} used={false} queueCurrent={current} outside={you?.tip}/>,!(n.column===0||account))
   return <button data-spot={i} data-os={os??undefined} data-target={target?.kind} tabIndex={n.key===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
     style={{left:at.x,top:n.y,width:at.width}} aria-pressed={!!query&&query===n.query}
     aria-label={[target?targetKind+', '+n.name:n.column===2?first.model:n.name,model,tool,n.column===1?(n.target?'launch host '+launches:'on '+(on.size>1?on.size+' computers':first.host)):target?'launch host '+launches:'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!target&&!known?(reading?.label??notRead).toLowerCase():'',you?.words,you?.say].filter(Boolean).join(', ')}
@@ -171,7 +171,7 @@ function UnroutedAccount({app,s,a}:{app:App;s:Snapshot;a:Account}){
   const presence=a.kind==='Persistent agent'&&(mateActive(a,now)?'Owner-local activity report':mood(a,now))
   const help=lacks(a)?.[0]
   const detail=[presence||(warning?help:known||word), presence&&help, balance].filter(Boolean).join(', ')||'Not read'
-  const tip=useTip(()=><>{(warning||sharedWarning)&&<p className="warn">{warning??('Shared allowance: '+sharedWarning)}. Any amounts below for that reading are historical or unconfirmed.</p>}<AccountTip s={s} a={a} now={now} used={false}/></>)
+  const tip=useTip(()=><>{(warning||sharedWarning)&&<p className="warn">{warning??('Shared allowance: '+sharedWarning)}. Any amounts below for that reading are historical or unconfirmed.</p>}<AccountTip s={s} a={a} now={now} used={false} queueCurrent={!staleQueue(s,app.readError)}/></>)
   return <button className="tpAccount" data-map-account={a.id} aria-label={[a.name,detail,facts,'No observed worker route. Show usage'].filter(Boolean).join(', ')} {...tip} onClick={()=>app.navigate('usage')}>
     <Brand id={a.mark??'local'} size={20}/><span><b>{a.name}</b><small>{detail}</small></span>
   </button>
@@ -179,12 +179,12 @@ function UnroutedAccount({app,s,a}:{app:App;s:Snapshot;a:Account}){
 
 type Props={app:App;s:Snapshot;outside:Outside[];query?:string;shown?:Set<string>;onPick:(query:string)=>void;onQueue:()=>void}
 export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPick,onQueue}:Props){
-  const current=!staleQueue(s,app.readError)
+  const current=!staleQueue(s,app.readError),status=current?nextStatus(s):'Unknown'
   const targetCalls=(r:Row)=>{const w=s.workers[r.worker!],t=w?.target;return t&&current?jobsOf(s,r.worker!).filter(j=>j.calling?.workers.includes(r.worker!)&&(j.away?t.kind==='hosted_session':targetReady(s,w))):[]}
   const rows=useMemo(()=>inventory(s,null,Math.max(s.as_of,app.now)).filter(r=>r.worker&&!r.disabled).map(r=>{
     const w=s.workers[r.worker!]
-    return w?.target&&r.mode==='working'&&!targetCalls(r).length?{...r,mode:'unread' as const,state:'Activity unconfirmed'}:r
-  }),[s,app.now,app.readError])
+    return r.mode==='working'&&(!current||w?.target&&!targetCalls(r).length)?{...r,mode:'unread' as const,state:'Activity unconfirmed'}:r
+  }),[s,app.now,current])
   const unrouted=useMemo(()=>{const routed=new Set(rows.map(r=>accountFor(s,r)?.id));return [...new Map((s.accounts??[]).filter(a=>mapAccount(a)&&!routed.has(a.id)).map(a=>[a.id,a])).values()]},[rows,s])
   const {spots,wires,shared,height}=useMemo(()=>draw(rows,s),[rows,s])
   /** By worker, what the person does with its account outside Spool. A session is on this computer only. */
@@ -205,7 +205,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
   /** The state that matters most, what else needs a look, and what is going on. */
   function say({column,more,rows,target}:Spot){
     const [row]=rows,mode=bestMode(rows),same=rows.filter(r=>r.mode===mode),all=same.length===rows.length
-    const jobs=[...new Set(rows.flatMap(r=>s.workers[r.worker!]?.target?targetCalls(r):jobsOf(s,r.worker!)))].filter(j=>j.calling)
+    const jobs=current?[...new Set(rows.flatMap(r=>s.workers[r.worker!]?.target?targetCalls(r):jobsOf(s,r.worker!)))].filter(j=>j.calling):[]
     if(column===0&&target){
       const calls=rows.flatMap(targetCalls),matched=rows.filter(r=>current&&!s.workers[r.worker!].off&&targetReady(s,s.workers[r.worker!])).length
       const state=calls.length?(calls.some(j=>j.away)?'Reported session':'Call recorded'):matched===rows.length?'Target matched':matched?'Some matched':'Target unconfirmed'
@@ -213,10 +213,11 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
     }
     if(column===2)return {mode,state:'',brief:'',text:more??''}
     const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
-    // Two numbers do not fit on a card of a narrow map.
-    const brief=width<900?state.replace(/ of \d+/,''):state
+    const own=column?rows.map(r=>yours.get(r.key)).find(Boolean):undefined
+    // Leave room for the separate outside activity label.
+    const brief=state==='Activity unconfirmed'&&(slim||own)?'Unknown':width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
-    const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode),own=rows.map(r=>yours.get(r.key)).find(Boolean)
+    const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
     const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
     return {mode,state,brief,bad,own,text:jobs.length>1?jobs.length+' jobs':jobs.length?jobName(jobs[0].id):rows.length===1?left:all?agents(rows.length):'',
       since:jobs.length===1?'for '+duration(s.as_of-jobs[0].calling!.at):''}
@@ -250,8 +251,8 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
             return <g key={row.key} data-thread={row.mark} className={faded([row])}><path className="tpLive" d={path}/></g>
           })}
         </svg>
-        <button className="tpSpool" style={{top:mid}} onClick={onQueue} aria-label={'Spool, '+nextStatus(s).toLowerCase()+'. Open the queue'}>
-          <Mark size={38}/><small>{nextStatus(s)}</small></button>
+        <button className="tpSpool" style={{top:mid}} onClick={onQueue} aria-label={'Spool, '+status.toLowerCase()+'. Open the queue'}>
+          <Mark size={38}/><small>{status}</small></button>
         {spots.map((n,i)=>{
           const host=n.column===0&&!n.target?compute?.machines[hostId(n.name)]:undefined
           const reading:Reading=n.column!==0||n.target?null:computeError?{label:'Read failed',detail:'The latest reading could not be loaded. Values are not current.'}
@@ -259,7 +260,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
             :!host?.sample?{label:notRead,detail:unread}
             :host.sample.observed_at>app.now?{label:'Clock ahead',detail:'Observation time is ahead of this clock.'}
             :!freshCompute(host,app.now)?{label:'Last reading',detail:'The last machine reading is historical.'}:null
-          return <MapSpot key={n.key} n={n} i={i} active={activeSpot} query={query} s={s} now={app.now} used={false}
+          return <MapSpot key={n.key} n={n} i={i} active={activeSpot} query={query} s={s} now={app.now} current={current}
             sample={host?.sample??null} reading={reading}
             slim={slim} at={at(n)} faded={faded(n.rows)} say={say} onPick={onPick} setOver={setOver} setActive={setActive}/>
         })}

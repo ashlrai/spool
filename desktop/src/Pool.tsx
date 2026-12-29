@@ -5,7 +5,7 @@ import { creditDollars, share, windowContext, arranged, drawn, gist, glance, hel
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
-import { count, duration, formatNum, jobName, jobsOf, workerName, workerState } from './model'
+import { count, duration, formatNum, jobName, jobsOf, staleQueue, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { outsideOf } from './Outside'
 import { useReportedFacts } from './ReportedFacts'
@@ -108,7 +108,7 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   // With room for them, each limit has a line of its own, and the first line says how long all of it lasts.
   const lines=full?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
   const facts=useReportedFacts(app,a)
-  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} outside={own?.tip} facts={facts}/>,quiet)
+  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} queueCurrent={!staleQueue(s,app.readError)} outside={own?.tip} facts={facts}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
   return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
@@ -158,7 +158,7 @@ function Signs({a,now}:{a:Account;now:number}){
 }
 
 /** All there is to know about an account. There is nothing in it to click. */
-export function AccountTip({s,a,now,used,outside,facts=[]}:{s:Snapshot;a:Account;now:number;used:boolean;outside?:ReactNode;facts?:string[]}){
+export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snapshot;a:Account;now:number;used:boolean;queueCurrent:boolean;outside?:ReactNode;facts?:string[]}){
   const first=s.workers[a.workers[0]],login=first&&loginOf(first.provider,first.peer)
   // What holds for all limits is said once.
   const same=<K extends 'read_at'|'help'>(key:K)=>a.limits.every(l=>l[key]===a.limits[0][key])?a.limits[0]?.[key]:undefined
@@ -201,7 +201,8 @@ export function AccountTip({s,a,now,used,outside,facts=[]}:{s:Snapshot;a:Account
     {(at||help)&&<p>{at&&read(at)}{help&&tidy(help)}</p>}
     {a.free_reset&&<p>There is a free reset. It can be used until {clock(a.free_reset.use_by,now).replace(/^at /,'')}.</p>}
     {(jobs.length>0||idle.size>0||others.length>0)&&<ul>
-      {jobs.slice(0,4).map(([name,job])=><li key={name+job}><b>{name}</b> works on {job}</li>)}
+      {jobs.length>0&&!queueCurrent&&<li>Last queue reading. Current activity unknown.</li>}
+      {jobs.slice(0,4).map(([name,job])=><li key={name+job}><b>{name}</b> {queueCurrent?'works on':'was on'} {job}</li>)}
       {jobs.length>4&&<li>and {jobs.length-4} more</li>}
       {[...idle].map(([state,names])=><li key={state}><b>{names.join(', ')}</b> {state}</li>)}
       {others.map(o=><li key={o.id}><b>{o.name}</b> draws from it too</li>)}</ul>}
