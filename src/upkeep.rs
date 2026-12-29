@@ -964,7 +964,7 @@ mod tests {
     fn update_refusals_name_the_observed_barrier() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let state = dir.path();
-        let refusal = || idle(state).err().expect("update refused").to_string();
+        let refusal = || idle(state).expect_err("update refused").to_string();
         assert!(idle(state).is_ok());
         let software = state.join("software.lock");
         let tool = File::open(&software)?;
