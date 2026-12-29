@@ -225,6 +225,21 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The whole paired phone screen fits at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false }, async page => {
+    const frame = page.locator('.phone-device'), image = frame.locator('img')
+    await frame.scrollIntoViewIfNeeded()
+    await expect.poll(() => image.evaluate(el => el.complete && el.naturalWidth)).toBe(780)
+    assert.equal(await image.evaluate(el => el.naturalHeight), 1688)
+    assert.equal(await image.evaluate(el => new URL(el.currentSrc).pathname), colorScheme === 'dark' ? '/images/phone-dark.webp' : '/images/phone.webp')
+    const box = await image.evaluate(el => {
+      const r = el.getBoundingClientRect(), picture = el.parentElement.getBoundingClientRect()
+      return { left: r.left, right: r.right, width: r.width, height: r.height, clipped: r.height > picture.height + 1, viewport: innerWidth }
+    })
+    assert.ok(box.left >= 0 && box.right <= box.viewport && !box.clipped)
+    assert.ok(Math.abs(box.height / box.width - 1688 / 780) < 0.02)
+    await expect(page.locator('.phone')).toContainText('Its host must stay online and reachable.')
+  }))
+
   test('The story raster is pinned to the original SVG and shares its mark order', () => {
     const sheet = readFileSync(at('logos.svg')), raster = readFileSync(at('story-logos.67746f1c.webp'))
     const digest = bytes => createHash('sha256').update(bytes).digest('hex')
