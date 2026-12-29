@@ -95,7 +95,6 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
 }
 
 function Welcome({app}:{app:App}){
-  const challenge=app.catalog?.challenges.find(c=>c.status==='open')??app.catalog?.challenges[0]
   return <main className="welcome">
     <div className="welcomeInner">
       <div className="brand"><Mark size={34}/><strong><Wordmark height={32}/></strong></div>
@@ -105,7 +104,7 @@ function Welcome({app}:{app:App}){
         <button disabled={app.pendingOp} onClick={()=>app.open({type:'factory'})}><Boxes/><strong>Create a factory</strong><p>Start with local models or connected subscriptions.</p><ChevronRight size={16}/></button>
         <button aria-label="Open an existing factory" aria-describedby="open-factory-detail" onClick={app.choose} disabled={app.pendingOp}><FolderOpen/><strong>Open an existing factory</strong><p id="open-factory-detail">Choose its pool.json file. You still review access before agents can work.</p><ChevronRight size={16}/></button>
       </div>
-      <div className="welcomeActions"><button className="btn primary" disabled={app.pendingOp||!challenge} onClick={()=>challenge&&app.practice(challenge.id)}><Play size={15}/>Try offline</button>
+      <div className="welcomeActions"><button className="btn primary" disabled={app.pendingOp} onClick={()=>app.practice()}><Play size={15}/>Try offline</button>
         <button className="btn" onClick={()=>app.navigate('community')}><GitFork size={15}/>Contribute to Spool</button></div>
       <p className="caption">The offline example runs a real check with a bundled local worker. No account required.</p>
     </div>

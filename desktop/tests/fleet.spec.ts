@@ -49,6 +49,29 @@ test('first launch to an independently replayed, exportable patch without an acc
   await expect(home(page)).toBeVisible()
 })
 
+for(const problem of ['unavailable','empty'])
+test(`Try offline can retry an ${problem} list of examples`,async({page,native})=>{
+  let reads=0,runs=0
+  await native.load(page,async(request,result)=>{
+    if(request.op==='catalog'&&++reads===1){
+      if(problem==='empty')return {open:0,covered:0,challenges:[]}
+      throw Error('Could not start the bundled engine')
+    }
+    if(request.op==='practice')runs++
+    return result
+  })
+  const start=button(page,'Try offline')
+  await expect(start).toBeEnabled()
+  await start.click()
+  await expect(page.getByRole('alert')).toContainText(problem==='empty'?'No offline examples':'Could not start the bundled engine')
+  expect(runs).toBe(0)
+  await expect(start).toBeEnabled()
+  await start.press('Enter')
+  await expect(home(page)).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect({reads,runs}).toEqual({reads:2,runs:1})
+})
+
 test('trust, two checks, queue and verified leader suggestion through the production IPC',async({page,native})=>{
   createFleet(native.root)
   await page.clock.install()
