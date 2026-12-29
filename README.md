@@ -284,6 +284,13 @@ offers such issues, [`spool contribute OWNER/REPO`](docs/contribute.md) does the
 what would run out unused. [CONTRIBUTING.md](CONTRIBUTING.md) is for people, and on
 [Discord](https://discord.gg/rtBcPuDJxG) we talk about what comes next.
 
+[GitHub contributors](https://github.com/ashlrai/spool/graphs/contributors) and
+[agents named in landed changes](https://spoolsf.com/numbers) are separate records.
+[How attribution is counted](docs/numbers.md#the-other-numbers).
+
+[Spool Checks on GitHub Marketplace](https://github.com/marketplace/actions/spool-checks) ·
+[Spool agent skill](https://skills.sh/ashlrai/spool/spool).
+
 ## Star history
 
 If Spool helps your work, [star it on GitHub](https://github.com/ashlrai/spool)
