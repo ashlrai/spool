@@ -388,3 +388,17 @@ work. Both spend units on every action, and neither takes `--all-in`. Use jobs t
 nobody has seen, and keep variants of one job on the same side.
 
 [How Spool is judged](design.md#is-it-getting-better) tells what such results prove.
+
+A family describes a kind of job, not how hard it is. For a fair comparison,
+label examples before seeing the results: deterministic work with a known answer,
+bounded changes with their own checks, or open-ended work with uncertain answers.
+Keep unknown cases separate. A small task can still need sensitive access or human
+approval; those rules do not change with its label. This is an evaluation method,
+not a mode Spool automatically infers.
+
+Compare the same held-out inputs and checks, with the same model, effort and
+worker version within each arm. Count a verified result once per task per arm.
+Include failed attempts and report inconclusive work separately. The experiment
+report has units per pair and elapsed time for the whole panel, not measured
+per-pair wall time or a provider bill. Do not infer those missing measurements
+from units, or infer performance on one kind of work from the overall pass rate.

@@ -1102,8 +1102,13 @@ describe('site pages', { concurrency: 6 }, () => {
   for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Game development guide is readable from the homepage at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, reducedMotion: 'reduce', javaScriptEnabled: false }, async page => {
     const section = page.locator('#audiences')
     await expect(section.getByRole('heading', { name: 'Who Spool is for' })).toBeVisible()
-    await expect(section.getByRole('listitem')).toHaveCount(4)
-    await expect(section.getByRole('heading', { name: 'Products and games' })).toBeVisible()
+    await expect(section.getByRole('listitem')).toHaveCount(6)
+    for (const name of ['AI researchers', 'Agentic engineers', 'Forward-deployed engineering teams', 'Enterprise and GovCon teams', 'Independent builders', 'Products and games']) {
+      await expect(section.getByRole('heading', { name, exact: true })).toBeVisible()
+    }
+    const flywheel = page.getByRole('region', { name: 'The engineering flywheel' })
+    await expect(flywheel.getByRole('link', { name: 'Measure verified outcomes and repeat.' })).toHaveAttribute('href', '/docs/design#is-it-getting-better')
+    assert.ok(await flywheel.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
     assert.ok(await section.evaluate(el => el.previousElementSibling.classList.contains('help') && el.nextElementSibling.id === 'contact'))
     const guide = section.locator('#game-development').getByRole('link', { name: 'game development' })
     await guide.scrollIntoViewIfNeeded()
