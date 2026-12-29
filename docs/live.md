@@ -70,6 +70,12 @@ app under Settings, This app, or in Spool's menu in the menu bar. It is off unti
 - `(!)` says that something waits for you.
 - When no agent works, nothing moves. If your computer reduces motion, nothing ever does.
 
+The count includes jobs running in the cloud. You also see the lowest percentage
+left in any one of this factory's limits. A short limit can start over while a longer
+one is still empty. If any reading goes out of date, you see **Limits unknown** until
+all are current again. Open Usage to see each limit. The companion uses the readings
+Spool already has and shows no job or account names in the summary.
+
 The signs are dark in light mode and bright in dark mode. They have a thin outline
 to stay readable on a photo. Spool does not read your wallpaper or screen.
 

@@ -42,6 +42,73 @@ async function open(page:Page,scene:Scene){
 const wishes=(page:Page)=>page.evaluate(()=>(window as unknown as {wishes:string[]}).wishes.filter(w=>w!=='look'))
 const drawn=(page:Page)=>page.locator('canvas').evaluate(c=>Number(c.dataset.drawn))
 
+test('the count and lowest limit fit even the smallest window without taking focus or presses',async({page})=>{
+  const asOf=Math.floor(Date.now()/1000)
+  await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'})
+  await page.addInitScript(()=>localStorage.setItem('spool.leader-profile',JSON.stringify({avatar:'compass',name:'Sample'})))
+  await open(page,{...work,tip:'Spool: Paused. 318 running, 241 waiting. Needs you',
+    status:{asOf,running:318,limits:2,lowest:9999,until:asOf+30}})
+  const caption=page.locator('.companionStatus'),picture=page.getByRole('img',{name:/318 running.*Lowest 99.99% left/})
+  await expect(picture).toBeVisible()
+  await expect(picture).not.toHaveAccessibleName(/fix-login|old-exports|codex|Sample/)
+  await expect(caption).toContainText('318 running')
+  await expect(caption).toContainText('Lowest 99.99% left')
+  for(const width of [480,240,140]){
+    await page.setViewportSize({width,height:width})
+    await expect(caption).toBeInViewport({ratio:1})
+  }
+  const before=await drawn(page)
+  await picture.hover()
+  const tip=page.getByRole('tooltip')
+  await expect(tip).toBeInViewport({ratio:1})
+  await expect(tip).toContainText('1 passed, 1 failed')
+  await page.keyboard.press('Escape')
+  await expect(tip).toHaveCount(0)
+  for(const key of ['Tab','Enter','Space'])await page.keyboard.press(key)
+  expect(await wishes(page)).toEqual([])
+  expect(await drawn(page)).toBe(before)
+  await page.mouse.click(70,120)
+  await page.mouse.down();await page.mouse.move(90,120);await page.mouse.up()
+  expect(await wishes(page)).toEqual(['open','drag'])
+})
+
+test('a reset expires the minimum locally, and a stuck reply cannot keep work alive',async({page})=>{
+  const asOf=1_800_000_000
+  await page.clock.install({time:new Date((asOf-60)*1000)})
+  await page.clock.pauseAt(new Date(asOf*1000))
+  await open(page,{...work,status:{asOf,running:2,limits:2,lowest:0,until:asOf+1}})
+  const caption=page.locator('.companionStatus')
+  await expect(caption).toContainText('Lowest 0% left')
+  await page.clock.fastForward(1000)
+  await expect(caption).toContainText('Limits unknown')
+  expect(await page.evaluate(()=>(window as unknown as {wishes:string[]}).wishes)).toEqual(['look'])
+  await page.evaluate(()=>{
+    const shell=window as unknown as {__TAURI_INTERNALS__:{invoke:()=>Promise<unknown>}}
+    shell.__TAURI_INTERNALS__.invoke=()=>new Promise(()=>{})
+  })
+  await page.clock.fastForward(29000)
+  await expect(caption).toHaveText('Status unknown')
+  await expect(page.getByRole('img')).toHaveAccessibleName('Spool: Status unknown')
+})
+
+test('the companion shares the trusted reading and asks no meter of its own',async({page,native})=>{
+  createFleet(native.root)
+  const scene=()=>native.invoke<Scene>({token:'',request:{op:'scene'} as never})
+  const {token}=await native.trust()
+  const {as_of}=await native.invoke<{as_of:number}>({token,request:{op:'snapshot',refresh:true}})
+  const events=()=>readFileSync(join(native.root,'events'),'utf8')
+  const before=events()
+  expect((await scene()).status).toBeNull()
+  await native.invoke({token:'',request:{op:'companion',on:true}})
+  const report=await scene()
+  expect(report.status).toEqual({asOf:as_of,running:0,limits:4,lowest:750,until:as_of+30})
+  await open(page,report)
+  await expect(page.locator('.companionStatus')).toContainText('Lowest 7.5% left')
+  expect(events()).toBe(before)
+  await native.invoke({token,request:{op:'settings',access:{trusted:false,allIn:false,autoRefresh:false}}})
+  expect(await scene()).toMatchObject({status:null,threads:[]})
+})
+
 test('the signs leave the wallpaper visible and change contrast with appearance',async({page})=>{
   await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'})
   await open(page,{...work,threads:[]})
@@ -123,7 +190,9 @@ test('it is off until a person turns it on, and shows the jobs of the factory',a
   await expect.poll(()=>existsSync(join(native.root,'holding')),{timeout:20_000}).toBe(true)
   const read=async()=>{await native.invoke({token,request:{op:'snapshot',refresh:false}});return (await scene()).threads.map(({id,agent,passed})=>({id,agent,passed}))}
   expect(await read()).toEqual([{id:'fix-login',agent:'Local model',passed:null}])
+  expect((await scene()).status?.running).toBe(1)
   rmSync(join(native.root,'hold'))
   await done
   expect(await read()).toMatchObject([{id:'fix-login',passed:true}])
+  expect((await scene()).status?.running).toBe(0)
 })

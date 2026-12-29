@@ -1281,7 +1281,7 @@ impl Bridge {
                 {
                     report["elsewhere"] = self.elsewhere();
                 }
-                self.tell(&report, refresh, ws.access.trusted);
+                self.tell(&report, refresh, &ws);
                 report
             }
             Request::Switch { worker, on } => {

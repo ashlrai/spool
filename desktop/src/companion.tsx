@@ -10,28 +10,56 @@ import './companion.css'
 
 const FRAME=1000/12,ASK=2500
 const wish=<T,>(wish:'look'|'drag'|'open')=>invoke<T>('companion',{wish})
-/** What one sees, in words: the state first, then a line for each thread. */
-function words({tip,threads}:Scene){
+type Picture=Omit<Scene,'status'>&{caption?:{work:string;limit:string}}
+const unknown:Picture={tip:'Spool: Status unknown',waits:false,threads:[],caption:{work:'Status unknown',limit:''}}
+
+/** Keep the summary legible without putting names on the desktop. */
+function words({tip,threads,caption}:Picture){
+  if(caption){
+    const results=[true,false].map(passed=>{
+      const n=threads.filter(t=>t.passed===passed).length
+      return n?n+(passed?' passed':' failed'):''
+    }).filter(Boolean).join(', ')
+    return [tip,caption.limit,results].filter(Boolean).join('\n')
+  }
   const lines=threads.slice(0,6).map(t=>t.name+(t.passed===null?t.agent&&', '+t.agent:t.passed?', passed':', failed'))
   return [tip,...lines,...threads.length>6?[threads.length-6+' more']:[]].join('\n')
 }
 
 function Companion(){
   const {profile}=useLeaderIdentity(),custom=profile.name.trim()||profile.avatar||profile.image
-  const [scene,setScene]=useState<Scene>({tip:'Spool',waits:false,threads:[]})
+  const [scene,setScene]=useState<Picture>({...unknown})
   const canvas=useRef<HTMLCanvasElement>(null),pressed=useRef<[number,number]>(null)
   // The bridge already knows it. A scene like the last one draws nothing.
   useEffect(()=>{
-    let last='',timer=0,alive=true
+    let last='',timer=0,expiry=0,alive=true
+    function show(next:Scene){
+      if(!alive)return
+      clearTimeout(expiry)
+      const {status:s,...base}=next,now=Date.now()/1000
+      let picture:Picture=base
+      if(s!==undefined){
+        picture=unknown
+        if(s&&Number.isSafeInteger(s.asOf)&&s.asOf>0&&s.asOf<=now&&now<s.asOf+30&&Number.isSafeInteger(s.running)&&s.running>=0){
+          const {lowest}=s
+          const known=lowest!==null&&Number.isInteger(lowest)&&lowest>=0&&lowest<=10000&&s.until>now
+          const limit=s.limits===0?'No limits listed':known?(s.limits>1?'Lowest ':'')+lowest/100+'% left':'Limits unknown'
+          picture={...base,caption:{work:s.running?s.running+' running':'None running',limit}}
+          // Expire the reading locally even if the next bridge reply gets stuck.
+          const end=Math.min(s.asOf+30,known?s.until:Infinity)
+          expiry=window.setTimeout(()=>show(next),Math.ceil(end*1000-Date.now()))
+        }
+      }
+      // A newer timestamp alone must not wake a still picture.
+      const key=JSON.stringify(picture)
+      if(key!==last){last=key;setScene(picture)}
+    }
     async function ask(){
-      if(!document.hidden)try{
-        const next=await wish<Scene>('look'),now=JSON.stringify(next)
-        if(alive&&now!==last){last=now;setScene(next)}
-      }catch{/* The next question finds out. */}
+      if(!document.hidden)try{show(await wish<Scene>('look'))}catch{show({...unknown,status:null})}
       if(alive)timer=window.setTimeout(ask,ASK)
     }
     void ask()
-    return()=>{alive=false;clearTimeout(timer)}
+    return()=>{alive=false;clearTimeout(timer);clearTimeout(expiry)}
   },[])
   useEffect(()=>{
     const element=canvas.current!,to=element.getContext('2d')!,calm=matchMedia('(prefers-reduced-motion: reduce)')
@@ -43,7 +71,9 @@ function Companion(){
       const {innerWidth:w,innerHeight:h,devicePixelRatio:dense}=window,now=Date.now()/1000
       if(element.width!==Math.round(w*dense)||element.height!==Math.round(h*dense)){element.width=Math.round(w*dense);element.height=Math.round(h*dense)}
       to.setTransform(dense,0,0,dense,0,0)
-      draw(to,scene,now,w,h,calm.matches,dark.matches)
+      const room=scene.caption?44:0
+      if(room)to.clearRect(0,h-room,w,room)
+      draw(to,scene,now,w,h-room,calm.matches,dark.matches)
       element.dataset.drawn=String(Number(element.dataset.drawn??0)+1)
       if(!calm.matches&&moves(scene,now))timer=window.setTimeout(show,FRAME)
     }
@@ -53,7 +83,8 @@ function Companion(){
     return()=>{clearTimeout(timer);window.removeEventListener('resize',show);document.removeEventListener('visibilitychange',show);calm.removeEventListener('change',show);dark.removeEventListener('change',show)}
   },[scene])
   // A press that moves drags the window, and one that does not opens Spool.
-  const note=custom?words(scene)+'\nLeader: '+leaderName(profile):words(scene)
+  const {caption}=scene
+  const note=custom&&!caption?words(scene)+'\nLeader: '+leaderName(profile):words(scene)
   return <><canvas ref={canvas} role="img" aria-label={note} title={note}
     onPointerDown={e=>{pressed.current=e.button===0?[e.screenX,e.screenY]:null}}
     onPointerMove={e=>{
@@ -61,7 +92,10 @@ function Companion(){
       if(at&&Math.hypot(e.screenX-at[0],e.screenY-at[1])>3){pressed.current=null;void wish('drag')}
     }}
     onPointerUp={()=>{if(pressed.current){pressed.current=null;void wish('open')}}}/>
-    {custom&&<span className="companionLeader" aria-hidden="true"><LeaderAvatar profile={profile}/><span>{leaderName(profile)}</span></span>}
+    {caption?<span className="companionStatus" aria-hidden="true">
+      {custom&&<LeaderAvatar profile={profile} size={16}/>}
+      <span><b>{caption.work}</b>{caption.limit&&<span>{caption.limit}</span>}</span>
+    </span>:custom&&<span className="companionLeader" aria-hidden="true"><LeaderAvatar profile={profile}/><span>{leaderName(profile)}</span></span>}
   </>
 }
 createRoot(document.getElementById('root')!).render(<><Companion/><Tips/></>)

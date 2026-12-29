@@ -67,6 +67,9 @@ pub struct Look {
     /// What the companion shows, and of which pool.
     pub threads: Vec<companion::Thread>,
     pub pool: Value,
+    // Keep the workspace identity here. It never goes into the scene.
+    source: String,
+    status: Option<companion::Status>,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -79,6 +82,8 @@ impl Default for Look {
             shown: None,
             threads: vec![],
             pool: Value::Null,
+            source: String::new(),
+            status: None,
         }
     }
 }
@@ -171,8 +176,9 @@ fn left(reading: &Value, now: u64) -> Option<u64> {
     }
     reading["observed_remaining_bps"].as_u64().or_else(|| {
         let (used, limit) = (reading["used"].as_u64()?, number(&reading["limit"]));
+        let (remaining, limit) = (u128::from(limit.saturating_sub(used)), u128::from(limit));
         (reading["kind"] != "observed" && limit > 0)
-            .then(|| (limit.saturating_sub(used) * 10_000 + limit / 2) / limit)
+            .then(|| ((remaining * 10_000 + limit / 2) / limit) as u64)
     })
 }
 
@@ -370,17 +376,27 @@ impl Bridge {
             look.alone = true;
             if selected.is_err() {
                 look.view = only(LOST);
+                look.status = None;
             }
         }
         look
     }
 
     /// Pass on what was read. The item sleeps until then.
-    pub(super) fn tell(&self, report: &Result<Value>, live: bool, trusted: bool) {
+    pub(super) fn tell(&self, report: &Result<Value>, live: bool, ws: &crate::session::Workspace) {
         let mut look = self.look.lock().unwrap();
+        look.status = None;
         match report {
             Ok(report) => {
-                look.view = view(report, trusted);
+                look.view = view(report, ws.access.trusted);
+                // Two factories may have identical pool files and different jobs.
+                if look.source != ws.token {
+                    look.threads.clear();
+                    look.source.clone_from(&ws.token);
+                }
+                if ws.access.trusted {
+                    look.status = companion::status(report, look.view.running);
+                }
                 look.threads = companion::threads(&look, report);
                 look.pool = report["pool_sha256"].clone();
                 let inbox = &report["inbox"];
@@ -398,10 +414,13 @@ impl Bridge {
     }
     /// No factory can be opened before a person has done something.
     pub(super) fn stuck(&self, why: &str) {
-        self.look.lock().unwrap().view = View {
+        let mut look = self.look.lock().unwrap();
+        look.status = None;
+        look.view = View {
             waits: true,
             ..only(why)
         };
+        drop(look);
         self.wake();
     }
     fn wake(&self) {

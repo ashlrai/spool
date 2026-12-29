@@ -1,6 +1,6 @@
 //! What the small window on the desktop shows: a thread for each job at work and
 //! for what lately came out. It lives on the same report as the menu bar.
-use super::{Look, agents, job_name, number, text, worker_name};
+use super::{Look, agents, job_name, left, number, text, worker_name};
 use crate::bridge::Bridge;
 use anyhow::Result;
 use serde::Serialize;
@@ -64,11 +64,86 @@ pub(super) fn threads(look: &Look, report: &Value) -> Vec<Thread> {
     all
 }
 
+/// A minimum across individual windows, never a sum or a claim that a route can run.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Status {
+    as_of: u64,
+    running: u64,
+    limits: usize,
+    lowest: Option<u64>,
+    until: u64,
+}
+
+pub(super) fn status(report: &Value, running: u64) -> Option<Status> {
+    let as_of = report["as_of"].as_u64()?;
+    let queue = &report["queue"];
+    let counts = queue["counts"].as_object()?;
+    if as_of == 0
+        || queue.get("unreadable").is_some_and(|n| n != 0)
+        || counts
+            .get("running")
+            .is_some_and(|n| !n.is_u64() || n != 0 && queue["consumer_active"] != true)
+    {
+        return None;
+    }
+    let windows = report["windows"].as_object()?;
+    // A shorter window resetting does not replenish its longer sibling. As soon
+    // as ANY reading lapses, wait for the next report before naming a minimum.
+    let mut until = as_of.saturating_add(30);
+    let lowest = windows.values().try_fold(10_000, |least, r| {
+        if r.get("doubt").is_some_and(|v| v != false) || !r["credit"]["blocked_until"].is_null() {
+            return None;
+        }
+        match text(&r["kind"]) {
+            "observed" => {
+                let seen = r["observed_at"].as_u64()?;
+                if seen == 0 || seen > as_of || !r["valid_until"].is_u64() {
+                    return None;
+                }
+            }
+            "periodic" | "monthly" if r["reset_at"].is_u64() => {}
+            "expires" if r["expires_at"].is_u64() => {}
+            "rolling" => {}
+            _ => return None,
+        }
+        for key in ["valid_until", "reset_at", "expires_at"] {
+            if !r[key].is_null() {
+                until = until.min(r[key].as_u64()?);
+            }
+        }
+        let bps = left(r, as_of)?;
+        (bps <= 10_000).then_some(least.min(bps))
+    });
+    Some(Status {
+        as_of,
+        running,
+        limits: windows.len(),
+        lowest: lowest.filter(|_| !windows.is_empty()),
+        until,
+    })
+}
+
 impl Bridge {
     /// What the companion shows now.
     pub fn scene(&self) -> Value {
+        let unknown =
+            || json!({"tip":"Spool: Status unknown","waits":false,"threads":[],"status":null});
+        if !self.companion() {
+            return unknown();
+        }
         let look = self.looked();
-        json!({"tip":look.view.tip,"waits":look.view.waits,"threads":look.threads})
+        // A report still in flight may belong to the previous factory.
+        let current = self.current().is_ok_and(|state| {
+            state
+                .pool
+                .as_ref()
+                .is_some_and(|ws| ws.access.trusted && ws.token == look.source)
+        });
+        if !current || look.status.is_none() {
+            return unknown();
+        }
+        json!({"tip":look.view.tip,"waits":look.view.waits,"threads":look.threads,"status":look.status})
     }
 
     /// Whether the person wants the companion. Off until then, for every factory.
@@ -105,6 +180,102 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_unknown_or_reset_window_makes_the_minimum_unknown() {
+        let observed = |left: u64, end: u64| {
+            json!({"kind":"observed","observed_at":99,
+            "observed_remaining_bps":left,"reset_at":end,"valid_until":200})
+        };
+        let read = |day: Value, week: Value| {
+            let report = json!({"as_of":100,"queue":{"counts":{}},
+                "windows":{"day":day,"week":week}});
+            serde_json::to_value(status(&report, 0)).unwrap()
+        };
+        let day = observed(7_000, 110);
+        let week = observed(750, 500);
+        assert_eq!(
+            read(day.clone(), week.clone()),
+            json!({"asOf":100,"running":0,"limits":2,"lowest":750,"until":110})
+        );
+        for (short, long) in [(0, 0), (0, 7_000), (7_000, 0)] {
+            assert_eq!(read(observed(short, 110), observed(long, 500))["lowest"], 0);
+        }
+        for patch in [
+            json!({"kind":"unrecognized"}),
+            json!({"error":"stale"}),
+            json!({"expired":true}),
+            json!({"doubt":true}),
+            json!({"observed_at":null}),
+            json!({"observed_at":0}),
+            json!({"observed_at":101}),
+            json!({"reset_at":100}),
+            json!({"expires_at":99}),
+            json!({"valid_until":100}),
+            json!({"valid_until":null}),
+            json!({"observed_remaining_bps":10001}),
+            json!({"observed_remaining_bps":null}),
+            json!({"credit":{"blocked_until":105}}),
+        ] {
+            let mut bad = day.clone();
+            bad.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            assert_eq!(read(bad, week.clone())["lowest"], Value::Null, "{patch}");
+        }
+        let counted =
+            |used: u64| json!({"kind":"periodic","limit":u64::MAX,"used":used,"reset_at":125});
+        assert_eq!(read(counted(u64::MAX / 2), day)["lowest"], 5000);
+        assert_eq!(read(counted(u64::MAX), week)["lowest"], 0);
+    }
+
+    #[test]
+    fn only_a_trusted_current_factory_can_supply_the_picture() -> Result<()> {
+        use crate::{engine::Engine, session::Workspace};
+        let dir = tempfile::tempdir()?;
+        let file = |name| dir.path().join(name);
+        let factory = |name| -> Result<_> {
+            fs::write(file(name), "{}")?;
+            let mut ws = Workspace::open(&file(name))?;
+            ws.access.trusted = true;
+            Ok(ws)
+        };
+        let (one, two) = (factory("one")?, factory("two")?);
+        let app = Bridge::new(Engine(file("unused")), file("data"), file("one"));
+        let mut report = json!({"as_of":100,"pool_sha256":"same","windows":{},
+            "queue":{"counts":{},"away":[{"status":"running"}],
+            "jobs":[{"status":"verified","id":"done","updated_at":99,"pool_sha256":"same"}]}});
+        app.current()?.pool = Some(one.clone());
+        app.tell(&Ok(report.clone()), false, &one);
+        assert!(app.scene()["status"].is_null());
+        app.switch_companion(Some(true))?;
+        assert_eq!(
+            app.scene()["status"],
+            json!({"asOf":100,"running":1,"limits":0,"lowest":null,"until":130})
+        );
+        assert_eq!(app.scene()["threads"].as_array().unwrap().len(), 1);
+
+        // Hide the picture on a failed read. Keep recent results for the same factory.
+        app.tell(&Err(anyhow::anyhow!("unavailable")), true, &one);
+        assert!(app.scene()["status"].is_null());
+        report["queue"]["jobs"] = json!([]);
+        app.tell(&Ok(report.clone()), false, &one);
+        assert_eq!(app.scene()["threads"].as_array().unwrap().len(), 1);
+
+        app.current()?.pool = Some(two.clone());
+        app.tell(&Ok(report.clone()), false, &one); // Late answer from the first factory.
+        assert!(app.scene()["status"].is_null());
+        assert_eq!(app.scene()["threads"], json!([]));
+        app.tell(&Ok(report.clone()), false, &two);
+        assert_eq!(app.scene()["threads"], json!([]));
+        app.current()?.pool.as_mut().unwrap().access.trusted = false;
+        assert!(app.scene()["status"].is_null());
+        app.current()?.pool = Some(two.clone());
+        report["queue"]["counts"]["running"] = json!(1);
+        app.tell(&Ok(report), false, &two);
+        assert!(app.scene()["status"].is_null()); // There is no active local consumer.
+        Ok(())
+    }
 
     #[test]
     fn a_job_at_work_is_a_thread_and_its_end_stays_for_a_while() {
