@@ -7,8 +7,9 @@ import { offered } from './demo'
 import type { Account, Limit, Operation, Reading, Snapshot } from '../src/types'
 
 // Synthetic allowances only. No engine, account or provider is contacted.
-async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:number|null,hours:number,error?:string|null)=>Reading)=>Partial<Snapshot>=()=>({})){
+async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:number|null,hours:number,error?:string|null)=>Reading)=>Partial<Snapshot>=()=>({}),fixedClock=false){
   const token='a'.repeat(64),now=Math.floor(Date.now()/1000)
+  if(fixedClock)await page.clock.setFixedTime(now*1000)
   const row=(bps:number|null,hours:number,error:string|null=null)=>({kind:'observed',limit:10000,remaining:bps??0,used:bps===null?null:10000-bps,
     observed_at:bps===null?null:now-40,observed_remaining_bps:bps,reset_at:bps===null?null:now+hours*3600+90,expires_at:null,
     valid_until:bps===null?null:now+800,expired:false,error}) as unknown as Reading
@@ -101,7 +102,7 @@ test('each allowance says when it starts over and whether it lasts until then',a
     const forecast=(r:Reading,remaining:number,seconds?:number)=>({...r,forecast:{sure:true,bps_per_hour:100,left_bps:remaining,low_bps:remaining,high_bps:remaining,...(seconds?{used_up_at:r.observed_at!+seconds}:{})}})
     return {windows:{
     'claude-short':forecast(row(4210,2.2),0,7100),'claude-week':forecast(row(7205,60),6000),fable:row(0,60),'codex-primary':forecast(row(3000,100),0,29*3600+40),'google-short':row(1000,4.9),
-    'openai-grant':row(8300,12*24),own:{...row(0,36),observed_at:null,observed_remaining_bps:null,kind:'periodic',seconds:4*86400,limit:120,used:90,remaining:30}}}})
+    'openai-grant':row(8300,12*24),own:{...row(0,36),observed_at:null,observed_remaining_bps:null,kind:'periodic',seconds:4*86400,limit:120,used:90,remaining:30}}}},true)
   const said=(text:string)=>rack.locator('.shelf>ul>li',{hasText:text})
   // 58% went in 2h 47m, so the rest is gone before the five hours are over.
   await expect(said('42% left')).toContainText(/5 hoursResets in 2h 13m.*Window runs out in about 1h 5\dm$/)
