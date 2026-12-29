@@ -456,6 +456,11 @@ test('a stale queue does not move the loop, while fresh independent observations
     s.queue.away=[{...job('hosted-old','cloud'),away:{id:41,title:'Hosted work',status:'A session works on it.'}} as unknown as Job]
     s.accounts=[{id:'dot',name:'OpenAI Dot',kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],teammate:{kind:'chatgpt-dot',state:'unseen',open:[],activity:{source:'owner_local',at:now-1,until:now+119}}}]
   },'light',[outside])
+  const status=page.locator('.systemState'),live=page.getByRole('button',{name:'Live',exact:true})
+  await expect(status).toHaveText('Unknown')
+  await expect(status.locator('.dot')).toHaveClass('dot warn')
+  await expect(live.locator('.badge')).toHaveCount(0)
+  await expect(live).toHaveAttribute('title','Live')
   await expect(page.getByRole('heading',{name:'Local activity',level:1})).toBeVisible()
   await expect(beads(page)).toHaveCount(2)
   const last=page.getByRole('region',{name:'Last observed work'})
@@ -472,6 +477,11 @@ test('a stale queue does not move the loop, while fresh independent observations
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await expect(beads(page)).toHaveCount(4)
   await expect(last).toHaveCount(0)
+  await expect(status).toHaveText('Working')
+  await expect(live.locator('.badge')).toHaveText('4 at work')
+  await page.clock.fastForward(30_000)
+  await expect(status).toHaveText('Unknown')
+  await expect(live.locator('.badge')).toHaveCount(0)
 })
 
 test('a local call leaves the fleet map and loop when its queue reading expires',async({page})=>{

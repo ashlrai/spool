@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 're
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
-import { countAtWork, displayName, elapsed, failing, nextStatus, running, views } from './model'
+import { countAtWork, displayName, elapsed, failing, nextStatus, running, staleQueue, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -44,7 +44,8 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
-  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[s?countAtWork(s):0,'at work'],work:[q?.counts.queued??0,'waiting']}
+  const atWork=s&&!staleQueue(s,app.readError)?countAtWork(s):0
+  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[atWork,'at work'],work:[q?.counts.queued??0,'waiting']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
     ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
@@ -77,12 +78,15 @@ function Tabs({app,state}:{app:App;state:LayoutState}){
 }
 function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
   const s=app.snapshot,place=placeOf(app.page)
-  const active=app.working||!!s&&running(s),unavailable=!!app.readError
+  const active=app.working||!!s&&running(s),stale=s&&staleQueue(s,app.readError)
+  const age=s&&Number.isSafeInteger(s.as_of)&&s.as_of>0&&s.as_of<=Date.now()/1000?elapsed(s.as_of,app.now):null
   return <header className="topbar">
     <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} keys="B" run={state.toggleRail}/></span>
     <h2>{place?places[place]:views[app.page]}</h2>
-    {s&&<span className="systemState" title={(unavailable?'Last successful ledger read ':'Ledger checked ')+elapsed(s.as_of,app.now)}>
-      <Dot tone={unavailable?'warn':failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{unavailable?'Ledger read unavailable, last read '+elapsed(s.as_of,app.now):<>{nextStatus(s)}{app.now-s.as_of>60&&', read '+elapsed(s.as_of,app.now)}</>}</span>}
+    {s&&<span className="systemState" title={age?(stale?'Last successful ledger read ':'Ledger checked ')+age:'Ledger read time unknown'}>
+      <Dot tone={stale?'warn':failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>
+      {app.readError?'Ledger read unavailable':stale?'Unknown':nextStatus(s)}
+      {age&&(app.readError?', last read '+age:app.now-s.as_of>60&&', read '+age)}</span>}
     <span className="push"/>
     <IconButton text="Refresh usage and probes" icon={RefreshCw} busy={app.refreshing} run={()=>app.pull(true)}/>
     <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>
