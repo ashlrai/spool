@@ -753,15 +753,19 @@ class Site(unittest.TestCase):
         self.assertIn('aria-description="Formerly Cursor."', page)
         coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
         examples = json.loads((REPO / "site/workspace-examples.json").read_text())
-        hosts = {"Mac", "Linux", "Windows", "Hosted agents", "Claude Cloud", "Codex Cloud", "Grok Cloud", "Devin Cloud"}
-        wanted = [coding, alone, read("workbenches"), examples, others["models"], others["chat"],
-                  [one for one in others["places"] if one["name"] in hosts],
-                  [one for one in others["places"] if one["name"] not in hosts]]
+        workbenches = read("workbenches")
+        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Contact the team about hosted Spool factory continuity.",
+                 "page": "docs/hosted.md#spool-cloud-private-beta"}
+        wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"]]
         collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
-        parts = re.findall(r'<div><h[34]>([^<]+)</h[34]><p>([^<]+)</p></div><ul[^>]*>(.*?)</ul>', collections)
+        parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
-            "Coding agents", "Persistent agents", "Apps for many agents", "More agent tools",
-            "Models", "Chat", "Where it runs", "Related guides"])
+            "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs"])
+        beta_link = ' <a href="/contact">Request access</a>.'
+        self.assertTrue(parts[5][1].endswith(beta_link))
+        self.assertIn("Spool Cloud is in private beta.", parts[5][1])
+        self.assertNotIn("Related guides", collections)
+        self.assertNotIn("More agent tools", collections)
         # Independent read of the contribution column, not the runner's tried flag.
         guide = (REPO / "docs/persistent-agents.md").read_text()
         recorded = set(re.findall(r"^\| \[([^]]+)\]\([^)]+\) \| [^|]+ \| \[[^]]+\]\(https://github\.com/ashlrai/spool/(?:pull/\d+|commit/[a-f0-9]{40})\) \|$", guide, re.M))
@@ -773,12 +777,16 @@ class Site(unittest.TestCase):
             expected = {row["name"]: row for row in names}
             # llms.txt keeps the evidence; the human homepage no longer grades the agents.
             count = sum(one["name"] in recorded for one in alone)
-            documented_about = f"{len(alone)} persistent agents listed. {count} have a contribution recorded here." if group == 1 else about
+            documented_about = f"{len(alone)} persistent agents listed. {count} have a contribution recorded here." if group == 1 else about.removesuffix(beta_link)
             said = text.partition(f"### {title}\n\n{documented_about}\n\n")[2].partition("\n\n")[0]
             def documented_status(row):
-                if group != 1:
-                    return ""
-                return ("Contribution recorded" if row["name"] in recorded else "Contribution not yet recorded") + ". "
+                if group == 1:
+                    return ("Contribution recorded" if row["name"] in recorded else "Contribution not yet recorded") + ". "
+                if group == 2:
+                    return ("Recognized workspace" if row["name"] in {one["name"] for one in workbenches} else "Independent tool") + ". "
+                if group == 5 and row["name"] == cloud["name"]:
+                    return "Private beta. "
+                return ""
             def guide(row):
                 path, _, part = row["href"].partition("#")
                 return OURS + path + ".md" + ("#" + part if part else "")
@@ -786,7 +794,7 @@ class Site(unittest.TestCase):
             self.assertEqual(said, "\n".join(plain))
             for row in found:
                 one = expected[row["name"]]
-                if group == 3:
+                if group == 2 and "file" in one:
                     path = f'/images/workspaces/{one["file"]}'
                 else:
                     path = "/images/instinct.webp" if one["mark"] == "instinct" else f'/marks/{one["mark"]}.svg'
@@ -803,8 +811,8 @@ class Site(unittest.TestCase):
                         target = "docs/providers.md#choose-the-accounts"
                 elif group == 1:
                     how, target = one["needs"] + ".", "docs/persistent-agents.md#what-each-one-needs"
-                elif group == 2:
-                    how = f'Choose a project in `{one["folder"]}` and connect a coding agent.'
+                elif group == 2 and "folder" in one:
+                    how = f'Recognized workspace folder: `{one["folder"]}`. Choose a project and connect a coding agent.'
                     target = "docs/apps-many-agents.md#recognized-workspaces"
                 else:
                     how, target = one["how"], one["page"]
