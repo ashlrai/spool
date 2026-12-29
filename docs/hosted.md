@@ -7,7 +7,7 @@ Keep the computer running Spool online. A cloud agent can keep working while tha
 computer sleeps, but the queue, [phone page](phone.md) and [chat](chat.md) need it.
 ## Spool Cloud private beta
 
-We're testing hosted Spool factory continuity privately. [Contact the Spool team](https://spoolsf.com/contact)
+We're testing hosted Spool factory continuity privately. [Contact the Spool team](https://spoolsf.com/contact?topic=spool-cloud)
 to express interest in the beta. Public hosted signup is not available; see the
 [hosted factory roadmap](https://github.com/ashlrai/spool/issues/563). The provider-hosted jobs below
 are separate from a hosted Spool factory.

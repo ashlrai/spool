@@ -304,7 +304,7 @@ for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
   const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
   const links = rows.map((row, i) => worksRow(row, persistent ? 'persistent' : kind, i)).join('')
-  const contact = kind === 'hosts' ? ' <a href="/contact">Request access</a>.' : ''
+  const contact = kind === 'hosts' ? ' <a href="/contact?topic=spool-cloud">Request access</a>.' : ''
   sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}${contact}</p></div><ul${list}>${links}</ul></section>`)
 }
 facts['works with'] = sections.join('\n      ')

@@ -5,6 +5,13 @@ if (contact && typeof globalThis.crypto?.randomUUID === 'function' && typeof fet
   const fields = ['email', 'name', 'team', 'message', 'website'].map(key => [key, one('#enterprise-' + key, contact)])
   const message = one('#enterprise-message', contact), status = one('#enterprise-status', contact)
   const button = one('button[type="submit"]', contact)
+  const topics = new URLSearchParams(location.search).getAll('topic')
+  if (topics.length === 1 && topics[0] === 'spool-cloud') {
+    // Only a fixed intent is accepted. Never reflect query text into the form.
+    one('#contact-title').textContent = 'Spool Cloud private beta'
+    one('#contact .lede').textContent = 'Tell us about your software factory and what you would like to run in the cloud. Our team can follow up about the private beta.'
+    if (!message.value) message.value = 'I’m interested in the Spool Cloud private beta. I’d like to run: '
+  }
   let attempt, pending = false
   message.addEventListener('input', () => message.setCustomValidity(''))
   contact.addEventListener('submit', async event => {

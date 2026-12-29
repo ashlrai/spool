@@ -1097,13 +1097,18 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
-  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Enterprise inquiry requests a stored receipt at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, canonicalContact: true }, async page => {
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) for (const beta of [false, true]) test(`Enterprise inquiry requests a stored receipt at ${width}px in ${colorScheme}, ${beta ? 'private beta' : 'general contact'}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, canonicalContact: true }, async page => {
+    if (beta) await page.goto('/contact?topic=spool-cloud')
     const section = page.locator('#contact'), form = section.locator('form')
     const email = form.getByLabel('Your email (required)'), name = form.getByLabel('Your name (optional)')
     const team = form.getByLabel('Team or organization (optional)'), inquiry = form.getByLabel('What would you like to discuss? (required)')
     const send = form.getByRole('button', { name: 'Send inquiry' }), status = section.getByRole('status')
     await section.scrollIntoViewIfNeeded()
     await expect(form).toBeVisible()
+    await expect(section.getByRole('heading', { level: 1 })).toHaveText(beta ? 'Spool Cloud private beta' : 'Contact the Spool team')
+    await expect(inquiry).toHaveValue(beta ? 'I’m interested in the Spool Cloud private beta. I’d like to run: ' : '')
+    await expect(email).toHaveValue('')
+    assert.deepEqual(await page.evaluate(() => window.contactCalls), [])
     await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toHaveAttribute('href', 'mailto:support@ashlr.ai')
     await send.click()
     assert.equal(await email.evaluate(el => el.validity.valueMissing), true)
@@ -1116,7 +1121,8 @@ describe('site pages', { concurrency: 6 }, () => {
     page.on('request', request => requests.push(request.method()))
     await name.fill('Synthetic Name')
     await team.fill('Synthetic & Example +?')
-    await inquiry.fill('Line 1 & ? # %\nLine 2 café')
+    const text = beta ? 'I’m interested in the Spool Cloud private beta. I’d like to run: synthetic factory' : 'Line 1 & ? # %\nLine 2 café'
+    await inquiry.fill(text)
     await send.focus()
     await expect(send).toBeFocused()
     await send.press('Space')
@@ -1130,7 +1136,7 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(first.method, 'POST')
     assert.deepEqual(Object.keys(first.body).sort(), ['email','idempotencyKey','message','name','team','website'])
     assert.equal(first.body.email, 'example@example.invalid')
-    assert.equal(first.body.message, 'Line 1 & ? # %\nLine 2 café')
+    assert.equal(first.body.message, text)
     assert.equal(first.body.website, '')
     assert.match(first.body.idempotencyKey, /^[0-9a-f-]{36}$/)
     await page.evaluate(() => window.contactRespond({ success: true, stored: false }))
@@ -1165,6 +1171,14 @@ describe('site pages', { concurrency: 6 }, () => {
         window.contactReject = () => reject(new Error('synthetic offline'));
       });
     }`))
+
+  test('Only the exact Spool Cloud topic changes the contact form', () => withPage({ canonicalContact: true }, async page => {
+    for (const query of ['', '?topic=other', '?topic=spool-cloud&topic=other', '?topic=%3Cscript%3E', '?topic=SPOOL-CLOUD']) {
+      await page.goto('/contact' + query)
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Contact the Spool team')
+      await expect(page.getByLabel('What would you like to discuss? (required)')).toHaveValue('')
+    }
+  }))
 
   test('Enterprise contact has a direct link without JavaScript', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
     const section = page.locator('#contact')
@@ -1454,7 +1468,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(places.getByRole('link', { name: /^Claude Cloud/ })).toHaveCount(1)
     await expect(chat.locator('p')).toContainText('You choose whether it can start jobs or ask the leader.')
     await expect(places.locator('p').first()).toContainText('Spool Cloud is in private beta.')
-    await expect(places.getByRole('link', { name: 'Request access', exact: true })).toHaveAttribute('href', '/contact')
+    await expect(places.getByRole('link', { name: 'Request access', exact: true })).toHaveAttribute('href', '/contact?topic=spool-cloud')
     await expect(places.locator('.hosts a')).toHaveCount(17)
     await expect(places.locator('.guides')).toHaveCount(0)
     await expect(places.locator('.hosts')).toContainText('Colab GPUs')
@@ -1521,7 +1535,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await places.getByRole('link', { name: 'Spool Cloud', exact: true }).click()
     await expect(page).toHaveURL(/\/docs\/hosted#spool-cloud-private-beta$/)
     await expect(page.getByText('Public hosted signup is not available', { exact:false })).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Contact the Spool team' })).toHaveAttribute('href', 'https://spoolsf.com/contact')
+    await expect(page.getByRole('link', { name: 'Contact the Spool team' })).toHaveAttribute('href', 'https://spoolsf.com/contact?topic=spool-cloud')
   }))
 
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit on one line at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
