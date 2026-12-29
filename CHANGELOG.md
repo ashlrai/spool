@@ -3,6 +3,21 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.45 (2026-12-29)
+
+Spool makes its activity, maintenance and remote-control experience clearer.
+
+### Repaired
+
+- Keep the desktop header honest when the latest queue reading is stale or missing.
+- Show the same current activity counts in the desktop companion and main window.
+- Ground maintenance review and status in fresh local observations.
+
+### Documentation
+
+- Explore the five remote phone tabs on the website, using an example factory.
+- Find cloud sessions, GPU resources and multi-agent workspaces in the expanded guides.
+
 ## v0.1.44 (2026-12-29)
 
 Spool keeps the fleet map aligned with fresh queue observations and makes first-run recovery and updates more reliable.

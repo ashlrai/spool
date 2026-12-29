@@ -1,5 +1,8 @@
 name: Spool checks
 description: Run only the checks a change needs, and remember what passed.
+branding:
+  icon: check-circle
+  color: blue
 inputs:
   part:
     description: One share of the checks, such as 2/3.
