@@ -1144,10 +1144,11 @@ describe('site pages', { concurrency: 6 }, () => {
     }
     const link = flywheel.getByRole('link', { name: 'Measure verified outcomes and repeat.' })
     await expect(link).toHaveAttribute('href', '/docs/design#is-it-getting-better')
-    await expect(flywheel.getByText('Judge progress by useful, verified results per hour, not how many agent calls ran.')).toBeVisible()
+    await expect(flywheel.getByText('Judge progress by verified results per hour, not calls.')).toBeVisible()
     await link.focus()
     await expect(link).toBeFocused()
     const mark = flywheel.locator('.flywheel-repeat svg')
+    await expect(mark).toHaveAttribute('aria-hidden', 'true')
     assert.equal(await mark.evaluate(el => getComputedStyle(el).transform), 'none')
     assert.equal(await mark.evaluate(el => getComputedStyle(el).transitionDuration), '0s')
     if (width < 1000) assert.ok((await link.boundingBox()).height >= 44)
