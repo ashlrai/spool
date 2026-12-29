@@ -23,7 +23,7 @@ source, for macOS, Linux and Windows.
 
 Building business software? [SMB, enterprise and government contracting examples](docs/business-software.md) · [Contact the team](https://spoolsf.com/contact).
 
-[![GitHub stars](https://img.shields.io/github/stars/ashlrai/spool?style=flat&logo=github&label=stars)](https://github.com/ashlrai/spool)
+[![GitHub stars](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fashlrai%2Fspool&query=%24.stargazers_count&label=Spool%20stars&logo=github&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool)
 [![Release asset downloads](https://img.shields.io/github/downloads/ashlrai/spool/total?style=flat&label=release%20asset%20downloads)](https://github.com/ashlrai/spool/releases)
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/rtBcPuDJxG)
 
@@ -282,14 +282,15 @@ what would run out unused. [CONTRIBUTING.md](CONTRIBUTING.md) is for people, and
 If Spool helps your work, [star it on GitHub](https://github.com/ashlrai/spool)
 so others can find it.
 
-<a href="https://www.star-history.com/?repos=ashlrai%2Fspool&amp;type=date&amp;legend=top-left">
+<a href="https://github.com/ashlrai/spool/stargazers">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ashlrai/spool&amp;type=date&amp;theme=dark&amp;legend=top-left">
-  <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ashlrai/spool&amp;type=date&amp;legend=top-left">
-  <img src="https://api.star-history.com/chart?repos=ashlrai/spool&amp;type=date&amp;legend=top-left" alt="Spool’s GitHub stars over time, from Star History.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/stars-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/stars.svg" width="640" alt="Spool stars by observation date, with the latest count and UTC timestamp.">
 </picture>
 </a>
 
-[Current star count](https://spoolsf.com/) · [Spool’s recorded daily star counts](https://raw.githubusercontent.com/ashlrai/spool/numbers/stars.svg) · [How Spool counts](docs/numbers.md).
+[Current count on GitHub](https://github.com/ashlrai/spool/stargazers) · [Recorded counts](https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.json) · [Interactive Star History](https://www.star-history.com/?repos=ashlrai%2Fspool&type=date&legend=top-left) · [How Spool counts](docs/numbers.md)
+
+<sub>The chart keeps the last observation each UTC day. Scheduled updates and cached images can lag behind GitHub.</sub>
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)
