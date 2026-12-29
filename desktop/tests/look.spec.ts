@@ -474,6 +474,49 @@ test('a stale queue does not move the loop, while fresh independent observations
   await expect(last).toHaveCount(0)
 })
 
+test('a local call leaves the fleet map and loop when its queue reading expires',async({page})=>{
+  await page.clock.install({time:now*1000})
+  await page.setViewportSize({width:585,height:877})
+  // A recently seen idle session must not replace the expired call with a live thread.
+  const outside:Outside={id:'external',tool:'Codex',mark:'codex',folder:'example',since:now-100,seen:now-5,agents:0,working:false}
+  const {snapshot}=await boot(page,s=>{
+    s.workers={codex:agent('codex',{provider:'codex',model:'example'}),grok:agent('grok',{observation:{state:'unavailable',evidence:'worker_unavailable',checked_at:now-1}})}
+    s.accounts=[{id:'codex',name:'Codex subscription',kind:'Subscription',mark:'codex',state:'ready',groups:[],workers:['codex'],limits:[]}]
+    s.queue.jobs=[job('local-call','codex')];s.queue.counts={running:1}
+  },'light',[outside])
+  const map=page.getByRole('group',{name:/^Fleet map/}),tool=map.getByRole('button',{name:/^Codex, on This computer/})
+  const threads=map.locator('svg g .tpLive'),queue=map.getByRole('button',{name:/^Spool,/})
+  await expect(tool).toHaveAccessibleName(/local-call, Working/)
+  await expect(threads).toHaveCount(1)
+  await expect(beads(page)).toHaveCount(1)
+  await page.clock.fastForward(31_000)
+  await expect(beads(page)).toHaveCount(0)
+  await expect(page.getByRole('region',{name:'Last observed work'})).toContainText('local-call')
+  await expect(threads).toHaveCount(0)
+  await expect(queue).toHaveText('Unknown')
+  await expect(tool).toContainText('Unknown')
+  await expect(tool).toHaveAccessibleName(/Activity unconfirmed/)
+  await expect(tool).not.toHaveAccessibleName(/local-call|Working/)
+  await expect(map.getByRole('button',{name:/Offline/})).toBeVisible()
+  await expect(page.getByText('On a call now',{exact:true})).toHaveCount(0)
+  await tool.hover()
+  await expect(page.getByRole('tooltip')).toContainText('Last queue reading')
+  await expect(page.getByRole('tooltip')).not.toContainText('works on')
+  outside.working=true
+  await page.clock.fastForward(10_000)
+  await expect(map.locator('.tpYou')).toHaveCount(1)
+  await expect(page.locator('.bead.outsideActivity')).toHaveCount(1)
+  await expect(tool.locator('small')).toHaveText('UnknownYou')
+  expect(await tool.locator('small').evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true)
+  await expect(queue).toHaveText('Unknown')
+  snapshot.as_of=now+41
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(map.locator('.tpYou')).toHaveCount(0)
+  await expect(threads).toHaveCount(1)
+  await expect(tool).toHaveAccessibleName(/local-call, Working/)
+  await expect(beads(page)).toHaveCount(2)
+})
+
 test('owner-local external cloud reports appear separately from jobs and expire without exposing IDs',async({page})=>{
   await page.clock.install({time:now*1000})
   await page.setViewportSize({width:680,height:930})

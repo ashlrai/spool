@@ -36,9 +36,9 @@ export function outsideOf(app:Pick<App,'outside'|'snapshot'|'now'>,id:string):nu
   if(!mark||accounts.find(a=>a.mark===mark&&a.kind==='Subscription')?.id!==id)return null
   const all=app.outside.filter(s=>s.mark===mark&&observed(s,app.now))
   if(!all.length)return null
-  const live=all.some(s=>recent(s,app.now))
+  const recentSession=all.some(s=>recent(s,app.now)),working=outsideWorking(all,app.now)
   const say=all.slice(0,3).map(s=>[s.title??s.folder,...facts(s,app.now)].join(', ')).join('. ')
-  return {words:live?'Recent sessions':'Past sessions',agents:outsideWorking(all,app.now).reduce((n,s)=>n+s.agents,0),live,say,tip:<OutsideTip all={all} now={app.now}/>}
+  return {words:recentSession?'Recent sessions':'Past sessions',agents:working.reduce((n,s)=>n+s.agents,0),live:working.length>0,say,tip:<OutsideTip all={all} now={app.now}/>}
 }
 
 /** Which tool, which project and since when. */
