@@ -211,12 +211,21 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 }
 
 /** What the queue does now, and what is to know about it. */
-function queueSays(s:Snapshot):[string,string?]{
+function queueSays(s:Snapshot,stale=false):[string,string?]{
   const q=s.queue, at=countAtWork(s), left=waitingJobs(s), wait=left===1?' waits':' wait'
   if(q.paused)return ['New work is paused','Jobs at work go on, and no other starts.']
   if(q.hold&&q.hold.until>s.as_of)return ['New jobs wait while a program is updated','Jobs at work go on, for '+until(q.hold.until,s.as_of)+' at the latest.']
   if(failing(s))return ['The queue failed','Spool keeps trying until you stop it: '+failing(s)]
-  if(!running(s))return ['The queue is not running',left?count(left,'job')+wait+' for it.':'No job waits.']
+  if(!running(s)){
+    const states=['queued','blocked','paused','uncertain','interrupted','held']
+    const counts=states.map(state=>q.counts[state]===undefined?0:q.counts[state]!)
+    if(counts.some(n=>!Number.isSafeInteger(n)||n<0))return ['The queue is not running','Queue state counts unknown.']
+    const prefix=stale?'Last recorded: ':q.unreadable?'Recorded: ':''
+    const others=states.slice(1).flatMap((state,i)=>counts[i+1]?[count(counts[i+1],state+' job')]:[])
+    const queued=counts[0]?count(counts[0],'queued job')+'.':'No queued jobs.'
+    const summary=!counts[0]&&!others.length&&!prefix?'No job waits.':prefix+queued+(others.length?' '+others.join(', ')+'.':'')
+    return ['The queue is not running',summary]
+  }
   if(!at&&!left)return ['Nothing to do',q.kept?'The queue waits for a job, and runs until you stop it.':'The queue waits for a job.']
   return [(at?formatNum(at):'Nothing')+' at work'+(left?', '+formatNum(left)+wait:''),q.stopping?'The queue stops once the agents at work are done.':q.kept?'The queue runs until you stop it.':undefined]
 }
@@ -238,7 +247,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     return [jobs.filter(j=>toReview(s,j)),now.sort((a,b)=>since(a)-since(b)),waiting(s,go),go.filter(j=>j.status!=='running'&&!waits.includes(j.status))]
   },[s,jobs])
   const plans=q.other_pool_pending-q.jobs.filter(j=>!ofPool(s,j)&&(j.status==='running'||toReview(s,j))).length
-  const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.']:queueSays(s)
+  const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.']:queueSays(s,staleQueue(s,app.readError))
   const last=!changes&&later.length>0&&staleQueue(s,app.readError)
   const part=(title:string,n:number,body:React.ReactNode)=>n>0&&<section><div className="sectionHead"><h2>{title}</h2><span className="secondary">{formatNum(n)}</span><span className="push"/></div>{body}</section>
   return <div className="view">

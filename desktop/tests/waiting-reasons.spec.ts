@@ -1,4 +1,4 @@
-import {expect,test} from './app'
+import {expect,test,visit} from './app'
 import {calm,demo} from './demo'
 import {jobSays,staleQueue,waiting} from '../src/model'
 import type {Job,Snapshot} from '../src/types'
@@ -179,4 +179,29 @@ test('the last reading keeps its queue hold and separates an earlier pool from c
   await region.getByRole('button',{name:'moved',exact:true}).click()
   await expect(sheet).toContainText('Job receipt from an earlier pool')
   await expect(sheet).toContainText('900 bytes')
+})
+
+
+for(const {states,summary,unreadable,stale} of [
+  {states:['blocked'],summary:'No queued jobs. 1 blocked job.',unreadable:0,stale:false},
+  {states:['queued','queued','blocked','paused','held','uncertain','interrupted'],summary:'2 queued jobs. 1 blocked job, 1 paused job, 1 uncertain job, 1 interrupted job, 1 held job.',unreadable:0,stale:false},
+  {states:['blocked'],summary:'Recorded: No queued jobs. 1 blocked job.',unreadable:1,stale:false},
+  {states:['blocked'],summary:'Last recorded: No queued jobs. 1 blocked job.',unreadable:0,stale:true},
+  {states:['queued'],summary:'1 queued job.',unreadable:0,stale:false},
+])test('stopped queue distinguishes recorded states: '+summary,async({page})=>{
+  const snapshot=reading(states.map((status,i)=>job('fixture-state-'+i,null,{status})),stale?now-60:now)
+  Object.assign(snapshot.queue,{consumer_active:false,kept:undefined,paused:false,unreadable})
+  await demo(page,{snapshot})
+  await visit(page,'Work queue')
+  await expect(page.locator('.intro p.lead')).toHaveText('The queue is not running')
+  await expect(page.locator('.intro')).toContainText(summary)
+  await expect(page.locator('.intro').getByRole('button',{name:'Pause new work'})).toBeVisible()
+})
+
+test('a stopped queue with invalid state counts does not report an empty queue',async({page})=>{
+  const snapshot=reading([])
+  Object.assign(snapshot.queue,{counts:{queued:-1},consumer_active:false,kept:undefined,paused:false})
+  await demo(page,{snapshot})
+  await visit(page,'Work queue')
+  await expect(page.locator('.intro')).toContainText('Queue state counts unknown.')
 })

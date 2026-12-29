@@ -942,7 +942,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr'), row=(id:string)=>rows.filter({has:page.getByRole('button',{name:id,exact:true})})
-  await expect(page.locator('.intro p')).toHaveText(['The queue is not running','7 jobs wait for it.'])
+  await expect(page.locator('.intro p')).toHaveText(['The queue is not running','2 queued jobs. 3 blocked jobs, 1 paused job, 1 interrupted job, 1 held job.'])
   for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','It was approved for the pool as it was, so nobody takes it.']])await expect(row(id)).toContainText(why)
   // Those that wait stand under what they wait for, and all of it is a word away.
   for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],
