@@ -15,6 +15,13 @@ Freefall is licensed under MIT, Copyright (c) 2026 Freefall contributors.
 See LICENSE-Freefall.txt. The unmodified icon and license are from
 https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71
 
+LiteLLM
+
+  litellm.svg             Official blue monogram, https://www.litellm.ai/brand-assets
+
+The seven paths and viewBox are unchanged. The blue fill is inlined for a
+static image. In the dark the same paths appear in white, as in the white SVG.
+
 Lobe Icons
 
 Source package  @lobehub/icons-static-svg 1.107.0

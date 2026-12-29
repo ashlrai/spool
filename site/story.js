@@ -568,3 +568,30 @@ function story(canvas) {
 
 if (one('.stage canvas')) story(one('.stage canvas'))
 
+// Move only the marks, once. The names and links stay put with or without JavaScript.
+function revealTools() {
+  const still = matchMedia('(prefers-reduced-motion: reduce)')
+  if (still.matches || !('IntersectionObserver' in window) || !Element.prototype.animate) return
+  const tools = one('.works')
+  if (!tools) return
+  const entering = new IntersectionObserver(entries => {
+    let order = 0
+    for (const { target, isIntersecting } of entries) if (isIntersecting) {
+      entering.unobserve(target)
+      // Do not observe the individual marks until the collection comes into view.
+      if (target === tools) {
+        for (const mark of all('li img', tools)) entering.observe(mark)
+        continue
+      }
+      target.animate([{ opacity: .5, transform: 'translateY(6px) scale(.9)' }, { opacity: 1, transform: 'none' }],
+        { id: 'tool-in', duration: 360, delay: order++ % 4 * 40, easing: 'cubic-bezier(.18,.75,.28,1)', fill: 'backwards' })
+    }
+  })
+  entering.observe(tools)
+  still.addEventListener('change', () => {
+    entering.disconnect()
+    for (const animation of tools.getAnimations({ subtree: true })) if (animation.id === 'tool-in') animation.cancel()
+  }, { once: true })
+}
+
+revealTools()

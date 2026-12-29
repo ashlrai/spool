@@ -1,71 +1,90 @@
-/* The hardware sits behind the capture. Its two halves share a finish. */
+/* Original illustration. The camera layout and controls follow Apple's
+   current Pro diagram at https://www.apple.com/iphone-18-pro/specs/ .
+   The display fits the complete Spool example, including its own tab bar. */
 .phone-stage {
-  --titanium: linear-gradient(144deg,#f1f4ff,#8f95a8 13%,#282d3a 30%,#9099ae 52%,#fcfdff 72%,#525c72 96%);
+  --metal: linear-gradient(153deg,#7b8793,#f8fcff 8%,#8091a0 15%,#d3deec 32%,#778899 50%,#edf5fc 68%,#a4b2c1 93%,#667788);
+  --shell: linear-gradient(143deg,#e6edf2,#abbdcc 30%,#8fa3b5 59%,#cfdee9);
+  --panel: linear-gradient(122deg,#d3e0ea,#c4d3df 59%,#bacbd9);
+  --camera: linear-gradient(127deg,#e7eef4,#becdd9 46%,#a2b3c3);
+  --lens: conic-gradient(from 115deg,#566575,#e7f0f4 17%,#7a8a9b 38%,#e9f0f5 52%,#96a7ba 66%,#fff 80%,#566575);
   --accent: #3e4cce; --quiet: #536075; --tab: #e9edff; --rim: #d7dce7;
-  --back: linear-gradient(120deg,#e3e7fa 0%,#bac3df 25%,#a4afcf 46%,#d4d9ef 84%);
-  --camera: linear-gradient(140deg,#cdd6f1,#9faace 54%,#bac5e3);
+  --loop: #4757dd; --glow: #6576fc;
 }
-.phone-back, .phone-device {
-  border-color: #646c7e;
-  background: var(--titanium);
-  box-shadow: inset 0 0 0 1px #ffffff6b, 0 2px 3px #15193329, 0 17px 34px -15px #1a245e66;
-}
+.phone-back, .phone-device {border-color: #627080; background: var(--metal)}
 .phone-back {
-  position: absolute; z-index: -1; left: 1%; top: 7%; height: 91%; width: min(var(--handset), 76%);
-  border: 1px solid #7e859b; border-radius: 13% / 6%; transform-origin: top left;
-  transform: rotate(-7deg); pointer-events: none;
+  position: absolute; z-index: -1; left: -36px; top: 5%; width: min(72%,310px); aspect-ratio: 71.9 / 150;
+  border: 1px solid #78899d; border-radius: 16% / 7.67%; transform-origin: top left;
+  transform: rotate(-6.5deg); pointer-events: none;
+  box-shadow: inset 0 0 0 1px #fffb, 0 3px 4px #10173320, 0 22px 29px -18px #18234163;
 }
-.phone-back::before {
-  content: ""; position: absolute; inset: 4px; border-radius: inherit;
-  background: linear-gradient(100deg,#fff3,transparent 17%,#222f5740 42%,transparent 70%),var(--back);
-  box-shadow: inset 0 0 0 1px #ffffff85, 0 0 0 1px #525a7760;
+.phone-back::before, .phone-back::after {
+  content: ""; position: absolute; inset: 3px; border-radius: inherit; background: var(--shell);
+  box-shadow: inset 1px 1px 2px #fffb, 0 0 0 1px #46536638;
 }
 .phone-back::after {
-  content: ""; position: absolute; height: 10%; width: 3px; left: -3px; top: 24%; border-radius: 2px;
-  background: linear-gradient(#777e94,#a8afc3 14%,#444b60); box-shadow: inset 1px 0 #fff6;
+  inset: 27% 5% 2.5%; background: var(--panel); border-radius: 12.5% / 7.7%;
+  box-shadow: inset 1px 1px 1px #ffffff59, 0 0 0 1px #3a475623;
 }
 .phone-lenses {
-  position: absolute; left: 5.7%; top: 2.8%; width: 39%; aspect-ratio: 1; border-radius: 28%;
-  background: var(--camera); box-shadow: inset 0 1px 2px #fffd, inset 0 -1px 2px #222d5e70, 1px 5px 8px #19234147, 0 0 0 1px #5c668343;
+  position: absolute; left: 4%; top: 2%; width: 92%; aspect-ratio: 1.87; border-radius: 14% / 26%;
+  background: var(--camera);
+  box-shadow: inset 1px 1px 1px #fff9, inset -1px -1px 2px #202f4559, 0 1px 2px #354c6640, 1px 4px 8px #2a3c543b;
 }
+.phone-lenses > * {position: absolute; aspect-ratio: 1; border-radius: 50%}
 .phone-lenses i {
-  position: absolute; width: 41%; aspect-ratio: 1; left: 6%; top: 5%; border-radius: 50%;
-  background: conic-gradient(from 30deg,#939cb7,#e4e9f8,#59627d,#cfd8f5,#8e99bb,#fff,#737c91,#939cb7);
-  box-shadow: 0 2px 3px #11152899, 0 0 0 1px #68718b;
+  width: 23.5%; left: 4.3%; top: 5%; background: var(--lens);
+  box-shadow: 0 0 0 .6px #404a5899, inset 0 .5px .6px #fffd, 1px 2px 3px #05112673, 1px 4px 6px #11152b47;
 }
-.phone-lenses i:nth-child(2) {top: 54%}
-.phone-lenses i:nth-child(3) {left: 53%; top: 29.5%}
+.phone-lenses i:nth-child(2) {top: 51%}
+.phone-lenses i:nth-child(3) {left: 29%; top: 28%}
+.phone-lenses i::before, .phone-lenses i::after {
+  content: ""; position: absolute; inset: 4%; border-radius: 50%;
+}
 .phone-lenses i::before {
-  content: ""; position: absolute; inset: 5%; border-radius: 50%;
-  background: radial-gradient(ellipse at 42% 39%,#6069b8 0%,#1a2254 4%,transparent 10%),
-    radial-gradient(ellipse at 57% 56%,#313f79 0%,#090e25 8%,transparent 17%),
-    radial-gradient(circle,#080b1a 26%,#22283a 29%,#070914 34%,#181b26 39%,#06070d 59%,#2d303b 65%,#07080b 69%);
-  box-shadow: inset 0 0 2px 1px #090a10;
+  background: radial-gradient(circle,#020408 24%,#252733 26%,#060911 31%,#303744 34%,#080b11 38%,#12151b 58%,#333844 65%,#08090b 68%);
+  box-shadow: inset 0 0 0 1px #030409, inset 0 1px 1px 1px #878d9b7a, 0 0 .5px 1px #363a43aa;
 }
 .phone-lenses i::after {
-  content: ""; position: absolute; inset: 8%; border-radius: 50%;
-  background: linear-gradient(142deg,#eef5ff5c,transparent 33%,transparent 70%,#6b7cc82b);
+  inset: 8%;
+  background: radial-gradient(ellipse at 42% 37%,#a4b2ff,#4956a0 3%,#28357570 7%,transparent 12%),
+    radial-gradient(ellipse at 60% 60%,#374793 1%,#20295c66 8%,transparent 16%),
+    radial-gradient(circle,#04060c 13%,#293458aa 21%,#070917 26%,transparent 29%),
+    linear-gradient(146deg,#b5c3e74d,transparent 31%,transparent 64%,#6071b829);
 }
-.phone-lenses b {
-  position: absolute; top: 6%; left: 65%; width: 16%; aspect-ratio: 1; border-radius: 50%;
-  background: radial-gradient(circle,#fff3d4 24%,#e6dece 30%,#fbf8eb 70%);
-  box-shadow: 0 0 2px 1px #5d66844d, 0 0 0 1px #fff9;
+.phone-lenses i:nth-child(2)::after {inset: 12%; transform: rotate(20deg)}
+.phone-lenses i:nth-child(3)::after {inset: 5%; transform: rotate(-15deg)}
+.phone-flash {
+  width: 11.5%; right: 6.7%; top: 10%;
+  background: radial-gradient(circle,#fff6d9 12%,#e8dcc7 27%,#fffdf6 46%,#f2efdf 68%,#b4ada2 70%);
+  box-shadow: 0 0 1px 1px #18253940, 0 1px 1px #fff9;
 }
-.phone-device {box-shadow: inset 0 0 0 1px #ffffff59, inset 0 0 0 3px #9da4b2, inset 0 0 0 8px #0a0c13, -8px 12px 20px -4px #1018364a, 0 22px 38px -20px #12203f77}
-.phone-device::before, .phone-device::after {
-  content: ""; position: absolute; width: 3px; height: 8%; top: 22%; border-radius: 2px;
-  background: linear-gradient(#484e59,#c0c6d1 6%,#687183 15%,#acb2c4 84%,#393e4d);
+.phone-mic {width: 2%; top: 48%; right: 11.45%; background: #222631; box-shadow: 0 1px 0 #fff7}
+.phone-depth {
+  width: 12%; top: 68%; right: 6.45%; background: radial-gradient(circle,#10111c,#161823 65%,#373a42 69%);
+  box-shadow: inset 0 -1px 1px #0007, 0 1px 1px #fffa;
 }
-.phone-device::before {left: -3px; box-shadow: 0 66px 0 #747c8d}
-.phone-device::after {right: -3px; top: 29%; height: 12%}
+.phone-device {box-shadow: inset 0 0 0 1px #ffffff9e, inset 0 0 0 3px #98a5b4, inset 0 0 0 8px #0a0c13, -9px 9px 20px -6px #17264559, 0 21px 36px -17px #192f5277}
+/* The rear handset shows the reverse side of the same two right-hand controls. */
+.phone-controls {position: absolute; inset: -1px; pointer-events: none}
+.phone-controls i {
+  position: absolute; left: -2.5px; width: 3px; border-radius: 2px 0 0 2px;
+  background: linear-gradient(90deg,#455469,#a6b4c5 36%,#8493a7 67%,#515f72); box-shadow: inset 0 1px #eef6ffb3, 0 1px #3d465980;
+}
+.phone-controls .phone-action {top: 18.5%; height: 4.5%}
+.phone-controls .volume-up {top: 26%; height: 7%}
+.phone-controls .volume-down {top: 35%; height: 7%}
+.phone-controls .phone-side {top: 28.5%; height: 11%}
+.phone-controls .phone-shutter {top: 61%; height: 8%; left: -.5px; width: 2.5px; border-radius: 2px; background: #384455; box-shadow: inset 0 0 0 .6px #1a202a, 0 0 0 .5px #f6faffad}
+.phone-device .phone-side, .phone-device .phone-shutter {left: auto; right: -2.5px; transform: scaleX(-1)}
+.phone-device .phone-shutter {right: -.5px}
 .phone-status {
   position: absolute; inset: 0 0 auto; height: 36px; display: flex; align-items: center;
   justify-content: space-between; padding: 4px 8% 0 10%; font: 650 13px/1 system-ui,sans-serif; letter-spacing: -.025em;
 }
-.phone-camera {position: absolute; left: 50%; transform: translateX(-50%); top: 7px; width: 31%; height: 23px; border-radius: 20px; background: #07080b}
+.phone-camera {position: absolute; left: 50%; transform: translateX(-50%); top: 7px; width: 22%; height: 21px; border-radius: 20px; background: #050608}
 .phone-camera::after {
-  content: ""; position: absolute; width: 8px; height: 8px; top: 7px; right: 8px; border-radius: 50%;
-  background: radial-gradient(circle at 38% 40%,#5868a2 0,#1d2740 24%,#0c0d17 62%); border: 1px solid #202534;
+  content: ""; position: absolute; width: 8px; height: 8px; top: 6px; right: 7px; border-radius: 50%;
+  background: radial-gradient(circle at 38% 40%,#465580 0,#192138 24%,#0c0d17 62%); border: 1px solid #171c2c;
 }
 .phone-reception {display: flex; gap: 1px; align-items: end}
 .phone-reception i {width: 2.5px; border-radius: 1px; height: 4px; background: currentColor}
@@ -110,12 +129,18 @@
   .phone-tabs button:hover {color: var(--accent)}
   .phone-inbox:hover {box-shadow: inset 0 0 0 2px var(--accent)}
 }
+@media (max-width: 640px) {
+  .phone-back {left: -9px}
+}
+@media (max-width: 319px) {
+  .phone-back {left: 0}
+  .phone-stage {--drift: 1%}
+}
 @media (max-width: 356px) {
   .phone-back {transform: rotate(-5deg)}
   .phone-tabs {padding-inline: 2px}
   .phone-tabs button {font-size: 10.5px}
   .phone-reception svg {margin-inline: 2px}
-  .phone-camera {width: 28%}
 }
 
 /* Let a vertical page scroll start anywhere on the demo. */
@@ -133,18 +158,23 @@
   position: absolute; left: 12.82%; top: 28.807%; width: 74.36%; background: var(--dock); box-shadow: 0 0 0 3px var(--dock);
 }
 .phone-motion::after {
-  content: ""; position: absolute; right: -7%; top: -5%; width: 18px; height: 18px; border-radius: 50%;
+  content: ""; position: absolute; right: -8%; top: -5%; width: 19px; height: 19px; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--rim);
   background: linear-gradient(90deg, var(--quiet) 2px,transparent 2px 5px,var(--quiet) 5px) center/7px 8px no-repeat var(--glass);
 }
 .phone-motion.paused::after {background: var(--quiet); clip-path: polygon(35% 20%,84% 50%,35% 80%)}
 .phone-motion svg {display: block; width: 100%; height: auto}
-.phone-motion .home-front {stroke: #495be1}
-.phone-motion .home-rear {stroke: #a2afff}
-.phone-motion .home-motion {stroke: #fff; stroke-dasharray: 50 600; opacity: .25; animation: phone-light 12s linear infinite paused}
+.phone-motion stop {stop-color: var(--loop)}
+.phone-motion stop:nth-child(2) {stop-color: var(--glow)}
+.phone-motion .home-rear {stroke: #adb9ff}
+.phone-motion .home-motion {
+  stroke: #fff; stroke-width: 14; stroke-dasharray: 16 634; stroke-linecap: round; opacity: .13;
+  animation: phone-light 12s linear infinite paused;
+}
 .phone-motion .home-motion.front {animation-delay: -7s}
 @keyframes phone-light {to {stroke-dashoffset: -650}}
-.phone-motion .home-bead rect {fill: var(--dock); stroke: var(--rim); stroke-width: .5}
-.phone-motion .home-bead text {fill: var(--phone-ink)}
+.phone-motion .home-bead rect {fill: var(--dock); stroke: var(--rim); stroke-width: .7}
+.phone-motion .home-bead text {fill: var(--phone-ink); font-size: 9px; font-weight: 700}
 .phone-motion .home-bead {animation: home-orbit 18s linear infinite paused}
 .phone-motion .bead-1 {animation-delay: -2.25s}
 .phone-motion .bead-2 {animation-delay: -4.5s}
@@ -153,17 +183,28 @@
 @media (prefers-color-scheme: dark) {
   .phone-stage {
     --accent: #b5beff; --quiet: #b2bbcc; --tab: #3b4059; --rim: #434a57;
-    --back: linear-gradient(135deg,#656d8c,#3c466a 43%,#252c49 78%);
-    --camera: linear-gradient(135deg,#747c99,#363e59);
+    --shell: linear-gradient(145deg,#60636c,#343841 35%,#1f222a 75%);
+    --panel: linear-gradient(140deg,#454852,#282b34);
+    --camera: linear-gradient(135deg,#585c68,#313540 68%);
+    --lens: conic-gradient(from 115deg,#2a303c,#747884,#333a46,#9199a9,#48505d,#92949d,#2a303c);
+    --loop: #91a1ff; --glow: #c3ccff;
   }
   .phone-device {box-shadow: inset 0 0 0 1px #ffffff5c, inset 0 0 0 3px #575f72, inset 0 0 0 8px #06080e, -10px 12px 32px #0008, 0 13px 24px #0006}
-  .phone-lenses i {background: conic-gradient(from 40deg,#495069,#cad0e4,#3d455f,#838ba4,#bfc8e5,#555e76,#495069)}
-  .phone-motion .home-rear {stroke: #5a68dd; stroke-opacity: .5}
-  .phone-motion .home-front {stroke: #a2afff}
+  .phone-motion .home-rear {stroke: #515fae}
 }
 @media (prefers-reduced-motion: no-preference) {
-  .phone-stage.revealed .phone-back {animation: phone-reveal .76s cubic-bezier(.18,.75,.28,1) both}
+  .phone-stage.turn {--play: paused; --ease: cubic-bezier(.2,.74,.26,1)}
+  .phone-stage.turn.revealed {--play: running}
+  .phone-stage.turn .phone-back {animation: phone-reveal .9s var(--ease) var(--play)}
+  .phone-stage.turn .phone-device {animation: phone-turn .84s var(--ease) var(--play)}
+  .phone-stage.turn .phone-device::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; opacity: 0; pointer-events: none;
+    box-shadow: 2px 0 #566574, 4px 0 #94a0ad, 7px 0 #a9b5c0, 8px 0 #546373;
+    animation: phone-edge .84s var(--ease) var(--play);
+  }
+  @keyframes phone-edge {from {opacity: 1; transform: none} to {opacity: 0; transform: translateX(-8px)}}
   .phone-tabs i {transition: transform .24s cubic-bezier(.22,.8,.28,1)}
   .phone-tabs button {transition: color .16s}
-  @keyframes phone-reveal {from {transform: translate(16%,3%) rotate(-1deg)}}
+  @keyframes phone-reveal {from {transform: translate(4%,4%) rotate(-1deg) scale(.96)}}
+  @keyframes phone-turn {from {transform: perspective(1120px) translate(var(--drift,4.5%),1.6%) rotateY(-32deg) rotateZ(1deg) scale(.94)}}
 }

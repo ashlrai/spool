@@ -19,8 +19,14 @@ function previewPhone({ loop, tabs }) {
       'Usage: four example allowances, reset times and computer capacity.',
       'Leader: a sample answer about the export and the next three jobs.',
     ]
+    const side = '<i class="phone-side"></i><i class="phone-shutter"></i>'
     stage.insertAdjacentHTML('afterbegin',
-      '<div class="phone-back" aria-hidden="true"><div class="phone-lenses"><i></i><i></i><i></i><b></b></div></div>')
+      '<div class="phone-back" aria-hidden="true"><div class="phone-lenses"><i></i><i></i><i></i>' +
+      '<b class="phone-flash"></b><b class="phone-mic"></b><b class="phone-depth"></b></div>' +
+      '<div class="phone-controls">' + side + '</div></div>')
+    phone.insertAdjacentHTML('afterbegin',
+      '<div class="phone-controls" aria-hidden="true"><i class="phone-action"></i>' +
+      '<i class="volume-up"></i><i class="volume-down"></i>' + side + '</div>')
     glass.insertAdjacentHTML('afterbegin',
       '<div class="phone-status" aria-hidden="true"><span>9:41</span><i class="phone-camera"></i>' +
       '<span class="phone-reception"><i></i><i></i><i></i><i></i>' +
@@ -33,12 +39,20 @@ function previewPhone({ loop, tabs }) {
       '<button class="phone-motion" type="button" hidden aria-label="Pause example animation">' + loop + '</button>')
     const bar = glass.querySelector('.phone-tabs'), buttons = [...bar.querySelectorAll('button')]
     const inbox = screen.querySelector('.phone-inbox'), motion = screen.querySelector('.phone-motion')
+    // Keep the recorded SVG's paths, mask, counts, marks and orbit intact.
+    motion.querySelector('defs').insertAdjacentHTML('beforeend',
+      '<linearGradient id="phone-thread" x1="0" y1="0" x2="1" y2="1">' +
+      '<stop offset="0"/><stop offset=".5"/><stop offset="1"/></linearGradient>')
+    motion.querySelector('.home-front').setAttribute('stroke', 'url(#phone-thread) #495be1')
     const caption = phone.closest('figure').querySelector('figcaption')
     const tip = matchMedia('(pointer: coarse)').matches ? 'Read-only demo. Tap a tab or swipe.' : 'Try the tabs in this read-only demo.'
     caption.textContent = tip
     const names = buttons.map(button => button.querySelector('span').textContent)
     let current = 0, pending = 0, visible = false, paused = false, ready = false
+    // An entry turn plays once. A change to reduced motion cancels it for good.
+    if (!reduced.matches && 'IntersectionObserver' in window) stage.classList.add('turn')
     function reconcile() {
+      if (reduced.matches) stage.classList.remove('turn')
       screen.classList.toggle('home', current === 0)
       motion.hidden = current !== 0 || reduced.matches || !ready
       motion.classList.toggle('running', visible && !motion.hidden && !paused && !document.hidden)
@@ -65,7 +79,7 @@ function previewPhone({ loop, tabs }) {
       reconcile()
     }
     if ('IntersectionObserver' in window) {
-      new IntersectionObserver(([entry]) => onScreen(entry.isIntersecting)).observe(screen)
+      new IntersectionObserver(([entry]) => onScreen(entry.intersectionRatio >= .08), { threshold: .08 }).observe(screen)
     } else onScreen(true)
 
     // Keep the last complete view while a new picture loads. A later tap
