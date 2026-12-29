@@ -616,6 +616,88 @@ fn past_failures_do_not_block_the_only_writer_that_can_do_the_job() {
 }
 
 #[test]
+fn a_pool_edit_keeps_a_frozen_size_block_visible_without_reusing_old_limits() {
+    let f = Factory::new();
+    let pool = f.root().join("pool.json");
+    edit(&pool, |p| {
+        for worker in ["ann", "bob"] {
+            p["resources"][worker]["context_bytes"] = json!(512);
+            p["resources"][worker]["command"] = json!(["unused"]);
+        }
+    });
+    f.json(&["improve", "idea", "mean", "Return zero for an empty list."]);
+    f.pass();
+    f.json(&["queue", "work"]);
+    let old = f.json(&["improve", "status"]);
+    let id = old["blocked_context"][0]["job"].as_str().unwrap();
+    let dir = f.root().join(".spool/queue/jobs").join(id);
+    let receipt = dir.join("receipt.json");
+    let before = fs::read(&receipt).unwrap();
+    let mission = fs::read(dir.join("mission.json")).unwrap();
+    let original = fs::read(&pool).unwrap();
+    edit(&pool, |p| {
+        p["resources"]["ann"]["context_bytes"] = json!(65536)
+    });
+
+    for args in [
+        vec!["improve", "status"],
+        vec!["improve", "status", "--all"],
+    ] {
+        let report = f.json(&args);
+        assert_eq!(report["blocked_context"], json!([]));
+        let row = &report["open"][0];
+        assert_eq!(row["job"], id);
+        assert_eq!(row["state"], "writing");
+        assert_eq!(row["queue_status"], "blocked", "{row}");
+        assert_eq!(row["queue_pool_changed"], true);
+        let why = row["why"].as_str().unwrap();
+        assert!(
+            why.contains("pool has changed")
+                && why.contains(&format!("spool queue describe {id}"))
+                && why.contains(&format!("spool queue status {id}"))
+        );
+        assert!(!why.contains("512") && !why.contains("Split into smaller jobs"));
+    }
+    let frozen = f.json(&["queue", "describe", id]);
+    assert!(
+        frozen["goal"]
+            .as_str()
+            .unwrap()
+            .contains("Return zero for an empty list.")
+    );
+    assert_eq!(frozen["files"], json!(["code_.py", "check.py"]));
+    assert_eq!(fs::read(&receipt).unwrap(), before);
+    assert_eq!(fs::read(dir.join("mission.json")).unwrap(), mission);
+    let run = f.root().join(".spool/runs").join(format!("q-{id}"));
+    assert!(!run.exists());
+    fs::create_dir_all(&run).unwrap();
+    let uncertain = f.json(&["improve", "status"]);
+    assert!(uncertain["open"][0]["queue_status"].is_null());
+    assert_eq!(uncertain["blocked_context"], json!([]));
+    fs::remove_dir(run).unwrap();
+
+    // A different pool cannot establish a new size diagnosis or relax ownership.
+    for (field, value) in [
+        ("why", json!("private diagnostic")),
+        ("units", json!(1)),
+        ("plan", json!("pinned")),
+        ("pool_sha256", json!("invalid")),
+        ("binding", json!("0".repeat(64))),
+    ] {
+        edit(&receipt, |row| row[field] = value.clone());
+        let status = f.json(&["improve", "status"]);
+        assert!(status["open"][0]["queue_status"].is_null(), "{field}");
+        assert_eq!(status["blocked_context"], json!([]));
+        fs::write(&receipt, &before).unwrap();
+    }
+    fs::write(&pool, original).unwrap();
+    assert_eq!(
+        f.json(&["improve", "status"])["blocked_context"],
+        old["blocked_context"]
+    );
+}
+
+#[test]
 fn an_oversized_area_keeps_its_request_while_disjoint_work_can_land() {
     let f = Factory::new();
     edit(&f.root().join("pool.json"), |p| {
