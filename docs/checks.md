@@ -235,7 +235,7 @@ A `pool.json` that only lies in the project counts for nothing.
 
 ## In CI
 
-A workflow can use the action in this repository. It installs the released
+A workflow can use [Spool Checks](https://github.com/marketplace/actions/spool-checks), the action in this repository. It installs the released
 command line, compares the checksum, brings back what passed before, runs
 `spool check` and saves what passed, after a failure too.
 

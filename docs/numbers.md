@@ -67,6 +67,16 @@ A missing check record is not proof that a change failed.
 No e-mail address is in the result. Of a person it has the name of the account, as GitHub
 shows it.
 
+The agent table counts named participation in all landed non-merge changes, not just the
+verified subset. A change may name more than one agent; these counts are not a sum of
+unique changes or agent runs. Commit authors and trailers are attribution records, not
+proof of a provider account or a particular session. Unknown names remain separate.
+
+GitHub's contributor graph uses its own account-linked commit attribution. Use a genuine
+`Co-Authored-By` trailer only for a real co-author with their GitHub-associated email.
+`Written-By` names an agent that actually worked on a change without inventing a GitHub
+identity. Neither requires adding another account or rewriting old commits.
+
 ## Keep the proof
 
 GitHub [deletes checks after 90
