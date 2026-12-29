@@ -172,9 +172,18 @@ function mount(panel) {
   sync()
   panel.querySelector('.pace-controls').hidden = false
   if (typeof ResizeObserver !== 'undefined') {
+    // Changing the hint can change the observed panel's height. Apply the
+    // write on the next frame, once, and only if the state actually changed.
+    let frame = 0
     const observer = new ResizeObserver(() => {
-      const scroll = chartEl.querySelector('.pace-scroll'), hint = chartEl.querySelector('.pace-swipe')
-      if (scroll && hint) hint.hidden = scroll.scrollWidth <= scroll.clientWidth
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        const scroll = chartEl.querySelector('.pace-scroll'), hint = chartEl.querySelector('.pace-swipe')
+        if (!scroll || !hint) return
+        const hidden = scroll.scrollWidth <= scroll.clientWidth
+        if (hint.hidden !== hidden) hint.hidden = hidden
+      })
     })
     observer.observe(panel)
   }

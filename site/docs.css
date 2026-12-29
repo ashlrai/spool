@@ -143,7 +143,7 @@
 .pace-controls {display: flex; flex-wrap: wrap; gap: 12px}
 .pace-controls[hidden], .pace-resolution[hidden], .pace-data[hidden] {display: none}
 .pace-controls label {display: grid; gap: 6px; color: var(--soft); font-size: 14px}
-.pace-controls select {font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-height: 44px}
+.pace-controls select {appearance:none; box-sizing:border-box; font: inherit; font-size: 16px; color: var(--ink); background: linear-gradient(45deg,transparent 50%,currentColor 50%) right 17px center / 6px 6px no-repeat,linear-gradient(135deg,currentColor 50%,transparent 50%) right 11px center / 6px 6px no-repeat,var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 8px 32px 8px 12px; min-height: 44px}
 .pace-controls select:focus-visible, .pace-scroll:focus-visible, .pace-table summary:focus-visible {outline: 2px solid var(--dye); outline-offset: 3px}
 .pace .small {margin: 16px 0 24px; color: var(--soft)}
 .pace-summary {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; border-block: 1px solid var(--line); padding: 20px 0}
