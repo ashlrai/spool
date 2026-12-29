@@ -1124,6 +1124,40 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
   }))
 
+  for (const [width, colorScheme] of [[320, 'light'], [393, 'dark'], [1440, 'light']]) test(`The engineering flywheel is one readable sequence at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme, reducedMotion: 'reduce', javaScriptEnabled: false }, async page => {
+    const flywheel = page.getByRole('region', { name: 'The engineering flywheel' })
+    await expect(flywheel.getByRole('heading', { name: 'The engineering flywheel' })).toBeVisible()
+    await expect(flywheel.getByRole('listitem')).toHaveCount(5)
+    assert.deepEqual(await flywheel.getByRole('list').getByRole('heading').allTextContents(), ['Question', 'Delete', 'Simplify', 'Accelerate', 'Automate'])
+    const layout = await flywheel.evaluate(el => {
+      const box = node => node.getBoundingClientRect(), heading = box(el.querySelector('h2')), cards = [...el.querySelectorAll('li')].map(box)
+      return { top: heading.top - box(el.previousElementSibling).bottom, next: box(el.nextElementSibling.querySelector('h2')).top - box(el).bottom,
+        fits: el.scrollWidth <= el.clientWidth + 1 && [...el.querySelectorAll('h3, p, a')].every(node => node.scrollWidth <= node.clientWidth + 1 || getComputedStyle(node).display === 'inline'),
+        before: el.previousElementSibling.id, after: el.nextElementSibling.classList.contains('pool'),
+        cards: cards.map(({ x, y, right, bottom }) => ({ x, y, right, bottom })) }
+    })
+    assert.ok(layout.before === 'change' && layout.after && layout.fits, JSON.stringify(layout))
+    assert.ok(layout.top >= 48 && layout.next >= 52 && layout.next <= 88, JSON.stringify(layout))
+    for (let i = 1; i < layout.cards.length; i++) {
+      const previous = layout.cards[i-1], card = layout.cards[i]
+      assert.ok(width < 1000 ? card.y >= previous.bottom && card.x === previous.x : card.x >= previous.right && card.y === previous.y)
+    }
+    const link = flywheel.getByRole('link', { name: 'Measure verified outcomes and repeat.' })
+    await expect(link).toHaveAttribute('href', '/docs/design#is-it-getting-better')
+    await expect(flywheel.getByText('Judge progress by useful, verified results per hour, not how many agent calls ran.')).toBeVisible()
+    await link.focus()
+    await expect(link).toBeFocused()
+    const mark = flywheel.locator('.flywheel-repeat svg')
+    assert.equal(await mark.evaluate(el => getComputedStyle(el).transform), 'none')
+    assert.equal(await mark.evaluate(el => getComputedStyle(el).transitionDuration), '0s')
+    if (width < 1000) assert.ok((await link.boundingBox()).height >= 44)
+    if (width === 320) {
+      await page.keyboard.press('Enter')
+      await expect(page).toHaveURL(/\/docs\/design#is-it-getting-better$/)
+      await expect(page.getByRole('heading', { name: 'Is it getting better?' })).toBeVisible()
+    }
+  }))
+
   test('On a phone there is room for a finger', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
     for (const thing of await page.locator('nav a, .actions a, summary, .views label, .systems label, .files a, .copy .button').all()) {
       if (await thing.isVisible()) assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)

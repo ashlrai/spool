@@ -195,7 +195,40 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 .turns .front {stroke: #fff}
 .turns .gap, .turns .front {stroke-dasharray: 1 1; stroke-dashoffset: calc(1 - var(--wound, 1))}
 
+/* The steps are one thread, not five cards. The loop returns to the requirement. */
+.flywheel {padding: clamp(48px, 7vw, 96px) var(--edge) 0}
+.flywheel-intro {display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: end; gap: 20px 72px}
+.flywheel-steps {--step-gap: 24px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--step-gap); list-style: none; margin: clamp(32px, 5vw, 64px) 0 28px; padding: 0}
+.flywheel-steps li {position: relative; min-width: 0}
+.flywheel-steps li:not(:last-child)::after {content: ""; position: absolute; height: 2px; left: 44px; right: calc(-1 * var(--step-gap)); top: 21px; background: var(--line)}
+.flywheel-index {position: relative; display: grid; place-items: center; width: 44px; height: 44px; border: 1.5px solid var(--dye); border-radius: 50%; color: var(--dye); background: var(--paper); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums}
+.flywheel-steps h3 {margin: 14px 0 4px; font-size: 24px; line-height: 1.2; letter-spacing: -.025em}
+.flywheel-steps p, .flywheel-repeat p {color: var(--soft); font-size: 16px; line-height: 1.5; text-wrap: pretty}
+.flywheel-repeat {display: flex; align-items: center; gap: 20px; border-top: 1px solid var(--line); padding: 20px 0 0}
+.flywheel-repeat svg {width: 70px; height: 38px; flex: 0 0 70px; fill: none; stroke-width: 21.7}
+.flywheel-repeat .behind {stroke: var(--behind)}
+.flywheel-repeat .gap {stroke: var(--paper); stroke-width: 29}
+.flywheel-repeat .front {stroke: var(--dye)}
+.flywheel-repeat a {display: inline-block; padding: 8px 0; font-size: 20px; line-height: 1.4; font-weight: 600}
+@media (prefers-reduced-motion: no-preference) {
+  .flywheel-repeat svg {transition: transform .2s ease}
+  .flywheel-repeat:focus-within svg, .flywheel-repeat:hover svg {transform: translateX(-3px)}
+}
+@media (max-width: 1000px) {
+  .flywheel-intro {grid-template-columns: minmax(0, 1fr)}
+  .flywheel-steps {--step-gap: 16px; grid-template-columns: minmax(0, 1fr); margin-bottom: 24px}
+  .flywheel-steps li {display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: start; gap: 16px}
+  .flywheel-steps li:not(:last-child)::after {width: 2px; height: auto; left: 21px; right: auto; top: 44px; bottom: calc(-1 * var(--step-gap))}
+  .flywheel-steps h3 {margin: 2px 0 4px; font-size: 22px}
+}
+@media (max-width: 600px) {
+  .flywheel-repeat {align-items: start; gap: 12px}
+  .flywheel-repeat svg {width: 44px; height: 32px; flex-basis: 44px; margin-top: 8px}
+  .flywheel-repeat a {min-height: 44px; font-size: 18px}
+}
+
 .app, .any, .pool, .pair, .get, .help {padding-top: 130px}
+.flywheel + .pool {padding-top: clamp(52px, 6vw, 88px)}
 .views {display: flex; flex-wrap: wrap; gap: 8px; margin: 56px var(--edge) 0}
 .views input {position: absolute; opacity: 0}
 .views label {padding: .5em 1em; border-radius: 10px; font-size: 17px; font-weight: 600; cursor: pointer}
