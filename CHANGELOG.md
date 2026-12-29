@@ -3,6 +3,18 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.53 (2026-12-29)
+
+Spool distinguishes what is waiting, what is blocked, and what its resource readings can prove.
+
+### Repaired
+
+- Keep the mobile Home activity chart within the actual reading interval, with clear labels for stale and completed work.
+- Distinguish blocked, queued, held and uncertain jobs when the queue is stopped; report stale or incomplete counts separately.
+- Show measured consumption pace and uncertain ranges consistently in Home and resource tooltips, without treating stale or missing forecasts as an assurance.
+- Keep saved Colab runtime assignment evidence separate from requested and measured guest hardware, without implying a current allocation.
+- Make the website engineering flywheel a responsive five-step visual while keeping its first-load budget.
+
 ## v0.1.52 (2026-12-29)
 
 Spool keeps activity visible in Live even when it comes from outside the factory.
