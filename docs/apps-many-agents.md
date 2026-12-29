@@ -98,6 +98,23 @@ The [DeepSeek Harness repository](https://github.com/deepseek-ai/deepseek-harnes
 its developer preview. DeepSeek Harness is not a named Spool worker; using a DeepSeek model
 through a supported provider is a different connection from using its harness.
 
+#### OpenAI Agents SDK
+
+The [OpenAI Agents SDK for TypeScript](https://openai.github.io/openai-agents-js/)
+gives application developers tools, handoffs and persistent session state. Use
+its own runner for the application conversation, and [Spool's JSON command
+protocol](protocol.md) for separately authorized engineering missions. A Spool
+plan starts nothing; a run checks a proposed change on copies of the selected
+files. Read the returned job status, not merely the process exit code.
+
+For development, the SDK's [deterministic test doubles](https://openai.github.io/openai-agents-js/guides/testing/)
+exercise workflows without model or sandbox provider requests. Disable SDK trace
+export for those tests. [Traces](https://openai.github.io/openai-agents-js/guides/tracing/)
+show what the application did; Spool's declared checks establish whether a
+change passed. Keep sessions, tool permissions, and provider accounting with
+the application that owns them. This is an interoperability pattern through
+the existing CLI, not a new built-in SDK worker.
+
 ## Connect an actual worker
 
 The [coding-agent catalog](providers.md#use-any-other-agent) documents which agents Spool
