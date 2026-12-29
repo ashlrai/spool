@@ -3,6 +3,23 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.47 (2026-12-29)
+
+Spool adds opt-in text gateways and makes slow fleet readings clearer.
+
+### Added
+
+- Connect an explicitly authorized OpenRouter text worker using its fixed HTTPS endpoint.
+- Connect a trusted local LiteLLM proxy with a restricted virtual key; gateway calls require explicit API billing and remote inference permission.
+
+### Repaired
+
+- Explain a first fleet read that has not returned, and show its actual error while recovery waits, without starting another read or presenting unconfirmed activity.
+
+### Documentation
+
+- Count observed app and CLI download requests from GitHub release assets and update the displayed table through the existing public-count refresh.
+
 ## v0.1.46 (2026-12-29)
 
 Spool reconsiders waiting work sooner when a hosted session gives back its place, and keeps the reason an improvement is waiting visible.
