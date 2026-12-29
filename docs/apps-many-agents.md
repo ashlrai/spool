@@ -1,9 +1,7 @@
 # Apps for many agents
 
-There are many ways to organize coding agents before or alongside a Spool factory. Some
-apps make a separate Git worktree for each task, others manage terminal sessions, and
-others coordinate agent teams. This guide distinguishes apps whose workspace labels Spool
-recognizes from other useful tools in the ecosystem.
+Spool can continue from work committed in a Git workspace. It recognizes four
+apps by their folder names. The other tools below have their own workflows.
 
 ## Recognized workspaces
 
@@ -25,42 +23,66 @@ The list of recognized paths is separate from the list of coding workers. See
 You can choose an existing, accessible Git worktree as a Spool project even if its app has
 no recognized label. Review and commit the work you want to carry forward, then connect a
 supported coding agent to that project with its own account and permissions. Spool starts
-from the commits there; uncommitted changes remain in the original workspace. Do not point
+from the commits there. Uncommitted changes stay in the original workspace. Do not point
 two tools at the same writable checkout while both are changing it.
 
-This is a handoff of Git work, not a transfer of the previous app's live sessions, settings,
-approvals, or account. Spool does not automatically discover or manage every workspace. The
-app and the factory remain independent.
+The previous app keeps its sessions, settings, approvals and accounts.
 
 ## Other apps and harnesses
 
-These are examples from the wider ecosystem, not a list of additional Spool integrations.
-Their descriptions come from the makers' own documentation. The apps have not been
-qualified as Spool workers merely by being listed here.
+These guides describe independent tools. Spool does not manage their sessions
+or recognize their workspace paths. Follow the linked maker guides for setup.
 
 ### Worktree workspaces
 
-- [Orca](https://github.com/stablyai/orca): Parallel agent worktrees with chat and terminal views.
-- [Jean](https://github.com/coollabsio/jean): Agent sessions across separate Git worktrees and project reviews.
-- [Vibe Kanban](https://github.com/BloopAI/vibe-kanban): Project board with coding-agent workspaces, branches and terminals.
-- [Parallel Code](https://github.com/johannesjo/parallel-code): Desktop worktrees for concurrent command-line coding agents.
-- [Komla](https://github.com/kobbe-dev/komla): Parallel coding-agent worktrees locally or over SSH.
-- [Splay](https://github.com/splay-sh/splay): Linux workspace manager with agent sessions and worktrees.
+To use a worktree in Spool, you need access to its files and commits.
+A workspace in the cloud may only be available in its own app.
 
-When an app creates a normal Git worktree you can access, the ordinary committed-project
-handoff above may apply. Do not assume a cloud-only workspace is locally available.
+#### Orca
+
+[Orca](https://github.com/stablyai/orca) organizes parallel agent worktrees with chat and terminal views.
+
+#### Jean
+
+[Jean](https://github.com/coollabsio/jean) runs agents in separate Git worktrees and keeps reviews alongside the code.
+
+#### Vibe Kanban
+
+[Vibe Kanban](https://github.com/BloopAI/vibe-kanban) organizes tasks on a project board with coding-agent workspaces, branches and terminals.
+
+#### Parallel Code
+
+[Parallel Code](https://github.com/johannesjo/parallel-code) runs command-line coding agents side by side in separate Git worktrees.
+
+#### Komla
+
+[Komla](https://github.com/kobbe-dev/komla) manages separate worktrees on your computer or over SSH.
+
+#### Splay
+
+[Splay](https://github.com/splay-sh/splay) organizes agent sessions in Git worktrees on Linux.
 
 ### Session managers
 
-- [cmux](https://github.com/manaflow-ai/cmux): Terminal-first macOS workspace for monitoring parallel agent sessions.
-- [Agent Deck](https://github.com/asheshgoplani/agent-deck): Parallel harness sessions and live status in a terminal-based workspace.
+Terminal sessions can share a checkout. Identify the project and review the
+committed changes before a handoff.
 
-A terminal session may be working in a shared checkout rather than a separate worktree.
-Identify the project and review the committed changes before a handoff.
+#### cmux
+
+[cmux](https://github.com/manaflow-ai/cmux) lets you monitor parallel agent sessions in a macOS terminal.
+
+#### Agent Deck
+
+[Agent Deck](https://github.com/asheshgoplani/agent-deck) shows agent sessions and their status in a terminal workspace.
 
 ### Team workspaces
 
-- [Ordewell](https://github.com/ordewell/ordewell): Plans tasks for coding agents in separate worktrees.
+#### Ordewell
+
+[Ordewell](https://github.com/ordewell/ordewell) plans tasks for coding agents in separate worktrees.
+
+#### Other team tools
+
 - [Orchestrator.inc](https://github.com/OrchestratorInc/agent-orchestrator): Desktop workspace for coordinating coding agents and tracking changes.
 - [Augment Intent](https://www.augmentcode.com/blog/intent-a-workspace-for-agent-orchestration): Specification-led workspace with coordinator, implementors and verifier.
 - [JetBrains Air](https://www.jetbrains.com/air/): Agent sessions and change review across IDE, web, CLI and mobile.

@@ -78,6 +78,20 @@ That record lets the [improvement loop](docs/improve.md) turn verified results i
 
 *Example fleet map · [Hosted factory roadmap](https://github.com/ashlrai/spool/issues/563).*
 
+## The engineering flywheel
+
+Inspired by [Elon Musk’s five-step engineering process](https://everydayastronaut.com/starbase-tour-and-interview-with-elon-musk/),
+this is how we approach building Spool:
+
+1. **Question.** What outcome actually matters, and why is this step needed?
+2. **Delete.** Remove work that does not contribute to that outcome; keep the necessary checks.
+3. **Simplify.** Make the remaining process smaller, clearer and more reliable.
+4. **Accelerate.** Shorten the bottleneck while preserving the same proof.
+5. **Automate.** Repeat the verified process within its approved scope.
+
+Then measure what was actually verified and start again. The goal is more useful,
+verified outcomes per hour, not more calls. [How Spool is judged](docs/design.md#is-it-getting-better).
+
 ## What it is made of
 
 | Piece | What it does | See it | Code |
@@ -240,6 +254,8 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 For games, bring the engine and checks you already use. [Game development](docs/game-development.md)
 shows how to start with one gameplay, tool or build change that a test can prove.
+For research, compare [ways of working](docs/protocol.md#compare-ways-of-working) on held-out jobs;
+for client delivery and enterprise modernization, see [business software](docs/business-software.md).
 
 ## What you stay in charge of
 

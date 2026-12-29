@@ -742,15 +742,26 @@ class Site(unittest.TestCase):
         page, text = (OUT / "index.html").read_text(), (OUT / "llms.txt").read_text()
         read = lambda name: json.loads((REPO / f"adapters/{name}.json").read_text())
         table, others = read("agents"), read("works")
+        for name in ("OpenRouter", "LiteLLM"):
+            row, = [one for one in others["models"] if one["name"] == name]
+            self.assertEqual(row["mark"], name.lower())
+            self.assertEqual(row["page"], "docs/providers.md#model-gateways")
         programs = {row["program"]: row for row in reversed(table) if row.get("program")}
         # A persistent agent that is a coding agent, too, is shown once, there.
         alone = [row for row in table if row.get("kind") == "persistent" and row["name"] not in {one["name"] for one in programs.values()}]
         labels = {"grok": "Grok Build TUI", "cursor": "Grok Build ACP"}
         self.assertIn('aria-description="Formerly Cursor."', page)
         coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
-        wanted = [coding, alone, read("workbenches"), others["models"], others["chat"], others["places"]]
-        parts = re.findall("<section><div><h3>([^<]+)</h3><p>([^<]+)</p></div><ul>(.*?)</ul></section>", page)
-        self.assertEqual(len(parts), len(wanted))
+        examples = json.loads((REPO / "site/workspace-examples.json").read_text())
+        hosts = {"Mac", "Linux", "Windows", "Hosted agents", "Claude Cloud", "Codex Cloud", "Grok Cloud", "Devin Cloud"}
+        wanted = [coding, alone, read("workbenches"), examples, others["models"], others["chat"],
+                  [one for one in others["places"] if one["name"] in hosts],
+                  [one for one in others["places"] if one["name"] not in hosts]]
+        collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
+        parts = re.findall(r'<div><h[34]>([^<]+)</h[34]><p>([^<]+)</p></div><ul[^>]*>(.*?)</ul>', collections)
+        self.assertEqual([title for title, _, _ in parts], [
+            "Coding agents", "Persistent agents", "Apps for many agents", "More agent tools",
+            "Models", "Chat", "Where it runs", "Related guides"])
         # Independent read of the contribution column, not the runner's tried flag.
         guide = (REPO / "docs/persistent-agents.md").read_text()
         recorded = set(re.findall(r"^\| \[([^]]+)\]\([^)]+\) \| [^|]+ \| \[[^]]+\]\(https://github\.com/ashlrai/spool/(?:pull/\d+|commit/[a-f0-9]{40})\) \|$", guide, re.M))
@@ -775,7 +786,10 @@ class Site(unittest.TestCase):
             self.assertEqual(said, "\n".join(plain))
             for row in found:
                 one = expected[row["name"]]
-                path = "/images/instinct.webp" if one["mark"] == "instinct" else f'/marks/{one["mark"]}.svg'
+                if group == 3:
+                    path = f'/images/workspaces/{one["file"]}'
+                else:
+                    path = "/images/instinct.webp" if one["mark"] == "instinct" else f'/marks/{one["mark"]}.svg'
                 self.assertEqual(row["src"], path, row["name"])
                 self.assertTrue((OUT / path[1:]).is_file(), row["name"])
                 if group == 0:
@@ -790,8 +804,8 @@ class Site(unittest.TestCase):
                 elif group == 1:
                     how, target = one["needs"] + ".", "docs/persistent-agents.md#what-each-one-needs"
                 elif group == 2:
-                    how = f'Connect an agent with one of its workspaces as the project. They are in `{one["folder"]}`.'
-                    target = "docs/providers.md#go-on-from-another-app"
+                    how = f'Choose a project in `{one["folder"]}` and connect a coding agent.'
+                    target = "docs/apps-many-agents.md#recognized-workspaces"
                 else:
                     how, target = one["how"], one["page"]
                 self.assertEqual(row["status"], "", row["name"])
@@ -811,12 +825,36 @@ class Site(unittest.TestCase):
         self.assertTrue((OUT / "marks/instinct.svg").is_file(), "the previous mark URL still works")
         self.assertEqual((OUT / "images/instinct.webp").read_bytes(), (SITE / "images/instinct.webp").read_bytes())
 
+    def test_workspace_examples_are_documentation_only_and_credit_each_maker(self):
+        examples = json.loads((SITE / "workspace-examples.json").read_text())
+        apps = json.loads((REPO / "adapters/workbenches.json").read_text())
+        self.assertTrue({app["name"] for app in apps}.isdisjoint(row["name"] for row in examples))
+        self.assertEqual(len({row["file"] for row in examples}), len(examples))
+        guide = (REPO / "docs/apps-many-agents.md").read_text()
+        root = SITE / "images/workspaces"
+        sources = (root / "NOTICE.txt").read_text()
+        size = 0
+        for row in examples:
+            self.assertEqual(set(row), {"name", "file", "page", "how"})
+            name, file = row["name"], row["file"]
+            self.assertEqual(row["page"], "docs/apps-many-agents.md#" + name.lower().replace(" ", "-"))
+            maker = re.search(r"^#### " + re.escape(name) + r"\n\n\[[^]]+\]\((https://github.com/[^)]+)\)", guide, re.M)
+            self.assertIsNotNone(maker, name)
+            source = re.escape(maker[1]) + "/blob/[0-9a-f]{40}/[^\n]+"
+            data = (root / file).read_bytes()
+            size += len(data)
+            self.assertRegex(sources, re.escape(name + " (" + file) + r", [^)]+\)\n" + source + "\nSHA-256 " + hashlib.sha256(data).hexdigest())
+        self.assertLess(size, 20_000)
+
     def test_provider_guide_uses_registered_adapter_marks(self):
         guide = PAGES["/docs/providers"].source
         registry = json.loads((REPO / "adapters/agents.json").read_text())
         entries = {one["id"]: one for one in registry}
         marks = {name: one["mark"] for name, one in entries.items()}
         tables = re.findall(r"<table>(.*?)</table>", guide, re.S)
+        gateways, = [one for one in tables if '<th scope="col">Gateway</th>' in one]
+        for name in ("OpenRouter", "LiteLLM"):
+            self.assertIn(f'/marks/{name.lower()}.svg', gateways)
         for heading, column in (("You have", 2), ("Tried here", 1)):
             tagged = [one for one in tables if f'<th scope="col">{heading}</th>' in one]
             self.assertEqual(len(tagged), 1, heading)

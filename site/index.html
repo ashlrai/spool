@@ -265,6 +265,11 @@
       </ol>
     </section>
 
+    <section class="beside" aria-labelledby="flywheel-title">
+      <h2 id="flywheel-title">The engineering flywheel</h2>
+      <p class="lede">Question the goal. Delete needless work. Simplify what remains. Accelerate the bottleneck. Automate what works. <a href="/docs/design#is-it-getting-better">Measure verified outcomes and repeat.</a></p>
+    </section>
+
     <section class="pool">
       <div class="beside">
         <h2>Every plan in one pool</h2>
@@ -290,12 +295,12 @@
     <section class="any">
       <div class="beside">
         <h2>Your agent works here,&nbsp;too</h2>
-        <p class="lede">Find what you use and how to connect it.</p>
+        <p class="lede">Find your tools and open their guides.</p>
       </div>
       <div class="works">
       {{works with}}
       </div>
-      <p class="yours"><a href="/docs/apps-many-agents">More agent workspaces</a>. Yours is missing? <a href="/docs/providers#connect-one-by-hand">It takes one file</a>.</p>
+      <p class="yours"><a href="/docs/apps-many-agents">Explore other workspaces</a> or <a href="/docs/providers#connect-one-by-hand">connect a coding agent</a>.</p>
       <p class="small">Names and marks belong to their owners. Spool is independent of all of them.</p>
     </section>
 
@@ -360,14 +365,10 @@
           <ol>
             <li><img src="/marks/claude-code.svg" alt="" width="64" height="64" loading="lazy"><span><b>One run.</b> Your agent sends <code>spool-7c1f09e2</code>, a stand-in for the key.</span></li>
             <li><img src="/mark.svg" alt="" width="64" height="64" loading="lazy"><span><b>One service.</b> Spool’s local proxy puts the real key in its place only for the matching destination.</span></li>
-            <li><img src="/marks/supabase.svg" alt="" width="64" height="64" loading="lazy"><span><b>A normal request.</b> Supabase receives the real key; the proxy removes an exact echo from the answer.</span></li>
+            <li><img src="/marks/supabase.svg" alt="" width="64" height="64" loading="lazy"><span><b>A normal request.</b> Supabase receives the key. The proxy removes an exact echo from the reply.</span></li>
           </ol>
-          <figcaption class="small">The agent can use the key’s authority during the run.</figcaption>
+          <figcaption class="small">The agent can use the key’s authority during the run. <a href="/docs/vault">See vault limits</a>.</figcaption>
         </figure>
-        <div class="key-boundary">
-          <h3>Stored locally. Scoped to the run.</h3>
-          <p class="small">Keys stay in the Mac keychain or owner-only files. A vault run is not a sandbox. Other shell keys, direct sign-ins and differently encoded replies have separate limits. <a href="/docs/vault">Read what the vault protects.</a></p>
-        </div>
       </div>
     </section>
 
@@ -420,10 +421,12 @@
     <section class="audiences" id="audiences" aria-labelledby="audiences-title">
       <h2 id="audiences-title">Who Spool is for</h2>
       <ul>
+        <li><h3>AI researchers</h3>Compare models and agent workflows on shared held-out tasks and checks.</li>
+        <li><h3>Agentic engineers</h3>Test, repair and release software across your tools.</li>
+        <li><h3>Forward-deployed engineering teams</h3>Deliver client features and ERP, POS and CRM integrations with agreed checks.</li>
+        <li><h3>Enterprise and GovCon teams</h3>Modernize authorized finance, operations and sales systems with traceable changes.</li>
         <li><h3>Independent builders</h3>Small business websites, apps and internal tools.</li>
         <li id="game-development"><h3>Products and games</h3>Product development and <a href="/docs/game-development">game development</a>.</li>
-        <li><h3>Client delivery</h3>Engineering teams integrating ERP, POS and CRM systems.</li>
-        <li><h3>Enterprise software factories</h3>Public companies and GovCon building finance, operations and sales tools.</li>
       </ul>
     </section>
     <section class="contact" id="contact" aria-labelledby="contact-title">

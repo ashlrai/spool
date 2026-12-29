@@ -342,6 +342,47 @@ worker beside your usual one:
 the worker too. What goes beyond the daily amount is charged, so set a budget for the project
 there. [A limit of yours](usage.md#limits-of-your-own) can say how many calls it gets in a day.
 
+### Model gateways
+
+Each worker asks for one text answer over Chat Completions. Both were tested with
+stand-ins. Pick a model your key allows and check where the gateway sends the job.
+
+| Gateway | `--model` |
+| --- | --- |
+| [OpenRouter](https://openrouter.ai/docs/guides/routing/provider-selection) | Model ID |
+| [LiteLLM](https://docs.litellm.ai/docs/proxy/load_balancing) | Proxy alias |
+
+Check that `python3 -I worker.py --help` lists the gateway. Add these parts to
+[your pool](protocol.md#the-pool) by hand. Give the full path to `worker.py` and
+replace `MODEL_ID`. Only the key's name goes in the file. Set its value in the
+worker's environment.
+
+```json
+{
+  "groups": {"gateway": {"billing": "api", "slots": 1, "limit": 5}},
+  "resources": {
+    "gateway": {
+      "group": "gateway", "units": 1, "context_bytes": 65536, "probe": true,
+      "env": ["OPENROUTER_API_KEY"],
+      "command": ["python3", "-I", "/absolute/path/to/worker.py", "openrouter",
+                  "--allow-remote", "--model", "MODEL_ID"]
+    }
+  },
+  "actions": {"gateway": {"writer": "gateway"}}
+}
+```
+
+The `openrouter` worker calls [OpenRouter over HTTPS](https://openrouter.ai/docs/api/reference/overview).
+For LiteLLM, change `openrouter` to `litellm` and `OPENROUTER_API_KEY` to `LITELLM_API_KEY`.
+Use a [restricted virtual key](https://docs.litellm.ai/docs/proxy/virtual_keys).
+Only run this on a computer where you trust the proxy listening on `127.0.0.1`.
+It receives the key over HTTP on port 4000, or the port you give with `--port`.
+
+Both need `--allow api` even with `--all-in`. The five units above count worker
+calls. A gateway can retry with another provider. Check prices and set a spending
+limit there.
+[A probe](#check-one-worker) checks for a key without testing access, models or credit.
+
 ### Local models
 
 Spool asks the server on this computer only, without a password. That server can

@@ -227,8 +227,9 @@ describe('site pages', { concurrency: 6 }, () => {
     // macOS WebKit requires Option-Tab to include links in keyboard navigation.
     await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
     await expect(links.nth(1)).toBeFocused()
-    await expect(page.locator('.keys')).toContainText('A vault run is not a sandbox')
-    await expect(page.locator('.keys a[href="/docs/vault"]')).toHaveText('Read what the vault protects.')
+    await expect(page.locator('.keys .key-boundary')).toHaveCount(0)
+    await expect(page.locator('.keys figcaption')).toContainText('The agent can use the key’s authority during the run.')
+    await expect(page.locator('.keys figcaption a[href="/docs/vault"]')).toHaveText('See vault limits')
   }))
 
   for (const [width, height] of [[320, 568], [375, 548], [390, 664], [430, 932], [844, 390], [820, 1180]]) {
@@ -278,6 +279,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.phone-back')).toHaveAttribute('aria-hidden', 'true')
     assert.deepEqual(await tabs.locator('button span').allTextContents(), ['Home', 'Inbox', 'Jobs', 'Usage', 'Leader'])
     await expect(tabs.locator('button svg')).toHaveCount(5)
+    await expect(phone).toHaveCSS('transform', 'none')
     const dock = () => tabs.evaluate(el => el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top)
     const top = await dock()
     for (const name of ['Inbox', 'Jobs', 'Usage', 'Leader', 'Home']) {
@@ -301,6 +303,66 @@ describe('site pages', { concurrency: 6 }, () => {
       return rear.left >= 0 && rear.left < front.left && front.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth
     }))
   }))
+
+  test('The iPhone illustration has five controls, a raised camera panel and no extra tab stops', () => withPage({
+    viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: 'reduce',
+  }, async page => {
+    const frame = page.locator('.phone-device'), rear = page.locator('.phone-back')
+    await frame.scrollIntoViewIfNeeded()
+    await expect(frame.locator('.phone-controls')).toHaveAttribute('aria-hidden', 'true')
+    await expect(rear.locator('.phone-lenses i')).toHaveCount(3)
+    await expect(rear.locator('.phone-flash, .phone-mic, .phone-depth')).toHaveCount(3)
+    await expect(page.locator('.phone-controls :is([tabindex], button, a)')).toHaveCount(0)
+    await expect(frame.locator('.phone-motion')).toBeHidden()
+    const controls = await frame.locator('.phone-controls').evaluate(group => {
+      const frame = group.getBoundingClientRect()
+      return [...group.children].map(button => {
+        const box = button.getBoundingClientRect()
+        return [button.className, box.left < frame.left ? 'left' : 'right', Math.round((box.top - frame.top) * 1000 / frame.height)]
+      })
+    })
+    assert.deepEqual(controls, [
+      ['phone-action', 'left', 185], ['volume-up', 'left', 260], ['volume-down', 'left', 350],
+      ['phone-side', 'right', 285], ['phone-shutter', 'right', 610],
+    ])
+    assert.ok(await rear.evaluate(el => {
+      const panel = el.querySelector('.phone-lenses')
+      const [upper, lower, third] = panel.querySelectorAll('i')
+      return panel.offsetWidth > .9 * el.offsetWidth && upper.offsetLeft === lower.offsetLeft &&
+        third.offsetLeft > upper.offsetLeft && upper.offsetTop < third.offsetTop && third.offsetTop < lower.offsetTop
+    }))
+    assert.equal(await page.locator('.phone-stage').evaluate(el => el.getAnimations({ subtree: true }).length), 0)
+  }))
+
+  test('The iPhone turns once inside the narrow viewport and settles before the next visit', () => withPage({
+    viewport: { width: 280, height: 670 }, hasTouch: true, isMobile: true,
+  }, async page => {
+    const frame = page.locator('.phone-device')
+    await frame.scrollIntoViewIfNeeded()
+    await expect(page.locator('.phone-stage')).toHaveClass(/revealed/)
+    await expect.poll(() => page.evaluate(() => window.turns)).toBe(1)
+    await expect(frame).toHaveCSS('transform', 'none')
+    assert.equal(await page.evaluate(() => window.extraWidth), 0)
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+    await expect(frame).not.toBeInViewport()
+    await frame.scrollIntoViewIfNeeded()
+    await expect(frame.locator('.phone-motion')).toHaveClass(/running/)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect(frame.locator('.phone-motion')).toBeHidden()
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect(frame.locator('.phone-motion')).toHaveClass(/running/)
+    await expect(frame).toHaveCSS('animation-name', 'none')
+    assert.equal(await page.evaluate(() => window.turns), 1)
+  }, `window.turns = window.extraWidth = 0
+      document.addEventListener('animationstart', event => {
+        if (event.animationName !== 'phone-turn') return
+        window.turns++
+        function measure() {
+          window.extraWidth = Math.max(window.extraWidth, document.documentElement.scrollWidth - innerWidth)
+          if (getComputedStyle(event.target).transform !== 'none') requestAnimationFrame(measure)
+        }
+        measure()
+      })`))
 
   test('The phone demo moves four counted groups only while visible, and can be paused', () => withPage({
     viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
@@ -931,6 +993,7 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
     assert.ok(!loaded.includes('logos.svg'), 'load individual marks, not the entire vector sheet')
     assert.ok(!loaded.some(name => name.startsWith('images/workshop/')), loaded.join())
+    assert.ok(!loaded.some(name => name.startsWith('images/workspaces/')), loaded.join())
     assert.ok(!loaded.some(name => /^(phone-preview\.|images\/phone)/.test(name)), loaded.join())
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
@@ -1039,8 +1102,13 @@ describe('site pages', { concurrency: 6 }, () => {
   for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Game development guide is readable from the homepage at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, reducedMotion: 'reduce', javaScriptEnabled: false }, async page => {
     const section = page.locator('#audiences')
     await expect(section.getByRole('heading', { name: 'Who Spool is for' })).toBeVisible()
-    await expect(section.getByRole('listitem')).toHaveCount(4)
-    await expect(section.getByRole('heading', { name: 'Products and games' })).toBeVisible()
+    await expect(section.getByRole('listitem')).toHaveCount(6)
+    for (const name of ['AI researchers', 'Agentic engineers', 'Forward-deployed engineering teams', 'Enterprise and GovCon teams', 'Independent builders', 'Products and games']) {
+      await expect(section.getByRole('heading', { name, exact: true })).toBeVisible()
+    }
+    const flywheel = page.getByRole('region', { name: 'The engineering flywheel' })
+    await expect(flywheel.getByRole('link', { name: 'Measure verified outcomes and repeat.' })).toHaveAttribute('href', '/docs/design#is-it-getting-better')
+    assert.ok(await flywheel.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
     assert.ok(await section.evaluate(el => el.previousElementSibling.classList.contains('help') && el.nextElementSibling.id === 'contact'))
     const guide = section.locator('#game-development').getByRole('link', { name: 'game development' })
     await guide.scrollIntoViewIfNeeded()
@@ -1188,17 +1256,77 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(box.locator('code')).not.toBeEmpty()
   }, `Object.defineProperty(navigator,'clipboard',{value:undefined})`))
 
+  test('Workspace links distinguish recognized folders from independent tools without scripts', () => withPage({
+    viewport: { width: 320, height: 640 }, javaScriptEnabled: false, hasTouch: true,
+  }, async page => {
+    const recognized = page.getByRole('list', { name: 'Apps for many agents' })
+    const examples = page.getByRole('list', { name: 'More agent tools' })
+    await expect(recognized.getByRole('link')).toHaveCount(4)
+    await expect(page.getByText('Guides only. These apps run independently of Spool.')).toBeVisible()
+    const tools = JSON.parse(readFileSync(at('workspace-examples.json')))
+    await expect(examples.getByRole('link')).toHaveCount(tools.length)
+    for (const { name, how, page: target } of tools) {
+      const link = examples.getByRole('link', { name, exact: true })
+      await expect(link).toHaveAccessibleDescription(how)
+      await expect(link).toHaveAttribute('href', '/' + target.replace('.md', ''))
+      await expect(link.locator('.work-tip')).toBeHidden()
+      const box = await link.boundingBox()
+      assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 320, name)
+    }
+    await recognized.getByRole('link').last().focus()
+    await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await expect(examples.getByRole('link').first()).toBeFocused()
+    await examples.getByRole('link', { name: 'Jean' }).tap()
+    await expect(page).toHaveURL(/\/docs\/apps-many-agents#jean$/)
+    await expect(page.locator('#jean')).toBeInViewport()
+  }))
+
+  for (const reducedMotion of ['no-preference', 'reduce']) test(`Logo grids enter once with ${reducedMotion} motion`, () => withPage({
+    viewport: { width: 390, height: 844 }, reducedMotion,
+  }, async page => {
+    const marks = page.locator('.works .examples img')
+    const show = () => marks.first().evaluate(img => img.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    await show()
+    await expect.poll(() => marks.evaluateAll(all => all.every(img => img.naturalWidth > 0))).toBe(true)
+    const starts = () => page.evaluate(() => window.toolStarts.length)
+    const count = reducedMotion === 'reduce' ? 0 : await marks.count()
+    await expect.poll(starts).toBe(count)
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+    await expect(marks.first()).not.toBeInViewport()
+    await show()
+    await expect(marks.first()).toBeInViewport()
+    await page.waitForTimeout(550)
+    assert.equal(await starts(), count)
+    await expect(marks.first()).toHaveCSS('opacity', '1')
+    if (reducedMotion === 'no-preference') {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await expect.poll(() => marks.evaluateAll(rows => rows.every(img => !img.getAnimations().length))).toBe(true)
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      assert.equal(await starts(), count)
+    }
+  }, `window.toolStarts = []
+      const animate = Element.prototype.animate
+      Element.prototype.animate = function (...args) {
+        const motion = animate.apply(this, args)
+        if (this.matches('.examples img') && motion.id === 'tool-in') window.toolStarts.push(motion)
+        return motion
+      }`))
+
   for (const [width, colorScheme, chatColumns, placeColumns] of [
-    [320, 'light', 1, 1], [360, 'light', 2, 2], [390, 'dark', 2, 2],
-    [1024, 'light', 3, 2], [1280, 'dark', 3, 4], [1440, 'light', 3, 4],
+    [320, 'light', 2, 2], [360, 'light', 2, 2], [390, 'dark', 2, 2],
+    [480, 'dark', 2, 2], [736, 'light', 3, 3], [1024, 'light', 3, 3],
+    [1280, 'dark', 3, 4], [1440, 'light', 3, 4],
   ]) test(`Chat and compute guides work without hover at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false }, async page => {
     const group = name => page.locator('.works section').filter({ has: page.getByRole('heading', { name, exact: true }) })
     const chat = group('Chat'), places = group('Where it runs')
     const model = await group('Models').locator('img').first().boundingBox()
     await expect(places.getByRole('link', { name: /^Claude Cloud/ })).toHaveCount(1)
     await expect(chat.locator('p')).toContainText('You choose whether it can start jobs or ask the leader.')
-    await expect(places.locator('p')).toContainText('Queue, run and check.')
-    await expect(places.locator('p')).toContainText('Keep Spool online for the queue and checks. A hosted Spool factory is planned.')
+    await expect(places.locator('p').first()).toContainText('Keep Spool online for the queue and checks.')
+    await expect(places.locator('p').last()).toContainText('Spool only reads saved Colab settings.')
+    await expect(places.locator('.hosts a')).toHaveCount(8)
+    await expect(places.locator('.guides')).toContainText('Colab GPUs')
+    await expect(places.locator('.guides')).toContainText('Session reports')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8').replaceAll('`', '')
     for (const [section, columns] of [[chat, chatColumns], [places, placeColumns]]) {
       const links = section.getByRole('link')
@@ -1210,14 +1338,15 @@ describe('site pages', { concurrency: 6 }, () => {
           name: label.toString(), left: icon.left, lines: label.getClientRects().length,
           tip: tip.textContent, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
           fits: a.scrollWidth <= a.clientWidth + 1 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth + 1
-            && text.height > 0 && text.top >= icon.bottom && text.bottom <= box.bottom && getComputedStyle(tip).opacity === '1',
+            && box.width >= 44 && text.height === 0 && tip.hidden && a.getAttribute('aria-describedby') === tip.id,
         }
       }))
       assert.equal(cards[0].left, model.x, 'Marks line up with the model providers')
       assert.equal(new Set(cards.map(card => card.left)).size, columns)
       for (const { name, tip, mark, target, fits, lines } of cards) {
         assert.equal(lines, 1, name)
-        assert.ok(fits, name + ' must fit a tap target with its explanation visible')
+        assert.ok(fits, name + ' must fit a tap target without a visible caption')
+        await expect(section.getByRole('link', { name, exact: true })).toHaveAccessibleDescription(tip)
         assert.ok(plain.includes('- ' + name + ': ' + tip), name)
         assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
         const [file, id] = target.split('#')

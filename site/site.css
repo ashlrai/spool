@@ -212,27 +212,29 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .works h3, .audiences h3 {margin: 0 0 8px; font-size: 21px; line-height: 1.3}
 .works p {margin: 0; color: var(--soft); font-size: 15px}
 .works ul {position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); gap: 2px 8px; align-content: start; margin: -8px 0 0 -12px; padding: 0 0 44px; list-style: none}
-.works a {display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px; color: inherit; font-size: 16px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background .15s}
-.works img {width: 24px; height: 24px; object-fit: contain; transition: transform .25s}
+.works a {display: flex; align-items: center; min-height: 44px; gap: 12px; padding: 8px 12px; border-radius: 10px; color: inherit; font-size: 16px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background .15s}
+.works img {flex: none; width: 24px; height: 24px; object-fit: contain; transition: transform .25s}
 .works a .work-tip {position: absolute; right: 0; bottom: 6px; left: 12px; color: var(--soft); font-size: 15px; font-weight: 400; opacity: 0; white-space: normal; pointer-events: none; transition: opacity .15s}
 .works a:hover, .works a:focus-visible {background: var(--wash)}
-.works a:hover img, .works a:focus-visible img {transform: scale(1.18)}
 .works a:hover .work-tip, .works a:focus-visible .work-tip {opacity: 1}
-.works ul:hover a:focus-visible:not(:hover,.resource) .work-tip {opacity: 0}
-.works a.persistent-agent, .works a.grok-family {min-height: 44px; white-space: normal}
-.works a.grok-family {min-width: 0; white-space: nowrap}
-.works a.persistent-agent img, .works a.grok-family img {flex: none}
-/* Always show what a chat or a computer can do, also on touch screens. */
-.works ul:has(.resource) {grid-template-columns: repeat(auto-fit, minmax(min(100%, max(10.5rem, var(--column, 28%))), 1fr)); row-gap: 8px; padding: 0}
-@media (max-width: 374px) {.works ul:has(.resource) {margin-right: -12px}}
-.works section:has(.resource) p {text-wrap: balance}
-.works section:has(.place) {--column: 40%}
-@media (min-width: 1152px), (min-width: 768px) and (max-width: 900px) {.works section:has(.place) {--column: 22%}}
-.works section:has(.place) p {white-space: pre-line}
-.works section:has(.place) p::first-line {color: var(--dye); font-weight: 600; line-height: 2}
-.works a.resource {display: grid; grid-template-columns: 24px 1fr; align-content: start; row-gap: 4px; height: 100%; white-space: normal; overflow-wrap: anywhere; container-type: inline-size}
-.works .resource .work-tip {display: block; position: static; grid-column: 1/-1; font-size: 14px; line-height: 1.4; text-wrap: balance; opacity: 1}
-@container (min-width: 11rem) {.works .resource .work-tip {grid-column: 2}}
+.works ul:hover a:focus-visible:not(:hover) .work-tip {opacity: 0}
+.works a.persistent-agent {white-space: normal}
+.works a.grok-family {min-width: 0}
+.works h4 {font-size: 16px; margin: 0 0 4px}
+.works ul.compact {grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); padding-bottom: 0}
+.works .compact a {gap: 9px; padding-right: 4px; white-space: normal}
+.works .compact img:is([src$="/orca.svg"], [src$="/parallel-code.svg"]) {background: #101828; border-radius: 6px; padding: 3px}
+@media (min-width: 1120px), (min-width: 780px) and (max-width: 900px) {
+  .works ul.compact {grid-template-columns: repeat(4, minmax(0, 1fr))}
+  .works ul.chat {grid-template-columns: repeat(3, minmax(0, 1fr))}
+}
+@media (max-width: 389px) {
+  .works ul.compact {grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); margin-right: -10px; column-gap: 2px}
+  .works .compact a {padding-right: 1px; font-size: 14px; gap: 7px; letter-spacing: -.02em}
+}
+@media (prefers-reduced-motion: no-preference) {
+  .works a:hover img, .works a:focus-visible img {transform: scale(1.18)}
+}
 .yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
 
@@ -332,8 +334,6 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .keys li img {flex: 0 0 auto; width: 104px; height: 104px; padding: 22px; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
 .keys figure {margin: 0}
 .keys figcaption {margin-top: 16px}
-.key-boundary {padding: 16px 20px; border-left: 3px solid var(--behind); border-radius: 0 12px 12px 0; background: var(--wash)}
-.key-boundary h3 {margin: 0 0 6px; font-size: 18px; line-height: 1.35}
 
 .get {padding-inline: var(--edge)}
 .installer {min-width: 0; padding: clamp(16px, 2vw, 24px); border: 1.5px solid var(--line); border-radius: 20px}
@@ -422,8 +422,6 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .works a .work-tip {display: none}
   .works a {gap: 10px; padding: 8px 6px 8px 12px; font-size: 15px}
   .works section:first-child ul {grid-template-columns: repeat(auto-fill, minmax(170px, 1fr))}
-  .works section:first-child a {min-height: 44px}
-  .works section:first-child img {flex: none}
   .drawn {margin-top: 36px}
   .pool .drawn + .beside {margin-top: 72px}
   .ways {gap: 44px; margin-top: 32px}

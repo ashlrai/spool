@@ -10,6 +10,8 @@
     {"name": "Mistral", "mark": "mistral", "how": "Local model example in Ollama: `mistral-small3.2`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
     {"name": "Gemma", "mark": "gemma", "how": "Local model example in Ollama: `gemma3`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
     {"name": "Nemotron", "mark": "ollama", "how": "NVIDIA Nemotron example in Ollama: `nemotron-3.5-lightning`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
+    {"name": "OpenRouter", "mark": "openrouter", "how": "Pick a model by ID. OpenRouter routes the request. API charges may apply.", "page": "docs/providers.md#model-gateways"},
+    {"name": "LiteLLM", "mark": "litellm", "how": "Use a model alias and virtual key on your local proxy. API charges may apply.", "page": "docs/providers.md#model-gateways"},
     {"name": "Ollama", "mark": "ollama", "how": "Any model you have at home. `spool init my-pool --model NAME`", "page": "docs/providers.md#local-models"},
     {"name": "LM Studio", "mark": "lmstudio", "how": "Any model it serves on your computer. `spool init my-pool --model NAME --port PORT`", "page": "docs/providers.md#choose-the-accounts"},
     {"name": "vLLM", "mark": "vllm", "how": "Any model it serves on your computer. `spool init my-pool --model NAME --port PORT`", "page": "docs/providers.md#choose-the-accounts"}

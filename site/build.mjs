@@ -169,7 +169,9 @@ function toHtml(file) {
       const column = file !== 'docs/providers.md' ? -1 : labels === 'Agent|Name|Tried here' ? 1 : labels === 'You have|--track|--connect|It also needs' ? 2 : -1
       const mark = cells => {
         const id = cells[column]?.find(node => node.type === 'code')?.text
-        const found = id && table.find(one => one.id === id)?.mark
+        const found = file === 'docs/providers.md' && labels === 'Gateway|--model'
+          ? others.models.find(one => one.name === plain(cells[0]))?.mark
+          : id && table.find(one => one.id === id)?.mark
         return found ? logo(found) + ' ' : ''
       }
       return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td', mark(cells))).join('')}</tbody></table></div>`
@@ -256,6 +258,11 @@ const done = rows => rows.filter(({ kind, tried }) => !kind || tried).length
 const receipts = persistentReceipts(read('docs/persistent-agents.md'), table.filter(({ kind }) => kind === 'persistent').map(({ name }) => name), REPO)
 // These are distinct connections in the same renamed product family, not new adapter IDs.
 const grokLabels = { grok: 'Grok Build TUI', cursor: 'Grok Build ACP' }
+// The workbench registry also drives the app's path recognition. Keep guide-only
+// examples in the site so they cannot register a new workspace or worker.
+const workspaces = JSON.parse(read('adapters/workbenches.json'))
+const examples = JSON.parse(read('site/workspace-examples.json'))
+const hosts = new Set(['Mac', 'Linux', 'Windows', 'Hosted agents', 'Claude Cloud', 'Codex Cloud', 'Grok Cloud', 'Devin Cloud'])
 const works = [
   ['Coding agents', `Spool starts them on your computer, gives each one a job and checks what comes back. ${done(agents)} of these have finished jobs here. The others start the way their makers document.`,
     agents.map(({ id, name, mark, kind, tried }) => ({ name: Object.hasOwn(grokLabels, id) ? grokLabels[id] : name, mark, grokFamily: Object.hasOwn(grokLabels, id), former: id === 'cursor' ? 'Formerly Cursor.' : '', ...kind ? {
@@ -263,11 +270,13 @@ const works = [
     } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: 'docs/providers.md#choose-the-accounts' } }))],
   ['Persistent agents', `${alone.length} persistent agents listed. ${alone.filter(({ name }) => receipts.has(name)).length} have a contribution recorded here.`,
     alone.map(({ name, mark, needs }) => ({ name, mark, status: receipts.has(name) ? 'Contribution recorded' : 'Contribution not yet recorded', how: `${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
-  ['Apps for many agents', 'Come as you are. Spool goes on from the workspaces you have there.',
-    JSON.parse(read('adapters/workbenches.json')).map(({ name, mark, folder }) => ({ name, mark, how: `Connect an agent with one of its workspaces as the project. They are in \`${folder}\`.`, page: 'docs/providers.md#go-on-from-another-app' }))],
+  ['Apps for many agents', 'Spool recognizes these workspace folders. Continue from the commits in a project.',
+    workspaces.map(({ name, mark, folder }) => ({ name, mark, how: `Choose a project in \`${folder}\` and connect a coding agent.`, page: 'docs/apps-many-agents.md#recognized-workspaces' })), 'workspaces'],
+  ['More agent tools', 'Guides only. These apps run independently of Spool.', examples, 'examples'],
   ['Models', 'With a key, with a plan, or at home without either. DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
-  ['Chat', 'Pair a private chat to check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'resource'],
-  ['Where it runs', 'Queue, run and check.\nUse spare capacity on your computers or authorize a cloud worker. Check your plan. Keep Spool online for the queue and checks. A hosted Spool factory is planned.', others.places, 'resource place'],
+  ['Chat', 'Pair a private chat to check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
+  ['Where it runs', 'Run on your computers or authorize a cloud worker. Keep Spool online for the queue and checks.', others.places.filter(row => hosts.has(row.name)), 'hosts'],
+  ['Related guides', 'Ollama can use compatible NVIDIA GPUs. Spool only reads saved Colab settings.', others.places.filter(row => !hosts.has(row.name)), 'guides'],
 ]
 // The app says which marks have one color. Those turn white in the dark.
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
@@ -279,18 +288,30 @@ const logo = mark => {
 }
 // The example vault diagram needs one mark outside the provider cards.
 write('marks/supabase.svg', read('desktop/public/brands/supabase.svg'))
-const worksRow = ({ name, mark, how, page, grokFamily, former }, className) => {
-  const [file, part] = page.split('#')
-  const kind = grokFamily ? 'grok-family' : className
-  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${kind ? ` class="${kind}"` : ''}${former ? ` aria-description="${safe(former)}"` : ''}>${logo(mark)}${safe(name)}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
+function worksRow({ name, mark, file, how, page, grokFamily, former }, kind, index) {
+  const css = grokFamily ? ' class="grok-family"' : kind === 'persistent' ? ' class="persistent-agent"' : ''
+  const compact = kind && kind !== 'persistent'
+  const id = compact ? `${kind}-guide-${index}` : ''
+  const description = id ? ` aria-describedby="${id}"` : former ? ` aria-description="${safe(former)}"` : ''
+  const tip = id ? ` id="${id}" hidden` : ''
+  const icon = file ? `<img src="/images/workspaces/${file}" alt="" width="24" height="24" loading="lazy">` : logo(mark)
+  return `<li><a href="${place(page, '')}"${css}${description}>${icon}${safe(name)}<span class="work-tip"${tip}>${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
 }
 // The homepage groups persistent agents by what they are. The guide and llms.txt keep
 // the separate evidence of which agents contributed; a place here is not that claim.
 const persistentHome = 'One shared list of work, even when an agent lives in its own app. Each joins in the way its maker supports.'
-facts['works with'] = works.map(([name, about, rows, className]) => {
+const sections = []
+for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
-  return `<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}</p></div><ul>${rows.map(row => worksRow(row, persistent ? 'persistent-agent' : className)).join('')}</ul></section>`
-}).join('\n      ')
+  const subhead = kind === 'examples' || kind === 'guides'
+  const heading = subhead ? 'h4' : 'h3'
+  const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
+  const links = rows.map((row, i) => worksRow(row, persistent ? 'persistent' : kind, i)).join('')
+  const group = `<div><${heading}>${name}</${heading}><p>${persistent ? persistentHome : about}</p></div><ul${list}>${links}</ul>`
+  if (!subhead) sections.push([])
+  sections.at(-1).push(group)
+}
+facts['works with'] = sections.map(groups => `<section>${groups.join('')}</section>`).join('\n      ')
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */

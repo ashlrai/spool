@@ -4,8 +4,9 @@
 .doc h1 {margin-bottom: 30px; font-size: clamp(42px, 5.3vw, 80px)}
 .doc h2, .doc h3 {margin: 58px 0 14px; font: 650 28px/1.25 system-ui, sans-serif; letter-spacing: -.012em; scroll-margin-top: 24px}
 .doc h3 {margin-top: 38px; font-size: 20px; letter-spacing: 0}
-.doc h2 a, .doc h3 a {text-decoration: none}
-.doc h2 a:hover, .doc h3 a:hover {text-decoration: underline; text-decoration-thickness: 2px; text-decoration-color: var(--behind)}
+.doc h4 {margin: 26px 0 6px; font-size: 18px; line-height: 1.35; scroll-margin-top: 24px}
+.doc h2 a, .doc h3 a, .doc h4 a {text-decoration: none}
+.doc h2 a:hover, .doc h3 a:hover, .doc h4 a:hover {text-decoration: underline; text-decoration-thickness: 2px; text-decoration-color: var(--behind)}
 /* A version stands farther from the next than its own parts from each other. */
 .doc h2 ~ h2:has(time) {margin-top: 96px}
 .doc time {margin-left: .4em; color: var(--soft); font-size: 17px; font-weight: 400; letter-spacing: 0}
@@ -27,7 +28,7 @@
 .doc th, .doc td {padding: 9px 22px 9px 0}
 .doc td:nth-child(n) {min-width: 7em; color: inherit}
 .doc table code {overflow-wrap: normal}
-.doc td > img {vertical-align: middle; object-fit: contain; margin-right: 6px}
+.doc td > img {display: inline-block; vertical-align: middle; object-fit: contain; margin-right: 6px}
 .doc picture {display: block; margin: 8px 0 28px}
 .doc picture img {display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px}
 /* The window of the app, so that the text keeps its place while the picture loads. */

@@ -32,6 +32,7 @@ export const brandTones = {
   opencode: 'mono',
   windsurf: 'mono',
   openrouter: 'mono',
+  litellm: 'mono',
   cline: 'mono',
   kilocode: 'mono',
   kiro: 'color',

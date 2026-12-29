@@ -59,6 +59,8 @@ test('names, workers, models and usage windows share an explicit brand catalog',
     zai: ['Z.ai', 'GLM Lite subscription', 'glm-week', 'glm-5.3-flashx'],
     qwen: ['studio-qwen', 'mlx-community/Qwen3.5-4B', 'peer-1-qwen'],
     lmstudio: ['LM Studio'],
+    openrouter: ['OpenRouter', 'Open Router'],
+    litellm: ['LiteLLM', 'LiteLLM Proxy'],
     ollama: ['studio-ollama'],
     meta: ['llama3.2:8b'],
     instinct: ['Instinct'],
@@ -113,7 +115,7 @@ test('all declared marks are local, attributed, and contain only static SVG geom
     assert.ok(notice.includes(name), name)
     const svg = read(name)
     assert.ok(svg.length < 20_000)
-    assert.match(svg, /^<svg [^>]*viewBox="0 0 (?:24 24|64 64|256 [1-5]\d\d)"/)
+    assert.match(svg, /^<svg [^>]*viewBox="0 0 (?:24 24|64 64|256 [1-5]\d\d|372\.14 371\.53)"/)
     assert.match(svg, /<(?:path|rect) /)
     if (tone === 'mono') {
       const fills = new Set(Array.from(svg.matchAll(/\bfill="([^"]+)"/g), m => m[1]))
