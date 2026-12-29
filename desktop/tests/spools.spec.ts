@@ -97,9 +97,11 @@ test('Usage opens with the allowance that is gone first',async({page})=>{
 })
 
 test('each allowance says when it starts over and whether it lasts until then',async({page})=>{
-  const {rack}=await usage(page,'light',row=>({windows:{
-    'claude-short':row(4210,2.2),'claude-week':row(7205,60),fable:row(0,60),'codex-primary':row(3000,100),'google-short':row(1000,4.9),
-    'openai-grant':row(8300,12*24),own:{...row(0,36),observed_at:null,observed_remaining_bps:null,kind:'periodic',seconds:4*86400,limit:120,used:90,remaining:30}}}))
+  const {rack}=await usage(page,'light',row=>{
+    const forecast=(r:Reading,remaining:number,seconds?:number)=>({...r,forecast:{sure:true,bps_per_hour:100,left_bps:remaining,low_bps:remaining,high_bps:remaining,...(seconds?{used_up_at:r.observed_at!+seconds}:{})}})
+    return {windows:{
+    'claude-short':forecast(row(4210,2.2),0,7100),'claude-week':forecast(row(7205,60),6000),fable:row(0,60),'codex-primary':forecast(row(3000,100),0,29*3600+40),'google-short':row(1000,4.9),
+    'openai-grant':row(8300,12*24),own:{...row(0,36),observed_at:null,observed_remaining_bps:null,kind:'periodic',seconds:4*86400,limit:120,used:90,remaining:30}}}})
   const said=(text:string)=>rack.locator('.shelf>ul>li',{hasText:text})
   // 58% went in 2h 47m, so the rest is gone before the five hours are over.
   await expect(said('42% left')).toContainText(/5 hoursResets in 2h 13m.*Window runs out in about 1h 5\dm$/)
@@ -213,13 +215,15 @@ for(const theme of ['light','dark'] as const)test('the '+theme+' rack fits narro
 test('the rack shows co-required windows without replacing an independent percentage',async({page})=>{
   const {rack}=await usage(page,'light',row=>{
     const worker=(windows:string[])=>({group:'plan',billing:'subscription',windows,remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:1}) as unknown as Snapshot['workers'][string]
-    return {windows:{'glm-short':row(10000,2),'glm-week':row(0,72), 'claude-week':row(9500,92),fable:row(10000,92),'google-week':row(485,40),'google-short':row(9707,2)},
+    return {windows:{'glm-short':{...row(10000,2),forecast:{sure:false,left_bps:9000,low_bps:9000,high_bps:10000,bps_per_hour:500}},'glm-week':row(0,72), 'claude-week':row(9500,92),fable:row(10000,92),'google-week':row(485,40),'google-short':row(9707,2)},
       workers:{glm:worker(['glm-short','glm-week']),claude:worker(['claude-week']),fable:worker(['fable','claude-week']),google:worker(['google-short','google-week'])}}
   })
   const glm=rack.locator('.shelf[data-thread=zai]>ul>li').filter({hasText:'100% left'})
   await expect(glm).toContainText('100% left')
   await expect(glm).toContainText('All routes: GLM weekly used up')
   await expect(glm).not.toContainText(/last until|runs out/)
+  await expect(glm).not.toContainText('percentage points/hour')
+  await expect(glm).not.toContainText('Forecast uncertain')
   const fable=rack.locator('.shelf[data-thread=claude]>ul>li').filter({hasText:'100% left'})
   await expect(fable).toContainText(/Also required: .*weekly 95% left/)
   const google=rack.locator('.shelf[data-thread=gemini]>ul>li').filter({hasText:'97% left'})
@@ -269,4 +273,36 @@ test('stale or future co-required readings do not prove a route blocked or avail
     await expect(line).toContainText(/All routes: .* not current/)
     await expect(line).not.toContainText(/used up|last until|runs out/)
   }
+})
+
+test('Home allowance uses the uncertain observed forecast rather than a reconstructed average',async({page})=>{
+  const {rack}=await usage(page,'light',row=>{
+    const r={...row(9500,144),forecast:{sure:false,left_bps:6278,low_bps:6278,high_bps:9500,bps_per_hour:21}}
+    const l:Limit={id:'codex-primary',name:'Weekly',state:'current',percent_left:95,read_at:r.observed_at!,resets_at:r.reset_at!,lasts_until_reset:true,tightest:true}
+    const account:Account={id:'codex',name:'Codex subscription',kind:'Subscription',maker:'OpenAI',mark:'codex',state:'ready',groups:[],workers:[],limits:[l]}
+    return {windows:{'codex-primary':r},accounts:[account]}
+  })
+  const codex=rack.locator('.shelf>ul>li',{hasText:'95% left'})
+  await expect(codex).toContainText('Forecast uncertain.')
+  await expect(codex).toContainText('0.21 percentage points/hour')
+  await expect(codex).toContainText('62.78%–95% may remain')
+  await expect(codex).not.toContainText('Window should last until reset')
+  await page.setViewportSize({width:820,height:1200})
+  const line=codex.locator('small').filter({hasText:'Forecast uncertain'})
+  expect(await line.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true)
+})
+
+for(const kind of ['missing','stale','mismatched','malformed'] as const)test('Home allowance does not infer pace from '+kind+' evidence',async({page})=>{
+  const {rack}=await usage(page,'light',row=>{
+    const r=row(9500,144),f={sure:false,left_bps:6278,low_bps:6278,high_bps:9500,bps_per_hour:21}
+    if(kind==='stale')r.valid_until=r.observed_at!-1
+    if(kind!=='missing')r.forecast=kind==='malformed'?{...f,sure:true}:f
+    const l:Limit={id:'codex-primary',name:'Weekly',state:'current',percent_left:95,read_at:r.observed_at!-(kind==='mismatched'?1:0),resets_at:r.reset_at!,lasts_until_reset:true,tightest:true}
+    const account:Account={id:'codex',name:'Codex subscription',kind:'Subscription',maker:'OpenAI',mark:'codex',state:'ready',groups:[],workers:[],limits:[l]}
+    return {windows:{'codex-primary':r},accounts:[account]}
+  })
+  const codex=rack.locator('.shelf>ul>li',{hasText:'95% left'})
+  await expect(codex).toBeVisible()
+  await expect(codex).not.toContainText('Window should last until reset')
+  await expect(codex).not.toContainText('percentage points/hour')
 })

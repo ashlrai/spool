@@ -1,6 +1,6 @@
 import { arrange, owners, type Layout, type LayoutState } from './layout'
 import { about, lastUsed, meterName, percent, readingValid, until } from './model'
-import type { Account, Limit, Snapshot } from './types'
+import type { Account, Limit, Reading, Snapshot } from './types'
 import type { App } from './useSpool'
 
 // The engine names the accounts and their limits. This is how the app puts
@@ -153,6 +153,28 @@ export function mateAllowance(a:Account,accounts:Account[]|undefined,used:boolea
   if(l.state==='old')return {number:'old',says:prefix+last+(l.read_at?', '+roughly(now-l.read_at)+' old':', age unknown')}
   return n?{number:n,says:prefix+', '+n+(used?' used':' left')}:{says:prefix+', shared limit not read'}
 }
+/** One current observed forecast, optionally bound to its unique account limit. */
+export function observedForecast(r:Reading,now:number,l?:Limit){
+  const end=r.reset_at??r.expires_at
+  if(r.kind!=='observed'||!readingValid(r,now)||r.doubt||end==null||!Number.isSafeInteger(end)||end<=now||
+    !Number.isSafeInteger(r.observed_at)||r.observed_at!<=0||r.observed_at!>now||
+    !Number.isSafeInteger(r.valid_until)||r.valid_until!<=now||
+    !Number.isSafeInteger(r.observed_remaining_bps)||r.observed_remaining_bps!<0||r.observed_remaining_bps!>10000)return null
+  if(l&&(l.state!=='current'||r.observed_at!==l.read_at||(l.resets_at??l.ends_at)!==end||r.observed_remaining_bps!/100!==l.percent_left))return null
+  const f=r.forecast
+  if(!f||typeof f!=='object')return null
+  const {sure,low_bps:low,high_bps:high,left_bps:left,bps_per_hour:rate,used_up_at:out}=f as Record<string,unknown>
+  const bps=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=10000
+  if(typeof sure!=='boolean'||!bps(low)||!bps(high)||!bps(left)||low>left||left>high||sure&&high-low>1000||
+    typeof rate!=='number'||!Number.isSafeInteger(rate)||rate<0||
+    out!=null&&(typeof out!=='number'||!Number.isSafeInteger(out)||out<=now||out>end))return null
+  if(l&&(l.runs_out_at?out!==l.runs_out_at||l.lasts_until_reset===true:out!=null||l.lasts_until_reset!==true))return null
+  return {sure,low,high,rate,out:typeof out==='number'?out:null}
+}
+export const forecastPace=(f:NonNullable<ReturnType<typeof observedForecast>>)=>'Estimated pace '+(f.rate/100).toLocaleString('en-US',{maximumFractionDigits:2})+' percentage points/hour.'
+export const uncertainForecast=(f:NonNullable<ReturnType<typeof observedForecast>>,reset:boolean)=>
+  'Forecast uncertain. '+forecastPace(f)+' '+(f.low===f.high?percent(f.low/100):percent(f.low/100)+'–'+percent(f.high/100))+' may remain '+(reset?'at reset.':'at expiry.')
+
 type Glance={known?:string;word?:string;number?:string;time?:string}
 /** A worker's declared windows are jointly required. The number on any one of
  * them remains its own reading; it is not the percentage of a callable route. */

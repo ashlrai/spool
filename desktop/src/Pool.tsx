@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Ellipsis, type LucideIcon } from 'lucide-react'
-import { creditDollars, share, windowContext, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, reading, appearanceResting, roughly, said, spoken, tightest, mood } from './accounts'
+import { creditDollars, share, windowContext, observedForecast, forecastPace, uncertainForecast, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, reading, appearanceResting, roughly, said, spoken, tightest, mood } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
-import { count, duration, formatNum, jobName, jobsOf, percent, readingValid, staleQueue, workerName, workerState } from './model'
+import { count, duration, formatNum, jobName, jobsOf, readingValid, staleQueue, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { outsideOf } from './Outside'
 import { useReportedFacts } from './ReportedFacts'
@@ -27,19 +27,9 @@ function forecastWords(s:Snapshot,l:Limit,now:number):string|undefined{
     l.lasts_until_reset?'At this window’s pace it lasts until then.':unknown
   // Counted windows retain their own estimate. Only direct observed receipts supply a measured rate/range here.
   if(r.kind!=='observed')return headline
-  if(!Number.isSafeInteger(r.observed_at)||r.observed_at!<=0||r.observed_at!>now||r.observed_at!==l.read_at||
-    !Number.isSafeInteger(r.valid_until)||r.valid_until!<=now||(r.reset_at??r.expires_at)!==end||
-    !Number.isSafeInteger(r.observed_remaining_bps)||r.observed_remaining_bps!<0||r.observed_remaining_bps!>10000||r.observed_remaining_bps!/100!==l.percent_left)return unknown
-  const f=r.forecast
-  if(!f||typeof f!=='object')return unknown
-  const {sure,low_bps:low,high_bps:high,left_bps:left,bps_per_hour:rate,used_up_at:out}=f as Record<string,unknown>
-  const bps=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=10000
-  if(typeof sure!=='boolean'||!bps(low)||!bps(high)||!bps(left)||low>left||left>high||sure&&high-low>1000||
-    typeof rate!=='number'||!Number.isSafeInteger(rate)||rate<0||
-    (l.runs_out_at?out!==l.runs_out_at:out!=null||l.lasts_until_reset!==true))return unknown
-  const pace='Estimated pace '+(rate/100).toLocaleString('en-US',{maximumFractionDigits:2})+' percentage points/hour.'
-  if(sure)return headline+' '+pace
-  return 'Forecast uncertain. '+pace+' '+(low===high?percent(low/100):percent(low/100)+'–'+percent(high/100))+' may remain '+(l.resets_at?'at reset.':'at expiry.')
+  const f=observedForecast(r,now,l)
+  if(!f)return unknown
+  return f.sure?headline+' '+forecastPace(f):uncertainForecast(f,!!l.resets_at)
 }
 
 /** Without what its group and its mark already say. */
