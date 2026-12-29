@@ -3,6 +3,19 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.54 (2026-12-29)
+
+Spool makes resource activity clearer and desktop checks easier to repair.
+
+### Repaired
+
+- Keep rich resource tooltips beside the sidebar when there is room, so neighboring account rows stay reachable.
+- Use the actual persistent-agent marks in activity evidence, distinguish blocked Messages readings, and separate recent queue work from landed changes.
+- Explain when a staged desktop update can apply without changing the existing restart conditions.
+- Keep compact assertion locations in verification failure evidence while preserving every test and gate.
+- Improve the mobile overnight graph for easier reading of verified work.
+- Clarify which installations can update from verified GitHub releases in the release notes.
+
 ## v0.1.53 (2026-12-29)
 
 Spool distinguishes what is waiting, what is blocked, and what its resource readings can prove.
