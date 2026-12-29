@@ -547,12 +547,13 @@ def draft(tag, sha, target):
     tickets = {zipfile.Path(app, "Spool.app/Contents/CodeResources").exists() for app in output.glob("*.app.zip")}
     require(len(tickets) == 1, "Only one of the two Mac apps is notarized.")
     mac = ("Apple notarized its Mac apps, and the Mac command lines carry the same Developer ID signature. It has no"
-           if tickets == {True} else "It has no Developer ID notarization,")
+           if tickets == {True} else "It has no Developer ID notarization or")
     notes = (
         f"Built from {REPO}@{sha}.\n\n"
         f"[Verify the downloads](https://github.com/{REPO}/blob/{sha}/docs/releases.md) "
         f"before installing. This build has GitHub provenance. {mac} "
-        "Authenticode signature or in-app update channel."
+        "Authenticode signature. Spool can update supported installations from verified GitHub releases. "
+        f"[Update requirements](https://github.com/{REPO}/blob/{sha}/docs/releases.md#keep-spool-up-to-date)."
     )
     try:
         run("gh", "release", "create", tag, "--repo", REPO, "--draft",
