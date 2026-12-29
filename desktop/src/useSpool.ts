@@ -124,6 +124,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [pendingOp,setPendingOp]=useState(false)
   const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
+  const firstRead=useRef(-1)
   const inAction=useRef(false)
   const choices=useRef<Promise<unknown>>(Promise.resolve())
   const refreshingRef=useRef(false)
@@ -314,9 +315,12 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       clearTimeout(timer)
       checking=true
       let jobs=0
-      if(!document.hidden){
+      // A WebView can start hidden; read the selected factory once even then.
+      // Afterwards hidden windows still do not poll or make live probes.
+      if(!document.hidden||(!latest.current&&firstRead.current!==epoch.current)){
+        firstRead.current=epoch.current
         jobs=await pull()??0
-        if(!done && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true,false)
+        if(!done && !document.hidden && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true,false)
       }
       checking=false
       // The engine still looks at every job there is. This keeps it at a twentieth of one processor core.
