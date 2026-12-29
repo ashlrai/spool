@@ -406,13 +406,13 @@ function Board({app}:Props){
   },[load,session])
   const {on,ready,works}=local??{}
   useEffect(()=>void load('status'),[load,on,ready,works])
-  // A read begun before work was announced cannot offer a restart, even if it
-  // arrives later. The app's announcement says nothing about other computers.
-  const spool=local?.works&&report?.spool.ready&&!report.spool.works&&report.atStart!==local
+  const mismatch=!!report&&!!app.snapshot&&app.snapshot.pool_sha256!==report.pool_sha256
+  // A read begun before a newer local announcement cannot restore old local
+  // readiness, even if it arrives later. Its remote rows belong to its pool.
+  const spool=mismatch?(local&&{...local,computers:local.computers.filter(c=>c.id==='local')}):local&&report&&report.atStart!==local
     ?{...local,computers:[...local.computers.filter(c=>c.id==='local'),...report.spool.computers.filter(c=>c.id!=='local')]}
     :report?.spool??local
   const running=busy==='run'||!!report?.maintaining
-  const mismatch=!!report&&!!app.snapshot&&app.snapshot.pool_sha256!==report.pool_sha256
   // Local status polls every 20 seconds. As with the queue, age the reading on screen.
   const problem=mismatch?'The factory changed. Reload its status before continuing.':error||
     (report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')

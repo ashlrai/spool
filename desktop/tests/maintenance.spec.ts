@@ -488,6 +488,48 @@ test('Updates withdraws Restart now when work begins for the same staged version
   expect(fixture.calls.filter(c=>['restart','work','updateItself','maintain','maintenance'].includes(c.op)||c.op==='upkeep'&&c.refresh)).toEqual([])
 })
 
+for(const change of ['withdrawn','new target','off','changed pool','changed pool ready'] as const)test('Updates keeps the newer local version receipt over a deferred fleet read: '+change,async({page,fixture})=>{
+  const [local,studio]=fixture.spool.computers
+  const old={...fixture.spool,latest:'0.2.0',ready:'0.2.0',works:false,answer:'0.2.0 is ready for the app. It starts once nobody uses the old one.',computers:[local,studio]}
+  fixture.spool=old
+  await page.clock.install()
+  await page.goto('/')
+  await tell(page,{...old,computers:[local]})
+  await visit(page,'Updates')
+  const itself=page.getByRole('region',{name:'Spool itself'}),check=button(itself,'Check for updates'),restart=button(itself,'Restart now')
+  await expect(check).toBeEnabled()
+  await expect(restart).toBeVisible()
+  let release=()=>{}
+  fixture.upkeepReply=new Promise(done=>{release=done})
+  await page.clock.fastForward(20_000)
+  await expect.poll(()=>fixture.calls.filter(c=>c.op==='upkeep').length).toBe(2)
+  await expect(check).toBeDisabled()
+  const changedPool=change.startsWith('changed pool'),newReady=change==='new target'||change==='changed pool ready'
+  const next:Renewal=newReady?{...old,latest:'0.3.0',ready:'0.3.0',answer:'0.3.0 is ready for the app. It starts once nobody uses the old one.'}
+    :change==='off'?{...old,on:false,ready:null,answer:'Spool does not update itself. You turned that off.'}
+    :{...old,ready:null,failed:'The new one could not take its place',answer:'The new one could not take its place. Try again later.'}
+  fixture.spool=next
+  const view=async()=>{
+    await expect(itself.getByRole('heading',{level:1})).toHaveText(next.answer.split('. ')[0])
+    await expect(restart).toHaveCount(newReady?1:0)
+    if(changedPool)await expect(itself).not.toContainText(studio.has)
+    else await expect(itself).toContainText(studio.has)
+  }
+  try{
+    await tell(page,{...next,computers:change==='changed pool ready'?[local,studio]:[local]})
+    if(changedPool){
+      fixture.snapshot.pool_sha256='3'.repeat(64)
+      await page.clock.fastForward(5000)
+      await expect(page.getByText('The factory changed. Reload its status before continuing.')).toBeVisible()
+    }
+    await view()
+  }finally{release()}
+  if(changedPool)await expect(button(itself,newReady?'Check for updates':'Try again')).toBeDisabled()
+  else await expect(button(itself,change==='withdrawn'?'Try again':'Check for updates')).toBeEnabled()
+  await view()
+  expect(fixture.calls.filter(c=>['restart','work','updateItself','maintain','maintenance'].includes(c.op)||c.op==='upkeep'&&c.refresh)).toEqual([])
+})
+
 test('a restart waits until nobody uses the app and nothing would be lost',async({page,fixture})=>{
   const restarts=()=>fixture.calls.filter(c=>c.op==='restart')
   const ready={...fixture.spool,latest:'0.2.0',ready:'0.2.0'}
