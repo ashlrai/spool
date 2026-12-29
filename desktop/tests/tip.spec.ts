@@ -185,3 +185,51 @@ test('neighboring resource rows switch even as the pointer crosses their childre
   await page.keyboard.press('Escape')
   await expect(tip(page)).toHaveCount(0)
 })
+
+test('rich sidebar tips stay beside the rail so the next resource remains reachable',async({page})=>{
+  await page.setViewportSize({width:1440,height:930})
+  await page.emulateMedia({reducedMotion:'reduce'})
+  const accounts=[
+    {id:'first',name:'First organization',kind:'Organization' as const,maker:'OpenAI',mark:'openai',state:'ready' as const,groups:[],workers:[],limits:[{id:'first-credit',name:'Credit',state:'current' as const,percent_left:75,dollars_left:150,dollars:200,tightest:true}],about:'It pays for calls with an API key and is not part of a subscription. A separate account can report its own usage. This synthetic explanation makes the card tall enough to miss a narrow adjacent row when only a few points are sampled.'},
+    {id:'second',name:'Second organization',kind:'Organization' as const,maker:'Anthropic',mark:'anthropic',state:'ready' as const,groups:[],workers:[],limits:[{id:'second-credit',name:'Credit',state:'current' as const,percent_left:50,dollars_left:100,dollars:200,tightest:true}]},
+  ]
+  await demo(page,{snapshot:{...calm.snapshot,workers:{},groups:{},windows:{},accounts}})
+  const rail=page.getByRole('navigation',{name:'Factory'})
+  const a=rail.getByRole('button',{name:/^First organization/}),b=rail.getByRole('button',{name:/^Second organization/})
+  await expect(a).toBeVisible()
+  // The main view can have pressable controls beside the rail. The side scorer
+  // should not instead hang a rich card over adjacent resource rows.
+  await a.evaluate(row=>{
+    // Isolate the geometry from unrelated Home content.
+    document.querySelector('main')!.style.visibility='hidden'
+    const r=row.getBoundingClientRect(),edge=row.closest('.rail')!.getBoundingClientRect().right
+    for(const [id,x,y,width,height] of [
+      ['side',edge+130,r.top-9,210,320],
+      ['above',0,r.top-330,edge+120,318],
+    ] as const){
+      const button=document.createElement('button')
+      button.className='btn';button.id='synthetic-'+id;button.textContent='Synthetic control'
+      button.style.cssText='position:fixed;z-index:19;left:'+x+'px;top:'+y+'px;width:'+width+'px;height:'+height+'px'
+      document.body.append(button)
+    }
+  })
+  await a.hover()
+  const title=tip(page).locator('.accountTip header b')
+  await expect(title).toHaveText('First organization')
+  const side=(await rail.boundingBox())!,card=(await page.locator('.tip').boundingBox())!
+  expect(await b.evaluate(row=>{
+    const r=row.getBoundingClientRect()
+    return row.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))
+  })).toBe(true)
+  expect(card.x).toBeGreaterThanOrEqual(side.x+side.width)
+  // A control covered in the main view still receives pointer events.
+  expect(await page.locator('#synthetic-side').evaluate(control=>{
+    const r=control.getBoundingClientRect(),t=document.querySelector('.tip')!.getBoundingClientRect()
+    const l=Math.max(r.left,t.left),right=Math.min(r.right,t.right),top=Math.max(r.top,t.top),bottom=Math.min(r.bottom,t.bottom)
+    return right>l&&bottom>top&&control.contains(document.elementFromPoint((l+right)/2,(top+bottom)/2))
+  })).toBe(true)
+  await b.hover()
+  await expect(title).toHaveText('Second organization')
+  await page.keyboard.press('Escape')
+  await expect(tip(page)).toHaveCount(0)
+})

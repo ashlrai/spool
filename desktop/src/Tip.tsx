@@ -173,8 +173,14 @@ function settle({at,id,x}:Shown,box:HTMLElement){
   const within=(v:number,room:number,size:number)=>Math.max(8,Math.min(v,room-8-size))
   // Something long, as a row, is explained where the pointer is.
   const cx=x!==undefined&&r.width>200?Math.max(r.left+12,Math.min(x,r.right-12)):r.left+Math.min(r.width/2,100),cy=r.top+r.height/2
+  // Resource rows share one narrow rail. A card over it can hide the next
+  // row between the sampled points, even when there is room outside the rail.
+  const rail=id&&at.matches('.rail .pool .account')?at.closest('.rail')?.getBoundingClientRect():undefined
+  const railRight=rail?Math.max(r.right,rail.right)+THREAD:null
+  const railFits=railRight!==null&&railRight+w<=innerWidth-8&&h<=innerHeight-16
+  const right=railFits?railRight:r.right+THREAD
   const places={below:[within(cx-w/2,innerWidth,w),r.bottom+THREAD],above:[within(cx-w/2,innerWidth,w),r.top-THREAD-h],
-    right:[r.right+THREAD,within(id?r.top-8:cy-h/2,innerHeight,h)],left:[r.left-THREAD-w,within(id?r.top-8:cy-h/2,innerHeight,h)]}
+    right:[right,within(id?r.top-8:cy-h/2,innerHeight,h)],left:[r.left-THREAD-w,within(id?r.top-8:cy-h/2,innerHeight,h)]}
   // What is small has its neighbors at its sides.
   const sides=(id||at.closest('.rail')&&r.width>100?['right','left','below','above']:['below','above','right','left']) as (keyof typeof places)[]
   const fits=sides.filter(s=>{const [l,t]=places[s];return l>=8&&t>=8&&l+w<=innerWidth-8&&t+h<=innerHeight-8})
@@ -183,7 +189,7 @@ function settle({at,id,x}:Shown,box:HTMLElement){
     return [.04,.27,.5,.73,.96].flatMap(u=>[.1,.5,.9].filter(v=>document.elementsFromPoint(l+w*u,t+h*v).some(e=>{const on=!box.contains(e)&&e.closest(inTheWay);return on&&!on.contains(at)}))).length
   }
   const free=fits.map(s=>[covers(s),s] as const).reduce<readonly [number,keyof typeof places]|null>((a,b)=>a&&a[0]<=b[0]?a:b,null)?.[1]
-  const before=box.dataset.side as keyof typeof places,side=last===at&&fits.includes(before)?before:free??sides[0]
+  const before=box.dataset.side as keyof typeof places,side=railFits&&fits.includes('right')?'right':last===at&&fits.includes(before)?before:free??sides[0]
   last=at
   // Its words can be copied, but never at the cost of a button that it has to cover.
   box.classList.toggle('over',covers(side)>0)
