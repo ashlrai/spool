@@ -47,6 +47,14 @@ Agents get different tasks, so a high share may only mean easy ones. To compare
 two ways of working on the same tasks, run an
 [experiment](protocol.md#compare-ways-of-working).
 
+Compare verified changes per elapsed hour, per reported token or per estimated
+dollar only for comparable work with a common check contract and measured
+denominator. Include failed attempts. Report the token samples and coverage;
+missing token data is unknown, not zero. If coverage is incomplete, do not
+present the partial denominator as a complete rate. Distinguish estimates
+from actual provider bills. These comparisons help evaluate workflows and
+models, not rank the people using them.
+
 It covers up to 365 days, starts with the newest runs and stops after 10,000 of them.
 **Truncated** says when that happened. A run is saved after each of its calls, so a run
 last saved more than a day before the first day is not even read.

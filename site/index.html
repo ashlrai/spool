@@ -313,23 +313,29 @@
         </figure>
       </div>
       <div class="keys">
-        <h2>No agent looks at your keys</h2>
-        <p>Agents can use a key without ever holding it. They get a stand-in that works for one run and for one service. Spool swaps in the real one on the way out, and blanks it from everything that comes back.</p>
-        <p>The keys stay in your computer’s own keychain.</p>
+        <h2>Use keys without holding them</h2>
+        <p>For supported services, a vault run gives agents a temporary stand-in. The local proxy swaps it into request headers for one service until the run ends.</p>
         <figure>
           <ol>
-            <li><img src="/logos.svg#claude-code" alt="" width="64" height="64" loading="lazy"><span>Your agent sends <code>spool-7c1f09e2</code></span></li>
-            <li><img src="/mark.svg" alt="" width="64" height="64" loading="lazy"><span>Spool puts the real key in its place</span></li>
-            <li><img src="/logos.svg#supabase" alt="" width="64" height="64" loading="lazy"><span>Supabase gets a normal request</span></li>
+            <li><img src="/logos.svg#claude-code" alt="" width="64" height="64" loading="lazy"><span><b>One run.</b> Your agent sends <code>spool-7c1f09e2</code>, a stand-in for the key.</span></li>
+            <li><img src="/mark.svg" alt="" width="64" height="64" loading="lazy"><span><b>One service.</b> Spool’s local proxy puts the real key in its place only for the matching destination.</span></li>
+            <li><img src="/logos.svg#supabase" alt="" width="64" height="64" loading="lazy"><span><b>A normal request.</b> Supabase receives the real key; the proxy removes an exact echo from the answer.</span></li>
           </ol>
+          <figcaption class="small">The agent can still use the key’s authority during the run.</figcaption>
         </figure>
+        <div class="key-boundary">
+          <h3>Stored locally. Scoped to the run.</h3>
+          <p class="small">Keys stay in the Mac keychain or owner-only files. A vault run is not a sandbox. Other shell keys, direct sign-ins and differently encoded replies have separate limits. <a href="/docs/vault">Read what the vault protects.</a></p>
+        </div>
       </div>
     </section>
 
     <section class="get" id="get">
       <h2>Get Spool</h2>
       <div class="ways">
-        <div>
+        <div class="installer">
+          <h3>Download the desktop app</h3>
+          <p class="small">Choose your system and processor. Both files stay available.</p>
           <!-- The script chooses the visitor's own system and processor. -->
           <fieldset class="systems">
             <legend>Your computer</legend>
@@ -338,22 +344,22 @@
             <label><input type="radio" name="system" value="Linux"><span class="bead"><i class="mark linux"></i></span>Linux</label>
           </fieldset>
           <div data-system="Mac">
-            <p class="files"><a class="button" href="{{aarch64-apple-darwin}}" data-chip="arm"><b>Download for macOS</b> Apple chips</a> <a href="{{x86_64-apple-darwin}}" data-chip="x86"><b>Download for macOS</b> Intel chips</a></p>
+            <p class="files"><a class="button" href="{{aarch64-apple-darwin}}" data-chip="arm"><b>Download for macOS</b> <span>Apple silicon</span></a> <a href="{{x86_64-apple-darwin}}" data-chip="x86"><b>Download for macOS</b> <span>Intel chips</span></a></p>
             <p class="small">{{macos first}}</p>
           </div>
           <div data-system="Windows">
-            <p class="files"><a class="button" href="{{x86_64-pc-windows-msvc}}" data-chip="x86"><b>Download for Windows</b> Intel and AMD</a> <a href="{{aarch64-pc-windows-msvc}}" data-chip="arm"><b>Download for Windows</b> Arm</a></p>
+            <p class="files"><a class="button" href="{{x86_64-pc-windows-msvc}}" data-chip="x86"><b>Download for Windows</b> <span>Intel and AMD</span></a> <a href="{{aarch64-pc-windows-msvc}}" data-chip="arm"><b>Download for Windows</b> <span>Arm</span></a></p>
             <p class="small">Windows does not know its maker yet. Keep the file if Edge asks, open it, click <b>More info</b>, then <a href="https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation">Run anyway</a>. If Smart App Control is on, it <a href="/docs/releases#open-the-app-for-the-first-time">blocks Spool</a>.</p>
           </div>
           <div data-system="Linux">
-            <p class="files"><a class="button" href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><b>Download for Linux</b> .deb for Intel and AMD</a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><b>Download for Linux</b> .deb for Arm</a></p>
+            <p class="files"><a class="button" href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><b>Download for Linux</b> <span>.deb for Intel and AMD</span></a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><b>Download for Linux</b> <span>.deb for Arm</span></a></p>
             <p class="small">For Debian and Ubuntu. Open the file with your package installer, or <a href="/docs/releases#open-the-app-for-the-first-time">install it with apt</a>.</p>
           </div>
           <p class="small"><a href="/changelog">Version {{version}}</a>, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
         </div>
         <div>
           <h3 id="send">Or let your agent set it up</h3>
-          <p>Send it this sentence. It asks first which of your accounts Spool may use.</p>
+          <p>Several agents can mean more time answering than building. Spool puts their decisions in <a href="/docs/inbox">one inbox</a>. Send this to an agent you already use, then review the accounts and permissions it requests.</p>
           <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spoolsf.com/llms.txt</code></pre></div>
           <h3>Or use a terminal</h3>
           <p>One line installs the command line, or <a href="/docs/releases">the app with it</a>. Then <code>spool up spool-demo</code> tries Spool without an account.</p>
@@ -367,7 +373,8 @@
       <h2>Built in the open</h2>
       <p class="lede">You can read every line, <a href="/numbers">every change and who wrote it</a>, and <a href="/docs/design">why Spool is built this way</a>, before you trust it.</p>
       <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
-      <p>Every week, allowance that somebody paid for runs out unused. With Spool it goes into your own projects and, if you say so, into <a href="/docs/contribute">an open one</a>. Send your agent this sentence, and it takes <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">a job of Spool</a>. {{written}} What comes next we talk about <a href="https://discord.gg/rtBcPuDJxG">on Discord</a>.</p>
+      <p>Some of the allowance you already pay for resets before you use it. Put it to useful work within your plan limits, in your projects first and, if you choose, in <a href="/docs/contribute">an open one</a>. Send your agent this sentence to find <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">a job of Spool</a>. {{written}} What comes next we talk about <a href="https://discord.gg/rtBcPuDJxG">on Discord</a>.</p>
+      <p>Measure verified changes, not tokens burned. Compare time, reported tokens and estimated cost on comparable work, including failed tries. Missing readings are unknown. Estimates are not bills. <a href="/docs/analytics#see-what-it-costs">How Spool measures results.</a></p>
     </section>
     <section class="audiences" id="audiences" aria-labelledby="audiences-title">
       <h2 id="audiences-title">Who Spool is for</h2>
