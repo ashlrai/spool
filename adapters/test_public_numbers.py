@@ -217,6 +217,38 @@ class Numbers(unittest.TestCase):
             self.assertEqual(project.git("rev-list", "--count", "numbers"), "2")
             self.assertEqual(project.git("status", "--short", cwd=project.clone), "")
 
+    def test_spool_downloads_keep_each_observation_in_its_own_commit(self):
+        with tempfile.TemporaryDirectory() as room, patch(__name__ + ".REPO", numbers.SPOOL_REPO):
+            project = Project(room)
+            asset = {"id": 40, "name": "Spool-v1.2.3-x86_64-apple-darwin.app.zip", "state": "uploaded",
+                     "download_count": 21, "uploader": {"login": "private"}}
+            other = dict(asset, id=41, name="spool-v1.2.3-aarch64-unknown-linux-gnu.gz", download_count=7)
+            release = {"id": 10, "draft": False, "prerelease": False, "published_at": PASSED,
+                       "tag_name": "v1.2.3", "assets": [asset, other]}
+            path = f"repos/{numbers.SPOOL_REPO}/releases?per_page=100"
+            project.answers[path] = [release]
+
+            def observe():
+                found = project.main("--publish")
+                self.assertEqual(sum(path in words for words in project.asked), 1)
+                project.asked.clear()
+                project.git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=project.clone)
+                return found["downloads"]
+
+            first = observe()
+            self.assertEqual(first["total"], 28)
+            self.assertEqual(first["platforms"]["macOS"]["app"], 21)
+            self.assertEqual(first["platforms"]["Linux"]["cli"], 7)
+            self.assertNotIn("assets", first)
+            asset["download_count"] = 2  # Counter reset.
+            self.assertEqual(observe()["total"], 9)
+            release["assets"] = [dict(asset, id=42, download_count=1)]  # One replacement and one deletion.
+            self.assertEqual(observe()["total"], 1)
+            saved = [json.loads(project.git("show", f"numbers~{i}:downloads.json")) for i in (2, 1, 0)]
+            self.assertEqual([[a["id"] for a in row["assets"]] for row in saved], [[40, 41], [40, 41], [42]])
+            self.assertEqual([row["total"] for row in saved], [28, 9, 1])
+            self.assertNotIn("uploader", json.dumps(saved))
+
     def test_invalid_current_star_count_does_not_replace_a_published_receipt(self):
         self.project.main("--publish")
         before = self.project.git("rev-parse", "numbers")
@@ -403,6 +435,27 @@ class BoundManualCount(unittest.TestCase):
 
 
 class Parts(unittest.TestCase):
+    def test_only_uploaded_spool_packages_for_the_release_tag_count(self):
+        def file(index, name):
+            return {"id": index, "name": name, "state": "uploaded", "download_count": 3}
+
+        release = {"id": 20, "draft": False, "prerelease": False, "published_at": PASSED, "tag_name": "v1.2.3"}
+        names = ["Spool-v1.2.3-aarch64-apple-darwin.dmg", "Spool-v1.2.3-x86_64-unknown-linux-gnu.deb",
+                 "Spool-v1.2.3-x86_64-pc-windows-msvc-setup.exe", "spool-v1.2.3-x86_64-apple-darwin",
+                 "spool-v1.2.3-aarch64-unknown-linux-gnu", "spool-v1.2.3-aarch64-pc-windows-msvc.exe",
+                 "SHA256SUMS", "Spool-v1.2.3-source.tar.gz", "spool-v1.2.3.intoto.jsonl",
+                 "spool-v1.2.4-x86_64-apple-darwin", "unrelated.exe", "spool-v1.2.3-x86_64-apple-darwin.sha256"]
+        assets = [file(i, name) for i, name in enumerate(names, 1)]
+        result = numbers.release_downloads([dict(release, assets=assets), {"draft": True}, {"prerelease": True}], PASSED)
+        self.assertEqual(result["total"], 18)
+        self.assertEqual([a["id"] for a in result["assets"]], list(range(1, 7)))
+        self.assertEqual(result["platforms"]["Windows"], {"cli": 3, "app": 3})
+        self.assertEqual(numbers.release_downloads([dict(release, assets=[dict(assets[0], download_count=0)])], PASSED)["total"], 0)
+        for bad in [[], None, [assets[0], assets[0]], [dict(assets[0], id=True)], [dict(assets[0], state="new")],
+                    *[[dict(assets[0], download_count=n)] for n in (None, True, -1, 1.5, "3", 2**53)]]:
+            self.assertIsNone(numbers.release_downloads([dict(release, assets=bad)], PASSED))
+        self.assertIsNone(numbers.release_downloads([dict(release, assets=assets)] * 2, PASSED))
+
     def test_star_history_preserves_observed_declines_and_gaps(self):
         at = "2026-01-05T12:00:00Z"
         legacy = {"version":1,"repository":REPO,"branch":"main","read_at":"2026-01-01T09:00:00Z","stars":10}

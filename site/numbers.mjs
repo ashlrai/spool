@@ -27,6 +27,34 @@ function spans({ started_at, read_at, history }) {
   return { weekly, rows: rows.reverse().slice(0, 28) }
 }
 
+/** The totals belong to this build alone. A deleted package can lower the next count. */
+export function downloads(n) {
+  const d = n.downloads, systems = ['macOS', 'Linux', 'Windows']
+  const count = x => Number.isSafeInteger(x) && x >= 0
+  const at = d?.observed_at
+  if (n.repository !== 'ashlrai/spool' || n.branch !== 'main' || d?.kind !== 'github_release_assets' ||
+      !count(d.total) || typeof at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(at) ||
+      !(Date.parse(at) >= Date.parse(n.read_at)) || Date.parse(at) > Date.now() + 60000 ||
+      new Date(at).toISOString() !== at.replace('Z', '.000Z') || Object.keys(d.platforms ?? {}).length !== systems.length) return ''
+  const rows = systems.map(system => d.platforms[system])
+  if (!rows.every(row => count(row?.app) && count(row?.cli) && Object.keys(row).length === 2)) return ''
+  const apps = rows.reduce((sum, row) => sum + row.app, 0)
+  const tools = rows.reduce((sum, row) => sum + row.cli, 0)
+  if (apps + tools !== d.total) return ''
+  return `
+## Release downloads
+
+**${some(d.total, 'file request')}** for the app and command line across stable [GitHub releases](${REPO}/releases), counted on ${day(at)} at ${hour(at)}.
+
+| System | App | CLI |
+| --- | --- | --- |
+${systems.map((system, i) => `| ${system} | ${whole(rows[i].app)} | ${whole(rows[i].cli)} |`).join('\n')}
+| **Total** | **${whole(apps)}** | **${whole(tools)}** |
+
+Updates, repeat requests and automated downloads can all count. These numbers cannot tell us how many people installed Spool. Checksums, provenance and source archives are excluded. [How to read the count](../docs/numbers.md#release-downloads).
+`
+}
+
 /** The page as Markdown. `at` is the commit that holds the numbers. */
 export function tell(n, at) {
   const { weekly, rows } = spans(n), repo = n.repository, people = n.people.map(name => `[${name}](https://github.com/${name})`)
@@ -61,6 +89,7 @@ git rev-list --count --no-merges --grep '^Spool-Job: ' ${commit}
 
 A check proves what it checks and nothing else, so this says how Spool is built, not that every change is good. [Each definition](../docs/numbers.md) is written down, with what it leaves out.
 
+${downloads(n)}
 ## Who wrote them
 
 A commit names the agents that worked on it. Some name two, and some name none.
