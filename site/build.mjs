@@ -315,7 +315,11 @@ facts['works with'] = sections.map(groups => `<section>${groups.join('')}</secti
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */
-const frame = read('site/index.html').replace(/<!--[^]*?-->/g, ''), map = []
+// Drop the template's indentation before tags, not its separating newlines.
+// Raw-text/whitespace-sensitive elements keep their bytes; substituted content is untouched.
+const frame = read('site/index.html')
+  .replace(/<(pre|textarea|script|style|svg)\b[^]*?<\/\1>|^ +(?=<(?!\/?main\b))/gmi, (text, raw) => raw ? text : '')
+  .replace(/<!--[^]*?-->/g, ''), map = []
 const factory = factoryIllustration(JSON.parse(read('site/factory-loop.json')))
 for (const id of factory.marks) write(`marks/${id}.svg`, read(`desktop/public/brands/${id}.svg`))
 facts['factory illustration'] = factory.figure
