@@ -1,9 +1,15 @@
 """What GitHub may run for a pull request. Anybody can open one, so nothing it starts may hold a key or change
 the project. A line that this file cannot read counts as a fault."""
 
+import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
+import zipfile
 
 FOLDER = Path(__file__).resolve().parents[1] / ".github/workflows"
 # What starts a workflow here. `pull_request_target`, `workflow_run` and comments run with the rights of `main`,
@@ -118,6 +124,59 @@ jobs:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_install_receipts_keep_their_system_folder_for_every_artifact_count(self):
+        import newcomer
+
+        text = (FOLDER / "install.yml").read_text(encoding="utf-8")
+        script, = re.findall(r'(?m)^        run: [^\n]+ -c "([^"\n]+)"$', text)
+        self.assertIn("NEWCOMER_SYSTEM: ${{ matrix.system }}", text)
+        self.assertIn("path: receipts/", text)
+        self.assertIn("merge-multiple: true", text)
+        self.assertIn("digest-mismatch: error", text)
+        self.assertLess(text.index("mkdir -p results"), text.index("uses: actions/download-artifact"))
+        systems = list(newcomer.SYSTEMS)
+        with tempfile.TemporaryDirectory() as room:
+            root = Path(room)
+            archives = []
+            for i, system in enumerate(systems):
+                job = root / str(i)
+                job.mkdir()
+                receipt = {"system": system, "failed": {}}
+                (job / "result.json").write_text(json.dumps(receipt), encoding="utf-8")
+                subprocess.run([sys.executable, "-c", script], cwd=job, check=True,
+                               env={**os.environ, "NEWCOMER_SYSTEM": system})
+                files = list((job / "receipts").rglob("result.json"))
+                self.assertEqual([f.relative_to(job / "receipts").as_posix() for f in files],
+                                 [f"{system}/result.json"])
+                archive = root / f"{i}.zip"
+                with zipfile.ZipFile(archive, "w") as out:
+                    out.write(files[0], f"{system}/result.json")
+                archives.append(archive)
+
+            for count in (0, 1, 2, len(systems)):
+                result = root / f"merged-{count}"
+                result.mkdir()
+                for archive in archives[:count]:
+                    with zipfile.ZipFile(archive) as source:
+                        source.extractall(result)
+                rows = list(newcomer.received(result))
+                self.assertEqual({row["system"] for row in rows}, set(systems[:count]))
+                self.assertEqual(set(newcomer.trouble(rows)), set(systems[count:]))
+
+            missing = root / "missing"
+            missing.mkdir()
+            subprocess.run([sys.executable, "-c", script], cwd=missing, check=True,
+                           env={**os.environ, "NEWCOMER_SYSTEM": systems[0]})
+            self.assertFalse((missing / "receipts").exists())
+            result = root / "merged-1"
+            row = result / systems[0] / "result.json"
+            failure = {"demo": "failed"}
+            row.write_text(json.dumps({"system": systems[0], "failed": failure}), encoding="utf-8")
+            self.assertEqual(newcomer.trouble(newcomer.received(result))[systems[0]], failure)
+            for content in (json.dumps({"system": systems[1], "failed": {}}), "{invalid"):
+                row.write_text(content, encoding="utf-8")
+                self.assertEqual(newcomer.trouble(newcomer.received(result))[systems[0]], {"result": ""})
+
     def test_first_shard_saves_build_dependencies_on_main(self):
         text = (FOLDER / "ci.yml").read_text(encoding="utf-8")
         steps = text.split("\n      - ")
