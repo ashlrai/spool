@@ -172,6 +172,7 @@ test('an answer that takes a while says so, and then whether it helped',async({p
 })
 
 test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
+  await page.clock.install() // Keep soon() on the native bridge's real epoch.
   const list=await show(page,native,several),opened='Sign in in the window that opened. Spool goes on when you are done.'
   const pick=async(ask:string)=>{await rows(page).filter({hasText:ask}).getByRole('button').click();await expect(title(page)).toHaveText(ask)}
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
