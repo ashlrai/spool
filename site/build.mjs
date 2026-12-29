@@ -56,12 +56,18 @@ if (git('rev-parse', '--is-shallow-repository') === 'false') {
 
 /* What a page needs to look right has its content in its name. So a page never gets the script of
    another version, and a browser keeps the file as long as it likes. */
-const named = name => {
-  const text = read(`site/${name}`), to = name.replace('.', `.${createHash('sha256').update(text).digest('hex').slice(0, 8)}.`)
+const named = (name, text = read(`site/${name}`)) => {
+  const to = name.replace('.', `.${createHash('sha256').update(text).digest('hex').slice(0, 8)}.`)
   write(to, text)
   return `/${to}`
 }
-const files = { styles: named('site.css'), script: named('site.js'), story: named('story.js'), 'phone preview': named('phone-preview.js'), 'phone style': named('phone-preview.css') }
+// The preview uses only the captured artwork. Keep the renderer and transport out of the site.
+const { orbit, loop, tabs } = JSON.parse(read('site/phone-example.json'))
+const files = {
+  styles: named('site.css'), script: named('site.js'), story: named('story.js'),
+  'phone preview': named('phone-preview.js', read('site/phone-preview.js') + `\npreviewPhone(${JSON.stringify({ loop, tabs })})\n`),
+  'phone style': named('phone-preview.css', read('site/phone-preview.css') + '\n' + orbit + '\n'),
+}
 
 /* What is proven, as GitHub counted it last. That stands on a branch of its own. */
 const NUMBERS = 'site/numbers.md', COUNTED = 'refs/remotes/origin/numbers'

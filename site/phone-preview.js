@@ -1,40 +1,129 @@
-/* Explore captured example views without connecting to a factory. */
-const phone = document.querySelector('.phone-device')
-const one = (s, el) => el.querySelector(s), all = (s, el) => [...el.querySelectorAll(s)]
-if (phone) {
-  const picture = one('picture', phone), image = one('img', picture), source = one('source', picture)
+/* This is an offline example. Only local pictures and their captured SVG
+   artwork are used here. There is no pairing, factory state or action API. */
+function previewPhone({ loop, tabs }) {
+  const phone = document.querySelector('.phone-device')
+  if (!phone) return
   const style = document.createElement('link')
-  style.rel = 'stylesheet'; style.href = phone.dataset.style
+  style.rel = 'stylesheet'
+  style.href = phone.dataset.style
   style.onload = () => {
-    // Only static decorative markup and controls; the example never connects to a host.
-    phone.insertAdjacentHTML('beforeend', `<div class="phone-glass">
-      <div class="phone-status" aria-hidden="true"><span>9:41</span><i class="phone-camera"></i><span class="phone-reception"><i></i><i></i><i></i><i></i><b></b></span></div>
-      <div class="phone-screen"><div class="phone-tabs" role="group" aria-label="Explore phone views"></div></div>
-      <div class="phone-swipe" aria-hidden="true"></div>
-    </div>`)
-    const screen = one('.phone-screen', phone), tabs = one('.phone-tabs', screen)
-    screen.prepend(picture)
-    const views = {
-      home: 'Home: two agents working, one inbox decision and Pause and Stop controls.',
-      inbox: 'Inbox: review a sample export, accept its result or request another pass.',
-      jobs: 'Jobs: two running, three waiting and one verified example job.',
-      usage: 'Usage: example Claude and Codex weekly limits, reset times and computer capacity.',
-      leader: 'Leader: a sample conversation about what to run next, with the message composer.',
+    const stage = phone.closest('.phone-stage')
+    const glass = phone.querySelector('.phone-glass')
+    const screen = phone.querySelector('.phone-screen')
+    const source = screen.querySelector('source'), image = screen.querySelector('img')
+    const dark = matchMedia(source.media), reduced = matchMedia('(prefers-reduced-motion: reduce)')
+    const views = [
+      image.alt,
+      'Inbox: one decision about a sample export that passed its checks.',
+      'Jobs: six running, three waiting and one verified example job.',
+      'Usage: four example allowances, reset times and computer capacity.',
+      'Leader: a sample answer about the export and the next three jobs.',
+    ]
+    stage.insertAdjacentHTML('afterbegin',
+      '<div class="phone-back" aria-hidden="true"><div class="phone-lenses"><i></i><i></i><i></i><b></b></div></div>')
+    glass.insertAdjacentHTML('afterbegin',
+      '<div class="phone-status" aria-hidden="true"><span>9:41</span><i class="phone-camera"></i>' +
+      '<span class="phone-reception"><i></i><i></i><i></i><i></i>' +
+      '<svg viewBox="0 0 16 12" width="14" height="12"><path d="M1 4Q8 -2 15 4M3.6 6.6Q8 2.8 12.4 6.6M6 9Q8 7.3 10 9L8 11Z"/></svg><b></b></span></div>')
+    glass.insertAdjacentHTML('beforeend',
+      '<div class="phone-tabs" role="group" aria-label="Explore phone views">' + tabs + '<i aria-hidden="true"></i></div>' +
+      '<div class="phone-swipe" aria-hidden="true"></div>')
+    screen.insertAdjacentHTML('beforeend',
+      '<button class="phone-inbox" type="button" aria-label="Open the example inbox"></button>' +
+      '<button class="phone-motion" type="button" hidden aria-label="Pause example animation">' + loop + '</button>')
+    const bar = glass.querySelector('.phone-tabs'), buttons = [...bar.querySelectorAll('button')]
+    const inbox = screen.querySelector('.phone-inbox'), motion = screen.querySelector('.phone-motion')
+    const caption = phone.closest('figure').querySelector('figcaption')
+    const tip = matchMedia('(pointer: coarse)').matches ? 'Read-only demo. Tap a tab or swipe.' : 'Try the tabs in this read-only demo.'
+    caption.textContent = tip
+    const names = buttons.map(button => button.querySelector('span').textContent)
+    let current = 0, pending = 0, visible = false, paused = false, ready = false
+    function reconcile() {
+      screen.classList.toggle('home', current === 0)
+      motion.hidden = current !== 0 || reduced.matches || !ready
+      motion.classList.toggle('running', visible && !motion.hidden && !paused && !document.hidden)
     }
-    for (const [view, alt] of Object.entries(views)) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.setAttribute('aria-label', alt.split(':')[0])
-      button.setAttribute('aria-pressed', String(view === 'home'))
-      tabs.append(button)
-      button.onclick = () => {
-        if (button.getAttribute('aria-pressed') === 'true') return
-        const path = '/images/phone' + (view === 'home' ? '' : '-' + view)
-        source.srcset = path + '-dark.webp'
-        image.src = path + '.webp'
-        image.alt = alt
-        for (const next of all('button', tabs)) next.setAttribute('aria-pressed', String(next === button))
+    // The still underneath already includes the loop. Wait for every local
+    // mark to decode before replacing it, even on a slow connection.
+    Promise.all([...motion.querySelectorAll('image')].map(mark => {
+      const preload = new Image()
+      preload.src = mark.getAttribute('href')
+      return preload.decode()
+    })).then(() => { ready = true; reconcile() }).catch(() => {})
+    motion.onclick = () => {
+      paused = !paused
+      motion.setAttribute('aria-label', paused ? 'Play example animation' : 'Pause example animation')
+      motion.classList.toggle('paused', paused)
+      reconcile()
+    }
+    if (reduced.addEventListener) reduced.addEventListener('change', reconcile)
+    else reduced.addListener(reconcile)
+    document.addEventListener('visibilitychange', reconcile)
+    function onScreen(inside) {
+      visible = inside
+      if (visible) stage.classList.add('revealed')
+      reconcile()
+    }
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(([entry]) => onScreen(entry.isIntersecting)).observe(screen)
+    } else onScreen(true)
+
+    // Keep the last complete view while a new picture loads. A later tap
+    // wins if the visitor changes their mind before the download finishes.
+    async function select(next, focus = false) {
+      const request = ++pending
+      if (focus) buttons[next].focus({ preventScroll: true })
+      caption.textContent = tip
+      if (next === current) return
+      const path = '/images/phone' + (next ? '-' + names[next].toLowerCase() : '')
+      const picture = new Image()
+      picture.src = path + (dark.matches ? '-dark' : '') + '.webp'
+      try { await picture.decode() } catch {
+        if (request === pending) caption.textContent = 'This view could not load. Try another tab.'
+        return
       }
+      if (request !== pending) return
+      const direction = next > current ? 1 : -1
+      current = next
+      source.srcset = path + '-dark.webp'
+      image.src = path + '.webp'
+      image.alt = views[next]
+      buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === next)))
+      inbox.hidden = next !== 0 && next !== 4
+      inbox.classList.toggle('leader', next === 4)
+      reconcile()
+      if (!reduced.matches && screen.animate) {
+        screen.animate([{ opacity: .76, transform: 'translateX(' + direction * 6 + 'px)' },
+          { opacity: 1, transform: 'translateX(0)' }], { duration: 170, easing: 'ease-out' })
+      }
+    }
+    buttons.forEach((button, i) => {
+      button.type = 'button'
+      button.setAttribute('aria-label', names[i])
+      button.setAttribute('aria-pressed', String(i === current))
+      button.onclick = () => select(i)
+      button.onkeydown = event => {
+        const next = { ArrowLeft: (i + 4) % 5, ArrowRight: (i + 1) % 5, Home: 0, End: 4 }[event.key]
+        if (next === undefined) return
+        event.preventDefault()
+        select(next, true)
+      }
+    })
+    inbox.onclick = () => select(1, true)
+    // Keep vertical scrolling and zoom native. Only a distinct horizontal
+    // swipe across the screen changes the view, with no wrap at either end.
+    let start
+    screen.onpointerdown = event => {
+      start = event.pointerType === 'touch' && event.isPrimary ? event : null
+    }
+    screen.onpointercancel = () => { start = null }
+    screen.onpointerup = event => {
+      if (!start || start.pointerId !== event.pointerId) return
+      const dx = event.clientX - start.clientX, dy = event.clientY - start.clientY
+      start = null
+      if (Math.abs(dx) < 48 || Math.abs(dx) < 2 * Math.abs(dy)) return
+      const next = current - Math.sign(dx)
+      if (buttons[next]) select(next)
     }
   }
   document.head.append(style)

@@ -13,7 +13,7 @@ are separate from phone pairing.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../site/images/phone-dark.webp">
-  <img src="../site/images/phone.webp" width="300" height="649" alt="The page on a phone. Four agents are working, each with its job, a timer and a button to steer it. Pause and Stop are at the top.">
+  <img src="../site/images/phone.webp" width="300" height="649" alt="Example phone Home page: six agents from four tools at work in the infinity loop, with an inbox decision and Pause and Stop controls.">
 </picture>
 
 ## Set it up
