@@ -211,6 +211,8 @@ class Site(unittest.TestCase):
         if link == "mailto:support@ashlr.ai":
             return  # The only direct email link; it opens a visitor-reviewed draft.
         path, _, part = link.replace(OURS, "", 1).partition("#")
+        if path == "/contact?topic=spool-cloud":
+            path = "/contact"  # Fixed frontend intent; verify the same generated contact page.
         if not path and link.startswith(OURS):
             path = "/"
         if path.startswith("https://"):
@@ -358,6 +360,8 @@ class Site(unittest.TestCase):
                 self.assertRegex(link, "^https://", twin)
                 if link.startswith(OURS):
                     path, _, part = link[len(OURS):].partition("#")
+                    if path == "/contact?topic=spool-cloud":
+                        path = "/contact"
                     self.assertTrue((OUT / path[1:]).is_file() or path in PAGES, f"{twin}: {link}")
                     # The first page has a face of its own. As Markdown it is the README.
                     ids = {re.sub(r"[^\w -]", "", line).strip().lower().replace(" ", "-") for line in
@@ -761,7 +765,7 @@ class Site(unittest.TestCase):
         parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
             "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs"])
-        beta_link = ' <a href="/contact">Request access</a>.'
+        beta_link = ' <a href="/contact?topic=spool-cloud">Request access</a>.'
         self.assertTrue(parts[5][1].endswith(beta_link))
         self.assertIn("Spool Cloud is in private beta.", parts[5][1])
         self.assertNotIn("Related guides", collections)
