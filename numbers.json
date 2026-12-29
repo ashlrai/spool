@@ -2,25 +2,25 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "b4591b337dbd4cebbf1cf5f04d5cc2644d610962",
- "read_at": "2026-12-29T04:31:22Z",
+ "commit": "391edd480e9390a0a9648f4a11a7c325d0cf635c",
+ "read_at": "2026-12-29T06:03:32Z",
  "started_at": "2026-12-21T06:02:03Z",
- "days": 7,
- "changes": 5628,
- "verified": 5478,
+ "days": 8,
+ "changes": 5636,
+ "verified": 5486,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 3792,
  "last_7_days": {
-  "changes": 5580,
-  "verified": 5478
+  "changes": 5588,
+  "verified": 5486
  },
- "merges": 814,
- "verified_merges": 799,
+ "merges": 822,
+ "verified_merges": 807,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 66,
- "releases": 33,
+ "releases": 35,
  "stars": 21,
  "agents": [
   {
@@ -1245,16 +1245,28 @@
     null
    ],
    [
-    "2026-12-29T04:31:22Z",
-    5628,
-    5478,
+    "2026-12-29T05:00:00Z",
+    5631,
+    5481,
+    null
+   ],
+   [
+    "2026-12-29T06:00:00Z",
+    5635,
+    5485,
+    null
+   ],
+   [
+    "2026-12-29T06:03:32Z",
+    5636,
+    5486,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-29T04:31:24Z",
+  "observed_at": "2026-12-29T06:03:32Z",
   "count": 21,
   "rows": [
    [
@@ -1282,7 +1294,7 @@
     17
    ],
    [
-    "2026-12-29T04:31:24Z",
+    "2026-12-29T06:03:32Z",
     21
    ]
   ]
@@ -3114,8 +3126,52 @@
     1798516800,
     3,
     3
+   ],
+   [
+    1798519500,
+    3,
+    3
+   ],
+   [
+    1798520400,
+    2,
+    2
+   ],
+   [
+    1798521300,
+    1,
+    1
+   ],
+   [
+    1798523100,
+    1,
+    1
+   ],
+   [
+    1798524000,
+    1,
+    1
    ]
   ]
+ },
+ "downloads": {
+  "kind": "github_release_assets",
+  "observed_at": "2026-12-29T06:03:36Z",
+  "total": 11760,
+  "platforms": {
+   "macOS": {
+    "app": 341,
+    "cli": 3760
+   },
+   "Linux": {
+    "app": 362,
+    "cli": 4682
+   },
+   "Windows": {
+    "app": 290,
+    "cli": 2325
+   }
+  }
  },
  "topic": "built-with-spool",
  "projects_with_topic": 0
