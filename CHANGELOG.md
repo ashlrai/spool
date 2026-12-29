@@ -3,6 +3,15 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.46 (2026-12-29)
+
+Spool reconsiders waiting work sooner when a hosted session gives back its place, and keeps the reason an improvement is waiting visible.
+
+### Repaired
+
+- Reconsider a blocked job during the next ordinary queue scan when its hosted session capacity becomes available, using the existing quota and admission checks.
+- Keep the last unstarted size rejection visible after a pool edit without presenting the old context limit as current capacity.
+
 ## v0.1.45 (2026-12-29)
 
 Spool makes its activity, maintenance and remote-control experience clearer.
