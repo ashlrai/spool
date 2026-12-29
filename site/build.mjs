@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
 import { card } from './card.mjs'
 import { NOTHING, draw, line, tell } from './numbers.mjs'
+import { overnight } from './overnight.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
@@ -197,9 +198,13 @@ function toMarkdown(file) {
 }
 
 const apps = Object.entries(release.apps), sizes = apps.map(([, { size }]) => Math.round(size / 1e6))
+const night = overnight()
+write('images/overnight.svg', night.svg)
 const stars = starSnapshot(numbers)
 const facts = {
   ...files,
+  'night landed': night.landed, 'night verified': night.verified, 'night receipt': night.receipt,
+  'night hours': night.hours, 'night marked': night.marked, 'night marked hours': night.markedHours,
   version: release.version,
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
