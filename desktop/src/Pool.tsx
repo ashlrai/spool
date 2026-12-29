@@ -5,7 +5,7 @@ import { creditDollars, share, windowContext, arranged, drawn, gist, glance, hel
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
-import { count, duration, formatNum, jobName, jobsOf, staleQueue, workerName, workerState } from './model'
+import { count, duration, formatNum, jobName, jobsOf, percent, readingValid, staleQueue, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { outsideOf } from './Outside'
 import { useReportedFacts } from './ReportedFacts'
@@ -15,6 +15,32 @@ import type { Account, Limit, Snapshot } from './types'
 import { RingThread } from './ui'
 import type { App } from './useSpool'
 import './pool.css'
+
+/** An old headline flag is not proof that this window's forecast is confident. */
+function forecastWords(s:Snapshot,l:Limit,now:number):string|undefined{
+  if(!l.runs_out_at&&!l.lasts_until_reset)return
+  const unknown='Forecast unconfirmed.'
+  const end=l.resets_at??l.ends_at,r=s.windows[l.id]
+  if(l.state!=='current'||end==null||!Number.isSafeInteger(end)||end<=now||!r||!readingValid(r,now)||r.doubt||
+    l.runs_out_at!=null&&(!Number.isSafeInteger(l.runs_out_at)||l.runs_out_at<=now||l.runs_out_at>end||l.lasts_until_reset===true))return unknown
+  const headline=l.runs_out_at&&l.runs_out_at>now?'At this window’s pace it runs out '+clock(l.runs_out_at,now)+', in '+duration(l.runs_out_at-now)+'.':
+    l.lasts_until_reset?'At this window’s pace it lasts until then.':unknown
+  // Counted windows retain their own estimate. Only direct observed receipts supply a measured rate/range here.
+  if(r.kind!=='observed')return headline
+  if(!Number.isSafeInteger(r.observed_at)||r.observed_at!<=0||r.observed_at!>now||r.observed_at!==l.read_at||
+    !Number.isSafeInteger(r.valid_until)||r.valid_until!<=now||(r.reset_at??r.expires_at)!==end||
+    !Number.isSafeInteger(r.observed_remaining_bps)||r.observed_remaining_bps!<0||r.observed_remaining_bps!>10000||r.observed_remaining_bps!/100!==l.percent_left)return unknown
+  const f=r.forecast
+  if(!f||typeof f!=='object')return unknown
+  const {sure,low_bps:low,high_bps:high,left_bps:left,bps_per_hour:rate,used_up_at:out}=f as Record<string,unknown>
+  const bps=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=10000
+  if(typeof sure!=='boolean'||!bps(low)||!bps(high)||!bps(left)||low>left||left>high||sure&&high-low>1000||
+    typeof rate!=='number'||!Number.isSafeInteger(rate)||rate<0||
+    (l.runs_out_at?out!==l.runs_out_at:out!=null||l.lasts_until_reset!==true))return unknown
+  const pace='Estimated pace '+(rate/100).toLocaleString('en-US',{maximumFractionDigits:2})+' percentage points/hour.'
+  if(sure)return headline+' '+pace
+  return 'Forecast uncertain. '+pace+' '+(low===high?percent(low/100):percent(low/100)+'–'+percent(high/100))+' may remain '+(l.resets_at?'at reset.':'at expiry.')
+}
 
 /** Without what its group and its mark already say. */
 const short=(a:Account)=>a.kind==='Persistent agent'?a.name.replace(/^(Claude|OpenAI) /,''):a.name.replace(/ (subscription|organization)\b/,'')
@@ -182,6 +208,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
     {a.teammate&&<Signs a={a} now={now}/>}
     {a.limits.map(l=>{
       const end=l.resets_at??l.ends_at,over=l.state==='ended'||l.state==='started_over',context=windowContext(s,l.id,now)
+      const pace=context?.skipForecast?undefined:forecastWords(s,l,now)
       const duet=l.id==='duet-day'||l.id==='duet-week',validDollar=duet&&['current','old','used_up'].includes(l.state)&&typeof l.read_at==='number'&&Number.isFinite(l.read_at)&&l.read_at>0&&l.read_at<=now&&(!end||end>now)&&!!creditDollars(l,used)
       const amount=duet&&!validDollar?said({...l,dollars:undefined,dollars_left:undefined},used):said(l,used)
       return <section key={l.id} className={l.state}>
@@ -193,8 +220,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
           {duet&&!validDollar&&'Dollar amount unconfirmed. '}
           {duet&&validDollar&&l.state==='used_up'&&creditDollars(l,used)+(l.percent_left!=null?' ('+share({...l,dollars:undefined,dollars_left:undefined},used)+')':'')+(used?' used. ':' left. ')}
           {context&&<span className={context.blocked?'warn':undefined}>{context.detail} </span>}
-          {l.runs_out_at&&!context?.skipForecast&&<span className="warn">At this window’s pace it runs out {clock(l.runs_out_at,now)}, in {duration(l.runs_out_at-now)}. </span>}
-          {l.lasts_until_reset&&!context?.skipForecast&&'At this window’s pace it lasts until then. '}
+          {pace&&<span className={l.runs_out_at?'warn':undefined}>{pace} </span>}
           {l.only_for&&'Only for '+l.only_for.map(workerName).join(', ')+'. '}
           {l.note&&tidy(l.note)+' '}{!at&&l.read_at&&read(l.read_at)}{!help&&l.help&&tidy(l.help)}</p>
       </section>})}
