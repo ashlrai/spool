@@ -203,9 +203,13 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     }).catch(report).finally(()=>{if(mounted)setLoading(false)})
     return()=>{mounted=false}
   },[last,opened,select,show,report,observeFactsWorkspace])
-  // Little shows the public cases, so they are read only for that.
-  const cases=!catalog&&(page==='community'||sheet?.type==='case'||!loading&&!session&&!barred)
-  useEffect(()=>{if(cases)dispatch<Catalog>('',{op:'catalog'}).then(setCatalog).catch(report)},[cases,report])
+  const readCatalog=useCallback(async()=>{
+    const list=await dispatch<Catalog>('',{op:'catalog'})
+    setCatalog(list)
+    return list.challenges
+  },[])
+  const cases=!catalog&&(page==='community'||sheet?.type==='case')
+  useEffect(()=>{if(cases)void readCatalog().catch(report)},[cases,readCatalog,report])
   // What the person does in other tools changes nothing here, so no error of it is worth a word.
   const lookOutside=useCallback(async(on?:boolean)=>{
     const read=cloudRead.current
@@ -337,7 +341,13 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const allow=()=>perform(async()=>{
     select(await call<Workspace>({op:'allow'}),false);tell('This version may do what the last one could.')
   })
-  const practice=(challenge:string)=>perform(async()=>{
+  const practice=(challenge?:string)=>perform(async()=>{
+    // Read on demand so a failed read never disables Try offline.
+    if(challenge===undefined){
+      const rows=catalog?.challenges.length?catalog.challenges:await readCatalog()
+      challenge=(rows.find(c=>c.status==='open')??rows[0])?.id
+      if(!challenge)throw Error('No offline examples found. Try again.')
+    }
     const ws=await call<Workspace>({op:'practice',challenge})
     select(ws);tell('Practice case verified locally. Open Changes to inspect the result.')
   })
