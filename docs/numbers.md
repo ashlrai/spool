@@ -54,6 +54,7 @@ does not say that every change is good.
 | `lent` | Whose agents landed verified changes with [`spool contribute`](contribute.md) | the last two columns of `verified.tsv` |
 | `history` | How many changes and verified changes there were at the end of each hour, day or week. The legacy fourth column is null for new counts; older values described the surviving stargazers, not the historical total. | |
 | `star_history` | Latest observed repository star count for each UTC day, at most 256 observed days; unstars may lower it. Missing days are not inferred. | [Published counts](https://github.com/ashlrai/spool/tree/numbers) |
+| `downloads` | Dated app and CLI file requests by system on Spool’s stable releases | [Release downloads](#release-downloads) |
 | `pace` | Sparse UTC quarter-hours of changes landing on main and their recorded verification | |
 
 The landing pace on [Spool's numbers page](https://spoolsf.com/numbers) can show 15-minute, half-hour, hourly, daily or weekly intervals over a day, seven days, thirty days or the life of the project. Wide periods need wider intervals to keep the chart readable. Empty intervals have zero landings, and the edges may be partial. The totals come from the same public commits and saved checks, not a count of private agent jobs or failed attempts.
@@ -76,6 +77,32 @@ GitHub's contributor graph uses its own account-linked commit attribution. Use a
 `Co-Authored-By` trailer only for a real co-author with their GitHub-associated email.
 `Written-By` names an agent that actually worked on a change without inventing a GitHub
 identity. Neither requires adding another account or rewriting old commits.
+
+## Release downloads
+
+The [Numbers page](https://spoolsf.com/numbers) shows a dated
+sum of [GitHub’s release asset counters](https://docs.github.com/en/rest/releases/assets)
+(`download_count`) for the app and command-line files still
+listed on a public, stable Spool release. The README badge covers all release
+assets, including checksums. The two counts also refresh at different times.
+
+For each published `vMAJOR.MINOR.PATCH` release, Spool matches the tag and exact
+x86-64 or Arm64 package name. The app column includes macOS disk images and app
+ZIPs, Linux Debian packages and Windows setup programs. The CLI column includes
+the binaries and compressed Linux binaries. Source archives, checksums, build
+provenance and other files are excluded.
+
+Each GitHub asset ID counts once per snapshot. Repeated requests, automated checks
+and updates can all contribute. Neither completed installs nor distinct users can
+be inferred. Deleting or replacing a file or resetting a counter can lower the
+next total. Never add snapshots together or treat their difference as new users.
+
+The `downloads` summary in `numbers.json` and the per-file counts in
+`downloads.json` share a commit on [Spool’s numbers branch](https://github.com/ashlrai/spool/tree/numbers).
+The site shows the count from its last build. Match the files’
+`observed_at` times when comparing a cached site build to that branch.
+Earlier commits keep the previous IDs and counters. An absent summary means
+the count is unavailable. No earlier downloads are estimated.
 
 ## Keep the proof
 

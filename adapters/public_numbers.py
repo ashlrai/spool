@@ -345,6 +345,59 @@ def star_receipt(repo, branch, count, observed):
             "rows": [days[key] for key in sorted(days)[-STAR_DAYS:]]}
 
 
+# Match complete release filenames, including the tag. The app zip and compressed
+# Linux tool are also distributed to users. A source archive is neither.
+PACKAGES = {
+    "macOS": ("apple-darwin", (".app.zip", ".dmg"), ("",)),
+    "Linux": ("unknown-linux-gnu", (".deb",), ("", ".gz")),
+    "Windows": ("pc-windows-msvc", ("-setup.exe",), (".exe",)),
+}
+
+
+def release_downloads(releases, observed):
+    """One snapshot of GitHub's counters. Never add a previous snapshot to it."""
+    if not star_time(observed):
+        return None
+    by_system = {system: {"app": 0, "cli": 0} for system in PACKAGES}
+    assets, seen = {}, set()
+    for release in releases:
+        if release.get("draft") is True or release.get("prerelease") is True:
+            continue
+        tag, rid = release.get("tag_name"), release.get("id")
+        if (release.get("draft") is not False or release.get("prerelease") is not False
+                or not star_time(release.get("published_at")) or release["published_at"] > observed
+                or not isinstance(tag, str)
+                or not star_count(rid) or not rid or rid in seen or not isinstance(release.get("assets"), list)):
+            return None
+        seen.add(rid)
+        if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+            continue
+        names = {}
+        for system, (target, app, cli) in PACKAGES.items():
+            for cpu in ("aarch64", "x86_64"):
+                stem = f"{tag}-{cpu}-{target}"
+                names.update({f"Spool-{stem}{end}": (system, "app") for end in app})
+                names.update({f"spool-{stem}{end}": (system, "cli") for end in cli})
+        for asset in release["assets"]:
+            if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
+                return None
+            name = asset["name"]
+            if name not in names:
+                continue
+            aid, value = asset.get("id"), asset.get("download_count")
+            if (asset.get("state") != "uploaded" or not star_count(aid) or not aid
+                    or aid in assets or not star_count(value)):
+                return None
+            system, kind = names[name]
+            by_system[system][kind] += value
+            assets[aid] = {"release_id": rid, "id": aid, "name": name, "download_count": value}
+    total = sum(sum(group.values()) for group in by_system.values())
+    if not assets or not star_count(total):
+        return None
+    return {"kind": "github_release_assets", "observed_at": observed, "total": total,
+            "platforms": by_system, "assets": [assets[aid] for aid in sorted(assets)]}
+
+
 def count(repo, options, agents, now):
     if git("rev-parse", "--is-shallow-repository") == "true":
         raise Stop("this clone has only the newest commits. Run git fetch --unshallow first")
@@ -375,6 +428,7 @@ def count(repo, options, agents, now):
         if one["type"] != "Bot" and mail != LOOP and not agents.signed(login or f"<{mail}>"):
             others += not login
             people += [login] if login else []
+    releases = github(f"repos/{repo}/releases?per_page=100")
     numbers = {
         "version": 1, "repository": repo, "branch": branch, "commit": line[-1]["commit"], "read_at": stamp(now),
         "started_at": stamp(landed[0]), "days": (now - landed[0]) // DAY,
@@ -383,13 +437,17 @@ def count(repo, options, agents, now):
         "last_7_days": {"changes": len(landed) - bisect_right(landed, now - 7 * DAY), "verified": len(sound) - bisect_right(sound, now - 7 * DAY)},
         "merges": sum(step["merge"] for step in line), "verified_merges": sum(step["commit"] in rows for step in line),
         "required_checks": sorted(required), "minutes_to_land": round(median(waited) / 60) if waited else None,
-        "releases": sum(not one["draft"] for one in github(f"repos/{repo}/releases?per_page=100")), "stars": stars,
+        "releases": sum(not one["draft"] for one in releases), "stars": stars,
         "agents": [agents.told(*row) for row in makers.most_common()],
         "people": people, "people_without_account": others, "lent": lenders(rows, line, agents),
         "history": curve(landed[0], now, landed, sound, None),
         "star_history": star_receipt(repo, branch, stars, stars_at),
         "pace": pace(landed, sound),
     }
+    if repo == SPOOL_REPO and branch == "main":
+        downloads = release_downloads(releases, stamp(int(time.time())))
+        if downloads:
+            numbers["downloads"] = downloads
     if options.topic:
         (found,) = github(f"search/repositories?q=topic:{options.topic}&per_page=1")
         numbers |= {"topic": options.topic, "projects_with_topic": found["total_count"]}
@@ -549,9 +607,14 @@ def main():
         numbers, rows = count(where[1], options, Agents(table), now)
         if prior is not None:
             bound_result(numbers, prior, options.expected_sha)
+        # Keep the per-asset evidence out of the bounded numbers.json response.
+        downloads = numbers.get("downloads")
+        assets = downloads.pop("assets") if downloads else None
         if options.publish:
             files = {NUMBERS: json.dumps(numbers, indent=1) + "\n", PROVEN: rows, "numbers.svg": picture(numbers),
                      "numbers-dark.svg": picture(numbers, True)}
+            if assets:
+                files["downloads.json"] = json.dumps({"repository": SPOOL_REPO, **downloads, "assets": assets}, indent=1) + "\n"
             if "star_history" in numbers:
                 files |= {"stars.svg": star_picture(numbers["star_history"]),
                           "stars-dark.svg": star_picture(numbers["star_history"], True)}

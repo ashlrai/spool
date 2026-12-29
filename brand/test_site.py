@@ -569,12 +569,16 @@ class Site(unittest.TestCase):
         # A legacy receipt proves its dated scalar, not historical star totals.
         self.assertEqual(page.source.count('<figure class="curve">'), 1)
         self.assertNotIn("Observed star counts", page.source)
+        self.assertNotIn('id="release-downloads"', page.source)
 
     def test_the_page_of_the_numbers_grows_with_them(self):
         weeks = [[f"{datetime.fromtimestamp(1767571200 + week * 604800, timezone.utc):%Y-%m-%dT00:00:00Z}", week * 10, week * 9, week] for week in range(40)]
         more = COUNTED | {
             "started_at": "2026-01-05T00:00:01Z", "read_at": weeks[-1][0], "changes": 390, "verified": 351, "verified_since": "2026-01-05T00:00:01Z",
             "stars": 39, "minutes_to_land": 400, "people": ["somebody", "else"], "people_without_account": 2, "projects_with_topic": 1,
+            "downloads": {"kind": "github_release_assets", "observed_at": weeks[-1][0], "total": 1234,
+                          "platforms": {"macOS": {"app": 210, "cli": 80}, "Windows": {"app": 35, "cli": 9},
+                                        "Linux": {"app": 0, "cli": 900}}},
             "star_history": {"kind": "observed_github_counts", "observed_at": weeks[-1][0], "count": 39,
                              "rows": [[weeks[8][0], 8], [weeks[-2][0], 43], [weeks[-1][0], 39]]},
             "lent": [{"login": "kim", "requests": 1, "changes": 2, "agents": ["Codex"]}], "history": {"step": "week", "rows": weeks}}
@@ -593,6 +597,10 @@ class Site(unittest.TestCase):
         self.assertIn("39 GitHub stars observed October 5, 2026 at 00:00 UTC.", page)
         self.assertIn("Missing days are not measured", page)
         self.assertIn("Observed star counts", page)
+        self.assertIn('id="release-downloads"', page)
+        self.assertIn("1,234 file requests", page)
+        self.assertIn("| Linux | 0 | 900 |", text)
+        self.assertIn("| **Total** | **245** | **989** |", text)
         # The observed count may decline, so use the earlier 43 as the ceiling.
         self.assertIn(f'<circle class="end" cx="100%" cy="{round(100 - 39 / 43 * 100, 2)}%"', page)
         self.assertNotIn("GitHub first checked", page)
