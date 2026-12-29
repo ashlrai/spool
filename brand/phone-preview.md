@@ -1,0 +1,4 @@
+# Public phone preview
+The Home images are retained from v0.1.44. Inbox, Jobs, Usage and Leader are captures of the same remote page renderer at source commit `e87ed621e24a2e2729f0724cb1bc44bebac14bd2`, 390 × 844 CSS pixels, 2x DPR, both light and dark. The example supplies synthetic state, two read-only fixture responses for usage and Leader, and no device token; all requests are fulfilled locally. The real renderer's tab buttons were clicked; no factory actions or pairing took place. Only tab switching is enabled in the marketing preview.
+
+Capture with a matching source checkout, locked desktop Playwright dependencies and Chromium installed. Run `node brand/capture-phone-preview.mjs /path/to/v0.1.44 /tmp/phone-preview` and encode each new PNG at WebP quality 86. The Home images may be regenerated separately if desired; preserve the 780 × 1688 pixel dimensions. Do not substitute a live or personal factory.

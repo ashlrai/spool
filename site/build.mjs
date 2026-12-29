@@ -60,7 +60,7 @@ const named = name => {
   write(to, text)
   return `/${to}`
 }
-const files = { styles: named('site.css'), script: named('site.js'), story: named('story.js') }
+const files = { styles: named('site.css'), script: named('site.js'), story: named('story.js'), 'phone preview': named('phone-preview.js'), 'phone style': named('phone-preview.css') }
 
 /* What is proven, as GitHub counted it last. That stands on a branch of its own. */
 const NUMBERS = 'site/numbers.md', COUNTED = 'refs/remotes/origin/numbers'

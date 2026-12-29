@@ -158,6 +158,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(star).toHaveAttribute('href', 'https://github.com/ashlrai/spool')
     await expect(star).toHaveAccessibleName('Star on GitHub 9,360 stars')
     await expect(star).toHaveAccessibleDescription(/Counted .* UTC/)
+    assert.equal(await page.locator('#star-date').evaluate(el => getComputedStyle(el).clipPath), 'inset(50%)')
     await expect(page.locator('#star-date time')).toHaveAttribute('datetime', rows.at(-1)[0])
     await star.scrollIntoViewIfNeeded()
     const box = await star.boundingBox()
@@ -261,6 +262,27 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(box.left >= 0 && box.right <= box.viewport && !box.clipped)
     assert.ok(Math.abs(box.height / box.width - 1688 / 780) < 0.02)
     await expect(page.locator('.phone')).toContainText('Its host must stay online and reachable.')
+  }))
+
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The iPhone preview switches five tabs at ${width}px in ${colorScheme}`, () => withPage({ viewport: {width,height:844}, colorScheme }, async page => {
+    const phone = page.locator('.phone-device'), image = phone.locator('img'), tabs = phone.getByRole('group', {name:'Explore phone views'})
+    await phone.scrollIntoViewIfNeeded()
+    await expect(tabs).toBeVisible()
+    assert.equal(await phone.locator('.phone-camera').isVisible(), true)
+    for (const name of ['Inbox','Jobs','Usage','Leader','Home']) {
+      const button = tabs.getByRole('button',{name,exact:true})
+      const box = await button.boundingBox()
+      assert.ok(box.height >= 44 && box.width >= 40)
+      if (name === 'Leader') { await button.focus(); await page.keyboard.press('Enter') }
+      else await button.click()
+      await expect(button).toHaveAttribute('aria-pressed','true')
+      assert.equal(await tabs.locator('[aria-pressed="true"]').count(),1)
+      const file = '/images/phone' + (name==='Home'?'':'-'+name.toLowerCase())+(colorScheme==='dark'?'-dark':'')+'.webp'
+      await expect.poll(() => image.evaluate(el => el.complete && new URL(el.currentSrc).pathname)).toBe(file)
+      assert.equal(await image.evaluate(el => el.naturalWidth),780)
+      assert.ok((await image.getAttribute('alt')).startsWith(name+':'))
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   }))
 
   test('The story raster is pinned to the original SVG and shares its mark order', () => {

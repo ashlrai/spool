@@ -34,6 +34,6 @@ export function factoryIllustration(archive) {
   <div class="factory-rings" role="group" aria-label="Resources in the archived snapshot">
     ${resources.map(([mark, name, left]) => `<details name="factory-resource"><summary aria-label="${name}: ${left}% left in this snapshot" data-tip="${name}: ${left}% left"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" class="factory-ring-track"/>${left > 0 ? `<circle cx="18" cy="18" r="16" class="factory-ring-value" pathLength="100" stroke-dasharray="${left} 100" transform="rotate(-90 18 18)"/>` : ''}${use(mark, 8, 8, 20)}</svg></summary><span class="factory-detail">${name}: ${left}% left in this snapshot.</span></details>`).join('')}
   </div>
-  <figcaption>The factory that builds Spool, December 23, 2026. Archived view, not live usage. <button type="button" class="factory-pause" hidden>Pause motion</button></figcaption>
+  <figcaption>The factory that builds Spool, December 23, 2026. Archived view, not live usage. <button type="button" class="factory-pause" aria-label="Pause motion" title="Pause motion" hidden>Ⅱ</button></figcaption>
 </figure>`
 }

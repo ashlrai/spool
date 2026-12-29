@@ -3,21 +3,12 @@
     <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="260" alt="Spool">
 </picture>
 
-<details open>
-<summary>Hide or show the animated Spool story</summary>
-
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/story-still-dark.svg">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/story-still.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-dark.svg">
   <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
 </picture>
-
-</details>
-
-*Spool’s original animated story, December 2026.*
-
-[Watch the animated story (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story.svg) · [Dark version](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-dark.svg) · [Still (light)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still.svg) · [Still (dark)](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/story-still-dark.svg)
 
 # Spool
 
@@ -50,8 +41,7 @@ Building business software? [SMB, enterprise and government contracting examples
   <img src="docs/images/readme-home.webp" alt="Spool Home: the software factory in one window, with current work, resource pool, verified results, and the leader.">
 </picture>
 
-*Actual Spool v0.1.35 application UI, rendered with a synthetic example factory.
-No production accounts, jobs or results are shown. [Capture notes](https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md).*
+*Spool desktop · [Example factory and capture notes](https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md).*
 
 ## Every tool in one loop
 
@@ -62,17 +52,14 @@ No production accounts, jobs or results are shown. [Capture notes](https://githu
     <img src="docs/images/readme-app-loop.gif" width="808" alt="Actual Home loop time-lapse: grouped example jobs for Claude Code, Codex, Devin, Antigravity, Grok and a local model, plus dashed owner-local reports for Dot, Duet and Instinct.">
 </picture>
 
-*Time-lapse of the actual Home animation with 30 synthetic jobs: five per coding tool.
-Dashed marks are three simulated owner-local activity reports, not independently observed jobs.
-The brief animation stops on its own. [Still (dark)](docs/images/readme-app-loop-still-dark.png) ·
-[Continuous illustration](https://raw.githubusercontent.com/ashlrai/spool/main/docs/images/readme-factory-loop-dark.svg).*
+*Home loop · 30 example jobs and three reported agents.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-live-dark.webp">
   <img src="docs/images/readme-live.webp" alt="Spool Live view showing real app layout: resource allowances, running and completed example agent jobs, and leader conversation.">
 </picture>
 
-*The same application rendered with an example activity timeline; not measured production data.*
+*Example activity timeline.*
 
 ## A factory that knows itself
 
@@ -89,8 +76,7 @@ That record lets the [improvement loop](docs/improve.md) turn verified results i
   <img src="docs/images/readme-fleet-map.webp" alt="Actual Spool fleet map drawn from a synthetic fixture: local and peer computers, provider-hosted sessions, accounts, models, quota and persistent-agent evidence.">
 </picture>
 
-*Actual fleet map UI, using a synthetic factory. Provider-hosted sessions are distinct from planned
-hosted factory continuity ([#563](https://github.com/ashlrai/spool/issues/563)).*
+*Example fleet map · [Hosted factory roadmap](https://github.com/ashlrai/spool/issues/563).*
 
 ## What it is made of
 

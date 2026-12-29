@@ -1,0 +1,31 @@
+/* Full iPhone-style hardware around the real remote interface at its native ratio. */
+.phone-preview {margin: 18px 0 0; display: grid; justify-items: center; gap: 14px; min-width: 0}
+.phone-device {position: relative; width: min(355px, 100%); box-sizing: border-box; padding: 7px; border: 1px solid #777f8f; border-radius: 47px; background: linear-gradient(145deg, #a0a4ac, #242933 28%, #12141a 65%, #555e69); box-shadow: 0 24px 50px -17px #11182765, inset 0 0 0 2px #ffffff24}
+.phone-device::before,.phone-device::after {content: ""; position: absolute; width: 3px; border-radius: 2px; background: #7d8490; top: 22%; height: 8%}
+.phone-device::before {left: -3px; box-shadow: 0 68px 0 #7d8490}
+.phone-device::after {right: -3px; top: 28%; height: 12%}
+.phone-glass {overflow: hidden; border-radius: 39px; border: 2px solid #090b0f; background: #f6f7fa; color: #192233}
+.phone-status {position: relative; height: 40px; display: flex; align-items: center; justify-content: space-between; padding: 5px 9% 0; font: 600 12px/1 system-ui,sans-serif}
+.phone-status > * {visibility:visible}
+.phone-camera {position: absolute; left: 50%; transform: translateX(-50%); top: 8px; width: 32%; height: 22px; border-radius: 20px; background: #08090c; box-shadow: inset 0 0 0 1px #16191f}
+.phone-camera::after {content: ""; position: absolute; width: 8px; height: 8px; top: 7px; right: 8px; border-radius: 50%; background: radial-gradient(circle at 38% 40%, #53659c 0, #1d2740 24%, #100f1b 60%); border: 1px solid #242835}
+.phone-reception {display: flex; gap: 2px; align-items: end}
+.phone-reception i {width: 3px; border-radius: 1px; height: 5px; background: currentColor}
+.phone-reception i:nth-child(2) {height: 7px}.phone-reception i:nth-child(3) {height: 9px}.phone-reception i:nth-child(4) {height: 11px}
+.phone-reception b {width: 17px; height: 9px; border: 1px solid currentColor; border-radius: 3px; margin: 0 0 1px 4px; background: linear-gradient(90deg,currentColor 77%,transparent 77%)}
+.phone-screen {position: relative}
+.phone-device picture,.phone-device img {display: block; width: 100%; height: auto; border-radius:0}
+.phone-tabs:not([hidden]) {position: absolute; display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); inset: auto 4.6% 0; height: 7.82%; min-height: 44px}
+.phone-tabs button {appearance: none; border: 2px solid transparent; border-radius: 9px; background: transparent; cursor: pointer; padding: 0; min-width: 0}
+.phone-tabs button:focus-visible {outline: 2px solid #4656d6; outline-offset: -3px}
+@media(hover:hover) {.phone-tabs button:hover {background: #727de515}}
+.phone-swipe {height: 19px; display: grid; place-items: center; background: #fff}
+.phone-swipe::before {content: ""; width: 32%; height: 4px; border-radius: 4px; background: #192233}
+.phone-preview figcaption {margin: 0; font-size: 14px; line-height: 1.5; color: var(--soft); text-align: center; max-width: 34ch}
+@media (prefers-color-scheme: dark) {
+  .phone-device {border-color: #606570; box-shadow: 0 24px 50px -17px #000b, inset 0 0 0 2px #ffffff16}
+  .phone-glass {background: #1d2026; color: #e2e5ec}
+  .phone-swipe {background: #23262d}
+  .phone-swipe::before {background: #e2e5ec}
+  .phone-tabs button:focus-visible {outline-color: #a3adf2}
+}
