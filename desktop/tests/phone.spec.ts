@@ -1921,3 +1921,85 @@ test('the leader shows pending inbox decisions apart from the conversation and o
     expect(posts).toEqual([])
   }finally{await close();await server.stop()}
 })
+
+// Run the actual phone page against synthetic, intercepted state and local assets
+// alone. No native factory, pairing operation, push service or provider is needed.
+test('Home hour chart is bounded by the last reading, and names old work honestly',async({browser})=>{
+  const {defaultBrowserType:_,...iphone}=devices['iPhone 15']
+  const context=await browser.newContext({...iphone,serviceWorkers:'block',reducedMotion:'no-preference'})
+  const page=await context.newPage(),origin='https://phone.example.test',at=1_800_000_000
+  const unexpected:string[]=[],errors:string[]=[],posts:string[]=[]
+  page.on('pageerror',e=>errors.push(String(e)))
+  await page.addInitScript(()=>localStorage.setItem('spool.device','synthetic-test-only'))
+  await page.clock.install({time:new Date(at*1000)})
+  const asset=(name:string)=>join('..','src','remote','page',name)
+  const files:Record<string,string>={
+    '/':asset('index.html'),'/app.js':asset('app.js'),'/app.css':asset('app.css'),
+    '/markdown.mjs':join('src','markdown.mjs'),'/app.webmanifest':asset('app.webmanifest'),
+    '/spool.svg':join('..','brand','spool-mark.svg'),'/icon.png':join('..','brand','spool-app-icon.png'),
+    '/brands/claude.svg':join('public','brands','claude.svg'),'/brands/codex.svg':join('public','brands','codex.svg'),
+    '/brands/gemini.svg':join('public','brands','gemini.svg'),
+  }
+  let online=true,asOf=at,finished=false
+  const one=(id:string,worker:string,start:number,end:number|null,passed=false)=>({run:id,job:id,marks:passed?[{step:1,kind:'passed',at:end}]:[],
+    calls:[{worker,outcome:end===null?'working':'replied',role:'writer',step:1,start,end}]})
+  await context.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url())
+    if(req.method()!=='GET')posts.push(req.method()+' '+url.pathname)
+    if(url.origin===origin&&req.method()==='GET'){
+      if(url.pathname==='/api/state'){
+        if(!online)return route.abort()
+        expect(req.headers()['authorization']).toBe('Bearer synthetic-test-only')
+        const runs=[
+          one('first','claude',at-300,finished?asOf:null,finished),
+          one('second','claude',at-1800,at-1200,true),
+          one('overlap','claude',at-4000,at-3500,true),
+          one('old','gemini',at-4000,at-3700,true),
+          one('left-edge','gemini',at-4000,at-3600,true),
+          one('reversed','gemini',at-900,at-1000,true),
+          one('future','codex',at+900,at+1000,true),
+        ]
+        return route.fulfill({json:{name:'Fixture',as_of:asOf,runs,jobs:[],queue:{counts:{verified:finished?3:2},consumer_active:true},
+          inbox:{entries:[]},can:{},workers:{claude:{peer:'local'},gemini:{peer:'local'},codex:{peer:'local'}},computers:{local:{}}}})
+      }
+      const path=files[url.pathname]
+      if(path)return route.fulfill({path,contentType:url.pathname==='/'?'text/html':url.pathname.endsWith('.mjs')?'text/javascript':undefined})
+    }
+    unexpected.push(req.method()+' '+url.pathname)
+    return route.abort()
+  })
+  try{
+    await page.goto(origin)
+    await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible()
+    const chart=page.locator('section').filter({has:page.locator('.lanes')}),labels=()=>chart.locator('.lane [role=img]').evaluateAll(els=>els.map(el=>el.getAttribute('aria-label')))
+    expect.soft(await labels()).toEqual(['1 working, 2 passed'])
+    expect.soft(await chart.locator('h2').textContent()).toBe('Last hour')
+    expect.soft(await chart.locator('.scale span').last().textContent()).toBe('Now')
+    const retained=await chart.locator('.lane i.working').getAttribute('style')
+    const clipped=chart.locator('.lane i.passed').last()
+    expect.soft(await clipped.evaluate(el=>parseFloat((el as HTMLElement).style.left))).toBe(0)
+    expect.soft(await clipped.evaluate(el=>parseFloat((el as HTMLElement).style.width))).toBeCloseTo(100/36,4)
+    online=false
+    await page.clock.fastForward(16000)
+    await expect(page.getByRole('heading',{name:'Last observed work'})).toBeVisible()
+    expect.soft(await chart.locator('h2').textContent()).toBe('Hour before last reading')
+    expect.soft(await labels()).toEqual(['1 last seen working, 2 passed'])
+    expect.soft(await chart.locator('.scale span').last().textContent()).toBe('Reading '+await page.evaluate(at=>new Date(at*1000).toLocaleString([],{dateStyle:'short',timeStyle:'short'}),at))
+    expect.soft(await chart.locator('.legend').textContent()).toContain('Last seen working')
+    expect.soft(await chart.locator('.lane i.working').getAttribute('style')).toBe(retained)
+    expect(await chart.locator('.lane i.working').evaluate(el=>getComputedStyle(el).animationName)).toBe('none')
+    await page.setViewportSize({width:320,height:693})
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+    online=true;finished=true;asOf=at+16
+    await page.evaluate(()=>dispatchEvent(new Event('online')))
+    await expect(page.getByRole('heading',{name:'Listening for work'})).toBeVisible()
+    expect.soft(await chart.locator('h2').textContent()).toBe('Last hour')
+    expect.soft(await labels()).toEqual(['3 passed'])
+    expect.soft(await clipped.evaluate(el=>parseFloat((el as HTMLElement).style.width))).toBeCloseTo(84/36,4)
+    await expect(chart.locator('.lane i.working')).toHaveCount(0)
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+    expect(posts).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(errors).toEqual([])
+  }finally{await context.close()}
+})

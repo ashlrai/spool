@@ -50,6 +50,33 @@ class ColabTests(unittest.TestCase):
         self.assertIsNone(requested["observed_accelerator"])
         self.assertEqual(requested["runtime_specs"], result["runtime_specs"])
 
+    def test_saved_assignment_is_not_requested_eligible_or_measured_hardware(self):
+        assigned = dict(GPU, accelerator="T4", shape="SHAPE_HIGHMEM")
+        result = read(dict(REPORT, assigned_runtime_spec=assigned))
+        self.assertEqual(result["requested_accelerator"], "G4")
+        self.assertEqual(result["observed_accelerator"], "L4")
+        self.assertEqual(result["runtime_specs"], [dict(GPU, eligible=True)])
+        self.assertEqual(result["assigned_runtime_spec"], assigned)
+        self.assertEqual(result["assignment_source"], "operator_report")
+        self.assertEqual(result["freshness"], "unknown")
+        for field in ("runtime_allocated", "runtime_available", "compute_unit_balance"):
+            self.assertIsNone(result[field])
+        self.assertNotIn("assigned_runtime_spec", read(REPORT))
+        self.assertNotIn("assignment_source", read(REPORT))
+
+    def test_assignment_projection_rejects_raw_runtime_or_unrecognized_fields(self):
+        for assigned in (None, {}, dict(GPU, connectionInfo={"token": "PRIVATE"}),
+                         dict(GPU, eligible=True), dict(GPU, shape="PRIVATE"),
+                         dict(GPU, variant="VARIANT_CPU"),
+                         {"runtimeSpec": GPU, "name": "PRIVATE"}):
+            with self.subTest(assigned=assigned), self.assertRaises(ValueError):
+                read(dict(REPORT, assigned_runtime_spec=assigned))
+        for raw in ({"name": "PRIVATE", "runtimeSpec": GPU,
+                     "connectionInfo": {"token": "PRIVATE"}},
+                    {"runtimes": [{"runtimeSpec": GPU, "connectionInfo": {"token": "PRIVATE"}}]}):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                read(raw)
+
     def test_full_spec_key_and_three_eligibility_states(self):
         cpu = dict(GPU, variant="VARIANT_CPU", accelerator="NONE")
         tpu = dict(GPU, variant="VARIANT_TPU", accelerator="V6E1")
@@ -130,8 +157,16 @@ class ColabTests(unittest.TestCase):
             reply = run(raw)
             self.assertEqual(reply.returncode, 0, reply.stderr)
             self.assertEqual(json.loads(reply.stdout), read(REPORT))
+            assigned = dict(REPORT, assigned_runtime_spec=dict(GPU, accelerator="T4"))
+            projected = run(json.dumps(assigned).encode())
+            self.assertEqual(projected.returncode, 0, projected.stderr)
+            self.assertEqual(json.loads(projected.stdout), read(assigned))
             self.assertNotEqual(run(raw.ljust(65537)).returncode, 0)
             bad = run(b'{"connectionInfo":{"token":"PRIVATE"}}')
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertNotIn(b"PRIVATE", bad.stdout + bad.stderr)
+            bad = run(json.dumps(dict(REPORT, assigned_runtime_spec=dict(
+                GPU, connectionInfo={"token": "PRIVATE"}))).encode())
             self.assertNotEqual(bad.returncode, 0)
             self.assertNotIn(b"PRIVATE", bad.stdout + bad.stderr)
             for flags in conflicts:

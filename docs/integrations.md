@@ -48,6 +48,14 @@ The two accelerator labels are optional. Supply an observation only for hardware
 inside the guest. Spool marks it as your report. Eligibility and a request prove no allocation.
 Missing eligibility, current availability, allocation and unit balance stay unknown.
 
+If you already have a saved [runtime assignment](https://developers.google.com/colab/api/reference/rest/v1beta/runtimes),
+you may separately copy only its `runtimeSpec` key (`variant`, `accelerator`, `shape`)
+under `assigned_runtime_spec` in the combined input, alongside `specs`. Spool labels
+this an operator report, not a current allocation or measured guest device. Never pipe
+an entire `runtimes.get` or `runtimes.list` response: its `connectionInfo` contains
+runtime credentials and an authenticated URL. Leave that field and runtime identifiers
+out of the input altogether.
+
 This reads up to 64 KiB of unverified JSON. Omit credentials and runtime details.
 Unknown fields and unsupported labels stop the import. Spool prints a separate notebook
 compute report without signing in, refreshing connectors, saving it or routing work.
