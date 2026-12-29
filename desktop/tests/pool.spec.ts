@@ -10,6 +10,8 @@ test.use({timezoneId:'America/Los_Angeles',locale:'en-US'})
 const now=Date.parse('2026-12-15T19:00:00-08:00')/1000,hour=3600,day=24*hour
 const limit=(id:string,name:string,percent_left:number,resets_at:number,more:Partial<Limit>={}):Limit=>
   ({id,name,state:'current',percent_left,resets_at:now+resets_at,read_at:now-40,...more})
+const observedForecast=(l:Limit,forecast:unknown):Snapshot['windows'][string]=>({kind:'observed',limit:10000,remaining:l.percent_left!*100,used:10000-l.percent_left!*100,
+  observed_at:l.read_at!,observed_remaining_bps:l.percent_left!*100,reset_at:l.resets_at!,expires_at:null,valid_until:now+hour,expired:false,error:null,forecast})
 const page='Spool reads it on its usage page in Google Chrome, once you connect that page in Usage.'
 const unread=(id:string,name:string,more:Partial<Limit>={}):Limit=>({id,name,state:'unread',note:'It was never read.',help:page,...more})
 const claude:Account={id:'claude',name:'Claude subscription',kind:'Subscription',maker:'Anthropic',mark:'claude-code',tool:'Claude Code',state:'ready',groups:['claude'],workers:['claude','claude-fable'],
@@ -386,7 +388,12 @@ test('what Spool may use of an account is in its tooltip, and in its row unless 
 
 test('a tooltip beside the sidebar says all there is to know',async({page})=>{
   await page.setViewportSize({width:1280,height:1000})
-  const {rail,account,tip}=await open(page,{busy:'claude'})
+  const {rail,account,tip,snapshot,look}=await open(page,{busy:'claude'})
+  snapshot.windows={...snapshot.windows,
+    'claude-short':observedForecast(claude.limits[0],{sure:true,left_bps:7500,low_bps:7500,high_bps:7500,bps_per_hour:200}),
+    'claude-week':observedForecast(claude.limits[1],{sure:true,left_bps:2500,low_bps:2500,high_bps:2500,bps_per_hour:40}),
+    'codex-primary':observedForecast(codex.limits[0],{sure:true,left_bps:0,low_bps:0,high_bps:0,bps_per_hour:100,used_up_at:codex.limits[0].runs_out_at})}
+  await look()
   await account('Claude subscription').hover()
   for(const words of ['Subscription from Anthropic, through Claude Code','5 hours82% left','Resets at 10:12 PM, in 3h 12m. At this window’s pace it lasts until then.','Weekly54% left','Resets Friday 6:00 PM, in 2d 23h.',
     'Fable weeklyused up','Only for Fable 5.2 medium.','Read just now.','There is a free reset. It can be used until December 24, 7:00 PM.','Opus 5.6 high works on parser-42','Fable 5.2 medium ready','Claude Duet draws from it too, once its own credit is used up.'])
@@ -1042,12 +1049,14 @@ test('account tooltip identifies jointly required exhausted limits and preserves
     {...duet.limits[1],dollars_left:74,dollars:100}]}
   const {account,tip,snapshot,look}=await open(page,{accounts:[glmAccount,fableAccount,duetAccount],workers:{glm:{windows:['glm-short','glm-week']},claude:{windows:['claude-week']},'claude-fable':{windows:['claude-week','fable']}}})
   const row=(bps:number,hours:number)=>({kind:'observed',limit:10000,remaining:bps,used:10000-bps,observed_at:now-40,observed_remaining_bps:bps,reset_at:now+hours*hour,expires_at:null,valid_until:now+hour,expired:false,error:null}) as Snapshot['windows'][string]
-  snapshot.windows={'glm-short':row(10000,2),'glm-week':row(0,72),'claude-week':row(9500,96),fable:row(10000,120)};await look()
+  snapshot.windows={'glm-short':{...row(10000,2),forecast:{sure:false,left_bps:9000,low_bps:9000,high_bps:10000,bps_per_hour:500}},'glm-week':row(0,72),'claude-week':row(9500,96),fable:row(10000,120)};await look()
   await account('GLM Lite').hover()
   const short=tip.locator('section').filter({hasText:'5 hours'})
   await expect(short).toContainText('100% left')
   await expect(short).toContainText('All configured routes also require exhausted GLM weekly.')
   await expect(short).not.toContainText('lasts until then')
+  await expect(short).not.toContainText('Forecast uncertain')
+  await expect(short).not.toContainText('percentage points/hour')
   await account('Claude subscription').hover()
   const fable=tip.locator('section').filter({hasText:'Fable weekly'})
   await expect(fable).toContainText('100% left')
@@ -1082,4 +1091,26 @@ test('Home rings distinguish present quota from historical, expired and unread q
   await expect(unread).toHaveAccessibleName(/not read/)
   await expect(unread.locator('circle.left')).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+
+test('the tooltip qualifies a matching uncertain consumption forecast',async({page})=>{
+  const item={...codex,limits:[limit('codex-primary','Weekly',95,6*day,{lasts_until_reset:true,tightest:true})]}
+  const {account,tip,snapshot,look}=await open(page,{accounts:[item],workers:{codex:{windows:['codex-primary']}}})
+  const row={kind:'observed',limit:10000,remaining:9500,used:500,observed_at:now-40,observed_remaining_bps:9500,reset_at:now+6*day,expires_at:null,valid_until:now+hour,expired:false,error:null,forecast:{sure:false,left_bps:6278,low_bps:6278,high_bps:9500,bps_per_hour:21}}
+  snapshot.windows={'codex-primary':row};await look()
+  await account('Codex subscription').hover()
+  await expect(tip).toContainText('Forecast uncertain.')
+  await expect(tip).toContainText('0.21 percentage points/hour')
+  await expect(tip).toContainText('62.78%–95% may remain')
+  await expect(tip).not.toContainText('lasts until then')
+  for(const invalid of [{...row,forecast:undefined},{...row,valid_until:now-1},{...row,observed_at:now-41},{...row,forecast:{...row.forecast,sure:null}},{...row,forecast:{...row.forecast,bps_per_hour:-1}},{...row,forecast:{...row.forecast,sure:true}}]){
+    snapshot.windows={'codex-primary':invalid};await look()
+    await expect(tip).toContainText('Forecast unconfirmed.')
+    await expect(tip).not.toContainText('percentage points/hour')
+    await expect(tip).not.toContainText('lasts until then')
+  }
+  snapshot.windows={'codex-primary':{...row,forecast:{...row.forecast,sure:true,high_bps:6278}}};await look()
+  await expect(tip).toContainText('At this window’s pace it lasts until then.')
+  await expect(tip).toContainText('0.21 percentage points/hour')
 })
