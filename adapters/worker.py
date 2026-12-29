@@ -27,7 +27,14 @@ import time
 LIMIT = 2 * 1024 * 1024
 MAX_REPLACEMENTS = 32
 LOCAL = {"local": 8000, "ollama": 11434}
-API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com", "meta": "api.meta.ai"}
+# A proxy on this computer can send the job away and incur charges.
+LOOPBACK = {**LOCAL, "litellm": 4000}
+HTTPS = {
+    "openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com",
+    "meta": "api.meta.ai", "openrouter": "openrouter.ai",
+}
+API = (*HTTPS, "litellm")
+GATEWAYS = ("openrouter", "litellm")
 ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
@@ -909,26 +916,29 @@ def api_request(args, task, role):
         payload.update(store=False, max_completion_tokens=args.max_tokens)
     elif provider in API:
         headers["Authorization"] = "Bearer " + key(provider.upper() + "_API_KEY")
-        payload["max_completion_tokens"] = args.max_tokens
+        if provider == "openrouter":
+            path = "/api/v1/chat/completions"
+        payload["max_tokens" if provider in GATEWAYS else "max_completion_tokens"] = args.max_tokens
     else:
         payload["max_tokens"] = args.max_tokens
 
     if provider in LOCAL:
         wake(args)
+    if provider in LOOPBACK:
         conn = http.client.HTTPConnection(
-            "127.0.0.1", args.port or LOCAL[provider], timeout=args.timeout
+            "127.0.0.1", args.port or LOOPBACK[provider], timeout=args.timeout
         )
     else:
-        conn = http.client.HTTPSConnection(API[provider], timeout=args.timeout, context=trust())
+        conn = http.client.HTTPSConnection(HTTPS[provider], timeout=args.timeout, context=trust())
     try:
         conn.request("POST", path, json.dumps(payload).encode(), headers)
         response = conn.getresponse()
         # For HTTP workers, require a status from a fixed HTTPS provider.
         # A CLI exit, a loopback server or model text cannot attest to this.
-        if provider in API and response.status == 429:
+        if provider in HTTPS and response.status == 429:
             wait = response.headers.get("retry-after", "")
             raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
-        if provider in API and response.status == 401:
+        if provider in HTTPS and response.status == 401:
             raise SignedOut("the provider does not take this key")
         if provider == "anthropic" and response.status == 400:
             with suppress(ValueError, KeyError, TypeError, RecursionError):
@@ -943,7 +953,7 @@ def api_request(args, task, role):
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
         args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
-        return api_result(provider, data, strict=args.replace and role == "writer")
+        return api_result(provider, data, strict=provider in GATEWAYS or args.replace and role == "writer")
     finally:
         conn.close()
 
@@ -2485,6 +2495,8 @@ def options():
     )
     words, program = split_program(sys.argv[1:])
     args = parser.parse_args(words)
+    # The pool checks a gateway's billing by the word after worker.py.
+    require(args.provider not in GATEWAYS or words[0] == args.provider, "name the gateway before its options")
     args.program = program
     if args.devin_home_workspace:
         require(args.provider == "devin" and args.devin_workspace is None, "choose one Devin workspace")
@@ -2537,7 +2549,7 @@ def options():
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")
     require(1 <= args.timeout <= 3600, "invalid timeout")
     require(
-        args.port is None or (args.provider in LOCAL and 1 <= args.port <= 65535),
+        args.port is None or (args.provider in LOOPBACK and 1 <= args.port <= 65535),
         "invalid loopback port",
     )
     require(

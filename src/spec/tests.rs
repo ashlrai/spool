@@ -44,6 +44,26 @@ fn odd_names_stay_inside_their_folder() {
 }
 
 #[test]
+fn gateways_need_api_permission_even_when_the_proxy_runs_here() {
+    for gateway in ["openrouter", "litellm"] {
+        for billing in ["local", "subscription", "credit", "api"] {
+            let pool: Pool = serde_json::from_value(json!({
+                "version":1, "default":"solo", "groups":{"g":{"slots":1, "billing":billing}},
+                "resources":{"worker":{"group":"g", "units":1, "context_bytes":4096,
+                    "command":["python3","-I","worker.py",gateway,"--model","alias","--allow-remote"]}},
+                "actions":{"solo":{"writer":"worker"}}
+            }))
+            .unwrap();
+            assert_eq!(pool.validate().is_ok(), billing == "api");
+            assert_eq!(
+                crate::integrations::adapter(&pool.resources["worker"], billing),
+                ("api", Some(gateway))
+            );
+        }
+    }
+}
+
+#[test]
 fn a_pool_may_leave_out_a_limit_and_keeps_its_fingerprint() {
     let with = |group: serde_json::Value| -> Pool {
         serde_json::from_value(json!({
