@@ -19,6 +19,7 @@ from unittest.mock import patch
 import zipfile
 
 import signing_key
+import publish
 import spool_release as release
 import install as updater
 
@@ -585,13 +586,22 @@ exit "$RESULT"
 
     def test_the_draft_says_whether_apple_notarized_the_mac_apps(self):
         for notarized, text in (
-            ((), "It has no Developer ID notarization, Authenticode signature or in-app update channel."),
+            ((), "It has no Developer ID notarization or Authenticode signature."),
             (updater.MAC_CPU, "Apple notarized its Mac apps, and the Mac command lines carry the same Developer ID "
-                              "signature. It has no Authenticode signature or in-app update channel."),
+                              "signature. It has no Authenticode signature."),
         ):
-            self.build(notarized)
-            release.draft(TAG, SHA, self.root)
-            self.assertTrue(self.notes.endswith("This build has GitHub provenance. " + text), self.notes)
+            with self.subTest(notarized=notarized):
+                self.build(notarized)
+                release.draft(TAG, SHA, self.root)
+                self.assertIn("This build has GitHub provenance. " + text, self.notes)
+                self.assertIn("Spool can update supported installations from verified GitHub releases.", self.notes)
+                self.assertIn(f"https://github.com/{release.REPO}/blob/{SHA}/docs/releases.md#keep-spool-up-to-date",
+                              self.notes)
+                self.assertNotIn("in-app update channel", self.notes)
+                public = publish.notes(TAG, "v1.2.2", {"body": self.notes})
+                self.assertIn("[let Spool do it]", public)
+                self.assertTrue(public.endswith(self.notes))
+                self.assertNotIn("in-app update channel", public)
             self.uploaded = None
             shutil.rmtree(self.root / "release-assets")
         self.build([updater.MAC])
