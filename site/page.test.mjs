@@ -1371,35 +1371,51 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(box.locator('code')).not.toBeEmpty()
   }, `Object.defineProperty(navigator,'clipboard',{value:undefined})`))
 
-  test('Workspace links distinguish recognized folders from independent tools without scripts', () => withPage({
-    viewport: { width: 320, height: 640 }, javaScriptEnabled: false, hasTouch: true,
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1440, 'light']]) test(`Workspace links share one grid at ${width}px without scripts`, () => withPage({
+    viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false, hasTouch: width < 500,
   }, async page => {
-    const recognized = page.getByRole('list', { name: 'Apps for many agents' })
-    const examples = page.getByRole('list', { name: 'More agent tools' })
-    await expect(recognized.getByRole('link')).toHaveCount(4)
-    await expect(page.getByText('Guides only. These apps run independently of Spool.')).toBeVisible()
-    const tools = JSON.parse(readFileSync(at('workspace-examples.json')))
-    await expect(examples.getByRole('link')).toHaveCount(tools.length)
-    for (const { name, how, page: target } of tools) {
-      const link = examples.getByRole('link', { name, exact: true })
+    const group = page.getByRole('list', { name: 'Apps for many agents' })
+    const recognized = JSON.parse(readFileSync(at('../adapters/workbenches.json')))
+    const examples = JSON.parse(readFileSync(at('workspace-examples.json')))
+    const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
+    await expect(group.getByRole('link')).toHaveCount(recognized.length + examples.length)
+    await expect(page.getByRole('list', { name: 'More agent tools' })).toHaveCount(0)
+    for (const { name, folder, mark } of recognized) {
+      const link = group.getByRole('link', { name, exact: true })
+      await expect(link).toHaveAccessibleDescription(`Recognized workspace folder: ${folder}. Choose a project and connect a coding agent.`)
+      await expect(link).toHaveAttribute('href', '/docs/apps-many-agents#recognized-workspaces')
+      await expect(link.locator('img')).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      assert.ok(plain.includes(`- ${name}: Recognized workspace.`), name)
+    }
+    for (const { name, how, page: target, file } of examples) {
+      const link = group.getByRole('link', { name, exact: true })
       await expect(link).toHaveAccessibleDescription(how)
       await expect(link).toHaveAttribute('href', '/' + target.replace('.md', ''))
+      await expect(link.locator('img')).toHaveAttribute('src', '/images/workspaces/' + file)
+      assert.ok(plain.includes(`- ${name}: Independent tool.`), name)
+    }
+    for (const link of await group.getByRole('link').all()) {
       await expect(link.locator('.work-tip')).toBeHidden()
       const box = await link.boundingBox()
-      assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 320, name)
+      assert.ok(box.height >= 44 && box.width >= 44 && box.x >= 0 && box.x + box.width <= width, await link.textContent())
+      assert.ok(await link.evaluate(a => a.scrollWidth <= a.clientWidth + 1), await link.textContent())
+      await expect(link.locator('img')).toHaveAttribute('loading', 'lazy')
     }
-    await recognized.getByRole('link').last().focus()
+    const columns = await group.locator('a').evaluateAll(links => new Set(links.map(a => Math.round(a.getBoundingClientRect().left))).size)
+    assert.equal(columns, width < 500 ? 2 : 4)
+    await group.getByRole('link', { name: recognized.at(-1).name, exact: true }).focus()
     await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
-    await expect(examples.getByRole('link').first()).toBeFocused()
-    await examples.getByRole('link', { name: 'Jean' }).tap()
+    await expect(group.getByRole('link', { name: examples[0].name, exact: true })).toBeFocused()
+    await group.getByRole('link', { name: 'Jean' }).click()
     await expect(page).toHaveURL(/\/docs\/apps-many-agents#jean$/)
     await expect(page.locator('#jean')).toBeInViewport()
+    await expect(page.getByText('Spool does not manage their sessions', { exact: false })).toBeVisible()
   }))
 
   for (const reducedMotion of ['no-preference', 'reduce']) test(`Logo grids enter once with ${reducedMotion} motion`, () => withPage({
     viewport: { width: 390, height: 844 }, reducedMotion,
   }, async page => {
-    const marks = page.locator('.works .examples img')
+    const marks = page.locator('.works .workspaces img')
     const show = () => marks.first().evaluate(img => img.scrollIntoView({ block: 'center', behavior: 'instant' }))
     await show()
     await expect.poll(() => marks.evaluateAll(all => all.every(img => img.naturalWidth > 0))).toBe(true)
@@ -1423,7 +1439,7 @@ describe('site pages', { concurrency: 6 }, () => {
       const animate = Element.prototype.animate
       Element.prototype.animate = function (...args) {
         const motion = animate.apply(this, args)
-        if (this.matches('.examples img') && motion.id === 'tool-in') window.toolStarts.push(motion)
+        if (this.matches('.workspaces img') && motion.id === 'tool-in') window.toolStarts.push(motion)
         return motion
       }`))
 
@@ -1437,14 +1453,15 @@ describe('site pages', { concurrency: 6 }, () => {
     const model = await group('Models').locator('img').first().boundingBox()
     await expect(places.getByRole('link', { name: /^Claude Cloud/ })).toHaveCount(1)
     await expect(chat.locator('p')).toContainText('You choose whether it can start jobs or ask the leader.')
-    await expect(places.locator('p').first()).toContainText('Keep Spool online for the queue and checks.')
-    await expect(places.locator('p').last()).toContainText('Spool only reads saved Colab settings.')
-    await expect(places.locator('.hosts a')).toHaveCount(8)
-    await expect(places.locator('.guides')).toContainText('Colab GPUs')
-    await expect(places.locator('.guides')).toContainText('Session reports')
+    await expect(places.locator('p').first()).toContainText('Spool Cloud is in private beta.')
+    await expect(places.getByRole('link', { name: 'Request access', exact: true })).toHaveAttribute('href', '/contact')
+    await expect(places.locator('.hosts a')).toHaveCount(17)
+    await expect(places.locator('.guides')).toHaveCount(0)
+    await expect(places.locator('.hosts')).toContainText('Colab GPUs')
+    await expect(places.locator('.hosts')).toContainText('Session reports')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8').replaceAll('`', '')
     for (const [section, columns] of [[chat, chatColumns], [places, placeColumns]]) {
-      const links = section.getByRole('link')
+      const links = section.getByRole('list').getByRole('link')
       const cards = await links.evaluateAll(rows => rows.map(a => {
         const tip = a.querySelector('.work-tip'), box = a.getBoundingClientRect(), text = tip.getBoundingClientRect()
         const mark = a.querySelector('img'), icon = mark.getBoundingClientRect(), label = document.createRange()
@@ -1462,7 +1479,7 @@ describe('site pages', { concurrency: 6 }, () => {
         assert.equal(lines, 1, name)
         assert.ok(fits, name + ' must fit a tap target without a visible caption')
         await expect(section.getByRole('link', { name, exact: true })).toHaveAccessibleDescription(tip)
-        assert.ok(plain.includes('- ' + name + ': ' + tip), name)
+        assert.ok(plain.includes('- ' + name + ': ' + (name === 'Spool Cloud' ? 'Private beta. ' : '') + tip), name)
         assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
         const [file, id] = target.split('#')
         assert.ok(file.startsWith('/docs/'))
@@ -1480,6 +1497,7 @@ describe('site pages', { concurrency: 6 }, () => {
         ['Slack channels', 'slack', '/docs/bus#write-to-a-slack-channel', /Review.*replies/],
         ['iMessage', 'apple', '/docs/bus#send-through-imessage', /Mac shortcut.*reviewed.*one way/],
       ] : [
+        ['Spool Cloud', 'spool', '/docs/hosted#spool-cloud-private-beta', /Contact.*hosted Spool factory continuity/],
         ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', /Ollama.*compatible.*untested/],
         ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', /CPU, memory and disk.*approved SSH peers/],
         ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
@@ -1500,6 +1518,10 @@ describe('site pages', { concurrency: 6 }, () => {
       }
     }
     for (const name of ['Mac', 'Linux', 'Windows', 'Tailscale', 'GitHub']) await expect(places.getByRole('link', { name: new RegExp('^' + name) })).toHaveCount(1)
+    await places.getByRole('link', { name: 'Spool Cloud', exact: true }).click()
+    await expect(page).toHaveURL(/\/docs\/hosted#spool-cloud-private-beta$/)
+    await expect(page.getByText('Public hosted signup is not available', { exact:false })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Contact the Spool team' })).toHaveAttribute('href', 'https://spoolsf.com/contact')
   }))
 
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit on one line at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {

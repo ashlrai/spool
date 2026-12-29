@@ -262,7 +262,6 @@ const grokLabels = { grok: 'Grok Build TUI', cursor: 'Grok Build ACP' }
 // examples in the site so they cannot register a new workspace or worker.
 const workspaces = JSON.parse(read('adapters/workbenches.json'))
 const examples = JSON.parse(read('site/workspace-examples.json'))
-const hosts = new Set(['Mac', 'Linux', 'Windows', 'Hosted agents', 'Claude Cloud', 'Codex Cloud', 'Grok Cloud', 'Devin Cloud'])
 const works = [
   ['Coding agents', `Spool starts them on your computer, gives each one a job and checks what comes back. ${done(agents)} of these have finished jobs here. The others start the way their makers document.`,
     agents.map(({ id, name, mark, kind, tried }) => ({ name: Object.hasOwn(grokLabels, id) ? grokLabels[id] : name, mark, grokFamily: Object.hasOwn(grokLabels, id), former: id === 'cursor' ? 'Formerly Cursor.' : '', ...kind ? {
@@ -270,13 +269,13 @@ const works = [
     } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: 'docs/providers.md#choose-the-accounts' } }))],
   ['Persistent agents', `${alone.length} persistent agents listed. ${alone.filter(({ name }) => receipts.has(name)).length} have a contribution recorded here.`,
     alone.map(({ name, mark, needs }) => ({ name, mark, status: receipts.has(name) ? 'Contribution recorded' : 'Contribution not yet recorded', how: `${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
-  ['Apps for many agents', 'Spool recognizes these workspace folders. Continue from the commits in a project.',
-    workspaces.map(({ name, mark, folder }) => ({ name, mark, how: `Choose a project in \`${folder}\` and connect a coding agent.`, page: 'docs/apps-many-agents.md#recognized-workspaces' })), 'workspaces'],
-  ['More agent tools', 'Guides only. These apps run independently of Spool.', examples, 'examples'],
+  ['Apps for many agents', 'Carry committed work forward from Git workspaces. Explore setup and handoff guides.',
+    [...workspaces.map(({ name, mark, folder }) => ({ name, mark, status: 'Recognized workspace', how: `Recognized workspace folder: \`${folder}\`. Choose a project and connect a coding agent.`, page: 'docs/apps-many-agents.md#recognized-workspaces' })),
+      ...examples.map(row => ({ ...row, status: 'Independent tool' }))], 'workspaces'],
   ['Models', 'With a key, with a plan, or at home without either. DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
   ['Chat', 'Pair a private chat to check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
-  ['Where it runs', 'Run on your computers or authorize a cloud worker. Keep Spool online for the queue and checks.', others.places.filter(row => hosts.has(row.name)), 'hosts'],
-  ['Related guides', 'Ollama can use compatible NVIDIA GPUs. Spool only reads saved Colab settings.', others.places.filter(row => !hosts.has(row.name)), 'guides'],
+  ['Where it runs', 'Run on your computers or authorize cloud workers. Spool Cloud is in private beta.',
+    [{ name: 'Spool Cloud', mark: 'spool', status: 'Private beta', how: 'Contact the team about hosted Spool factory continuity.', page: 'docs/hosted.md#spool-cloud-private-beta' }, ...others.places], 'hosts'],
 ]
 // The app says which marks have one color. Those turn white in the dark.
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
@@ -303,15 +302,12 @@ const persistentHome = 'One shared list of work, even when an agent lives in its
 const sections = []
 for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
-  const subhead = kind === 'examples' || kind === 'guides'
-  const heading = subhead ? 'h4' : 'h3'
   const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
   const links = rows.map((row, i) => worksRow(row, persistent ? 'persistent' : kind, i)).join('')
-  const group = `<div><${heading}>${name}</${heading}><p>${persistent ? persistentHome : about}</p></div><ul${list}>${links}</ul>`
-  if (!subhead) sections.push([])
-  sections.at(-1).push(group)
+  const contact = kind === 'hosts' ? ' <a href="/contact">Request access</a>.' : ''
+  sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}${contact}</p></div><ul${list}>${links}</ul></section>`)
 }
-facts['works with'] = sections.map(groups => `<section>${groups.join('')}</section>`).join('\n      ')
+facts['works with'] = sections.join('\n      ')
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */
