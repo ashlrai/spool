@@ -57,6 +57,7 @@ function factory(){
   const calls:Operation[]=[]
   const state={workspace,snapshot,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,maintenanceBusy:false,lost:false,readLost:false,last:null as unknown,
     halfDone:false,gone:false,foreign:'',answer:Promise.resolve() as Promise<unknown>,upkeepReply:Promise.resolve(),
+    policyHash:approval,upkeepAt:now,upkeepLost:false,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
     calls.push(req)
@@ -78,13 +79,16 @@ function factory(){
       case 'models':return {...header,offered:[],work:[]}
       case 'upkeep':{
         const p=state.policy
-        const report={...header,spool:state.spool,tools,machines,source_supported:true,maintaining:state.maintenanceBusy,
-          authorized:!!p&&workspace.maintenance===approval,policy_sha256:p?approval:null,last:state.last,next_at:p?0:null,
+        const report={...header,as_of:state.upkeepAt,spool:state.spool,tools,machines,source_supported:true,maintaining:state.maintenanceBusy,
+          authorized:!!p&&workspace.maintenance===state.policyHash,policy_sha256:p?state.policyHash:null,last:state.last,next_at:p?0:null,
           policy:p&&{version:1,pool_sha256:pool,hosts:p.fleet?['local','studio']:['local'],tools:p.tools,
             integrations:p.integrations,cleanup:p.cleanup,news:p.news,news_readers:p.newsReaders,spool_cli:p.spoolCli,
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
           checked:req.refresh?{...header,machines}:undefined}
-        return state.upkeepReply.then(()=>report)
+        return state.upkeepReply.then(()=>{
+          if(state.upkeepLost)throw Error('Synthetic read failure')
+          return report
+        })
       }
       case 'updateItself':return state.spool=req.on===undefined?{...state.spool,asks:false,agreed:true,ready:state.spool.latest}:{...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
       case 'restart':
@@ -176,6 +180,92 @@ test('without all-in, upkeep stays on this computer',async({page,fixture})=>{
   await button(page,'Review scope').click()
   await expect(page.getByRole('checkbox',{name:/Include connected/})).toBeDisabled()
   expect(fixture.calls.some(c=>c.op==='maintain'||c.op==='maintenance')).toBe(false)
+})
+
+function onlyStatus(calls:Operation[],reads:number){
+  expect(calls.filter(c=>['upkeep','maintain','maintenance','restart','updateItself','work'].includes(c.op)))
+    .toEqual(Array(reads).fill({op:'upkeep',refresh:false}))
+}
+
+test('maintenance review explains device approval without assuming the scope changed',async({page,fixture})=>{
+  await stood(page,{page:'updates'})
+  await page.goto('/')
+  const box=page.getByLabel('Automatic maintenance')
+  await expect(box).toContainText('This device has no matching approval. The scope may be unchanged.')
+  await button(box,'Review scope').click()
+  await expect(box.getByRole('checkbox',{name:'Codex CLI'})).toBeChecked()
+  await button(box,'Cancel').click()
+  await expect(button(box,'Run maintenance')).toHaveCount(0)
+  onlyStatus(fixture.calls,1)
+})
+
+test('maintenance review distinguishes a different policy with the same tool count',async({page,fixture})=>{
+  fixture.workspace.maintenance=approval
+  await page.clock.install()
+  await page.goto('/')
+  await visit(page,'Updates')
+  const box=page.getByLabel('Automatic maintenance')
+  await expect(box).toContainText('Approved on this device')
+  fixture.policy!.tools=['gemini']
+  fixture.policyHash='3'.repeat(64)
+  await page.clock.fastForward(20_000)
+  await expect(box).toContainText('The saved policy differs from the one approved on this device.')
+  await expect(button(box,'Run maintenance')).toHaveCount(0)
+  await button(box,'Review scope').click()
+  await expect(box.getByRole('checkbox',{name:'Gemini CLI'})).toBeChecked()
+  await expect(box.getByRole('checkbox',{name:'Codex CLI'})).not.toBeChecked()
+  onlyStatus(fixture.calls,2)
+})
+
+test('maintenance status can be read again after a failed poll during a run',async({page,fixture})=>{
+  fixture.workspace.maintenance=approval
+  fixture.maintenanceBusy=true
+  await page.clock.install()
+  await page.goto('/')
+  await visit(page,'Updates')
+  const box=page.getByLabel('Automatic maintenance')
+  await expect(box.getByText('Running',{exact:true})).toBeVisible()
+  fixture.upkeepLost=true
+  await page.clock.fastForward(20_000)
+  await expect(page.getByRole('alert')).toBeVisible()
+  const retry=button(page,'Retry')
+  await expect(retry).toBeEnabled()
+  await expect(box).toContainText('Status unavailable')
+  await expect(page.getByRole('table')).not.toContainText('Approved')
+  fixture.maintenanceBusy=fixture.upkeepLost=false
+  await retry.click()
+  await expect(box).toContainText('Approved on this device')
+  await expect(button(box,'Run maintenance')).toBeEnabled()
+  onlyStatus(fixture.calls,3)
+})
+
+test('a stale maintenance reading cannot request review',async({page,fixture})=>{
+  await page.clock.install()
+  await page.goto('/')
+  await visit(page,'Updates')
+  const box=page.getByLabel('Automatic maintenance')
+  await expect(button(box,'Review scope')).toBeEnabled()
+  await page.clock.fastForward(31_000)
+  await expect(box).toContainText('Status unavailable')
+  await expect(box).not.toContainText('Review required')
+  await expect(button(box,'Review scope')).toHaveCount(0)
+  fixture.upkeepAt=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  await button(page,'Retry').click()
+  await expect(button(box,'Review scope')).toBeEnabled()
+  onlyStatus(fixture.calls,3)
+})
+
+test('an incomplete maintenance reading gives no reason to approve or run',async({page,fixture})=>{
+  fixture.policyHash=''
+  await page.goto('/')
+  await visit(page,'Updates')
+  await expect(page.getByRole('alert')).toContainText('Could not verify maintenance status')
+  await expect(button(page,'Review scope')).toHaveCount(0)
+  await expect(button(page,'Run maintenance')).toHaveCount(0)
+  fixture.policyHash=approval
+  await button(page,'Retry').click()
+  await expect(button(page,'Review scope')).toBeEnabled()
+  onlyStatus(fixture.calls,2)
 })
 
 test('a note starts under the name it belongs to',async({page,fixture:_})=>{
