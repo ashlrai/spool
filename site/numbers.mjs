@@ -2,6 +2,7 @@
    `adapters/public_numbers.py` counted. Its words are Markdown like every other page,
    so people and agents read the same. The curve and the bars are made here too. */
 import { pacePanel } from './pace.mjs'
+import { downloadSnapshot } from './latest-numbers.mjs'
 
 const REPO = 'https://github.com/ashlrai/spool'
 const HOUR = 3600e3, DAY = 24 * HOUR, WEEK = 7 * DAY, MONDAY = 4 * DAY
@@ -29,18 +30,10 @@ function spans({ started_at, read_at, history }) {
 
 /** The totals belong to this build alone. A deleted package can lower the next count. */
 export function downloads(n) {
-  const d = n.downloads, systems = ['macOS', 'Linux', 'Windows']
-  const count = x => Number.isSafeInteger(x) && x >= 0
-  const at = d?.observed_at
-  if (n.repository !== 'ashlrai/spool' || n.branch !== 'main' || d?.kind !== 'github_release_assets' ||
-      !count(d.total) || typeof at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(at) ||
-      !(Date.parse(at) >= Date.parse(n.read_at)) || Date.parse(at) > Date.now() + 60000 ||
-      new Date(at).toISOString() !== at.replace('Z', '.000Z') || Object.keys(d.platforms ?? {}).length !== systems.length) return ''
-  const rows = systems.map(system => d.platforms[system])
-  if (!rows.every(row => count(row?.app) && count(row?.cli) && Object.keys(row).length === 2)) return ''
-  const apps = rows.reduce((sum, row) => sum + row.app, 0)
-  const tools = rows.reduce((sum, row) => sum + row.cli, 0)
-  if (apps + tools !== d.total) return ''
+  const d=downloadSnapshot(n),systems=['macOS','Linux','Windows']
+  if(!d)return ''
+  const at=d.observed_at,rows=systems.map(system=>d.platforms[system])
+  const apps=rows.reduce((sum,row)=>sum+row.app,0),tools=rows.reduce((sum,row)=>sum+row.cli,0)
   return `
 ## Release downloads
 
@@ -53,6 +46,20 @@ ${systems.map((system, i) => `| ${system} | ${whole(rows[i].app)} | ${whole(rows
 
 Updates, repeat requests and automated downloads can all count. These numbers cannot tell us how many people installed Spool. Checksums, provenance and source archives are excluded. [How to read the count](../docs/numbers.md#release-downloads).
 `
+}
+
+function downloadBlock(n){
+  const d=downloadSnapshot(n)
+  if(!d)return ''
+  const systems=['macOS','Linux','Windows'],rows=systems.map(system=>d.platforms[system])
+  const cell=value=>`<td data-download-cell>${whole(value)}</td>`
+  return `<p><strong data-download-total>${some(d.total,'file request')}</strong> for the app and command line across stable <a href="${REPO}/releases">GitHub releases</a>.</p>
+<p class="small"><span data-download-note>Dated build download receipt: </span><time data-download-at datetime="${d.observed_at}">${day(d.observed_at)} at ${hour(d.observed_at)}</time>.</p>
+<div class="scroll"><table><thead><tr><th>System</th><th>App</th><th>CLI</th></tr></thead><tbody>
+${systems.map((system,i)=>`<tr><th scope="row">${system}</th>${cell(rows[i].app)}${cell(rows[i].cli)}</tr>`).join('')}
+<tr><th scope="row">Total</th>${cell(rows.reduce((sum,row)=>sum+row.app,0))}${cell(rows.reduce((sum,row)=>sum+row.cli,0))}</tr>
+</tbody></table></div>
+<p>Updates, repeat requests and automated downloads can all count. These numbers cannot tell us how many people installed Spool. Checksums, provenance and source archives are excluded. <a href="/docs/numbers#release-downloads">How to read the count</a>.</p>`
 }
 
 /** The page as Markdown. `at` is the commit that holds the numbers. */
@@ -202,6 +209,7 @@ export function draw(n, html, markOf) {
     `<li>${markOf(id)}<b>${safe(name)}</b><svg aria-hidden="true"><rect width="${place(changes / most * 100)}" height="100%" rx="6"/></svg><span>${whole(changes)}</span></li>`).join('')}</ul>`
   const [top, ...sections] = html.split(/(?=<h2 )/)
   const parts = sections.map(part => part.replace(/^(<h2 id="(.*?)".*?<\/h2>)([^]*)$/, (_, title, id, text) => {
+    if (id === 'release-downloads') return `<section data-downloads>${title}<div>${downloadBlock(n)}</div></section>`
     if (id === 'who-wrote-them') text = text.replace(/<div class="scroll">[^]*?<\/table><\/div>/, () => bars)
     if (id === 'who-likes-it') text = text.replace('</p>', () => `</p>${stars}`)
     return `<section>${title}<div>${text}</div></section>`

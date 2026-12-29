@@ -32,6 +32,21 @@ export function starSnapshot(n,{now=Infinity}={}){
   return integer(count)&&Number.isFinite(observed)&&observed>=end&&observed<=end+20*60*1000&&observed<=now+60000?{count,observed_at}:null
 }
 
+// Dated observed file requests, not installations. Assets stay in the public
+// source receipt; only reconciled bounded counters leave this projection.
+const systems=['macOS','Linux','Windows']
+export function downloadSnapshot(n,{now=Date.now()}={}){
+  if(n?.repository!=='ashlrai/spool'||n.branch!=='main')return null
+  const d=n.downloads,end=date(n.read_at),observed=date(d?.observed_at)
+  if(d?.kind!=='github_release_assets'||!integer(d.total)||!Number.isFinite(end)||!Number.isFinite(observed)||
+    observed<end||observed>now+60000||!d.platforms||Object.keys(d.platforms).length!==systems.length)return null
+  const rows=systems.map(system=>d.platforms[system])
+  if(!rows.every(row=>row&&Object.keys(row).length===2&&integer(row.app)&&integer(row.cli)))return null
+  const total=rows.reduce((sum,row)=>sum+row.app+row.cli,0)
+  if(!integer(total)||total!==d.total)return null
+  return {kind:d.kind,observed_at:d.observed_at,total,platforms:Object.fromEntries(systems.map((system,i)=>[system,{app:rows[i].app,cli:rows[i].cli}]))}
+}
+
 // Accept only reconciled public model rows. A syntactically valid SHA is not
 // independent authentication of the underlying main commit.
 export function project(n,{floor=null,now=Date.now()}={}) {
@@ -73,9 +88,9 @@ export function project(n,{floor=null,now=Date.now()}={}) {
       if(!next||next[1]!==a||next[2]<v)return null
     }
   }
-  const star=starSnapshot(n,{now})
+  const star=starSnapshot(n,{now}),downloads=downloadSnapshot(n,{now})
   return {version:1,repository:n.repository,branch:n.branch,commit:n.commit,started_at:n.started_at,read_at:n.read_at,changes:n.changes,verified:n.verified,
-    history:{step:n.history.step,rows:history},pace:{bucket_seconds:QUARTER,rows:pieces},...(star&&{star})}
+    history:{step:n.history.step,rows:history},pace:{bucket_seconds:QUARTER,rows:pieces},...(star&&{star}),...(downloads&&{downloads})}
 }
 
 // No redirects, no user headers, no credentials. Limit decoded bytes even
@@ -153,6 +168,24 @@ export function paintHome(doc,n){
   return true
 }
 
+// The dated page and Markdown stay complete without script. Only paint an
+// existing section, and only with a newer independent observation.
+export function paintDownloads(doc,n){
+  const d=n.downloads,section=doc.querySelector('[data-downloads]')
+  if(!d||!section)return false
+  const total=section.querySelector('[data-download-total]'), at=section.querySelector('[data-download-at]'),
+    note=section.querySelector('[data-download-note]'), cells=[...section.querySelectorAll('[data-download-cell]')]
+  const prior=date(at?.getAttribute('datetime'))
+  if(!total||!at||!note||cells.length!==8||!Number.isFinite(prior)||date(d.observed_at)<=prior)return false
+  const rows=systems.map(system=>d.platforms[system]),apps=rows.reduce((sum,row)=>sum+row.app,0),tools=rows.reduce((sum,row)=>sum+row.cli,0)
+  const values=[...rows.flatMap(row=>[row.app,row.cli]),apps,tools]
+  total.textContent=whole(d.total)+(d.total===1?' file request':' file requests')
+  at.setAttribute('datetime',d.observed_at);at.textContent=stamp(d.observed_at)
+  note.textContent='Latest accepted download receipt: '
+  cells.forEach((cell,i)=>{cell.textContent=whole(values[i])})
+  return true
+}
+
 // A single poll at most each minute. Hidden tabs and unrelated pages do not
 // make requests; failures retain the prior dated render and do not retry early.
 export function controller({doc,location,fetcher,clock=Date.now,paint=paintHome,pace}){
@@ -176,6 +209,7 @@ export function controller({doc,location,fetcher,clock=Date.now,paint=paintHome,
       const n=project(await readCount(fetcher,location.origin+route),{floor,now:clock()})
       if(!n||doc.visibilityState!=='visible'){unchanged();return false}
       if(!(home?paint(doc,n):pace?.(n))){unchanged();return false}
+      if(numbers)paintDownloads(doc,n)
       floor=n;report('A newer validated receipt is shown above. The dated build snapshot and reproducible proof are unchanged.');return true
     }catch{unchanged();return false}finally{busy=false}
   }
