@@ -2,3 +2,22 @@ html,body{background:transparent}
 canvas{display:block;width:100vw;height:100vh;cursor:default;-webkit-user-select:none;user-select:none}
 .companionLeader{position:fixed;right:4px;bottom:4px;display:flex;align-items:center;gap:4px;max-width:calc(100vw - 8px);padding:4px 8px;border:1px solid var(--edge);border-radius:16px;background:var(--paper);color:var(--ink);font-size:12px;pointer-events:none}
 .companionLeader>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.companionStatus{position:fixed;bottom:4px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;
+  background:var(--paper);color:var(--text);border:1px solid var(--edge);border-radius:16px;padding:3px 8px;
+  white-space:nowrap;font-size:12px;line-height:15px;text-align:center;font-variant-numeric:tabular-nums;pointer-events:none}
+.companionStatus b{font-weight:630;color:var(--ink)}
+.companionStatus b+span{margin-left:8px;border-left:1px solid var(--edge);padding-left:8px}
+@media(max-width:260px){
+  .companionStatus b+span{display:block;margin:0;border:0;padding:0}
+}
+@media(max-width:160px){
+  .companionStatus{gap:2px;padding-inline:3px}
+}
+@media(prefers-color-scheme:light){
+  .companionStatus,body:has(.companionStatus) .tip{--paper:#fff;--float:#fafbff;--text:#33375c;--soft:#575c7c;--edge:#cfd4ea;--ink:#171a3d;--thread-left:#575c7c;--thread-used:#e5e8f5}
+}
+/* The canvas fills this window. A tip outside it would be invisible. */
+body:has(.companionStatus) .tip{inset:0 0 44px;margin:auto;transform:none!important;pointer-events:none}
+body:has(.companionStatus) .tipThread{display:none}
+body:has(.companionStatus) .tipBody{max-width:min(320px,100vw - 10px);padding:4px 6px}
+body:has(.companionStatus) .tipBody p{line-height:1.25}

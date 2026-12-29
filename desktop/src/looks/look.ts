@@ -7,6 +7,9 @@ export type Thread={id:string;name:string;agent:string
   /** Null while an agent is at work. */
   passed:boolean|null}
 export type Scene={
+  /** A trusted queue reading and the lowest share left in any limit, in hundredths of a percent.
+   * Null means no current report. Earlier versions sent no summary. */
+  status?:{asOf:number;running:number;limits:number;lowest:number|null;until:number}|null
   /** The state in a few words. */
   tip:string
   /** Something waits for the person. */
