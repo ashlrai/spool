@@ -49,14 +49,14 @@ Building business software? [SMB, enterprise and government contracting examples
     <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-still-dark.png">
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme-app-loop-still.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-dark.gif">
-    <img src="docs/images/readme-app-loop.gif" width="808" alt="Actual Home loop time-lapse: grouped example jobs for Claude Code, Codex, Devin, Antigravity, Grok and a local model, plus dashed owner-local reports for Dot, Duet and Instinct.">
+    <img src="docs/images/readme-app-loop.gif" width="840" alt="Actual Home loop time-lapse: grouped example jobs for Claude Code, Codex, Devin, Antigravity, Grok and a local model, plus dashed owner-local reports for Dot, Duet and Instinct.">
 </picture>
 
-*Home loop · 30 example jobs and three reported agents.*
+*Home loop · 18 example jobs and three reported agents.*
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-live-dark.webp">
-  <img src="docs/images/readme-live.webp" alt="Spool Live view showing real app layout: resource allowances, running and completed example agent jobs, and leader conversation.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/site/images/workshop/live-dark.webp">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/main/site/images/workshop/live.webp" alt="Spool Live view showing real app layout: resource allowances, running and completed example agent jobs, and leader conversation.">
 </picture>
 
 *Example activity timeline.*
@@ -72,8 +72,8 @@ Spool's [map](docs/map.md) puts its ontology, topology and telemetry together:
 That record lets the [improvement loop](docs/improve.md) turn verified results into better decisions.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-fleet-map-dark.webp">
-  <img src="docs/images/readme-fleet-map.webp" alt="Actual Spool fleet map drawn from a synthetic fixture: local and peer computers, provider-hosted sessions, accounts, models, quota and persistent-agent evidence.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/site/images/workshop/fleet-dark.webp">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/main/site/images/workshop/fleet.webp" alt="Actual Spool fleet map drawn from a synthetic fixture: local and peer computers, provider-hosted sessions, accounts, models, quota and persistent-agent evidence.">
 </picture>
 
 *Example fleet map · [Hosted factory roadmap](https://github.com/ashlrai/spool/issues/563).*

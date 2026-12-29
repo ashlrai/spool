@@ -266,7 +266,16 @@
         <h2>A good model for each job</h2>
         <p class="lede">Spool learns which agents, models and effort work best from the results of jobs. It tries new ways now and then. <a href="/docs/queue#learn-from-results">How it learns</a></p>
       </div>
-      <picture class="drawn"><source srcset="/docs/images/map-dark.svg" media="(prefers-color-scheme: dark)"><img src="/docs/images/map.svg" alt="Spool’s factory map connects computers, accounts, tools and models. Moving threads show work; dashed lines show exhausted limits." width="970" height="588" loading="lazy"></picture>
+      <figure class="drawn fleet-capture">
+        <input type="checkbox" id="enlarge-fleet" aria-controls="fleet-map"><label for="enlarge-fleet">Zoom map</label>
+        <picture tabindex="0" id="fleet-map" role="region" aria-label="Fleet map">
+          <source srcset="/images/workshop/fleet@2x-dark.webp" media="(min-resolution: 1.5dppx) and (prefers-color-scheme: dark)">
+          <source srcset="/images/workshop/fleet-dark.webp" media="(prefers-color-scheme: dark)">
+          <source srcset="/images/workshop/fleet@2x.webp" media="(min-resolution: 1.5dppx)">
+          <img src="/images/workshop/fleet.webp" alt="Spool routes work through three computers, a Claude hosted session target and a Devin VM target. Separate cards show local reports from Dot, Duet and Instinct." width="1156" height="839" loading="lazy" decoding="async">
+        </picture>
+        <figcaption>Example factory. Threads connect computers and cloud targets to tools and models.<span> Scroll sideways to follow a route.</span></figcaption>
+      </figure>
     </section>
 
     <section class="any">
@@ -291,12 +300,26 @@
         <input type="radio" name="view" id="live" checked><label for="live">Live</label>
         <input type="radio" name="view" id="changes"><label for="changes">Changes</label>
         <figure class="live">
-          <picture><source srcset="/docs/images/live-dark.webp" media="(prefers-color-scheme: dark)"><img src="/docs/images/live.webp" alt="The Live page: who is working now, on what, and a timeline of the last hour." width="1440" height="900" loading="lazy"></picture>
-          <figcaption>Who is working right now, on what, and how the last hour went, here in a made-up factory.</figcaption>
+          <picture>
+            <source srcset="/images/workshop/live-narrow-dark.webp" media="(max-width: 900px) and (prefers-color-scheme: dark)" width="384" height="891">
+            <source srcset="/images/workshop/live-narrow.webp" media="(max-width: 900px)" width="384" height="891">
+            <source srcset="/images/workshop/live@2x-dark.webp" media="(min-resolution: 1.5dppx) and (prefers-color-scheme: dark)">
+            <source srcset="/images/workshop/live-dark.webp" media="(prefers-color-scheme: dark)">
+            <source srcset="/images/workshop/live@2x.webp" media="(min-resolution: 1.5dppx)">
+            <img src="/images/workshop/live.webp" alt="Live shows 18 jobs in progress, with a timeline of calls and check results for the last hour." width="1440" height="900" loading="lazy" decoding="async">
+          </picture>
+          <figcaption>Live shows the last hour of calls in the example factory.</figcaption>
         </figure>
         <figure class="changes">
-          <picture><source srcset="/docs/images/changes-dark.webp" media="(prefers-color-scheme: dark)"><img src="/docs/images/changes.webp" alt="The Changes page: a verified change with its difference and its proof." width="1440" height="900" loading="lazy"></picture>
-          <figcaption>Every change with its proof beside it, ready to read or to send back.</figcaption>
+          <picture>
+            <source srcset="/images/workshop/changes-narrow-dark.webp" media="(max-width: 900px) and (prefers-color-scheme: dark)" width="410" height="740">
+            <source srcset="/images/workshop/changes-narrow.webp" media="(max-width: 900px)" width="410" height="740">
+            <source srcset="/images/workshop/changes@2x-dark.webp" media="(min-resolution: 1.5dppx) and (prefers-color-scheme: dark)">
+            <source srcset="/images/workshop/changes-dark.webp" media="(prefers-color-scheme: dark)">
+            <source srcset="/images/workshop/changes@2x.webp" media="(min-resolution: 1.5dppx)">
+            <img src="/images/workshop/changes.webp" alt="Changes shows a verified invoice patch, the model named in the job receipt and the test for rounding once." width="1440" height="900" loading="lazy" decoding="async">
+          </picture>
+          <figcaption>In the example factory, this patch adds the line items before rounding the total.</figcaption>
         </figure>
       </div>
     </section>

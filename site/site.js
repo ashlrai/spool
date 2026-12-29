@@ -62,21 +62,44 @@ if(phone){
   }else load()
 }
 
-/* Dated illustration: move beads, never numbers; pause offscreen, hidden or on reduced motion. */
+const fleetMap=one('#fleet-map')
+fleetMap?.addEventListener('keydown',event=>{
+  if(fleetMap.scrollWidth<=fleetMap.clientWidth)return
+  const step={ArrowLeft:-80,ArrowRight:80,Home:-fleetMap.scrollWidth,End:fleetMap.scrollWidth}[event.key]
+  if(step===undefined)return
+  event.preventDefault()
+  fleetMap.scrollLeft+=step
+})
+
+/* Example factory. Move only the marks while the loop is visible. */
 const factory = one('.factory-illustration')
 if (factory && 'IntersectionObserver' in window) {
-  const loop = one('.factory-track', factory), beads = all('.factory-bead', factory)
+  const beads = all('.factory-bead', factory)
+  const front = one('.factory-front', factory), rear = one('.factory-rear', factory)
   const pause = one('.factory-pause', factory), motion = matchMedia('(prefers-reduced-motion: reduce)')
-  const length = loop.getTotalLength()
+  let turn, length
+  const rings = all('.factory-rings details', factory)
+  for (const ring of rings) ring.addEventListener('toggle', () => {
+    if (ring.open) for (const sibling of rings) if (sibling !== ring) sibling.open = false
+  })
+  factory.addEventListener('keydown', event => {
+    if (event.key === 'Escape') for (const ring of rings) ring.open = false
+  })
   let visible = false, away = false, stopped = false, frame = 0, last, phase = 0
   const allowed = () => visible && !away && !stopped && !motion.matches && !document.hidden
   function tick(now) {
     frame = 0
     if (!allowed()) return
-    if (last !== undefined) phase = (phase + Math.min(now - last, 64) / 12000) % 1
+    // Measure only on the first visible frame. Home follows the rear path in reverse.
+    if (!length) {
+      turn = front.getTotalLength()
+      length = turn + rear.getTotalLength()
+    }
+    if (last !== undefined) phase = (phase + Math.min(now - last, 64) / 18000) % 1
     last = now
     for (const bead of beads) {
-      const {x, y} = loop.getPointAtLength(length * ((Number(bead.dataset.phase) + phase) % 1))
+      const at = length * ((Number(bead.dataset.phase) + phase) % 1)
+      const {x, y} = at < turn ? front.getPointAtLength(at) : rear.getPointAtLength(length - at)
       bead.setAttribute('transform', `translate(${x} ${y})`)
     }
     frame = requestAnimationFrame(tick)
