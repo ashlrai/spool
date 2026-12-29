@@ -3,6 +3,17 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.44 (2026-12-29)
+
+Spool keeps the fleet map aligned with fresh queue observations and makes first-run recovery and updates more reliable.
+
+### Repaired
+
+- Keep Try offline available to retry when the bundled worker catalog is unavailable or empty.
+- Withdraw a stale Restart now offer when a newer reading shows active work, keeping the existing idle update protections.
+- Stop showing expired queue calls as live fleet-map activity, while preserving historical details and fresh independent agent reports.
+- Prevent the native release smoke fixture from starting an unnecessary detached maintenance writer during teardown.
+
 ## v0.1.43 (2026-12-28)
 
 Spool distinguishes configured agents from verified worker readiness, and current resource allowances from old readings.
