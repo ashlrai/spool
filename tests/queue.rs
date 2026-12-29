@@ -1116,6 +1116,33 @@ fn a_job_that_waits_can_be_put_before_all_others_and_back() {
 }
 
 #[test]
+fn a_hosted_session_gives_its_place_back_during_a_shift() {
+    let q = Queue::new();
+    q.add("waiting", &["s"], 1);
+    q.add("hold", &["a"], 0);
+    let path = q.root().join(".spool/capacity.json");
+    let ledger = json!({"spent":{"s":1},"pending":{},"sessions":{"away":["s",u64::MAX]}});
+    fs::write(&path, ledger.to_string()).unwrap();
+
+    q.shift(&["--all-in", "--live", "--jobs", "2"], || {
+        // The queue already considered the higher priority job and found no room.
+        q.wait("hold.started");
+        assert_eq!(q.calls(), "hold a\n");
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        ledger["sessions"] = json!({});
+        let mut next = tempfile::NamedTempFile::new_in(q.root()).unwrap();
+        serde_json::to_writer(&mut next, &ledger).unwrap();
+        next.persist(&path).unwrap();
+        q.wait("waiting.started");
+        fs::write(q.root().join("release"), "").unwrap();
+    });
+    q.status("waiting", "verified", 1);
+    assert_eq!(q.calls(), "hold a\nwaiting s\n");
+    let ledger: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(ledger["spent"]["s"], 2);
+}
+
+#[test]
 fn unrelated_completions_do_not_repeat_offline_probes() {
     let q = Queue::new();
     fs::write(q.root().join("b.offline"), "").unwrap();

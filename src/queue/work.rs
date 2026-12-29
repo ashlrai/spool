@@ -785,15 +785,10 @@ struct Blocked {
 
 impl Blocked {
     fn group(pool: &Pool, ledger: &Ledger, id: &str, at: u64) -> (u64, usize, u32, Option<u64>) {
-        let busy = ledger
-            .pending
-            .values()
-            .flat_map(|p| &p.groups)
-            .filter(|g| *g == id)
-            .count();
         (
             ledger.spent.get(id).copied().unwrap_or_default(),
-            busy,
+            // A hosted session can give back its place without changing spending.
+            ledger.busy(pool, id),
             extra::places(ledger, pool, id, at),
             ledger.paused_until(id, at),
         )

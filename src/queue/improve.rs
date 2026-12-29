@@ -1808,7 +1808,6 @@ fn blocked_routes(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Val
         if entry.id != change.job
             || entry.status != Status::Blocked
             || entry.reason.as_deref() != Some("no_eligible_route")
-            || entry.identity.pool_sha256 != pool_sha
             || entry.units != 0
             || entry.binding.is_some()
             || entry.action.is_some()
@@ -1825,11 +1824,32 @@ fn blocked_routes(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Val
             .why
             .as_deref()
             .and_then(crate::engine::compact_input_size);
+        let previous = &entry.identity.pool_sha256;
+        let changed = *previous != pool_sha;
+        if changed
+            && (context.is_none()
+                || entry.pinned()
+                || previous.len() != 64
+                || !previous
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            continue;
+        }
         // A record, even an unreadable or orphaned one, makes this inconclusive.
         match fs::symlink_metadata(run_dir(q.state, &entry.run).ok()?) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Ok(_) => continue,
             Err(_) => return None,
+        }
+        // An ordinary job can follow a pool edit. Keep it out of the active
+        // writer count, but never report the old limits against the new pool.
+        if changed {
+            let job = &entry.id;
+            rows.push(json!({"job":job,"context":false,"pool_changed":true,
+                "why":"The last queue reading rejected this frozen request for size. The pool has changed.",
+                "guidance":format!("A shift using the new pool can reassess the same job. Review its goal and files with spool queue describe {job} and its last receipt with spool queue status {job}.")}));
+            continue;
         }
         let why = context
             .as_deref()
@@ -1877,6 +1897,9 @@ fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool
         for row in rows {
             if let Some(c) = open.iter_mut().find(|c| c["job"] == row["job"]) {
                 c["queue_status"] = json!("blocked");
+                if row["pool_changed"] == true {
+                    c["queue_pool_changed"] = json!(true);
+                }
                 c["why"] = json!(format!(
                     "{} {}",
                     row["why"].as_str().unwrap_or_default(),
