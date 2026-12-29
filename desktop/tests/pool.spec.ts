@@ -220,6 +220,39 @@ test('a persistent agent says whether it is there, and what it draws from',async
   expect(errors).toEqual([])
 })
 
+test('a blocked Messages receipt is separate from persistent agent activity and missing evidence',async({page})=>{
+  const check='Last reported Messages check was blocked in one launcher. Retry from Inbox to check this launcher, or use GitHub without Messages.'
+  const accounts=[
+    bot('instinct','Instinct','instinct','Instinct',{closed:true,seen:'Opened #9',seen_at:now-hour}),
+    bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI',{closed:true,state:'working',seen_at:now-720,open:[pull(12,'Work reported')]}),
+    bot('devin-bot','Devin Bot','devin-bot','Cognition',{closed:true,activity:{source:'owner_local',at:now-10,until:now+110}}),
+    bot('grok-bot','Grok Bot','grokbot','xAI',{closed:false}),
+    bot('scout','Scout','local','Local',{}),
+  ]
+  const {account,tip,errors}=await open(page,{accounts})
+  for(const [name,state] of [['Instinct','Connected'],['OpenAI Dot','Reported'],['Devin Bot','Working']]){
+    const row=account(name)
+    await expect(row).toContainText(state)
+    await expect(row).toHaveAccessibleName(new RegExp('Last reported Messages check was blocked'))
+    await expect(row.locator('.messagesCheckMark em')).toBeVisible()
+    await row.hover()
+    await expect(tip).toContainText(check)
+    await expect(tip).toContainText(name==='Instinct'?'Connected':name==='OpenAI Dot'?'Reported work':'Working (owner-local activity report; provider session unverified)')
+  }
+  for(const name of ['Grok Bot','Scout']){
+    const row=account(name)
+    await expect(row).not.toHaveAccessibleName(/Messages check/)
+    await expect(row.locator('.messagesCheckMark')).toHaveCount(0)
+    await row.hover()
+    await expect(tip).not.toContainText(/Messages check|Messages access/)
+  }
+  await page.getByRole('button',{name:'Collapse sidebar'}).click()
+  await expect(account('Instinct').locator('.ring em')).toBeVisible()
+  await expect(account('Instinct')).toHaveAccessibleName(/Messages check was blocked/)
+  await expect(account('Grok Bot').locator('.ring em')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 test('Duet shows its own tightest credit, even when its limits have not been read',async({page})=>{
   const dayCredit=limit('duet-day','24-hour credit',21,6*hour,{tightest:true})
   const weekCredit=limit('duet-week','Weekly credit',74,2*day+23*hour)

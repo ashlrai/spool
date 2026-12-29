@@ -115,6 +115,9 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   </section>
 }
 
+const messagesBlocked=(a:Account)=>a.teammate?.closed===true
+const messagesBlockedWords='Last reported Messages check was blocked in one launcher. Retry from Inbox to check this launcher, or use GitHub without Messages.'
+
 function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;full:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
   const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a),allowance=mateAllowance(a,s.accounts,used,now)
   const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy,allowance),wait=lacks(a)
@@ -126,9 +129,9 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   const facts=useReportedFacts(app,a)
   const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} queueCurrent={!staleQueue(s,app.readError)} outside={own?.tip} facts={facts}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
+  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
-    {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={16}/><b className={known?undefined:'wide'}>{short(a)}</b>
+    {mini?<Ring a={a}/>:<>{messagesBlocked(a)?<span className="messagesCheckMark"><Brand id={a.mark??'local'} size={16}/><em aria-hidden="true">!</em></span>:<Brand id={a.mark??'local'} size={16}/>}<b className={known?undefined:'wide'}>{short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
         {known&&<small className={wait?'help':undefined}>{known}</small>}
         {word?<em className={wait?'help':undefined}>{word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')} aria-hidden={number==='∞'||undefined}>{number}</span>{!mate&&!allowance&&<time>{time}</time>}</>}</>}
@@ -153,7 +156,7 @@ function Strand({l}:{l:Limit}){
 function Ring({a}:{a:Account}){
   const [l,second]=drawn(a)
   return <span className={'ring '+(l?.state??'')}>{l&&<RingThread left={l.percent_left} second={second?.percent_left}/>}
-    <Brand id={a.mark??'local'} size={16}/>{(a.state==='signed_out'||a.teammate?.state==='waits')&&<em>!</em>}</span>
+    <Brand id={a.mark??'local'} size={16}/>{(a.state==='signed_out'||a.teammate?.state==='waits'||messagesBlocked(a))&&<em aria-hidden="true">!</em>}</span>
 }
 
 /** "Friday 6:00 PM", or "at 6:00 PM" where that is today. */
@@ -169,6 +172,7 @@ function Signs({a,now}:{a:Account;now:number}){
   const {state,seen,seen_at,asks,open,failed}=a.teammate!,word=mood(a,now)!
   return <><p className={state==='waits'?'warn':undefined}>{word[0].toUpperCase()+word.slice(1)}{asks&&': “'+tidy(asks)+'”'}. {seen_at&&(seen??'Seen')+' '+(now-seen_at<60?'just now':roughly(now-seen_at)+' ago')+'. '}
     {failed&&'GitHub did not answer the last time.'}</p>
+    {messagesBlocked(a)&&<p className="warn">{messagesBlockedWords}</p>}
     {a.fix==='refresh'&&mateActive(a,now)&&<p>{mateWork(a,now)}.</p>}
     {open.length>0&&<ul>{open.slice(0,4).map(o=><li key={o.url}><b>#{o.number}</b> {o.title}</li>)}{open.length>4&&<li>and {open.length-4} more</li>}</ul>}</>
 }

@@ -142,7 +142,8 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
       <FleetMap app={app} s={s} outside={app.outside} onPick={pick} onQueue={queue}/></section>,
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
       <SpoolRack s={s} now={app.now}/></section>,
-    work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div><Results app={app}/></section>,
+    work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
+      <p className="caption">Queue results. <button className="link" onClick={()=>navigate('improve')}>See landed changes</button></p><Results app={app}/></section>,
   }
   const questions=asks(app), entry=questions[0]
   const passive=questions.length===1&&entry.kind==='page'&&entry.account==='claude-duet'&&entry.provider==='claude'&&entry.waiting===0&&entry.due==null&&entry.job==null&&entry.from==null&&entry.text==null&&entry.doing==null

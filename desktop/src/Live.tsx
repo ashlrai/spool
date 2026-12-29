@@ -132,11 +132,11 @@ export function PersistentEvidence({app,mates}:{app:App;mates:Account[]}){
   if(!mates.length)return null
   return <section aria-label="Persistent agent evidence"><div className="sectionHead"><h3>Persistent agent evidence</h3></div>
     <p className="caption">Open pull requests and reported signs of work. Live session, model and entitlement are unconfirmed.</p>
-    <ul>{mates.map(a=>{
+    <ul className="nowList nowReports">{mates.map(a=>{
       const mate=a.teammate!,seen=mate.seen_at
       const known=typeof seen==='number'&&Number.isFinite(seen)&&seen>0&&seen<=app.now
       const stale=!known||app.now-seen!>=86400||!!mate.failed||a.fix==='refresh'||!mate.open.length
-      return <li key={a.id}><b>{a.name}</b> — {known?'Last seen '+duration(app.now-seen!)+' ago':'Last observation unavailable'}.
+      return <li key={a.id}><Brand id={a.mark??'unknown'} size={16}/> <b>{a.name}</b> — {known?'Last seen '+duration(app.now-seen!)+' ago':'Last observation unavailable'}.
         {stale?' Current status not confirmed.':' Recent reported work.'}</li>
     })}</ul></section>
 }
