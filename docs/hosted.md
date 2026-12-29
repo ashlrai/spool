@@ -1,15 +1,37 @@
 # Jobs for agents elsewhere
 
-Claude, Codex, Devin and Grok can each work on a computer of their maker. Spool gives them
-complete jobs and merges what comes back proven. They build and test there, so your own
-computer has little to do.
+Send a GitHub issue to a cloud agent to build and test on another computer.
+Spool keeps the queue and [checks the pull request](#what-it-merges) when it comes back.
 
-These are provider-hosted jobs, not a hosted Spool factory. The coordinating Spool instance
-still keeps the queue and checks what comes back. A provider session may continue independently,
-but that does not keep your factory available when its coordinator is offline. For browser
-control of a running factory, see [Phone](phone.md). Hosted factory continuity when your
-computer goes offline is [planned work](https://github.com/ashlrai/spool/issues/563), not
-a feature this setup provides.
+Keep the computer running Spool online. A cloud agent can keep working while that
+computer sleeps, but the queue, [phone page](phone.md) and [chat](chat.md) need it.
+Hosting the Spool factory itself is [planned work](https://github.com/ashlrai/spool/issues/563).
+
+## Choose a worker
+
+For ordinary jobs, use a [local agent](providers.md) or a worker on a
+[Mac or Linux computer you supply](three-macs.md). For the improvement loop you can
+also [set up a hosted worker](#sessions-in-the-cloud) for each account you authorize.
+
+| Cloud worker | What Spool starts | Billing in the pool |
+| --- | --- | --- |
+| [Claude Cloud](#claude) | A Claude Code task with an API trigger | `subscription` |
+| [Codex Cloud](#codex) | A CLI task in a published cloud environment | `subscription` |
+| [Grok Cloud](#grok) | A Grok Build Cloud Agents API run | `credit` |
+| [Devin Cloud](#devin) | An organization API session with a per-session limit | `credit` |
+
+When [your computers are busy](three-macs.md#see-how-busy-each-one-is), Spool can
+favor another computer with room. The improvement loop can also send more work to
+the cloud workers you allowed. Check access, [remaining usage](usage.md) and paid
+overage in the provider account.
+The billing label shows how Spool counts a start. It cannot confirm what your plan covers. A [detected CLI feature](integrations.md#the-map) grants no access.
+[Reports you supply for Codex or Devin](outside.md#cloud-activity-observed-by-you)
+appear for two minutes. They can neither start nor steer a job.
+
+For GPU work, compare [local models in Ollama](providers.md#local-models),
+[a GPU selected in Devin](#devin-gpus) and [saved Colab reports](integrations.md#inspect-saved-google-colab-metadata).
+
+## Offer jobs on GitHub
 
 This builds on [a project that improves itself](improve.md) with `ship`. Make a label on
 GitHub that no bot or template sets, and add two lines to `improve.json`:
@@ -143,17 +165,18 @@ that asks for a pull request and passed checks, and for no review.
 
 - Install [the Claude app](https://github.com/apps/claude) on GitHub for this repository. With
   it, a session gets the project from there and hears of failed checks and comments.
-- Make [a routine](https://claude.ai/code/routines) for this repository, without a schedule.
+- Make a [Claude Code scheduled task](https://code.claude.com/docs/en/routines)
+  (formerly a routine) for this repository, with only an API trigger.
   This is its prompt: `Do the job in the routine-fire-payload block, exactly as it says. Spool
   sends it for the owner of this project.`
 - Its [environment](https://code.claude.com/docs/en/cloud-environments) reaches GitHub and
   package registries. A setup script there can install what your tests need.
-- Edit the routine and add an API trigger. The address you get holds the ID for the end of the
+- The API trigger address holds the ID for the end of the
   command, `trig_ID`. Keep the token, which is shown once: `spool vault set
   CLAUDE_ROUTINE_TOKEN --for api.anthropic.com`.
 
-A session draws on the plan of that account. Spool has no way to stop it. You can, on [its
-page](https://claude.ai/code). Anthropic still calls routines a preview, so this can change.
+A session draws on that account's plan and can use credits if enabled. Stop it yourself
+on [its page](https://claude.ai/code). The trigger API is in preview.
 
 Without a routine you can start one yourself, in your copy of the project. Claude Code first
 asks whether you trust the project:
@@ -164,7 +187,7 @@ claude --cloud "Do the job in issue 12 of this project, as it says there."
 
 ### Codex
 
-- Make [an environment](https://chatgpt.com/codex/settings/environments) with this repository
+- Make [a cloud environment](https://learn.chatgpt.com/docs/environments/cloud-environments) with this repository
   and what its tests need, and publish it.
 - Sign in here with `codex login`. A session draws on your ChatGPT plan, and then on credits
   if you have some.
@@ -186,16 +209,30 @@ stop it.
   and end the command with `"devin", "--organization", "org-ID", "--most-acus", "5"`. That ID
   stands at the top of the page with the service users.
 
-These API sessions may cost credits. The example sets a five-ACU limit,
-the unit that Devin counts in.
+These [API sessions](https://docs.devin.ai/api-reference/v3/sessions/post-organizations-sessions)
+may cost credits. The example limits one session to five Agent Compute Units (ACUs).
+See [how Devin accounts and limits work](devin.md#move-a-bounded-job-to-devin-cloud).
 
 ### Grok
 
 - Connect [GitHub](https://grok.com/dashboard/integrations) with this repository.
-- Make [a key](https://grok.com/dashboard/api-keys) for its cloud agents, which run at Cursor,
+- Make [a key](https://grok.com/dashboard/api-keys) for the [Grok Build Cloud Agents API](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints)
   and keep it: `spool vault set GROK_BUILD_API_KEY --for api.cursor.com`.
 - Write `"provider": "grok"`, `"env": ["GROK_BUILD_API_KEY"]`, `"billing": "credit"` and
   `"windows": ["grok-week"]` instead of `["claude-week"]`, and end the command with `"grok"`.
 
 These API sessions may cost credits. Set [a
 limit](https://docs.grok.com/x-subscription/spending-caps) there too.
+
+## Devin GPUs
+
+For CUDA tests or rendering, [Devin offers a dedicated NVIDIA T4](https://docs.devin.ai/onboard-devin/environment/gpu-support)
+with 16 GB of GPU memory for eligible paid Ubuntu and Windows sessions. Enterprise
+customers need their account team to enable it. Check access and cost in Devin first.
+
+In Devin's machine picker, choose Ubuntu or Windows and turn on **NVIDIA T4** for
+that session. Attaching one later restarts the machine and stops running processes.
+Install the NVIDIA driver and check that `nvidia-smi` lists the T4 inside the session.
+
+Spool's Devin adapter leaves machine selection to Devin. An `accelerator` label in
+your pool records a request. It cannot confirm which GPU a session received.

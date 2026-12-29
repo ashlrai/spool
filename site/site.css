@@ -211,13 +211,17 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .works a:hover, .works a:focus-visible {background: var(--wash)}
 .works a:hover img, .works a:focus-visible img {transform: scale(1.18)}
 .works a:hover .work-tip, .works a:focus-visible .work-tip {opacity: 1}
-.works ul:hover a:focus-visible:not(:hover) .work-tip {opacity: 0}
+.works ul:hover a:focus-visible:not(:hover,.resource) .work-tip {opacity: 0}
 .works a.persistent-agent, .works a.grok-family {min-height: 44px; white-space: normal}
 .works a.grok-family {min-width: 0; white-space: nowrap}
 .works a.persistent-agent img, .works a.grok-family img {flex: none}
-/* Long compute labels wrap. */
-.works section:last-child a {white-space: normal; min-width: 0; min-height: 44px}
-.works section:last-child img {flex: none}
+/* Always show what a chat or a computer can do, also on touch screens. */
+.works ul:has(.resource) {grid-template-columns: repeat(auto-fit, minmax(min(100%, max(9rem, var(--column, 28%))), 1fr)); margin: 0; gap: 10px; padding: 0}
+.works section:has(.place) {--column: 22%}
+.works section:has(.place) p {white-space: pre-line}
+.works section:has(.place) p::first-line {color: var(--dye); font-weight: 600; line-height: 2}
+.works a.resource {display: grid; grid-template-columns: 24px 1fr; align-content: start; gap: 6px 8px; padding: 12px; height: 100%; border: 1px solid var(--line); white-space: normal; overflow-wrap: anywhere; line-height: 1.35}
+.works .resource .work-tip {display: block; position: static; grid-column: 1/-1; font-size: 14px; opacity: 1}
 .yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
 

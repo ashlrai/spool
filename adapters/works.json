@@ -15,20 +15,29 @@
     {"name": "vLLM", "mark": "vllm", "how": "Any model it serves on your computer. `spool init my-pool --model NAME --port PORT`", "page": "docs/providers.md#choose-the-accounts"}
   ],
   "chat": [
-    {"name": "Telegram", "mark": "telegram", "how": "Ask, steer and get news through a bot of your own. `spool remote chat add telegram`", "page": "docs/chat.md#set-it-up"},
-    {"name": "Slack", "mark": "slack", "how": "Ask, steer and get news through an app of your own. `spool remote chat add slack`", "page": "docs/chat.md#set-it-up"},
-    {"name": "Discord", "mark": "discord", "how": "Ask, steer and get news through a bot of your own. `spool remote chat add discord`", "page": "docs/chat.md#set-it-up"},
-    {"name": "Gmail", "mark": "gmail", "how": "Ask, steer and get news by email, from iCloud and Fastmail too. `spool remote chat add email`", "page": "docs/chat.md#set-it-up"},
-    {"name": "iMessage", "mark": "apple", "how": "Sends a message that you have read, through a shortcut on your Mac. It cannot read an answer.", "page": "docs/bus.md#send-through-imessage"}
+    {"name": "Telegram", "mark": "telegram", "how": "Pair your bot, then send `status`.", "page": "docs/chat.md#set-it-up"},
+    {"name": "Slack", "mark": "slack", "how": "Send your app `usage` in a direct message.", "page": "docs/chat.md#what-to-write"},
+    {"name": "Discord", "mark": "discord", "how": "Send a job note in a private message.", "page": "docs/chat.md#set-it-up"},
+    {"name": "Gmail", "mark": "gmail", "how": "Pair a Gmail, iCloud or Fastmail mailbox.", "page": "docs/chat.md#set-it-up"},
+    {"name": "Slack channels", "mark": "slack", "how": "Review a post. Fetch replies separately.", "page": "docs/bus.md#write-to-a-slack-channel"},
+    {"name": "iMessage", "mark": "apple", "how": "A Mac shortcut sends reviewed text one way.", "page": "docs/bus.md#send-through-imessage"}
   ],
   "places": [
-    {"name": "Mac", "mark": "apple", "how": "The app, the command line and every agent here. It reaches your other ones over SSH.", "page": "docs/three-macs.md"},
-    {"name": "Linux", "mark": "linux", "how": "The app, the command line and every agent here. It reaches your other ones over SSH.", "page": "docs/three-macs.md"},
-    {"name": "Windows", "mark": "microsoft", "how": "The app and the command line. An agent that works in a copy of your project needs WSL2.", "page": "docs/providers.md#on-windows"},
-    {"name": "NVIDIA GPUs", "mark": "ollama", "how": "Serve a local model through Ollama on compatible NVIDIA hardware. Ollama manages acceleration; GPU hardware is not separately tested here.", "page": "docs/providers.md#local-models"},
-    {"name": "Compute pool", "mark": "spool", "how": "See processor use, memory and disk pressure on your computers and approved SSH peers. Spool can prefer computers with room for work.", "page": "docs/three-macs.md#see-how-busy-each-one-is"},
-    {"name": "Hosted agents", "mark": "github", "how": "Authorized cloud sessions can build and test on a provider's computer. Use GitHub to hand back changes.", "page": "docs/hosted.md#sessions-in-the-cloud"},
-    {"name": "Tailscale", "mark": "tailscale", "how": "Opens the page for your phone, and nobody else can reach it. `spool remote serve`", "page": "docs/phone.md#set-it-up"},
-    {"name": "GitHub", "mark": "github", "how": "Offers jobs as issues, checks what answers them and merges what is good, once you allow it.", "page": "docs/hosted.md"}
+    {"name": "Claude Cloud", "mark": "claude-code", "how": "Trigger a Claude Code task. Check subscription limits.", "page": "docs/hosted.md#claude"},
+    {"name": "Codex Cloud", "mark": "codex", "how": "Run in a published environment. Credits may apply.", "page": "docs/hosted.md#codex"},
+    {"name": "Grok Cloud", "mark": "grok", "how": "Start a Grok Build API run. Credits may apply.", "page": "docs/hosted.md#grok"},
+    {"name": "Devin Cloud", "mark": "devin", "how": "Set an ACU limit per API session. Credits may apply.", "page": "docs/hosted.md#devin"},
+    {"name": "Hosted agents", "mark": "github", "how": "Authorize cloud workers for the improvement loop.", "page": "docs/hosted.md#sessions-in-the-cloud"},
+    {"name": "GitHub", "mark": "github", "how": "Offer issues and check incoming pull requests.", "page": "docs/hosted.md#what-it-merges"},
+    {"name": "Plan usage", "mark": "spool", "how": "See what may go unused before a plan resets.", "page": "docs/usage.md#what-will-be-left"},
+    {"name": "Session reports", "mark": "spool", "how": "View your Codex or Devin reports for two minutes. No controls.", "page": "docs/outside.md#cloud-activity-observed-by-you"},
+    {"name": "Mac", "mark": "apple", "how": "Run the app, CLI and local agents.", "page": "docs/three-macs.md"},
+    {"name": "Linux", "mark": "linux", "how": "Run locally or add an SSH peer.", "page": "docs/three-macs.md#add-them"},
+    {"name": "Windows", "mark": "microsoft", "how": "Use WSL2 for agents that work in a copy.", "page": "docs/providers.md#on-windows"},
+    {"name": "Compute pool", "mark": "spool", "how": "Check CPU, memory and disk here and on approved SSH peers.", "page": "docs/three-macs.md#see-how-busy-each-one-is"},
+    {"name": "NVIDIA GPUs", "mark": "ollama", "how": "Ollama runs on compatible GPUs. Hardware untested here.", "page": "docs/providers.md#local-models"},
+    {"name": "Tailscale", "mark": "tailscale", "how": "Open Spool on your phone.", "page": "docs/phone.md#set-it-up"},
+    {"name": "Devin GPUs", "mark": "devin", "how": "Select a 16 GB NVIDIA T4 in Devin on eligible paid plans.", "page": "docs/hosted.md#devin-gpus"},
+    {"name": "Colab GPUs", "mark": "google-services", "how": "Google AI Ultra may include GPU access. Spool reads saved specs only.", "page": "docs/integrations.md#inspect-saved-google-colab-metadata"}
   ]
 }

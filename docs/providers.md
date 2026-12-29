@@ -629,7 +629,7 @@ other. Connect an agent with the folder of a workspace, and it starts from the c
 | [T3 Code](https://github.com/pingdotgg/t3code) | `~/.t3/worktrees` |
 
 Changes that are not committed stay where they are. A folder that you chose yourself in the
-app's settings works as well.
+app's settings works as well. The [guide to apps for many agents](apps-many-agents.md) distinguishes recognized workspaces from other tools.
 
 ### Agents that cannot be used this way
 

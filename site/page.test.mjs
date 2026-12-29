@@ -636,6 +636,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const size = names => names.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name))).length, 0) / 1000
     const story = files.findIndex(name => name.startsWith('story.')), loaded = files.filter(name => name !== 'text.woff2') // The tests' own.
     assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
+    assert.ok(!loaded.includes('logos.svg'), 'load individual marks, not the entire vector sheet')
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 
@@ -892,28 +893,63 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(box.locator('code')).not.toBeEmpty()
   }, `Object.defineProperty(navigator,'clipboard',{value:undefined})`))
 
-  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Compute resources name the actual runtime and fit at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
-    const places = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Where it runs', exact: true }) })
-    await expect(places.locator('p')).toHaveText('Your computers, approved SSH peers and authorized hosted sessions. Spool reads processor use, memory and disk pressure. Compatible NVIDIA GPUs can serve models through Ollama; Ollama manages the GPU.')
-    const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
-    for (const [name, mark, target, tip] of [
-      ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', 'Serve a local model through Ollama on compatible NVIDIA hardware. Ollama manages acceleration; GPU hardware is not separately tested here.'],
-      ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', 'See processor use, memory and disk pressure on your computers and approved SSH peers. Spool can prefer computers with room for work.'],
-      ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', "Authorized cloud sessions can build and test on a provider's computer. Use GitHub to hand back changes."],
-    ]) {
-      const row = places.getByRole('link', { name: new RegExp('^' + name) })
-      await expect(row).toHaveCount(1)
-      await expect(row).toHaveAttribute('href', target)
-      await expect(row.locator('.work-tip')).toHaveText(tip)
-      const image = row.locator('img')
-      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
-      await row.scrollIntoViewIfNeeded()
-      await expect.poll(() => image.evaluate(el => el.naturalWidth)).toBeGreaterThan(0)
-      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
-      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().height >= 44), name + ' must fit a tap target')
-      await row.focus()
-      await expect(row).toBeFocused()
-      assert.ok(plain.includes('- ' + name + ': ' + tip))
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'dark'], [1440, 'light']]) test(`Chat and compute guides work without hover at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false }, async page => {
+    const group = name => page.locator('.works section').filter({ has: page.getByRole('heading', { name, exact: true }) })
+    const chat = group('Chat'), places = group('Where it runs')
+    await expect(places.getByRole('link', { name: /^Claude Cloud/ })).toHaveCount(1)
+    await expect(chat.locator('p')).toContainText('You choose whether it can start jobs or ask the leader.')
+    await expect(places.locator('p')).toContainText('Queue, run and check.')
+    await expect(places.locator('p')).toContainText('Keep Spool online for the queue and checks. A hosted Spool factory is planned.')
+    const plain = readFileSync(join(out, 'llms.txt'), 'utf8').replaceAll('`', '')
+    for (const section of [chat, places]) {
+      const links = section.getByRole('link')
+      const cards = await links.evaluateAll(rows => rows.map(a => {
+        const tip = a.querySelector('.work-tip'), box = a.getBoundingClientRect(), text = tip.getBoundingClientRect()
+        return {
+          name: [...a.childNodes].find(n => n.nodeType === Node.TEXT_NODE).textContent,
+          tip: tip.textContent, mark: a.querySelector('img').getAttribute('src'), target: a.getAttribute('href'),
+          fits: a.scrollWidth <= a.clientWidth + 1 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth + 1
+            && text.height > 0 && text.top >= box.top && text.bottom <= box.bottom && getComputedStyle(tip).opacity === '1',
+        }
+      }))
+      for (const { name, tip, mark, target, fits } of cards) {
+        assert.ok(fits, name + ' must fit a tap target with its explanation visible')
+        assert.ok(plain.includes('- ' + name + ': ' + tip), name)
+        assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
+        const [file, id] = target.split('#')
+        assert.ok(file.startsWith('/docs/'))
+        if (id) assert.ok(readFileSync(join(out, file + '.html'), 'utf8').includes('id="' + id + '"'), target)
+      }
+      await expect.poll(() => links.evaluateAll(rows => rows.every(a => a.querySelector('img').naturalWidth > 0))).toBe(true)
+      await links.first().focus()
+      await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
+      await expect(links.nth(1)).toBeFocused()
+      for (const [name, mark, target, how] of section === chat ? [
+        ['Telegram', 'telegram', '/docs/chat#set-it-up', /bot.*status/],
+        ['Slack', 'slack', '/docs/chat#what-to-write', /usage.*direct message/],
+        ['Discord', 'discord', '/docs/chat#set-it-up', /private message/],
+        ['Gmail', 'gmail', '/docs/chat#set-it-up', /iCloud.*Fastmail/],
+        ['Slack channels', 'slack', '/docs/bus#write-to-a-slack-channel', /Review.*replies/],
+        ['iMessage', 'apple', '/docs/bus#send-through-imessage', /Mac shortcut.*reviewed.*one way/],
+      ] : [
+        ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', /Ollama.*compatible.*untested/],
+        ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', /CPU, memory and disk.*approved SSH peers/],
+        ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
+        ['Claude Cloud', 'claude-code', '/docs/hosted#claude', /Claude Code.*subscription/],
+        ['Codex Cloud', 'codex', '/docs/hosted#codex', /published environment.*[Cc]redits/],
+        ['Grok Cloud', 'grok', '/docs/hosted#grok', /Grok Build API.*[Cc]redits/],
+        ['Devin Cloud', 'devin', '/docs/hosted#devin', /ACU limit.*API session.*[Cc]redits/],
+        ['Plan usage', 'spool', '/docs/usage#what-will-be-left', /unused.*resets/],
+        ['Session reports', 'spool', '/docs/outside#cloud-activity-observed-by-you', /Codex.*Devin.*two minutes.*No controls/],
+        ['Devin GPUs', 'devin', '/docs/hosted#devin-gpus', /16 GB NVIDIA T4.*in Devin.*eligible paid plans/],
+        ['Colab GPUs', 'google-services', '/docs/integrations#inspect-saved-google-colab-metadata', /Google AI Ultra.*saved specs only/],
+      ]) {
+        const found = cards.filter(card => card.name === name)
+        assert.equal(found.length, 1, name)
+        assert.equal(found[0].mark, '/marks/' + mark + '.svg')
+        assert.equal(found[0].target, target)
+        assert.match(found[0].tip, how)
+      }
     }
     for (const name of ['Mac', 'Linux', 'Windows', 'Tailscale', 'GitHub']) await expect(places.getByRole('link', { name: new RegExp('^' + name) })).toHaveCount(1)
   }))

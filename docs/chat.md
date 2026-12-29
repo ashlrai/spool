@@ -1,22 +1,32 @@
 # Work with Spool from a chat app
 
-Write to Spool in Telegram, Slack, Discord or email. Ask how it goes, give a job a
-hint, start or stop work, and hear when something is done or needs you. You connect
-your own bot or mailbox. Your computer only calls out, so nothing is opened to the
-internet.
+Pair your own Telegram bot, Slack app, Discord bot or mailbox with a running
+factory. Message it privately to check usage, leave a note or pause work.
+Your computer calls out to the service. No public web address is needed.
+
+For a team, [review a Slack channel post](bus.md#write-to-a-slack-channel)
+and fetch replies into your inbox. Channel messages cannot control the queue.
+With [iMessage](bus.md#send-through-imessage), a Mac shortcut sends reviewed
+text to one contact. The shortcut is one-way. Separately, you can allow Spool
+to [read a persistent agent's replies](persistent-agents.md#read-what-it-answers)
+in Messages. Those replies never act as commands.
 
 ## Set it up
 
 In the app, open **Phone**, then **Chat apps**, and follow the steps. From a
-terminal, start the server in your pool's folder and leave it running. It is the same
-one as for a [phone](phone.md), with the same permissions:
+terminal, start the server in your pool's folder and leave it running. This uses
+the same [permissions as a paired phone](phone.md#what-it-may-do).
 
 ```sh
-spool remote serve --start --leader codex,claude --live --all-in
+spool remote serve
 ```
 
-After `--leader`, name workers of your pool. Then, in a second terminal in the same
-folder, add a service:
+You can already check status, leave notes and pause or resume work once paired.
+To let a chat start work, add `--start` when starting the server. To answer
+questions, add `--leader` followed by the workers you allow, such as `codex,claude`.
+Choose their [permissions and spending limits](all-in.md) on the computer.
+
+In a second terminal in the same folder, add your Telegram bot.
 
 ```sh
 spool remote chat add telegram
@@ -33,10 +43,16 @@ is already filled in. `spool remote chat link telegram` makes a new code.
 | Discord | A bot token of your own application, a server that you share with the bot, and your user ID as `--person` |
 | Email | An app password, and your address as `--person`. The mailbox has to accept `name+anything@`. Gmail, iCloud and Fastmail are known, others need `--imap` and `--smtp` |
 
-iMessage has no bots. Use the [phone page](phone.md), or let Spool [send a message
-that you have read](bus.md#send-through-imessage).
+For Slack, Discord or email, use `spool remote chat add slack --person MEMBER_ID`,
+`spool remote chat add discord --person USER_ID` or
+`spool remote chat add email --person ADDRESS`. Enter the token or app password
+at the prompt. Use `spool remote chat list` to check which chats are linked.
 
 ## What to write
+
+Send `status` first, then `usage` to see how much of a plan remains. If a job
+named `fix-login` needs a hint, send `note fix-login Check an expired link too`.
+The next agent on that job sees your note.
 
 | Message | What happens |
 | --- | --- |
