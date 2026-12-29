@@ -297,6 +297,6 @@ so others can find it.
 </picture>
 </a>
 
-[Spool’s recorded daily star counts](https://raw.githubusercontent.com/ashlrai/spool/numbers/stars.svg) · [How Spool counts](docs/numbers.md).
+[Current star count](https://spoolsf.com/) · [Spool’s recorded daily star counts](https://raw.githubusercontent.com/ashlrai/spool/numbers/stars.svg) · [How Spool counts](docs/numbers.md).
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)
