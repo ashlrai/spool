@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import struct
 import tempfile
 import unittest
@@ -71,6 +72,15 @@ class NativeTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.file = self.root / "spool.exe"
         self.version = json.loads((bundle.NATIVE / "tauri.conf.json").read_bytes())["version"]
+
+    def test_platform_smoke_does_not_start_background_upkeep(self):
+        verify = runpy.run_path(str(bundle.ROOT / "tests/platform_smoke.py"))["verify"]
+        with patch.dict(os.environ, {"PATH": "tools"}, clear=True), \
+                patch.object(bundle.subprocess, "run", side_effect=InterruptedError) as cli:
+            with self.assertRaises(InterruptedError):
+                verify(self.file, self.root)
+            self.assertEqual(dict(os.environ), {"PATH": "tools"})
+            self.assertEqual(cli.call_args.kwargs.get("env"), {"PATH": "tools", "SPOOL_FROM_APP": "1"})
 
     def test_six_native_hosts_only(self):
         self.assertEqual(set(bundle.TARGETS), {row[-1] for row in HOSTS})
