@@ -2,25 +2,25 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "391edd480e9390a0a9648f4a11a7c325d0cf635c",
- "read_at": "2026-12-29T06:03:32Z",
+ "commit": "a659aa80ab318f1a3d778f03cc9797ec26cb73c2",
+ "read_at": "2026-12-29T10:06:23Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 8,
- "changes": 5636,
- "verified": 5486,
+ "changes": 5651,
+ "verified": 5501,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 3792,
  "last_7_days": {
-  "changes": 5588,
-  "verified": 5486
+  "changes": 5503,
+  "verified": 5401
  },
- "merges": 822,
- "verified_merges": 807,
+ "merges": 833,
+ "verified_merges": 818,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 66,
- "releases": 35,
+ "releases": 37,
  "stars": 21,
  "agents": [
   {
@@ -1257,16 +1257,40 @@
     null
    ],
    [
-    "2026-12-29T06:03:32Z",
-    5636,
-    5486,
+    "2026-12-29T07:00:00Z",
+    5641,
+    5491,
+    null
+   ],
+   [
+    "2026-12-29T08:00:00Z",
+    5644,
+    5494,
+    null
+   ],
+   [
+    "2026-12-29T09:00:00Z",
+    5648,
+    5498,
+    null
+   ],
+   [
+    "2026-12-29T10:00:00Z",
+    5651,
+    5501,
+    null
+   ],
+   [
+    "2026-12-29T10:06:23Z",
+    5651,
+    5501,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-29T06:03:32Z",
+  "observed_at": "2026-12-29T10:06:26Z",
   "count": 21,
   "rows": [
    [
@@ -1294,7 +1318,7 @@
     17
    ],
    [
-    "2026-12-29T06:03:32Z",
+    "2026-12-29T10:06:26Z",
     21
    ]
   ]
@@ -3149,6 +3173,46 @@
    ],
    [
     1798524000,
+    3,
+    3
+   ],
+   [
+    1798524900,
+    2,
+    2
+   ],
+   [
+    1798526700,
+    1,
+    1
+   ],
+   [
+    1798530300,
+    3,
+    3
+   ],
+   [
+    1798531200,
+    3,
+    3
+   ],
+   [
+    1798533000,
+    1,
+    1
+   ],
+   [
+    1798535700,
+    1,
+    1
+   ],
+   [
+    1798536600,
+    1,
+    1
+   ],
+   [
+    1798537500,
     1,
     1
    ]
@@ -3156,20 +3220,20 @@
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2026-12-29T06:03:36Z",
-  "total": 11760,
+  "observed_at": "2026-12-29T10:06:30Z",
+  "total": 12039,
   "platforms": {
    "macOS": {
-    "app": 341,
-    "cli": 3760
+    "app": 367,
+    "cli": 3824
    },
    "Linux": {
-    "app": 362,
-    "cli": 4682
+    "app": 387,
+    "cli": 4782
    },
    "Windows": {
-    "app": 290,
-    "cli": 2325
+    "app": 311,
+    "cli": 2368
    }
   }
  },
