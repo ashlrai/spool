@@ -98,6 +98,7 @@ class DesktopTests(unittest.TestCase):
         self.child = self.launch.return_value.__enter__.return_value
         self.child.wait.return_value = 0
         self.read = self.mock("desktop.os.read")
+        self.select = self.mock("desktop.select.select", return_value=([1], [], []))
         self.killpg = self.mock("desktop.os.killpg")
         self.mock("desktop.TOOLS_READY", False)
 
@@ -155,6 +156,33 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(call.kwargs["stderr"], subprocess.DEVNULL)
             self.assertEqual(call.kwargs["cwd"], "/")
         self.child.wait.assert_called_with(timeout=15)
+
+    def test_reader_terminated_by_signal_is_named(self):
+        for code in (-signal.SIGTERM, -signal.SIGKILL):
+            with self.subTest(code=code):
+                self.child.wait.return_value = code
+                self.read.side_effect = [b""]
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No display reading. The macOS reader was terminated by a signal. "
+                    "Try again or use an offline mode listed in --help.\n",
+                )
+        self.tools.assert_not_called()
+
+    def test_panel_row_order_does_not_reach_report_bytes(self):
+        outputs = []
+        for rows in ([DAY, WEEK], [WEEK, DAY]):
+            self.read.side_effect = [json.dumps(rows).encode(), b""]
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 0)
+            self.assertEqual(err.getvalue(), "")
+            outputs.append(out.getvalue())
+        self.assertEqual(outputs[0], outputs[1])
 
     def test_repeated_panel_reads_check_developer_tools_once(self):
         self.child.wait.return_value = 1
@@ -254,6 +282,23 @@ class DesktopTests(unittest.TestCase):
         ):
             self.display([DAY, [WEEK[0], WEEK[1], hint]])
 
+    def test_nontext_panel_row_values_are_named(self):
+        expected = (
+            "No display reading. desktop.swift printed a quota row with a nontext value. "
+            "Restore the original file or use an offline mode listed in --help.\n"
+        )
+        for row in (
+            [None, WEEK[1], WEEK[2]],
+            [WEEK[0], None, WEEK[2]],
+            [WEEK[0], WEEK[1], None],
+        ):
+            self.read.side_effect = [json.dumps([row]).encode(), b""]
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), expected)
+
     def test_malformed_helper_output_is_named(self):
         for payload in (b"\xff", b"{"):
             self.read.side_effect = [payload, b""]
@@ -263,7 +308,8 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(out.getvalue(), "")
             self.assertEqual(
                 err.getvalue(),
-                "No display reading. desktop.swift did not print one UTF-8 JSON document.\n",
+                "No display reading. desktop.swift did not print one UTF-8 JSON document. "
+                "Restore the original file or use an offline mode listed in --help.\n",
             )
 
     def test_oversized_helper_output_is_named(self):
@@ -274,7 +320,39 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(
             err.getvalue(),
-            "No display reading. desktop.swift printed more than 512 bytes.\n",
+            "No display reading. desktop.swift printed more than 512 bytes. "
+            "Restore the original file or use an offline mode listed in --help.\n",
+        )
+
+    def test_oversized_helper_output_stops_reader_descendants(self):
+        for failure in (None, ProcessLookupError(), PermissionError()):
+            with self.subTest(failure=failure):
+                self.killpg.reset_mock()
+                self.killpg.side_effect = failure
+                self.test_oversized_helper_output_is_named()
+                self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
+    def test_oversized_helper_output_stops_group_before_context_exit(self):
+        self.read.return_value = b" " * 513
+
+        def exit_child(*args):
+            self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+            return False
+
+        self.launch.return_value.__exit__.side_effect = exit_child
+        with self.assertRaisesRegex(desktop.Failure, "printed more than 512 bytes"):
+            desktop.read_rows()
+        self.launch.return_value.__exit__.assert_called_once()
+
+    def test_unreadable_helper_output_is_named(self):
+        self.read.side_effect = OSError(PRIVATE)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. The macOS reader's output could not be read. Try again.\n",
         )
 
     def test_fragmented_helper_output_is_read_to_end(self):
@@ -290,8 +368,10 @@ class DesktopTests(unittest.TestCase):
 
     def test_displayed_reset_fits_its_quota_period(self):
         for label, key, good, bad in (
-            ("Daily quota", "daily", ("1 day", "25 hours"), ("4 days", "26 hours")),
-            ("Weekly quota", "weekly", ("7 days", "169 hours"), ("8 days", "170 hours")),
+            ("Daily quota", "daily", ("1 day", "25 hours", "1440 minutes", "1500 minutes"),
+             ("4 days", "26 hours", "1501 minutes")),
+            ("Weekly quota", "weekly", ("7 days", "169 hours", "10080 minutes", "10140 minutes"),
+             ("8 days", "170 hours", "10141 minutes")),
         ):
             for length in good:
                 hint = "Resets in " + length
@@ -348,6 +428,79 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("timed out", err.getvalue())
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.read.assert_not_called()
+
+    def test_reader_timeout_names_offline_modes(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. The macOS reader timed out. "
+            "Try again or use an offline mode listed in --help.\n",
+        )
+
+    def test_developer_tools_launch_errors_preserve_missing_binary_advice(self):
+        self.child.wait.return_value = 1
+        for failure, expected in (
+            (PermissionError(PRIVATE),
+             "No display reading. The Apple developer tools check could not start. "
+             "Try again or use an offline mode listed in --help."),
+            (OSError(PRIVATE),
+             "No display reading. The Apple developer tools check could not start. "
+             "Try again or use an offline mode listed in --help."),
+            (FileNotFoundError(PRIVATE), desktop.TOOLS_ERROR),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                self.tools.side_effect = failure
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue(), expected + "\n")
+                self.assertFalse(desktop.TOOLS_READY)
+        self.killpg.assert_not_called()
+
+    def test_developer_tools_check_terminated_by_signal_is_named(self):
+        self.child.wait.return_value = 1
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(number=number):
+                self.tools.side_effect = subprocess.CalledProcessError(-number, PRIVATE)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No display reading. The Apple developer tools check was terminated by a signal. "
+                    "Try again or use an offline mode listed in --help.\n",
+                )
+                self.assertFalse(desktop.TOOLS_READY)
+
+    def test_timed_out_developer_tools_check_is_named(self):
+        self.child.wait.return_value = 1
+        self.tools.side_effect = subprocess.TimeoutExpired(PRIVATE, 2)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. The Apple developer tools check timed out. Try again.\n",
+        )
+        self.assertNotIn(PRIVATE, err.getvalue())
+        self.killpg.assert_not_called()
+
+    def test_open_helper_pipe_times_out(self):
+        self.select.return_value = ([], [], [])
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("timed out", err.getvalue())
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.read.assert_not_called()
 
@@ -470,6 +623,47 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(out.getvalue(), "")
                 self.assertIn("ancestor directory", err.getvalue())
                 self.assertNotIn(str(shared), err.getvalue())
+            finally:
+                shared.chmod(0o700)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_relative_helper_with_writable_working_directory_ancestor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp).resolve() / "shared"
+            shared.mkdir()
+            folder = shared / "folder"
+            folder.mkdir(mode=0o700)
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            previous = os.getcwd()
+            shared.chmod(0o777)
+            try:
+                os.chdir(folder)
+                self.assertIs(desktop.regular_file(Path("desktop.swift")), False)
+            finally:
+                os.chdir(previous)
+                shared.chmod(0o700)
+
+    def test_symlink_in_writable_helper_ancestor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "folder"
+            folder.mkdir()
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            folder.chmod(0o700)
+            shared = root / "shared"
+            shared.mkdir()
+            (shared / "link").symlink_to(folder)
+            shared.chmod(0o777)
+            try:
+                with patch("desktop.HELPER", shared / "link" / "nested" / "desktop.swift"):
+                    (folder / "nested").mkdir()
+                    (folder / "nested" / "desktop.swift").write_text('print("[]")\n')
+                    self.display([WEEK])
             finally:
                 shared.chmod(0o700)
         self.tools.assert_not_called()
@@ -623,6 +817,32 @@ class DesktopTests(unittest.TestCase):
                         self.display([WEEK])
         self.assertEqual(reads, ["lstat", "lstat"])
 
+    def test_refused_helper_skips_ancestor_lstat_walk(self):
+        calls = []
+        real_lstat = os.lstat
+
+        def note_lstat(path, *args, **kwargs):
+            if os.fspath(path) != os.fspath(desktop.HELPER):
+                calls.append(path)
+            return real_lstat(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for i in range(10):
+                folder = folder / f"d{i}"
+            folder.mkdir(parents=True)
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o666)
+            with patch("desktop.HELPER", helper), patch("desktop.os.lstat", side_effect=note_lstat):
+                self.display([WEEK])
+        self.assertEqual(calls, [])
+
+    def test_unknown_panel_label_does_not_reach_exception(self):
+        with self.assertRaises((KeyError, ValueError)) as failure:
+            desktop.report([[PRIVATE, WEEK[1], WEEK[2]]], NOW)
+        self.assertNotIn(PRIVATE, repr(failure.exception))
+
     def test_report_reuses_compiled_patterns(self):
         calls = []
         real_fullmatch = desktop.re.fullmatch
@@ -636,12 +856,59 @@ class DesktopTests(unittest.TestCase):
             desktop.report([DAY, WEEK], NOW)
         self.assertEqual(calls, [])
 
+    def test_report_never_sorts_fixed_window_keys(self):
+        calls = []
+        real_sorted = sorted
+
+        def note(values):
+            calls.append(list(values))
+            return real_sorted(values)
+
+        with patch("desktop.sorted", side_effect=note, create=True):
+            for _ in range(10):
+                desktop.report([DAY, WEEK], NOW)
+        self.assertEqual(calls, [])
+
+    def test_error_map_reuses_cached_mapping(self):
+        with patch.dict(desktop.ERROR_MAPS, {}, clear=True):
+            maps = [desktop.error_map() for _ in range(10)]
+        self.assertEqual(len({id(mapping) for mapping in maps}), 1)
+        self.assertEqual(maps[0][FileNotFoundError], desktop.TOOLS_ERROR)
+        self.assertEqual(maps[0][subprocess.CalledProcessError], desktop.TOOLS_ERROR)
+        self.assertIn("timed out", maps[0][subprocess.TimeoutExpired])
+
     def test_help_flags_print_usage_without_launching(self):
         for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(desktop.main(argv), 0)
             self.assertEqual(out.getvalue(), desktop.__doc__ + "\n")
+            self.assertEqual(err.getvalue(), "")
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_help_flag_after_plan_or_mode_prints_usage(self):
+        for command in (
+            ["devin", "--plan"],
+            ["devin", "--plan", "pro"],
+            ["devin", "--plan", "max", "--stdin"],
+        ):
+            for flag in ("--help", "-h"):
+                with self.subTest(command=command, flag=flag):
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        self.assertEqual(desktop.main(command + [flag]), 0)
+                    self.assertEqual(out.getvalue(), desktop.__doc__ + "\n")
+                    self.assertEqual(err.getvalue(), "")
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_stripped_help_text_never_reads_the_panel(self):
+        for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
+            out, err = io.StringIO(), io.StringIO()
+            with patch("desktop.__doc__", None), redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(argv), 0)
+            self.assertEqual(out.getvalue(), "No help text under -OO. Run again without it.\n")
             self.assertEqual(err.getvalue(), "")
         self.tools.assert_not_called()
         self.launch.assert_not_called()
@@ -658,6 +925,50 @@ class DesktopTests(unittest.TestCase):
             err.getvalue(),
             "No output. The report could not be written to standard output. "
             "Run again with it open and writable.\n",
+        )
+
+    def test_unwritable_stdout_does_not_chain_system_error_details(self):
+        import traceback
+
+        failures = []
+
+        def write(text, file=None, flush=False):
+            if file is None:
+                raise OSError(PRIVATE)
+            failures.append(text)
+
+        with redirect_stdout(io.StringIO()), patch("builtins.print", side_effect=write):
+            self.assertEqual(desktop.main(["--help"]), 1)
+        self.assertEqual(len(failures), 1)
+        failure = failures[0]
+        self.assertIsInstance(failure, desktop.Failure)
+        details = "".join(
+            traceback.format_exception(type(failure), failure, failure.__traceback__)
+        )
+        self.assertNotIn(PRIVATE, details)
+
+    def test_missing_stdout_is_named(self):
+        err = io.StringIO()
+        with patch("desktop.sys.stdout", None), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--demo"]), 1)
+        self.assertEqual(
+            err.getvalue(),
+            "No output. The report could not be written to standard output. "
+            "Run again with it open and writable.\n",
+        )
+
+    def test_missing_stdout_launches_no_reader(self):
+        err = io.StringIO()
+        with patch("desktop.sys.stdout", None), redirect_stderr(err):
+            for _ in range(10):
+                self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(self.launch.call_count, 0)
+        self.assertEqual(
+            err.getvalue(),
+            10 * (
+                "No output. The report could not be written to standard output. "
+                "Run again with it open and writable.\n"
+            ),
         )
 
     def test_unlisted_command_is_named(self):
@@ -721,11 +1032,114 @@ class IncludedTests(unittest.TestCase):
         else:
             self.assertEqual(err.getvalue(), error + "\n")
 
+    def test_interrupted_script_exits_without_a_traceback(self):
+        import runpy
+
+        with (
+            patch("desktop.sys.argv", ["desktop.py", "devin", "--plan", "max", "--stdin"]),
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(b"{}"))),
+            patch("threading.Thread.join", side_effect=KeyboardInterrupt),
+        ):
+            try:
+                runpy.run_path(desktop.__file__, run_name="__main__")
+            except SystemExit as stopped:
+                code = stopped.code
+            except KeyboardInterrupt:
+                code = None
+        self.assertEqual(code, 128 + signal.SIGINT)
+
+    def test_empty_stdin_is_named(self):
+        message = (
+            "No reading. Standard input contains no balance. "
+            "Send the included balance shown in --demo, then close standard input."
+        )
+        for payload in (b"", b" \t\r\n"):
+            self.read(payload, error=message)
+
+    def test_empty_stdin_after_byte_order_mark_is_named(self):
+        message = (
+            "No reading. Standard input contains no balance. "
+            "Send the included balance shown in --demo, then close standard input."
+        )
+        for payload in (b"\xef\xbb\xbf", b"\xef\xbb\xbf\r\n"):
+            with self.subTest(payload=payload):
+                self.read(payload, error=message)
+
+    def test_stdin_blank_check_does_not_copy_input(self):
+        copies = []
+
+        class Buffer(bytearray):
+            def strip(self):
+                copies.append(len(self))
+                return super().strip()
+
+            def removeprefix(self, prefix):
+                copies.append(len(self))
+                return super().removeprefix(prefix)
+
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.bytearray", Buffer, create=True),
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(payload))),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertGreater(len(payload), 100)
+        self.assertEqual(copies, [])
+
     def test_unparseable_stdin_is_named(self):
         message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
-        for payload in (b"", b"\xff", b"{", b"[]\n{}"):
+        for payload in (b"\xff", b"{", b"[]\n{}"):
             self.read(payload, error=message)
-        self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
+        for payload in ([], None, True, 1, 1.5, PRIVATE):
+            with self.subTest(payload=payload):
+                self.read(
+                    payload,
+                    error=(
+                        "No reading. The input must be a JSON object. "
+                        "Send the included balance in the input format shown in --demo."
+                    ),
+                )
+
+    def test_non_json_constants_in_stdin_are_named(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                payload = json.dumps(obj).replace('"remaining_bps": 6300',
+                                                  '"remaining_bps": ' + constant)
+                self.read(
+                    payload.encode(), "max",
+                    error="No reading. The input is not one UTF-8 JSON document. Compare it with --demo.",
+                )
+
+    def test_stdin_byte_order_mark_is_accepted(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        result = self.read(b"\xef\xbb\xbf" + json.dumps(obj).encode(), "max", valid=True)
+        self.assertEqual(result["windows"], {"devin-max-week": week})
+
+    def test_deeply_nested_stdin_is_named(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(b"[]"))),
+            patch("desktop.json.loads", side_effect=RecursionError),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. The input JSON is nested too deeply. Compare it with --demo.\n",
+        )
 
     def test_unwritable_stdout_is_named(self):
         class BlockedOutput:
@@ -752,6 +1166,447 @@ class IncludedTests(unittest.TestCase):
             "Run again with it open and writable.\n",
         )
 
+    def test_fragmented_stdin_appends_each_byte_once(self):
+        import threading
+
+        events = []
+        lookups = []
+
+        class Event(threading.Event):
+            def __init__(self):
+                super().__init__()
+                events.append(self)
+
+            def __getattribute__(self, name):
+                if name == "is_set" and events and self is events[0]:
+                    lookups.append(True)
+                return super().__getattribute__(name)
+
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        appended = []
+        extend_lookups = []
+        starts = []
+
+        class Starts(bytes):
+            def __contains__(self, value):
+                starts.append(value)
+                return super().__contains__(value)
+
+        class Buffer(bytearray):
+            def __getattribute__(self, name):
+                if name == "extend":
+                    extend_lookups.append(True)
+                return super().__getattribute__(name)
+
+            def extend(self, chunk):
+                appended.append(len(chunk))
+                super().extend(chunk)
+
+        class FragmentedInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter(bytes([value]) for value in payload)
+
+            def read(self, _limit):
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.bytearray", Buffer, create=True),
+            patch("desktop.JSON_STARTS", Starts(desktop.JSON_STARTS)),
+            patch("threading.Event", Event),
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertEqual(appended, [1] * len(payload))
+        self.assertEqual(starts, [b"{"])
+        self.assertEqual(len(extend_lookups), 1)
+        self.assertGreater(len(payload), 100)
+        self.assertEqual(len(lookups), 1)
+
+    def test_fragmented_stdin_checks_stop_before_and_after_each_read(self):
+        import threading
+
+        events = []
+        checks = []
+        reads = []
+
+        class Event(threading.Event):
+            def __init__(self):
+                super().__init__()
+                events.append(self)
+
+            def is_set(self):
+                if self is events[0]:
+                    checks.append(True)
+                return super().is_set()
+
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+
+        class FragmentedInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter(bytes([value]) for value in payload)
+
+            def read(self, _limit):
+                reads.append(True)
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("threading.Event", Event),
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertEqual(len(reads), len(payload) + 1)
+        self.assertEqual(len(checks), 2 * len(reads))
+
+    def test_stdin_reader_stopped_during_append_starts_no_further_read(self):
+        import threading
+
+        events = []
+        reads = []
+
+        class Event(threading.Event):
+            def __init__(self):
+                super().__init__()
+                events.append(self)
+
+        class Buffer(bytearray):
+            def extend(self, chunk):
+                super().extend(chunk)
+                events[0].set()
+
+        class OpenInput:
+            @property
+            def buffer(self):
+                return self
+
+            def read(self, _limit):
+                reads.append(True)
+                return b" "
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.bytearray", Buffer, create=True),
+            patch("threading.Event", Event),
+            patch("desktop.sys.stdin", OpenInput()),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(reads, [True])
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("did not finish within 15 seconds", err.getvalue())
+
+    def test_fragmented_stdin_looks_up_read_once(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        lookups = []
+
+        class FragmentedInput:
+            @property
+            def buffer(self):
+                return self
+
+            @property
+            def read(self):
+                lookups.append(True)
+                return self.chunk
+
+            def __init__(self):
+                self.chunks = iter(bytes([value]) for value in payload)
+
+            def chunk(self, _limit):
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertEqual(len(lookups), 1)
+
+    def test_fragmented_stdin_checks_length_once_per_chunk(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        checks = []
+
+        def counted_len(value):
+            if isinstance(value, bytearray):
+                checks.append(True)
+            return len(value)
+
+        class FragmentedInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter(bytes([value]) for value in payload)
+
+            def read(self, _limit):
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.len", counted_len, create=True),
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertEqual(len(checks), len(payload) + 1)
+
+    def test_fragmented_stdin_computes_read_limit_once(self):
+        additions = []
+
+        class Limit(int):
+            def __add__(self, other):
+                additions.append(True)
+                return super().__add__(other)
+
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        payload += b" " * (desktop.MAX_BYTES - len(payload))
+
+        class FragmentedInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter(bytes([value]) for value in payload)
+
+            def read(self, _limit):
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.MAX_BYTES", Limit(desktop.MAX_BYTES)),
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertEqual(len(payload), desktop.MAX_BYTES)
+        self.assertEqual(len(additions), 1)
+
+    def test_stdin_that_cannot_be_json_is_refused_at_its_first_nonblank_byte(self):
+        text = b"Error: not signed in\n" * 300
+        self.assertGreater(len(text), desktop.MAX_BYTES)
+        broken = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo.\n"
+        scalar = (
+            "No reading. The input must be a JSON object. "
+            "Send the included balance in the input format shown in --demo.\n"
+        )
+        cases = [(b"", text, broken), (b"\xef\xbb\xbf ", text, broken)]
+        # These logs start like other JSON, which can never be an accepted object.
+        cases.append((b"", b"2026-12-27 not signed in\n" * 300, scalar))
+        cases.append((b"", b"[error] not signed in\n" * 300, broken))
+        for leading, text, expected in cases:
+            with self.subTest(leading=leading, start=text[:8]):
+                reads = []
+
+                class FragmentedInput:
+                    buffer = None
+
+                    def __init__(self, payload):
+                        self.buffer = self
+                        self.chunks = iter(bytes([value]) for value in payload)
+
+                    def read(self, _limit, reads=reads):
+                        reads.append(True)
+                        return next(self.chunks, b"")
+
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    patch("desktop.sys.stdin", FragmentedInput(leading + text)),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue(), expected)
+                self.assertEqual(len(reads), len(leading) + 1)
+
+    def test_stdin_blank_that_json_does_not_allow_is_refused_at_once(self):
+        for chunks in ((b"\f{", b"}"), (b"\v{", b"}"), (b"\f", b"{}"), (b"\v", b"{}")):
+            with self.subTest(chunks=chunks):
+                reads = []
+
+                class FragmentedInput:
+                    buffer = None
+
+                    def __init__(self, chunks):
+                        self.buffer = self
+                        self.chunks = iter(chunks)
+
+                    def read(self, _limit, reads=reads):
+                        reads.append(True)
+                        return next(self.chunks, b"")
+
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    patch("desktop.sys.stdin", FragmentedInput(chunks)),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No reading. The input is not one UTF-8 JSON document. Compare it with --demo.\n",
+                )
+                self.assertEqual(len(reads), 1)
+
+    def test_fragmented_stdin_rejects_trailing_data(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+
+        class FragmentedInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((json.dumps(obj).encode(), b"{}", b""))
+
+            def read(self, _limit):
+                return next(self.chunks)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("not one UTF-8 JSON document", err.getvalue())
+
+    def test_nonblocking_stdin_does_not_accept_a_json_prefix(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+
+        class NonblockingInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((json.dumps(obj).encode(), None, b"{}", b""))
+
+            def read(self, _limit):
+                return next(self.chunks)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", NonblockingInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n",
+        )
+
+    def test_stdin_reader_failure_does_not_reach_error_output(self):
+        class RejectingInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+
+            def read(self, _limit):
+                raise desktop.Failure(PRIVATE)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", RejectingInput()),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n",
+        )
+
+    def test_stdin_reader_exit_does_not_terminate_caller(self):
+        class ExitingInput:
+            @property
+            def buffer(self):
+                return self
+
+            def read(self, _limit):
+                raise SystemExit(PRIVATE)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", ExitingInput()),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n",
+        )
+
+    def test_stdin_reader_start_failure_is_named(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(b"{}"))),
+            patch("threading.Thread.start", side_effect=RuntimeError(PRIVATE)),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n",
+        )
+
     def test_unreadable_stdin_is_named(self):
         class BrokenInput:
             def read(self, _limit=-1):
@@ -766,7 +1621,7 @@ class IncludedTests(unittest.TestCase):
             "No reading. Standard input could not be read. "
             "Run again with it open and readable.\n"
         )
-        for stream in (closed, StdinWithBrokenBuffer()):
+        for stream in (closed, StdinWithBrokenBuffer(), None):
             out, err = io.StringIO(), io.StringIO()
             with (
                 patch("desktop.sys.stdin", stream),
@@ -776,6 +1631,358 @@ class IncludedTests(unittest.TestCase):
                 self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
             self.assertEqual(out.getvalue(), "")
             self.assertEqual(err.getvalue(), expected)
+
+    def test_open_stdin_pipe_times_out(self):
+        import threading
+
+        for name in ("posix", "nt"):
+            gate = threading.Event()
+
+            class OpenInput:
+                buffer = None
+
+                def __init__(self):
+                    self.buffer = self
+
+                def fileno(self):
+                    return 1
+
+                def read(self, _limit):
+                    gate.wait()
+                    return b""
+
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with (
+                    patch("desktop.sys.stdin", OpenInput()),
+                    patch("threading.Thread.join"),
+                    patch("desktop.os.name", name),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+            finally:
+                gate.set()
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(
+                err.getvalue(),
+                "No reading. Standard input did not finish within 15 seconds. "
+                "Close it after the included balance shown in --demo.\n",
+            )
+
+    def test_stdin_startup_counts_toward_deadline(self):
+        elapsed = [0]
+        waits = []
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+
+        def start(reader):
+            elapsed[0] = 16
+            reader.run()
+
+        def join(reader, timeout):
+            waits.append(timeout)
+
+        with (
+            patch("threading.Thread.start", start),
+            patch("threading.Thread.join", join),
+            patch("desktop.time.monotonic", side_effect=lambda: elapsed[0]),
+        ):
+            self.read(
+                obj, "max",
+                error=(
+                    "No reading. Standard input did not finish within 15 seconds. "
+                    "Close it after the included balance shown in --demo."
+                ),
+            )
+        self.assertEqual(waits, [0])
+
+    def test_completed_stdin_is_accepted_before_reader_thread_exits(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(payload))),
+            patch("desktop.time.time", return_value=NOW),
+            patch("threading.Thread.is_alive", return_value=True),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+
+    def test_interrupted_stdin_reader_does_not_keep_draining(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+        threads = []
+
+        class OpenInput:
+            @property
+            def buffer(self):
+                return self
+
+            def read(self, _limit):
+                calls.append(True)
+                entered.set()
+                release.wait()
+                return b" "
+
+        def join(reader, _timeout):
+            threads.append(reader)
+            self.assertTrue(entered.wait(2))
+            raise KeyboardInterrupt()
+
+        try:
+            with (
+                patch("desktop.sys.stdin", OpenInput()),
+                patch("threading.Thread.join", join),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                desktop.main(["devin", "--plan", "max", "--stdin"])
+        finally:
+            release.set()
+            for reader in threads:
+                reader.join(2)
+        self.assertEqual(calls, [True])
+        self.assertTrue(threads)
+        self.assertFalse(threads[0].is_alive())
+
+    def test_timed_out_stdin_reader_does_not_keep_draining(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        calls = []
+        threads = []
+
+        class OpenInput:
+            @property
+            def buffer(self):
+                return self
+
+            def read(self, _limit):
+                calls.append(True)
+                entered.set()
+                release.wait()
+                return b" "
+
+        def join(reader, _timeout):
+            threads.append(reader)
+            self.assertTrue(entered.wait(2))
+
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with (
+                patch("desktop.sys.stdin", OpenInput()),
+                patch("threading.Thread.join", join),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        finally:
+            release.set()
+            for reader in threads:
+                reader.join(2)
+                if not reader.is_alive():
+                    finished.set()
+        self.assertTrue(finished.is_set())
+        self.assertEqual(calls, [True])
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("did not finish within 15 seconds", err.getvalue())
+
+    def test_stdin_completed_after_timeout_is_not_accepted(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        threads = []
+        reader_threads = set()
+        test_case = self
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        real_join = threading.Thread.join
+        real_monotonic = time.monotonic
+
+        class OpenInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((payload, None))
+
+            def read(self, _limit):
+                reader_threads.add(threading.get_ident())
+                chunk = next(self.chunks)
+                if chunk is None:
+                    entered.set()
+                    release.wait()
+                    return b""
+                return chunk
+
+        def join(reader, _timeout):
+            threads.append(reader)
+            test_case.assertTrue(entered.wait(2))
+
+        patched_events = []
+
+        class StoppedEvent(threading.Event):
+            def __init__(self):
+                super().__init__()
+                patched_events.append(self)
+
+            def set(self):
+                if self is patched_events[0]:
+                    release.set()
+                    real_join(threads[0], 2)
+                    test_case.assertFalse(threads[0].is_alive())
+                super().set()
+
+        def monotonic():
+            offset = 16.0 if threading.get_ident() in reader_threads else 0.0
+            return real_monotonic() + offset
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", OpenInput()),
+            patch("threading.Thread.join", join),
+            patch("threading.Event", StoppedEvent),
+            patch("desktop.time.time", return_value=NOW),
+            patch("desktop.time.monotonic", monotonic),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input did not finish within 15 seconds. "
+            "Close it after the included balance shown in --demo.\n",
+        )
+
+    def test_stdin_chunk_completed_after_stop_is_not_accepted(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        entered_read = []
+        threads = []
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+
+        class OpenInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((payload, b"{}"))
+
+            def read(self, _limit):
+                chunk = next(self.chunks)
+                if chunk != payload:
+                    entered.set()
+                    release.wait()
+                return chunk
+
+        real_join = threading.Thread.join
+        real_is_alive = threading.Thread.is_alive
+
+        def join(reader, _timeout):
+            threads.append(reader)
+            entered_read.append(entered.wait(2))
+
+        def is_alive(reader):
+            if reader in threads:
+                release.set()
+                real_join(reader, 2)
+            return real_is_alive(reader)
+
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with (
+                patch("desktop.sys.stdin", OpenInput()),
+                patch("threading.Thread.join", join),
+                patch("threading.Thread.is_alive", is_alive),
+                patch("desktop.time.time", return_value=NOW),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                result = desktop.main(["devin", "--plan", "max", "--stdin"])
+        finally:
+            release.set()
+            for reader in threads:
+                real_join(reader, 2)
+        self.assertEqual(entered_read, [True])
+        self.assertEqual(result, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input did not finish within 15 seconds. "
+            "Close it after the included balance shown in --demo.\n",
+        )
+
+    def test_open_stdin_pipe_exits_cleanly(self):
+        script = (
+            "import sys, threading; sys.path.insert(0, sys.argv[1]); import desktop; "
+            "join = threading.Thread.join; "
+            "threading.Thread.join = lambda self, timeout: join(self, 0.1); "
+            "sys.exit(desktop.main(['devin', '--plan', 'max', '--stdin']))"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", script, str(desktop.HELPER.parent)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as child:
+            try:
+                child.wait(timeout=5)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                out, err = child.communicate()
+        self.assertEqual(child.returncode, 1, err)
+        self.assertEqual(out, b"")
+        self.assertEqual(
+            err,
+            b"No reading. Standard input did not finish within 15 seconds. "
+            b"Close it after the included balance shown in --demo.\n",
+        )
+
+    def test_high_fd_stdin_is_read(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+
+        class HighFdInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((payload, b""))
+
+            def fileno(self):
+                return 2000
+
+            def read(self, _limit):
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", HighFdInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
 
     def test_unique_stops_at_first_duplicate_key(self):
         seen = 0
@@ -790,6 +1997,96 @@ class IncludedTests(unittest.TestCase):
             desktop.unique(pairs())
         self.assertEqual(seen, 2)
 
+    def test_unique_does_not_wrap_each_pair_in_an_enumeration_tuple(self):
+        wrapped = []
+
+        def counted(pairs):
+            for item in enumerate(pairs):
+                wrapped.append(item)
+                yield item
+
+        pairs = [(f"k{i}", i) for i in range(100)]
+        with patch("desktop.enumerate", counted, create=True):
+            result = desktop.unique(iter(pairs))
+        self.assertEqual(result, dict(pairs))
+        self.assertEqual(len(wrapped), 0)
+
+    def test_unique_looks_up_setdefault_once_per_document(self):
+        import dis
+
+        lookups = []
+        offsets = {
+            instruction.offset
+            for instruction in dis.get_instructions(desktop.unique)
+            if instruction.opname in ("LOAD_ATTR", "LOAD_METHOD")
+            and instruction.argval == "setdefault"
+        }
+
+        def trace(frame, event, arg):
+            if frame.f_code is desktop.unique.__code__:
+                frame.f_trace_opcodes = True
+                if event == "opcode" and frame.f_lasti in offsets:
+                    lookups.append(True)
+                return trace
+            return None
+
+        pairs = [(f"k{i}", i) for i in range(100)]
+        previous = sys.gettrace()
+        try:
+            sys.settrace(trace)
+            result = desktop.unique(iter(pairs))
+        finally:
+            sys.settrace(previous)
+        self.assertEqual(result, dict(pairs))
+        self.assertEqual(len(lookups), 1)
+
+    def test_unique_looks_up_len_once_per_object(self):
+        import dis
+
+        lookups = []
+        offsets = {
+            instruction.offset
+            for instruction in dis.get_instructions(desktop.unique)
+            if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+            and instruction.argval == "len"
+        }
+
+        def trace(frame, event, arg):
+            if frame.f_code is desktop.unique.__code__:
+                frame.f_trace_opcodes = True
+                if event == "opcode" and frame.f_lasti in offsets:
+                    lookups.append(True)
+                return trace
+            return None
+
+        pairs = [(f"k{i}", i) for i in range(100)]
+        previous = sys.gettrace()
+        try:
+            sys.settrace(trace)
+            result = desktop.unique(iter(pairs))
+        finally:
+            sys.settrace(previous)
+        self.assertEqual(result, dict(pairs))
+        self.assertEqual(len(lookups), 1)
+
+    def test_unique_reads_length_once_per_key(self):
+        pairs = [(f"k{i}", i) for i in range(100)]
+        with patch("desktop.len", wraps=len, create=True) as length:
+            result = desktop.unique(iter(pairs))
+        self.assertEqual(result, dict(pairs))
+        self.assertEqual(length.call_count, 100)
+
+    def test_unique_hashes_each_new_key_once(self):
+        hashes = []
+
+        class Key:
+            def __hash__(self):
+                hashes.append(True)
+                return 1
+
+        desktop.unique([(Key(), 1)])
+        self.assertEqual(len(hashes), 1)
+
     def test_duplicate_input_key_is_named(self):
         message = (
             "No reading. The input contains a duplicate key. "
@@ -799,6 +2096,33 @@ class IncludedTests(unittest.TestCase):
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
         repeated = json.dumps(obj).replace('"version":', '"version":1,"version":', 1)
         self.read(repeated.encode(), "max", error=message)
+
+    def test_wrong_input_fields_are_named(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        missing = {key: value for key, value in obj.items() if key != "observed_at"}
+        for payload in ({}, missing, dict(obj, account=PRIVATE), dict(missing, observedAt=NOW)):
+            self.read(
+                payload, "max",
+                error=(
+                    "No reading. The input must have exactly version, plan, observed_at "
+                    "and included. Use the input format shown in --demo."
+                ),
+            )
+
+    def test_unsupported_input_version_is_named(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        for version in (0, 2, True, "1", 1.0, None):
+            with self.subTest(version=version):
+                self.read(
+                    dict(obj, version=version), "max",
+                    error=(
+                        "No reading. The input version must be integer 1. "
+                        "Use the input format shown in --demo."
+                    ),
+                )
+        self.read(obj, "max", valid=True)
 
     def test_plan_mismatch_in_stdin_is_named(self):
         for input_plan, cli_plan in (("pro", "max"), ("max", "pro")):
@@ -816,6 +2140,23 @@ class IncludedTests(unittest.TestCase):
                     "Pass the matching --plan or send a balance for that plan."
                 ),
             )
+
+    def test_normalize_looks_up_plan_once_per_balance(self):
+        lookups = []
+
+        class Plans(dict):
+            def __getitem__(self, key):
+                lookups.append(key)
+                return super().__getitem__(key)
+
+        day = dict(remaining_bps=0, reset_at=NOW + 3600)
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="pro", observed_at=NOW, included=dict(daily=day, weekly=week))
+        with patch("desktop.PLANS", Plans(desktop.PLANS)):
+            for _ in range(10):
+                result = desktop.normalize(obj, "pro", NOW)
+                self.assertEqual(result["windows"], {"devin-pro-day": day, "devin-pro-week": week})
+        self.assertEqual(lookups, ["pro"] * 10)
 
     def test_demo_reuses_normalized_example(self):
         calls = []
@@ -857,6 +2198,26 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(json.loads(outputs[0]), desktop.demo("pro"))
         self.assertEqual(len(calls), 1)
 
+    def test_closed_stdout_pipe_exits_with_named_failure(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(desktop.HELPER.with_suffix(".py"))]
+                + ["devin", "--plan", "max", "--demo"],
+                stdout=write_end,
+                stderr=subprocess.PIPE,
+                timeout=10,
+            )
+        finally:
+            os.close(write_end)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(
+            result.stderr,
+            b"No output. The report could not be written to standard output. "
+            b"Run again with it open and writable.\n",
+        )
+
     def test_oversized_stdin_is_named(self):
         message = (
             f"No reading. The input is larger than {desktop.MAX_BYTES} bytes. "
@@ -867,6 +2228,33 @@ class IncludedTests(unittest.TestCase):
         body = json.dumps(obj).encode()
         self.read(b" " * (desktop.MAX_BYTES - len(body)) + body, "max", valid=True)
         self.read(b" " * (desktop.MAX_BYTES + 1 - len(body)) + body, "max", error=message)
+
+    def test_demo_envelope_in_stdin_is_named(self):
+        message = (
+            "No reading. The input is a --demo example. "
+            "Send a fresh included balance in the input format shown in --demo."
+        )
+        for plan in desktop.PLANS:
+            self.read(desktop.demo(plan), plan, error=message)
+
+    def test_display_report_in_stdin_is_named(self):
+        self.read(
+            desktop.report([WEEK], NOW),
+            "max",
+            error=(
+                "No reading. The input is a devin-desktop display report "
+                "with rounded reset times. Send exact Unix reset_at seconds "
+                "in the input format shown in --demo."
+            ),
+        )
+
+    def test_normalized_report_in_stdin_is_named(self):
+        message = (
+            "No reading. The input is already a normalized report. "
+            "Send a fresh included balance in the input format shown in --demo."
+        )
+        for plan in desktop.PLANS:
+            self.read(desktop.demo(plan)["output"], plan, error=message)
 
     def test_stale_reading_is_named(self):
         message = (
@@ -885,14 +2273,90 @@ class IncludedTests(unittest.TestCase):
             reading = dict(example, observed_at=NOW - 30, included=included)
             self.read(reading, plan, now=NOW + 0.9, error=message)
         general = "No reading. Check the plan and fresh included limits against --demo."
-        self.read(dict(example, observed_at=str(NOW)), plan, error=general)
         pro = desktop.demo("pro")["input"]
-        for bad_included in (None, {}, {"weekly": pro["included"]["weekly"]}):
-            self.read(dict(pro, included=bad_included), "pro", error=general)
+        self.read(dict(pro, included=None), "pro", error=general)
+
+    def test_noninteger_observed_at_is_named(self):
+        message = (
+            "No reading. observed_at must be integer Unix seconds. "
+            "Use the input format shown in --demo."
+        )
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        for observed in (str(NOW), float(NOW), True, None):
+            with self.subTest(observed=observed):
+                self.read(dict(obj, observed_at=observed), "max", error=message)
+
+    def test_included_periods_mismatching_plan_are_named(self):
+        example = desktop.demo("pro")["input"]
+        reading = dict(example, observed_at=NOW)
+        message = (
+            "No reading. The input included limits do not match --plan pro. "
+            "Send exactly the included periods shown in --demo."
+        )
+        for included in (
+            {"weekly": example["included"]["weekly"]},
+            dict(example["included"], on_demand=example["included"]["weekly"]),
+        ):
+            self.read(dict(reading, included=included), "pro", error=message)
+
+    def test_invalid_remaining_bps_is_named(self):
+        good = dict(remaining_bps=6300, reset_at=NOW + 3600)
+        for period in ("daily", "weekly"):
+            for remaining in (-1, 10001, 6300.0, "6300", True, None):
+                with self.subTest(period=period, remaining=remaining):
+                    included = dict(daily=good, weekly=good)
+                    included[period] = dict(good, remaining_bps=remaining)
+                    self.read(
+                        dict(version=1, plan="pro", observed_at=NOW, included=included),
+                        error=(
+                            f"No reading. The {period} remaining_bps must be an integer from 0 to 10000. "
+                            "Send basis points, where 6300 means 63% remaining, as shown in --demo."
+                        ),
+                    )
+
+    def test_noninteger_reset_is_named(self):
+        for reset in (str(NOW + 3600), float(NOW + 3600), True, None):
+            with self.subTest(reset=reset):
+                week = dict(remaining_bps=6300, reset_at=reset)
+                obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+                self.read(
+                    obj, "max",
+                    error=(
+                        "No reading. The weekly reset_at must be integer Unix seconds. "
+                        "Send exact reset_at seconds in the input format shown in --demo."
+                    ),
+                )
+
+    def test_reset_beyond_quota_period_is_named(self):
+        message = (
+            "No reading. The weekly reset_at is later than its quota period allows. "
+            "Send exact Unix reset_at seconds in the input format shown in --demo."
+        )
+        day = dict(remaining_bps=0, reset_at=NOW + 3600)
+        week = dict(remaining_bps=6300, reset_at=NOW + 169 * 3600 + 1)
+        obj = dict(
+            version=1, plan="pro", observed_at=NOW, included=dict(daily=day, weekly=week)
+        )
+        self.read(obj, "pro", error=message)
+
+    def test_reset_before_reading_is_named(self):
+        day = dict(remaining_bps=0, reset_at=NOW - 11)
+        week = dict(remaining_bps=0, reset_at=NOW + 3600)
+        obj = dict(
+            version=1, plan="pro", observed_at=NOW - 10, included=dict(daily=day, weekly=week)
+        )
+        self.read(
+            obj,
+            "pro",
+            error=(
+                "No reading. The daily reset_at is earlier than observed_at. "
+                "Read the balance again and send exact Unix reset_at seconds."
+            ),
+        )
 
     def test_reset_since_reading_is_named(self):
         message = "No reading. A limit reset after it was read. Read the balance again."
-        general = "No reading. Check the plan and fresh included limits against --demo."
 
         def reading(reset):
             week = dict(remaining_bps=0, reset_at=reset)
@@ -900,26 +2364,36 @@ class IncludedTests(unittest.TestCase):
 
         for reset in (NOW - 10, NOW - 5, NOW):
             self.read(reading(reset), "max", error=message)
-        self.read(reading(NOW - 11), "max", error=general)
+        self.read(
+            reading(NOW - 11),
+            "max",
+            error=(
+                "No reading. The weekly reset_at is earlier than observed_at. "
+                "Read the balance again and send exact Unix reset_at seconds."
+            ),
+        )
         day = dict(remaining_bps=0, reset_at=NOW)
         week = dict(remaining_bps=0, reset_at=NOW + 3600)
         pro = dict(
             version=1, plan="pro", observed_at=NOW - 10, included=dict(daily=day, weekly=week)
         )
         self.read(pro, "pro", error=message)
-        for bad_week in (
-            dict(week, remaining_bps=-1),
-            dict(week, reset_at=NOW - 11),
-            dict(week, reset_at=NOW + 169 * 3600 + 1),
-            None,
-        ):
-            self.read(dict(pro, included=dict(daily=day, weekly=bad_week)), "pro", error=general)
+        for bad_week in (dict(week, extra=0), {"remaining_bps": 0}, None):
+            with self.subTest(weekly=bad_week):
+                self.read(
+                    dict(pro, included=dict(daily=day, weekly=bad_week)),
+                    "pro",
+                    error=(
+                        "No reading. The weekly limit must be an object with exactly "
+                        "remaining_bps and reset_at. Use the input format shown in --demo."
+                    ),
+                )
 
     def test_offline_modes_never_load_panel_arithmetic(self):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
             "code = desktop.main(sys.argv[2:]); "
-            "print(len({'fractions', 'decimal', 'subprocess'} & set(sys.modules)), file=sys.stderr); "
+            "print(len({'fractions', 'decimal', 'subprocess', 'copy'} & set(sys.modules)), file=sys.stderr); "
             "sys.exit(code)"
         )
         now = int(time.time())
@@ -935,7 +2409,7 @@ class IncludedTests(unittest.TestCase):
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stderr, b"0\n")
+                self.assertEqual(result.stderr, b"1\n" if mode == "--demo" else b"0\n")
 
     def test_panel_report_loads_no_extra_modules(self):
         script = (

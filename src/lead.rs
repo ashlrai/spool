@@ -363,8 +363,11 @@ pub(crate) fn look(e: &Engine, rec: &mut Record, now: Attempt, asked: &[String])
     rec.event(now.dir, "looked", detail)
 }
 
-/// Leaves out one of the notes of a team, as long as there is one.
+/// Leaves out one item from news, earlier answers or team notes.
 fn shorter(notes: &mut Value) -> bool {
+    if let Value::Array(list) = notes {
+        return list.pop().is_some();
+    }
     ["memories", "handoffs"]
         .iter()
         .any(|key| notes[key].as_array_mut().and_then(Vec::pop).is_some())

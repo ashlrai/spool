@@ -3,6 +3,18 @@
 #[path = "support/fenced.rs"]
 mod fenced;
 
+#[path = "../src/remote/http.rs"]
+mod http;
+
+// The included HTTP parser's own tests use the binary's odd-input helper.
+mod odd {
+    pub fn each(inputs: Vec<Vec<u8>>, mut check: impl FnMut(&[u8]) -> bool) {
+        for input in inputs {
+            check(&input);
+        }
+    }
+}
+
 use fenced::{fenced, skipped};
 use serde_json::{Value, json};
 use std::{
@@ -236,7 +248,12 @@ fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
     assert_eq!(act("resume", None).0, 200);
     assert_eq!(act("cancel", Some("job")).0, 200);
     assert_eq!(act("cancel", Some("../pool")).0, 409);
-    assert_eq!(act("work", None).0, 409);
+    let (status, said) = act("work", None);
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(
+        said["error"],
+        "Unknown action. Choose pause, resume, checkpoint, cancel or retry"
+    );
     // Without the operator's flags, a phone cannot start agents or talk to them.
     assert_eq!(
         factory.post("/api/start", &token, json!({"hours":0})).0,
@@ -528,8 +545,121 @@ fn a_closed_page_hears_once_that_something_waits_and_only_after_the_person_said_
 }
 
 #[test]
+fn removing_an_unknown_phone_names_the_command_that_lists_them() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let out = factory
+        .command(&["remote", "revoke", "Test phone"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("no phone has that ID") && said.contains("spool remote devices"),
+        "{said}"
+    );
+    assert_eq!(factory.get("/api/state", &token).0, 200);
+}
+
+#[test]
+fn one_command_removes_every_phone_it_names_and_no_other() {
+    let factory = Factory::new(&[]);
+    factory.join();
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let device = book["devices"][0].clone();
+    let devices = (0..11).map(|n| {
+        let mut device = device.clone();
+        device["id"] = json!(format!("phone-{n}"));
+        device
+    });
+    book["devices"] = devices.collect();
+    fs::write(&path, book.to_string()).unwrap();
+    let left = || {
+        let devices = factory.json(&["remote", "devices"])["devices"].clone();
+        devices.as_array().unwrap().clone()
+    };
+
+    // One wrong ID removes nobody, and the reply names it.
+    let out = factory
+        .command(&["remote", "revoke", "phone-0", "phone-99"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("no phone has that ID") && said.contains("phone-99"),
+        "{said}"
+    );
+    assert_eq!(left().len(), 11);
+
+    let ids: Vec<_> = (0..10).map(|n| format!("phone-{n}")).collect();
+    let mut args = vec!["remote", "revoke"];
+    args.extend(ids.iter().map(String::as_str));
+    factory.json(&args);
+    let left = left();
+    let removed = 11 - left.len();
+    assert_eq!(removed, 10, "one command removed {removed} phones");
+    assert_eq!(left[0]["id"], "phone-10");
+}
+
+#[test]
+fn pairing_with_every_place_taken_names_the_commands_that_make_room() {
+    let factory = Factory::new(&[]);
+    factory.join();
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let device = book["devices"][0].clone();
+    let devices = (0..16).map(|n| {
+        let mut device = device.clone();
+        device["id"] = json!(format!("phone-{n}"));
+        device
+    });
+    book["devices"] = devices.collect();
+    fs::write(&path, book.to_string()).unwrap();
+
+    let out = factory
+        .command(&["remote", "pair", "--url", "https://phone.example.test"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("all 16 places are taken"), "{said}");
+    assert!(
+        said.contains("spool remote devices") && said.contains("spool remote revoke ID"),
+        "{said}"
+    );
+    // Doing what it says makes room.
+    factory.json(&["remote", "revoke", "phone-0"]);
+    factory.join();
+}
+
+#[test]
+fn a_future_phone_activity_time_is_repaired() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    book["devices"][0]["seen_at"] = json!(u64::MAX);
+    fs::write(&path, book.to_string()).unwrap();
+
+    assert_eq!(factory.get("/api/state", &token).0, 200);
+    let book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_ne!(book["devices"][0]["seen_at"], json!(u64::MAX));
+}
+
+#[test]
 fn a_code_works_once_and_dies_after_five_guesses() {
     let factory = Factory::new(&[]);
+    let (status, said) = factory.post("/api/pair", "", json!({"code":"ABCD-EFGH","name":"Phone"}));
+    assert_eq!(status, 403);
+    assert!(
+        said["error"]
+            .as_str()
+            .unwrap()
+            .contains("spool remote pair"),
+        "{said}"
+    );
     let join = |code: &str| {
         factory
             .post("/api/pair", "", json!({"code":code,"name":"Phone"}))
@@ -539,6 +669,10 @@ fn a_code_works_once_and_dies_after_five_guesses() {
     let code = factory.pair_code();
     // Typed on a phone keyboard, it may arrive in any case or spacing.
     assert_eq!(join(&code.to_lowercase().replace('-', " ")), 200);
+    assert_eq!(join(&code), 403);
+
+    let code = factory.pair_code();
+    assert_eq!(join(&code.replace('-', "\u{a0}\n")), 200);
     assert_eq!(join(&code), 403);
 
     let code = factory.pair_code();
@@ -557,6 +691,61 @@ fn a_code_works_once_and_dies_after_five_guesses() {
     book["pairing"]["expires_at"] = json!(1);
     fs::write(&path, book.to_string()).unwrap();
     assert_eq!(join(&code), 403);
+}
+
+#[test]
+fn a_code_does_not_stay_open_after_the_clock_was_set_back() {
+    let factory = Factory::new(&[]);
+    let code = factory.pair_code();
+    // It was made while the clock ran a day ahead.
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    book["pairing"]["expires_at"] = json!(Chat::now() + 86_400);
+    fs::write(&path, book.to_string()).unwrap();
+
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
+    let body = json!({"code":code,"name":"Phone"});
+    let (status, said) = factory.post("/api/pair", "", body);
+    assert_eq!(status, 403, "{said}");
+    // A new code works.
+    factory.join();
+}
+
+#[test]
+fn a_code_is_accepted_with_any_dash_a_phone_puts_in_it() {
+    let factory = Factory::new(&[]);
+    // A non-breaking hyphen, an en dash and an em dash.
+    for dash in ["\u{2011}", "\u{2013}", "\u{2014}"] {
+        let code = factory.pair_code().replace('-', dash);
+        let body = json!({"code":code,"name":"Phone"});
+        let (status, said) = factory.post("/api/pair", "", body);
+        assert_eq!(status, 200, "{dash:?}: {said}");
+    }
+}
+
+#[test]
+fn a_guess_without_an_open_code_does_not_write_the_record_again() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let path = factory.root().join(".spool/remote.json");
+    // Any write of the record loses these empty lines.
+    let marked = fs::read_to_string(&path).unwrap() + "\n\n\n";
+    let mut writes = 0;
+    for _ in 0..8 {
+        fs::write(&path, &marked).unwrap();
+        let guess = json!({"code":"2222-2222","name":"Phone"});
+        assert_eq!(factory.post("/api/pair", "", guess).0, 403);
+        writes += usize::from(fs::read_to_string(&path).unwrap() != marked);
+    }
+    assert_eq!(writes, 0, "wrote an unchanged record {writes} times");
+    // What does change is still kept.
+    let second = factory.join();
+    for token in [token, second] {
+        assert_eq!(factory.get("/api/state", &token).0, 200);
+    }
 }
 
 #[test]
@@ -595,6 +784,7 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
     let host = "Host: mac.tail1.ts.net\r\nOrigin: https://mac.tail1.ts.net\r\n";
     let named = |who: &str| format!("{host}Tailscale-User-Login: {who}\r\n");
     assert_eq!(state(host), 403);
+    assert_eq!(state(&named("")), 403);
     let code =
         factory.json(&["remote", "pair", "--url", "https://mac.tail1.ts.net"])["code"].clone();
     let body = Some(json!({"code":code,"name":"Phone"}));
@@ -606,6 +796,159 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
     // A copied token is no use to anyone else on the network.
     assert_eq!(read("other@example.com"), 401);
     assert_eq!(factory.get("/api/state", mine).0, 401);
+}
+
+#[test]
+fn a_proxy_that_rewrites_the_host_reaches_nothing_and_uses_up_no_code() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let code = factory.pair_code();
+    let host = format!("127.0.0.1:{}", factory.port);
+    for proxy in ["Via: 1.1 proxy.example", "X-Real-IP: 203.0.113.9"] {
+        let headers = format!("Host: {host}\r\nOrigin: http://{host}\r\n{proxy}\r\n");
+        let (status, said) = factory.send("/api/state", &token, None, &headers);
+        assert_eq!(status, 403, "{proxy}: {said}");
+        for _ in 0..5 {
+            let guess = json!({"code":"2222-2222","name":"Phone"});
+            let (status, _) = factory.send("/api/pair", "", Some(guess), &headers);
+            assert_eq!(status, 403, "{proxy}");
+        }
+    }
+    // The guesses never reached the open code.
+    let body = json!({"code":code,"name":"Phone"});
+    assert_eq!(factory.post("/api/pair", "", body).0, 200);
+}
+
+#[test]
+fn a_query_cannot_hide_a_forwarded_header() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let pause = json!({"action":"pause","id":null});
+    let path = "/api/queue?x=1\nX-Forwarded-For:203.0.113.9";
+    assert_eq!(factory.post(path, &token, pause).0, 400);
+    assert_eq!(
+        factory.get("/api/state", &token).1["queue"]["paused"],
+        false
+    );
+}
+
+#[test]
+fn a_header_with_control_characters_is_refused_and_pairs_nobody() {
+    let factory = Factory::new(&[]);
+    let code = factory.pair_code();
+    let pair = |who: &str| {
+        let headers = format!(
+            "Host: phone.example.test\r\nOrigin: https://phone.example.test\r\n\
+             Tailscale-User-Login: {who}\r\n"
+        );
+        let body = json!({"code":code,"name":"Phone"});
+        factory.send("/api/pair", "", Some(body), &headers).0
+    };
+    for who in ["me\u{1b}[2J", "me\nX-Forwarded-For: 203.0.113.9"] {
+        assert_eq!(pair(who), 400, "{who:?}");
+    }
+    assert_eq!(factory.json(&["remote", "devices"])["devices"], json!([]));
+    // The code was not used up.
+    assert_eq!(pair("me@example.com"), 200);
+}
+
+#[test]
+fn a_phone_address_with_a_root_dot_can_pair() {
+    let factory = Factory::new(&[]);
+    for url in [
+        "https://mac.tail1.ts.net.",
+        "https://mac.tail1.ts.net.:8443",
+    ] {
+        let pair = factory.json(&["remote", "pair", "--url", url]);
+        assert_eq!(pair["address"], url);
+    }
+}
+
+#[test]
+fn a_phone_address_with_an_invalid_hostname_is_refused() {
+    let factory = Factory::new(&[]);
+    for host in [
+        ".ts.net".to_owned(),
+        "mac..ts.net".to_owned(),
+        "mac.ts.net..".to_owned(),
+        "-mac.ts.net".to_owned(),
+        "mac-.ts.net".to_owned(),
+        format!("{}.ts.net", "a".repeat(64)),
+    ] {
+        let url = format!("https://{host}");
+        let out = factory
+            .command(&["remote", "pair", "--url", &url])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{url}");
+    }
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
+}
+
+#[test]
+fn a_phone_address_with_an_invalid_port_is_refused() {
+    let factory = Factory::new(&[]);
+    for url in [
+        "https://phone.example.test:abc",
+        "https://phone.example.test:0",
+        "https://phone.example.test:65536",
+        "https://phone.example.test:80:90",
+        "https://phone.example.test:8443:443",
+    ] {
+        let out = factory
+            .command(&["remote", "pair", "--url", url])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{url}");
+    }
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
+    let pair = factory.json(&["remote", "pair", "--url", "https://phone.example.test:8443"]);
+    assert_eq!(pair["address"], "https://phone.example.test:8443");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_private_address_on_another_port_is_found_where_tailscale_serves_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let script = r#"#!/bin/sh
+echo '{"Web":{"studio.tail1.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8470"}}}}}'
+"#;
+    let tool = factory.root().join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    for (url, reachable) in [
+        ("https://studio.tail1.ts.net:8443", true),
+        ("https://studio.tail1.ts.net.:8443", true),
+        ("https://studio.tail1.ts.net", false),
+    ] {
+        let pair = factory.json(&["remote", "pair", "--url", url]);
+        assert_eq!(pair["reachable"], reachable, "{url}");
+        assert_eq!(pair["connect"].is_null(), reachable, "{url}");
+    }
+}
+
+#[test]
+fn a_port_that_a_browser_would_write_differently_is_refused() {
+    let factory = Factory::new(&[]);
+    for port in ["08443", "0443"] {
+        let url = format!("https://phone.example.test:{port}");
+        let out = factory
+            .command(&["remote", "pair", "--url", &url])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{url}");
+    }
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
 }
 
 #[test]
@@ -656,6 +999,145 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
         .map(|_| TcpStream::connect(("127.0.0.1", factory.port)).unwrap())
         .collect();
     assert_eq!(factory.get("/api/state", "").0, 401);
+}
+
+#[test]
+fn a_header_at_the_limit_can_end_in_separate_reads() {
+    let factory = Factory::new(&[]);
+    let mut stream = TcpStream::connect(("127.0.0.1", factory.port)).unwrap();
+    let head = format!(
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Pad: ",
+        factory.port
+    );
+    let head = format!("{head}{}", "a".repeat(16 * 1024 - head.len()));
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(b"\r").unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let _ = stream.write_all(b"\n\r\n");
+    let mut reply = String::new();
+    let _ = stream.read_to_string(&mut reply);
+    assert!(reply.starts_with("HTTP/1.1 401 "), "{reply}");
+}
+
+#[test]
+fn a_fragmented_header_checks_each_position_once() {
+    let mut raw = Vec::new();
+    let mut checked = 0;
+    let mut positions = 0;
+    for byte in vec![b'a'; 1020].into_iter().chain(*b"\r\n\r\n") {
+        raw.push(byte);
+        let before = checked;
+        let found = http::head_end(&raw, &mut checked);
+        positions += checked - before;
+        assert_eq!(found, (raw.len() == 1024).then_some(1020));
+    }
+    assert_eq!(positions, 1021);
+}
+
+#[test]
+fn empty_request_bodies_keep_no_header_bytes() {
+    let mut kept = 0;
+    for _ in 0..32 {
+        let mut raw = vec![b'a'; 16 * 1024];
+        raw.extend_from_slice(b"\r\n\r\n");
+        let start = raw.len();
+        let body = http::body(raw, start);
+        assert!(body.is_empty());
+        kept += body.capacity();
+    }
+    assert_eq!(kept, 0, "empty bodies kept {kept} bytes");
+}
+
+#[test]
+fn a_request_body_keeps_the_received_buffer() {
+    let mut raw = b"headers\r\n\r\n".to_vec();
+    let start = raw.len();
+    raw.extend_from_slice(&vec![b'x'; 16 * 1024]);
+    let allocation = raw.as_ptr();
+    let body = http::body(raw, start);
+    assert_eq!(body.as_ptr(), allocation);
+    assert_eq!(body, vec![b'x'; 16 * 1024]);
+}
+
+#[test]
+fn static_replies_do_not_copy_the_asset() {
+    let icon: &'static [u8] = include_bytes!("../brand/spool-mark.svg");
+    let mut copied = 0;
+    for _ in 0..32 {
+        let reply = http::Reply {
+            status: 200,
+            kind: "image/svg+xml",
+            body: icon.into(),
+        };
+        if !std::ptr::eq(reply.body.as_ptr(), icon.as_ptr()) {
+            copied += icon.len();
+        }
+    }
+    assert_eq!(copied, 0, "static replies copied {copied} bytes");
+}
+
+#[test]
+fn a_page_file_that_a_phone_has_already_is_not_sent_again() {
+    let factory = Factory::new(&[]);
+    let fetch = |path: &str, extra: &str| {
+        let port = factory.port;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        (head.to_owned(), body.to_owned())
+    };
+    let mut again = 0;
+    for path in ["/", "/app.js", "/app.css", "/brands/claude.svg"] {
+        let (head, body) = fetch(path, "");
+        let tag = head.lines().find_map(|line| line.strip_prefix("etag: "));
+        let tag = tag.unwrap_or("\"none\"");
+        again += fetch(path, &format!("If-None-Match: {tag}\r\n")).1.len();
+        let (head, cached) = fetch(path, "If-None-Match: *\r\n");
+        assert!(head.starts_with("HTTP/1.1 304 "), "{head}");
+        assert!(cached.is_empty(), "{path}");
+        // A copy from an older Spool is replaced.
+        let (head, new) = fetch(path, "If-None-Match: \"old\"\r\n");
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        assert_eq!(new, body);
+    }
+    assert_eq!(again, 0, "sent {again} bytes that the phone had");
+    // What the factory says is never kept.
+    let (head, _) = fetch("/api/state", "");
+    assert!(head.contains("cache-control: no-store"), "{head}");
+}
+
+#[test]
+fn a_request_that_is_too_long_still_gets_its_refusal() {
+    let factory = Factory::new(&[]);
+    let body = "a".repeat(1 << 20);
+    let (status, said) = factory.raw(&format!(
+        "POST /api/note HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        factory.port,
+        body.len()
+    ));
+    assert_eq!(status, 413, "{said}");
+    assert!(said.contains("Request refused"), "{said}");
+}
+
+#[test]
+fn a_phone_hears_that_every_connection_is_taken() {
+    let factory = Factory::new(&[]);
+    let connect = || TcpStream::connect(("127.0.0.1", factory.port)).unwrap();
+    let _silent: Vec<_> = (0..32).map(|_| connect()).collect();
+    let mut stream = connect();
+    stream.write_all(b"GET /api/state HTTP/1.1\r\n").unwrap();
+    // The refusal is out before the rest of the request arrives.
+    thread::sleep(Duration::from_millis(300));
+    let rest = format!("Host: 127.0.0.1:{}\r\n\r\n", factory.port);
+    stream.write_all(rest.as_bytes()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 503 "), "{reply}");
+    assert!(reply.contains("Too many connections"), "{reply}");
 }
 
 #[test]
@@ -897,6 +1379,26 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
 }
 
 #[test]
+fn a_reply_with_a_choice_and_words_is_refused_without_settling_the_question() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let ask = ["ask", "Continue?", "--choice", "yes", "--choice", "no"];
+    assert!(factory.json(&ask)["answer"].is_null());
+    let entry = factory.get("/api/state", &token).1["inbox"]["entries"][0].clone();
+    let answer = entry["answers"][0]["id"].clone();
+    let both = json!({"id":entry["id"],"answer":answer.clone(),"text":"Only the slow ones."});
+    let (status, said) = factory.post("/api/inbox", &token, both);
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(
+        factory.get("/api/state", &token).1["inbox"]["entries"][0]["id"],
+        entry["id"]
+    );
+    let one = json!({"id":entry["id"],"answer":answer});
+    assert_eq!(factory.post("/api/inbox", &token, one).0, 200);
+    assert_eq!(factory.json(&ask)["answer"], "yes");
+}
+
+#[test]
 fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() {
     let factory = Factory::new(&["--start", "--max-hours", "2", "--leader", "solo", "--live"]);
     let token = factory.join();
@@ -936,6 +1438,114 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
 }
 
 #[test]
+fn looking_at_the_leader_while_it_answers_starts_no_process() {
+    let factory = Factory::new(&["--leader", "solo", "--live"]);
+    let token = factory.join();
+    let ask = |text: &str| factory.post("/api/leader", &token, json!({"message":text}));
+    assert_eq!(ask("What is next?").0, 200);
+    let goals = factory.root().join("goals");
+    fs::remove_file(&goals).unwrap();
+    let think = factory.root().join("think");
+    fs::write(&think, "").unwrap();
+    let path = factory.root().join("pool.json");
+    let reviewed = fs::read_to_string(&path).unwrap();
+    thread::scope(|scope| {
+        let asked = scope.spawn(|| ask("And after that?"));
+        factory.until("question", || goals.exists());
+        // The server starts no process for a changed pool, so each look that
+        // needs one is refused.
+        fs::write(&path, reviewed.replace("\"limit\":30", "\"limit\":31")).unwrap();
+        let looks: Vec<_> = (0..20)
+            .map(|_| factory.get("/api/leader", &token))
+            .collect();
+        let (status, busy) = ask("And now?");
+        fs::write(&path, &reviewed).unwrap();
+        fs::remove_file(&think).unwrap();
+        assert_eq!(asked.join().unwrap().0, 200);
+
+        let starts = looks.iter().filter(|(status, _)| *status != 200).count();
+        assert_eq!(starts, 0, "20 looks needed {starts} processes");
+        for (_, leader) in &looks {
+            assert_eq!(leader["asking"]["message"], "And after that?");
+            assert_eq!(leader["turns"][0]["message"], "What is next?");
+        }
+        assert_eq!(status, 409, "{busy}");
+        assert_eq!(busy["error"], "The leader is still answering");
+    });
+    // Once it has answered, the next look reads the new turn.
+    let (_, leader) = factory.get("/api/leader", &token);
+    assert_eq!(leader["asking"], Value::Null);
+    assert_eq!(leader["turns"][0]["message"], "And after that?");
+    assert_eq!(leader["turns"][1]["message"], "What is next?");
+
+    // Later looks use that reading, even when a changed pool starts nothing.
+    fs::write(&path, reviewed.replace("\"limit\":30", "\"limit\":31")).unwrap();
+    let looks: Vec<_> = (0..20)
+        .map(|_| factory.get("/api/leader", &token))
+        .collect();
+    let starts = looks.iter().filter(|(status, _)| *status != 200).count();
+    assert_eq!(starts, 0, "20 looks needed {starts} processes");
+    fs::write(&path, reviewed).unwrap();
+}
+
+#[test]
+fn a_phone_sees_a_turn_recorded_on_the_computer() {
+    let factory = Factory::new(&["--leader", "solo", "--live"]);
+    let token = factory.join();
+    let look = || factory.get("/api/leader", &token).1;
+    assert_eq!(look()["turns"], json!([]));
+
+    let mut lead = factory
+        .command(&["lead", "--id", "lead-local", "--resource", "solo", "--live"])
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = json!({"version":1,"message":"What is ready?","history":[]});
+    write!(lead.stdin.take().unwrap(), "{input}").unwrap();
+    assert!(lead.wait().unwrap().success());
+    factory.until("turn from the computer", || {
+        look()["turns"][0]["message"] == "What is ready?"
+    });
+}
+
+#[test]
+fn a_phone_hears_how_to_enable_remote_shifts() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let (status, said) = factory.post("/api/start", &token, json!({"hours":0}));
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(
+        said["error"],
+        "Starting work from away is turned off on your computer. Restart spool remote serve with --start there"
+    );
+}
+
+#[test]
+fn a_phone_hears_how_to_enable_messages_to_the_leader() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let ask = factory.post("/api/leader", &token, json!({"message":"hi"}));
+    for (status, said) in [factory.get("/api/leader", &token), ask] {
+        assert_eq!(status, 409, "{said}");
+        assert_eq!(
+            said["error"],
+            "Messaging the leader from away is turned off on your computer. Restart spool remote serve with --leader WORKER there"
+        );
+    }
+}
+
+#[test]
+fn a_shift_that_is_too_long_is_refused_with_the_longest_one_allowed() {
+    let factory = Factory::new(&["--start", "--max-hours", "2"]);
+    let token = factory.join();
+    let (status, said) = factory.post("/api/start", &token, json!({"hours":3}));
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(said["error"], "That shift is too long. Choose at most 2h");
+}
+
+#[test]
 fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
     let factory = Factory::new(&["--start", "--leader", "solo"]);
     let token = factory.join();
@@ -955,7 +1565,11 @@ fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
     assert_eq!(factory.get("/api/state", &token).0, 200);
     let pause = json!({"action":"pause","id":null});
     assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
+    let resume = || factory.post("/api/queue", &token, json!({"action":"resume"}));
+    assert_eq!(resume().0, 409);
+    assert_eq!(factory.get("/api/state", &token).1["queue"]["paused"], true);
     fs::write(&path, reviewed).unwrap();
+    assert_eq!(resume().0, 200);
     assert_eq!(start().0, 200);
 }
 
@@ -975,6 +1589,38 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
 }
 
 #[test]
+fn a_stranger_who_pairs_hears_no_path_when_the_record_breaks() {
+    let factory = Factory::new(&[]);
+    let state = factory.root().join(".spool");
+    let record = state.join("remote.json");
+    for folder in [false, true] {
+        // The request finds a good record first, and then waits for its turn.
+        let lock = fs::File::create(state.join("remote.lock")).unwrap();
+        lock.lock().unwrap();
+        let (status, said) = thread::scope(|scope| {
+            let guess = json!({"code":"2222-2222","name":"Phone"});
+            let asked = scope.spawn(|| factory.post("/api/pair", "", guess));
+            thread::sleep(Duration::from_millis(500));
+            if folder {
+                fs::create_dir(&record).unwrap();
+            } else {
+                fs::write(&record, "{").unwrap();
+            }
+            drop(lock);
+            asked.join().unwrap()
+        });
+        if folder {
+            fs::remove_dir(&record).unwrap();
+        } else {
+            fs::remove_file(&record).unwrap();
+        }
+        assert!(matches!(status, 403 | 503), "{status}: {said}");
+        let said = said["error"].as_str().unwrap();
+        assert!(!said.contains(['/', '\\']), "{said}");
+    }
+}
+
+#[test]
 fn a_shift_from_a_phone_uses_only_a_pool_that_the_app_allowed() {
     let factory = Factory::new(&["--start", "--allowed-pool", "nobody-allowed-it.json"]);
     let token = factory.join();
@@ -982,6 +1628,8 @@ fn a_shift_from_a_phone_uses_only_a_pool_that_the_app_allowed() {
     assert_eq!(status, 409, "{said}");
     let why = said["error"].as_str().unwrap();
     assert!(why.contains("Allow the new version in the app"), "{said}");
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(!log.contains("\"action\":\"start\""), "{log}");
 }
 
 #[test]
@@ -1118,7 +1766,10 @@ esac
         assert!(String::from_utf8_lossy(&out.stderr).contains(why));
         assert_eq!(asked(), "");
     };
-    refuse(&web("http://127.0.0.1:3000", false), "something else");
+    refuse(
+        &web("http://127.0.0.1:3000", false),
+        "run tailscale serve --https=443 --set-path=/ off, then connect again",
+    );
     refuse(&web("http://127.0.0.1:8470", true), "Funnel");
     // Turning it off leaves someone else's page alone.
     set(&web("http://127.0.0.1:3000", false));
@@ -1717,6 +2368,13 @@ esac
     let tool = root.join("tailscale");
     fs::write(&tool, script).unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = root.join("id");
+    fs::write(
+        &id,
+        "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho call >> ids\nexec /usr/bin/id \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&id, fs::Permissions::from_mode(0o700)).unwrap();
 
     let fake_home = root.join("fake-home");
     fs::create_dir(&fake_home).unwrap();
@@ -1728,6 +2386,12 @@ esac
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
 
+    let lookups = fs::read_to_string(root.join("ids")).unwrap();
+    assert_eq!(
+        lookups.lines().count(),
+        1,
+        "account home was looked up again"
+    );
     let homes = fs::read_to_string(root.join("homes")).unwrap();
     let seen: Vec<_> = homes.lines().collect();
     assert!(!seen.is_empty());
@@ -1736,6 +2400,35 @@ esac
         assert_ne!(*home, fake, "tailscale got overridden HOME: {seen:?}");
         assert!(Path::new(home).is_absolute(), "not absolute: {home}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_account_name_with_shell_syntax_runs_nothing_in_the_home_lookup() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let root = factory.root();
+    let script = r#"#!/bin/sh
+case "$*" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "serve status --json") echo '{}';;
+esac
+"#;
+    let tool = root.join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = root.join("id");
+    fs::write(
+        &id,
+        "#!/bin/sh\necho 'root;echo controlled > controlled;#'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&id, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out = factory.command(&["remote", "pair"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(!root.join("controlled").exists());
 }
 
 #[test]
@@ -1747,6 +2440,114 @@ fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
     let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
     assert!(
         log.contains("\"action\":\"pause\"") && !log.contains("secret-note"),
+        "{log}"
+    );
+}
+
+#[test]
+fn an_action_that_was_refused_is_not_recorded_as_done() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    let note = |id: &str| {
+        let body = json!({"id":id,"text":"Keep the newline."});
+        factory.post("/api/note", &token, body).0
+    };
+    let retry = json!({"action":"retry","id":"missing"});
+    assert_eq!(factory.post("/api/queue", &token, retry).0, 409);
+    assert_eq!(note("missing"), 409);
+    assert_eq!(note("job"), 200);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    let rows = log.lines().map(|row| {
+        let row: Value = serde_json::from_str(row).unwrap();
+        json!([row["action"], row["job"]])
+    });
+    let rows: Vec<_> = rows.collect();
+    assert_eq!(rows, [json!(["paired", null]), json!(["note", "job"])]);
+}
+
+#[test]
+fn a_phone_that_removes_itself_is_recorded() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let id = factory.json(&["remote", "devices"])["devices"][0]["id"].clone();
+    let left = factory.post("/api/leave", &token, json!({}));
+    assert_eq!(left, (200, json!({"left":true})));
+    assert_eq!(factory.get("/api/state", &token).0, 401);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    let row: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (&row["action"], &row["device"]),
+        (&json!("leave"), &id),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_record_cut_short_does_not_spoil_the_next_one() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let path = factory.root().join(".spool/remote.log");
+    let torn = "{\"at\":1,\"dev";
+    let mut log = fs::File::options().append(true).open(&path).unwrap();
+    log.write_all(torn.as_bytes()).unwrap();
+    drop(log);
+    for action in ["pause", "resume"] {
+        let body = json!({"action":action,"id":null});
+        assert_eq!(factory.post("/api/queue", &token, body).0, 200);
+    }
+    let log = fs::read_to_string(&path).unwrap();
+    let rows: Vec<_> = log.lines().collect();
+    assert_eq!(rows.len(), 4, "{log}");
+    assert_eq!(rows[1], torn);
+    for (row, action) in [(0, "paired"), (2, "pause"), (3, "resume")] {
+        let row: Value = serde_json::from_str(rows[row]).unwrap();
+        assert_eq!(row["action"], action);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_only_log_still_records_a_phone_action() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let path = factory.root().join(".spool/remote.log");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+    if fs::File::open(&path).is_ok() {
+        // A privileged test process can read despite the file mode.
+        return;
+    }
+    let body = json!({"action":"pause","id":null}).to_string();
+    let host = format!("127.0.0.1:{}", factory.port);
+    let mut stream = TcpStream::connect(("127.0.0.1", factory.port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(stream, "POST /api/queue HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let log = fs::read_to_string(&path).unwrap();
+    assert!(log.contains("\"action\":\"pause\""), "{log}");
+}
+
+#[test]
+fn words_in_place_of_an_inbox_id_or_kind_are_never_logged() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let answer = json!({"id":"my secret words","answer":"retry"});
+    assert_eq!(factory.post("/api/inbox", &token, answer).0, 409);
+    let always = |kind: &str| {
+        let body = json!({"kind":kind,"on":true});
+        factory.post("/api/always", &token, body).0
+    };
+    assert_eq!(always("more secret words"), 409);
+    assert_eq!(always("held"), 200);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(
+        log.contains("\"action\":\"always\"") && !log.contains("secret words"),
         "{log}"
     );
 }
@@ -1791,6 +2592,32 @@ fn a_phone_does_not_resume_the_loop_after_the_pool_changed() {
     fs::write(&path, reviewed).unwrap();
     assert_eq!(hold(false).0, 200);
     assert!(!paused.exists());
+}
+
+#[test]
+fn a_phone_does_not_retry_a_job_after_the_pool_changed() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    hold(&factory, "job");
+    let status = || factory.get("/api/state", &token).1["jobs"][0]["status"].clone();
+    let held = status();
+    let retry = || factory.post("/api/queue", &token, json!({"action":"retry","id":"job"}));
+
+    let path = factory.root().join("pool.json");
+    let reviewed = fs::read_to_string(&path).unwrap();
+    fs::write(&path, reviewed.replace("\"limit\":30", "\"limit\":31")).unwrap();
+    let (code, said) = retry();
+    assert_eq!(code, 409, "{said}");
+    assert_eq!(
+        said["error"],
+        "The pool changed. Review it in Spool on your computer"
+    );
+
+    fs::write(&path, reviewed).unwrap();
+    assert_eq!(status(), held);
+    assert_eq!(retry().0, 200);
+    assert_ne!(status(), held);
 }
 
 #[test]

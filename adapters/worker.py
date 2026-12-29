@@ -300,7 +300,7 @@ class Steps:
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
-        self.spent, self.said = {}, []
+        self.spent, self.said, self.new = {}, [], False
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -338,6 +338,9 @@ class Steps:
             self.spent[message.get("id")] = row
         elif change.get("usage"):
             self.spent[change.get("step_index", len(self.spent))] = counts(change["usage"], model=change.get("model"))
+        else:
+            return
+        self.new = True
 
     def used(self):
         """One row for each model, with the most tokens first."""
@@ -349,8 +352,9 @@ class Steps:
         return sorted(rows.values(), key=lambda row: total([row]) or 0, reverse=True)
 
     def flush(self):
-        used = self.used()
-        if self.on and used != self.said:
+        used = self.used() if self.on and self.new else self.said
+        self.new = False
+        if used != self.said:
             self.said = used
             while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
                 used = used[:-1]
@@ -943,6 +947,7 @@ def api_request(args, task, role):
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
         args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
+        args.steps.new = True
         return api_result(provider, data, strict=args.replace and role == "writer")
     finally:
         conn.close()
@@ -1233,7 +1238,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused(limit or until)
+        raise QuotaPaused(limit if limit is not None else until)
 
     require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
@@ -1912,6 +1917,16 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
 SETUP = 'exec 3<&0 </dev/null; { read -r line <&3; kill -s KILL 0; } & /bin/sh -c "$1" 3<&-; exit $?'
 
 
+def links_in(folder):
+    """The links in a folder. Its listing says which, without a look at each file."""
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_symlink():
+                yield Path(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                yield from links_in(entry.path)
+
+
 def prepare(args, request, room, env):
     """Carry over what the pool named and run its setup command. A failure here
     is no wrong answer. The agent never starts."""
@@ -1936,7 +1951,7 @@ def prepare(args, request, room, env):
             subprocess.run(["cp", "-RPpc" if share else "-RPp", source, target], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         # Links can lead to each other, so look when all of them are here.
         for path in [room / name for name in args.carry]:
-            links = [path] if path.is_symlink() else [p for p in path.rglob("*") if p.is_symlink()]
+            links = [path] if path.is_symlink() else links_in(path) if path.is_dir() else []
             inside = path.exists() and all(p.resolve().is_relative_to(room) for p in links)
             require(inside, "a carried link leads out of the copy")
         if args.setup:
@@ -2012,7 +2027,7 @@ def project_copy(args, request, room, agent_env):
                 os.utime(room / name, ns=(at, at), follow_symlinks=False)
     for name, text in request["files"].items():
         path = room / name
-        require(not Path(name).is_absolute() and ".." not in Path(name).parts, "invalid file name")
+        require(not Path(name).is_absolute() and {"..", ".git"}.isdisjoint(Path(name).parts), "invalid file name")
         require(path.resolve() == path, "the project has a link here")
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.is_file() or path.read_bytes() != text.encode():
@@ -2062,6 +2077,15 @@ SHELL = """Use the "run" tool for what your own shell cannot do, such as tests i
 ASK = """Ask only for what you truly cannot decide or do yourself: end with a line that starts with "Ask the operator:", say what you need and what you would do, and list up to four choices below it, each in a line that starts with "- ". Do all that needs no answer first."""
 
 
+def line_diff(name, old, new):
+    """What a rejected attempt changed. The agent's copy has the old text."""
+    import difflib
+
+    old, new = (re.findall(r"[^\n]*\n|[^\n]+", text) for text in (old, new))
+    return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                   for line in difflib.unified_diff(old, new, name, name))
+
+
 def hands_prompt(request, args, apps):
     parts = [request["goal"].strip(), HANDS, *([apps] if apps else []), *([SHELL] if args.shell else [])]
     if request["role"] == "writer":
@@ -2073,7 +2097,12 @@ def hands_prompt(request, args, apps):
     if request["briefs"]:
         parts.append("Notes from others:\n" + "\n\n".join(request["briefs"]))
     if request["feedback"]:
-        parts.append(f"The last attempt was not accepted. What the checks said:\n{model_feedback(request)}")
+        said = model_feedback(request)
+        rejected = said.pop("rejected_edits", {}) if isinstance(said, dict) else {}
+        parts.append(f"The last attempt was not accepted. What the checks said:\n{said}")
+        if rejected:
+            diffs = "".join(line_diff(name, request["files"][name], text) for name, text in rejected.items())
+            parts.append(f"What that attempt changed:\n{diffs}")
     return "\n\n".join([*parts, end, ASK]).encode()
 
 
@@ -2147,7 +2176,9 @@ def hands_request(args, request, tmp):
     scratch.mkdir()
     # What the operator's pool passed on, except keys. One of those could turn
     # a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k)}
+    # These would point its Git, and setup's, at another repository than the copy.
+    away = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and k not in away}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
@@ -2166,19 +2197,30 @@ def hands_request(args, request, tmp):
     for name in writable:
         path = room / name
         if not os.path.lexists(path):
-            continue
+            raise EditRejected("the agent deleted a writable file")
         require(not path.is_symlink() and path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
         require(path.stat().st_size <= LIMIT, "changed file too large")
-        after = path.read_bytes().decode()
+        try:
+            after = path.read_bytes().decode()
+        except UnicodeDecodeError:
+            raise EditRejected("a changed file is not UTF-8 text") from None
         if after != request["files"][name]:
             edits[name] = after
     brief, question = asked(text.strip())
     if request["role"] == "writer" and not edits and not question:
+        others = []
+        with suppress(Exception):
+            others = changed()
+        if others:
+            raise EditRejected("only files outside the writable set changed; edit a writable file")
         raise EditRejected("nothing changed")
     # A reviewer should know when a change leans on a file that is not kept.
-    others = [name for name in changed() if name not in edits]
+    others = [name for name in changed() if name not in edits] if edits else []
     if others and edits:
-        brief += "\n\nAlso changed, but not kept: " + ", ".join(others[:20])
+        note = ("\n\nAlso changed, but not kept: " + ", ".join(others[:20])).encode()[:1024]
+        # A long brief is cut at its end, so cut the agent's words here and keep the note.
+        most = 4096 - len(note) - len(("\n\n" + question).encode()[:2048])
+        brief = (brief.encode()[:most] + note).decode(errors="ignore")
     brief = "\n\n".join(part for part in (brief, question) if part)
     return json.dumps({"brief": brief, "edits": edits}, ensure_ascii=False), tokens
 
@@ -2662,19 +2704,19 @@ def local_inventory(args):
     return "unavailable", "model_missing"
 
 
+def about_itself(argv, **more):
+    """What a CLI prints without a call to a model."""
+    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **more}
+    done = subprocess.run(
+        cli_argv(argv), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    return done.stdout[:LIMIT]
+
+
 def grok_signed_out(args):
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
     none. A call would then end without an answer. Listing models asks
     none and says so. Only that exact sentence counts."""
-    result = subprocess.run(
-        cli_argv(["grok", "models"]),
-        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"},
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    said = result.stdout[:LIMIT].decode("utf-8", "replace")
+    said = about_itself(["grok", "models"]).decode("utf-8", "replace")
     rows = re.findall(r"(?m)^[ \t]*[*-][ \t]+(grok-[a-z0-9.-]{1,80})[ \t]*(\(default\))?[ \t]*$", said)
     args.models = {name: {"model": name, "place": place} for place, (name, _) in enumerate(rows)}
     args.models.update({"default": args.models[name] for name, first in rows if first})
@@ -2683,15 +2725,7 @@ def grok_signed_out(args):
 
 def console_signed_out(args):
     """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
-    result = subprocess.run(
-        cli_argv(["claude", "auth", "status"]),
-        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    said = json.loads(result.stdout[:LIMIT])
+    said = json.loads(about_itself(["claude", "auth", "status"], **claude_env(args)))
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"
 
 
@@ -2903,11 +2937,12 @@ def dispatch(args):
     task = task_text(request, render=not (args.provider in CLI and args.project))
     # Stop before the job's own limit, or Spool has to and nobody hears how the call went.
     args.timeout = min(args.timeout, max(1, request.get("timeout_ms", 4_000_000) * 9 // 10_000))
-    alarm(args.timeout)
+    left = args.timeout - (time.monotonic() - started)
+    if left <= 0:
+        deadline()
+    alarm(max(1, round(left)))
     if WINDOWS:
-        args.timeout -= time.monotonic() - started
-        if args.timeout <= 0:
-            deadline()
+        args.timeout = left
     args.reading.stage = "transport"
     said = answer(args, request, task)
     try:

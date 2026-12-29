@@ -62,7 +62,7 @@ _PREAMBLE = r"""
             if (p === el && invisible.get(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
             const fill = style.webkitTextFillColor || style.color;
-            blank.set(p, !!fill && fill.startsWith('rgba(') && fill.endsWith(', 0)')); 
+            blank.set(p, !!fill && (/^rgba\(.*?,\s*0(?:\.0+)?\)$/.test(fill) || /\/\s*0(?:\.0+)?\)$/.test(fill)));
         }
         for (const p of path) concealed.set(p, result);
         return invisible.get(el) || result;
@@ -74,51 +74,75 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     if (!document.body) return '';
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [], namePattern = /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/;
-    const range = document.createRange(), excluded = new Map();
+    const amountPattern = /[$%]/;
+    let range;
+    const excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,[role="button"],iframe,object,embed,[contenteditable],[hidden],[inert],[aria-hidden="true" i],[aria-busy="true" i]'));
         return excluded.get(el);
     };
-    let previous = null, count = 0, node;
+    let count = 0, node;
+    // Text since the last label that may matter; measured only when an amount asks.
+    const waiting = [];
+    const measure = node => {
+        if (!range) range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects();
+    };
+    const box = rects => {
+        if (rects.length !== 1) return null;
+        const r = rects[0];
+        return (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
+            r.right > innerWidth || r.bottom > innerHeight) ? null : r;
+    };
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
-        const el = node.parentElement, line = node.data.trim();
+        // Layout usually shows source line breaks and runs of spaces as one space.
+        const el = node.parentElement, line = node.data.trim().split(/\s+/).join(' ');
         if (!el || !line) continue;
-        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        const label = match ? null : line.replace(/:$/, '');
-        const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
-                             : namePattern.test(label);
-        const skip = !usable || line.length > 160 || isExcluded(el);
-        // With no label waiting, skipped text changes nothing and needs no layout read.
-        if (skip && !previous) continue;
-        range.selectNodeContents(node);
-        const rects = range.getClientRects();
-        if (!rects.length) continue;
-        // Any other text may be the real label of the next amount, even if it
-        // is wrapped, covered or faded and cannot be read itself.
-        const prior = previous;
-        previous = null;
-        if (skip || rects.length > 1) continue;
-        const r = rects[0];
-        if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
-            r.right > innerWidth || r.bottom > innerHeight) continue;
-        if (hidden(el) || blank.get(el)) continue;
-        if (!match) {
-            previous = {text:label, el:el, rect:r};
+        const overlong = line.length > 160;
+        const match = !overlong && amountPattern.test(line) ? /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line) : null;
+        const label = (overlong || match) ? null : line.replace(/\s*:$/, '');
+        const usable = !overlong && (!match || (match[2].length <= 40 &&
+            (match[1] ? namePattern.test(match[1]) : waiting.length > 0)));
+        const skip = !usable || isExcluded(el);
+        const known = skip || concealed.get(el) || invisible.get(el) || blank.get(el);
+        if (!match || skip) {
+            // With no label waiting, skipped or known hidden text cannot matter.
+            if (waiting.length || !known) waiting.push({node, el, label:!skip && !match && label});
             continue;
         }
-        const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
-        if (hit !== el) continue;
-        let name = match[1];
+        if (!waiting.length && known) continue;
+        const rects = measure(node);
+        if (!rects.length) continue;
+        const r = box(rects);
+        // Any other text may be the real label of the next amount, even if it
+        // is wrapped, covered or faded and cannot be read itself.
+        let prior = null;
+        while (r && !known && !match[1] && !prior && waiting.length) {
+            const last = waiting[waiting.length - 1], found = measure(last.node);
+            if (found.length) prior = {label:last.label, el:last.el, rect:box(found)};
+            else waiting.pop();
+        }
+        waiting.length = 0;
+        if (!r || known) continue;
         // On a lower line, an amount outside the label's column belongs to another label.
-        if (!name && prior &&
+        const paired = prior && prior.label && prior.rect &&
+            r.right > prior.rect.left &&
             r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&
-            document.elementFromPoint(prior.rect.left + prior.rect.width/2,
-                prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
-        if (name && namePattern.test(name) && match[2].length <= 40) rows.push([name, match[2]]);
+            namePattern.test(prior.label) &&
+            !hidden(prior.el) && !blank.get(prior.el);
+        // An amount with no label of its own or above it needs no style read.
+        if (!match[1] && !paired) continue;
+        if (hidden(el) || blank.get(el)) continue;
+        let name = match[1];
+        if (document.elementFromPoint(r.left + r.width/2, r.top + r.height/2) !== el) continue;
+        if (paired && document.elementFromPoint(prior.rect.left + prior.rect.width/2,
+                prior.rect.top + prior.rect.height/2) === prior.el) name = prior.label;
+        if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
     return focused() ? JSON.stringify(rows) : '';
@@ -136,106 +160,140 @@ _PROFILES = {
 }
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
-        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
+        if (!el || el.closest('[hidden],[inert],[aria-hidden="true" i],[contenteditable]')) return false;
         if (hidden(el) || blank.get(el)) return false;
         const r = el.getBoundingClientRect();
-        const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
-        const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
-        if (right <= left || bottom <= top) return false;
-        const hit = document.elementFromPoint((left+right)/2, (top+bottom)/2);
+        if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return false;
+        if (r.right <= r.left || r.bottom <= r.top) return false;
+        const hit = document.elementFromPoint((r.left+r.right)/2, (r.top+r.bottom)/2);
         return !!hit && el.contains(hit);
     }
     const clean = s => (s || '').trim().replace(/\s+/g, ' ');
     const text = el => clean(el.innerText);
-    const rows = [];
-    let accounts = [];
+    const rows = [], accounts = [];
     COLLECT_ROWS
     if (!focused() || !rows.length || rows.length > 32 ||
-        rows.some(row => row.some(s => Array.from(s).length > 256))) return '';
+        rows.some(row => row.some(s => s.length > 256 && Array.from(s).length > 256))) return '';
     return JSON.stringify({rows, accounts});
 })()
 """
 
+_PAGING = r"/^(?:(?:go to )?(?:[‹«←<]+ ?)?(?:(?:next|prev(?:ious)?|first|last)(?: page)?|page\s+[0-9]+(?:\s+of\s+[0-9]+)?)|(?:show|load|view|see) more)(?: ?[›»→>]+)?$/i"
+
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
-    const tables = Array.from(document.querySelectorAll('table')).filter(table => {
-        if (!table.tHead || table.tHead.rows.length !== 1) return false;
-        const headers = Array.from(table.tHead.rows[0].cells);
-        return headers.length === expected.length && headers.every((cell, i) =>
-            (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                  : text(cell) === expected[i]) && plain(cell)) && visible(table);
-    });
-    if (tables.length !== 1) return '';
-    const table = tables[0];
-    if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+    let table;
+    for (const candidate of document.querySelectorAll('table')) {
+        if (!candidate.tHead || candidate.tHead.rows.length !== 1) continue;
+        const cells = candidate.tHead.rows[0].cells;
+        if (cells.length !== expected.length) continue;
+        const headers = Array.from(cells);
+        if (headers.every((cell, i) =>
+            expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
+                                 : text(cell) === expected[i]) && headers.every(plain) && visible(candidate)) {
+            if (table) return '';
+            table = candidate;
+        }
+    }
+    if (!table) return '';
+    if (table.tFoot && table.tFoot.rows.length) return '';
+    const total = table.getAttribute('aria-rowcount');
+    const bodies = Array.from(table.tBodies);
+    const shown = bodies.reduce((count, body) => count + body.rows.length, 0);
+    // The declared total includes the header row. A partial table needs no further reads.
+    if (shown > 32 || (total !== null && total !== String(shown + 1))) return '';
+    if (table.closest('form,[aria-busy="true" i]') ||
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,object,embed,[aria-busy="true" i],[role="progressbar"]')) return '';
     var accountControls;
     ACCOUNT_CHECK
-    if (accountControls === undefined &&
-        document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
-    for (const body of Array.from(table.tBodies)) {
+    if (accountControls === undefined && (
+        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]').length ||
+        Array.from(document.querySelectorAll('[role="button"],button,input[type="button" i],input[type="submit" i],input[type="reset" i],a[href]')).some(b =>
+            [text(b), clean(b.getAttribute('aria-label')),
+             clean((b.tagName || '').toUpperCase() === 'INPUT' ? b.value : '')].some(v => PAGING.test(v))))) return '';
+    for (const body of bodies) {
         for (const tr of Array.from(body.rows)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
             if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
+            const hiddenText = '[aria-hidden="true" i]';
+            if (cells.some(c => c.querySelector(hiddenText) &&
+                Array.from(c.querySelectorAll(hiddenText)).some(e => e.textContent.trim()))) return '';
             rows.push(cells.map(text));
-            if (rows.length > 32) return '';
         }
     }
-    const total = table.getAttribute('aria-rowcount');
-    if (total !== null && total !== String(rows.length + 1)) return '';
-"""
+""".replace("PAGING", _PAGING)
 
 _BUTTONS = r"""
-    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]'));
-    if (accountControls.some(control => /pagination/i.test(control.getAttribute('aria-label') || '') ||
-        ((control.tagName || '').toUpperCase() === 'A' &&
-         /^(?:next|prev)$/i.test(control.getAttribute('rel') || '')))) return '';
+    var accountControls = Array.from(document.querySelectorAll('button,input[type="button" i],input[type="submit" i],input[type="reset" i],[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[href]'));
     for (const b of accountControls) {
-        const name = text(b);
-        const paging = [name, (b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ')].some(v =>
-            /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
+        const aria = b.getAttribute('aria-label') || '';
+        const tag = (b.tagName || '').toUpperCase();
+        if (/pagination/i.test(aria) ||
+            (tag === 'A' && /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
+        // Only a button input shows its value; any other input holds what was typed.
+        const name = tag === 'INPUT' ? (/^(?:button|submit|reset)$/i.test(b.type) && b.value || '').trim().replace(/\s+/g, ' ') : text(b);
+        if ([name, aria && aria.trim().replace(/\s+/g, ' ')].some(v => PAGING.test(v))) return '';
+        if (tag === 'A' && b.getAttribute('role') !== 'button') continue;
         // An open menu offers other accounts. Only a button outside it can name this one.
-        const candidate = name && Array.from(name).length <= 128 &&
-            !b.closest('form,table,[role="menu"],[role="listbox"]') &&
-            !b.querySelector('input,textarea,select,[contenteditable]');
-        if (!paging && !candidate) continue;
-        if (!visible(b)) continue;
-        if (paging) return '';
+        const candidate = name && (name.length <= 128 || Array.from(name).length <= 128) &&
+            !b.closest('form,table,[aria-busy="true" i],[role="menu"],[role="listbox"],[role="menuitem"],[role="option"]') &&
+            !b.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable],[aria-busy="true" i]') &&
+            // A decorative icon holds no text, so it cannot supply the name.
+            !(b.querySelector('[aria-hidden="true" i]') &&
+              Array.from(b.querySelectorAll('[aria-hidden="true" i]')).some(e => e.textContent.trim()));
+        if (!candidate || !visible(b)) continue;
         accounts.push(name);
         if (accounts.length > 64) return '';
     }
-"""
+""".replace("PAGING", _PAGING)
 
 _METERS = r"""
     const labels = ALLOWED_LABELS;
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d =>
-        Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
-            .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
-    if (dialogs.length !== 1) return '';
-    const dialog = dialogs[0];
-    if (dialog.closest('[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
+    let dialog;
+    for (const d of document.querySelectorAll('[role="dialog"]')) {
+        if (Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
+            .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d)) {
+            if (dialog) return '';
+            dialog = d;
+        }
+    }
+    if (!dialog) return '';
+    if (dialog.closest('form,[aria-busy="true" i]') || dialog.querySelector('[aria-busy="true" i],form div[role="meter"],[contenteditable] div[role="meter"]')) return '';
+    const meterCounts = new Map();
+    const countMeters = el => {
+        if (!meterCounts.has(el))
+            meterCounts.set(el, el.querySelectorAll('div[role="meter"]').length);
+        return meterCounts.get(el);
+    };
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
-        if (meter.closest('[role="dialog"]') !== dialog || !visible(meter)) continue;
+        if (meter.closest('[role="dialog"]') !== dialog) continue;
+        if (!visible(meter)) return '';
         const percent = clean(meter.getAttribute('aria-valuetext') || '');
-        let p = meter;
+        let p = meter, known = false, found = false;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
-            if (!p || p === dialog || p.querySelectorAll('div[role="meter"]').length !== 1 ||
-                p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
-            if (!visible(p)) continue;
+            if (!p || p === dialog || countMeters(p) !== 1 ||
+                p.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable]')) break;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
-            if (names.length === 1 && resets.length === 1) {
-                if (!percent) return '';
+            // A known name counts even if its card is cut off, or its meter would go missing.
+            if (names.length) known = true;
+            if (names.length === 1 && resets.length === 1 && visible(p)) {
+                found = true;
+                const hiddenText = '[aria-hidden="true" i]';
+                if (!percent || (p.querySelector(hiddenText) &&
+                    Array.from(p.querySelectorAll(hiddenText)).some(e => e.textContent.trim()))) return '';
                 rows.push([names[0], percent, resets[0]]);
+                if (rows.length > 32) return '';
                 break;
             }
         }
+        if (known && !found) return '';
     }
 """.replace("ALLOWED_LABELS", json.dumps(_LABELS))
 
@@ -244,7 +302,7 @@ _METERS = r"""
 _JXA = r"""
 ObjC.import('AppKit');
 function run(argv) {
-    const scripts = FIXED_PROGRAMS;
+    const page = FIXED_PAGE, allowed = FIXED_URLS;
     const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
@@ -255,21 +313,23 @@ function run(argv) {
     const app = Application(bundle);
     if (!app.running()) return '';
     function current() {
-        if (!app.windows.length) return null;
-        const win = app.windows[0];
+        const windows = app.windows;
+        if (!windows.length) return null;
+        const win = windows[0];
         const tab = chrome ? win.activeTab : win.currentTab;
         if (!tab) return null;
         const url = tab.url();
-        if (!foreground() || !urls.includes(url)) return null;
+        if (!foreground() || !urls.includes(url) || !allowed.includes(url)) return null;
         return {tab, url, window:win.id(), index:chrome ? tab.id() : tab.index()};
     }
     const before = current();
     if (!before) return '';
-    const text = chrome ? before.tab.execute({javascript:scripts[before.url]}) :
-                          app.doJavaScript(scripts[before.url], {in:before.tab});
+    const script = page.replace('EXPECTED_URL', () => JSON.stringify(before.url));
+    const text = chrome ? before.tab.execute({javascript:script}) :
+                          app.doJavaScript(script, {in:before.tab});
+    if (typeof text !== 'string' || !text || text.length > 8192) return '';
     const after = current();
-    if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index ||
-        typeof text !== 'string' || !text || text.length > 8192) return '';
+    if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index) return '';
     let data;
     try { data = JSON.parse(text); } catch (_) { return ''; }
     PROJECT_RESULT
@@ -278,20 +338,32 @@ function run(argv) {
 
 _MATCH = r"""
     if (!Array.isArray(data) || data.length > 32) return '';
-    const matches = data.filter(row => Array.isArray(row) && row.length === 2 && row[0] === label);
-    if (matches.length !== 1 || typeof matches[0][1] !== 'string' ||
-        !/^[0-9$%,. ]{1,32}(?:used|remaining)?$/.test(matches[0][1])) return '';
-    return matches[0][1];
+    let match;
+    for (const row of data) {
+        if (Array.isArray(row) && row.length === 2 && row[0] === label) {
+            if (match) return '';
+            match = row;
+        }
+    }
+    if (!match || typeof match[1] !== 'string' ||
+        !/^[0-9$%,. ]{1,32}(?:used|remaining)?$/.test(match[1])) return '';
+    return match[1];
 """
 _ROWS = r"""
     if (!data || typeof data !== 'object' || !Array.isArray(data.rows)) return '';
-    if (argv.length === 3 && (!Array.isArray(data.accounts) ||
-        data.accounts.filter(name => name === label).length !== 1)) return '';
+    if (argv.length === 3) {
+        if (!Array.isArray(data.accounts)) return '';
+        let matches = 0;
+        for (const name of data.accounts)
+            if (name === label && ++matches > 1) return '';
+        if (matches !== 1) return '';
+    }
     return JSON.stringify(data.rows);
 """
 def _program(result, page, urls):
-    return _JXA.replace("PROJECT_RESULT", result).replace("FIXED_PROGRAMS", json.dumps(
-        {u: page.replace("EXPECTED_URL", json.dumps(u)) for u in urls}))
+    return (_JXA.replace("PROJECT_RESULT", result)
+                .replace("FIXED_PAGE", json.dumps(page))
+                .replace("FIXED_URLS", json.dumps(list(urls))))
 
 
 _SCRIPT = _program(_MATCH, _CAPTURE, PAGES)
@@ -343,6 +415,12 @@ def require_option(ok):
                        "with --help, correct them, and retry.")
 
 
+_INVALID_URL = "Unsupported URL. Use an exact URL listed by --help and retry."
+
+_INVALID_LABEL = ("Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
+                  "start with a letter or digit and omit surrounding spaces.")
+
+
 def _valid_label(label):
     return (isinstance(label, str) and label == label.strip() and
             bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
@@ -350,8 +428,7 @@ def _valid_label(label):
 
 def _read(browser, script, url, limit, *extra):
     if sys.platform != "darwin":
-        raise _Problem("Reading the browser directly is only supported on macOS.")
-    require(browser in ("chrome", "safari"))
+        raise _Problem("Reading the browser directly is only supported on macOS. Run this on a Mac and retry.")
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url, *extra]
     try:
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -363,42 +440,74 @@ def _read(browser, script, url, limit, *extra):
             stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
 
+            def stop():
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+
             def drain():
-                nonlocal data
                 try:
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                         data += chunk
+                        if len(data) > utf8_limit:
+                            stop()
                 except OSError as error:
                     errors.append(error)
+                    stop()
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             try:
                 status = process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                process.kill()
+                stop()
                 raise
             reader.join()
             if errors:
                 raise errors[0]
-            if status != 0:
+            if status != 0 and len(data) <= utf8_limit:
                 raise _ReadFailed()
     except OSError:
         raise _ReadFailed() from None
-    require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
-    result = data[:-1].decode("utf-8")
-    require(len(result.encode("utf-16-le")) // 2 <= limit)
+    if len(data) > utf8_limit:
+        raise _Problem("The browser read returned more output than this reader allows. "
+                       "Check the front tab and retry.")
+    require(data.endswith(b"\n") and data.count(b"\n") == 1)
+    try:
+        result = data[:-1].decode("utf-8")
+    except UnicodeDecodeError:
+        result = None
+    require(result and len(result.encode("utf-16-le")) // 2 <= limit)
     return result
+
+
+_NO_OBSERVATION = (
+    "No visible amount matched the case-sensitive label exactly once. "
+    "Open the exact page given by --url in the front tab, keep that tab "
+    "focused, check the exact label given by --label, and retry."
+)
 
 
 def read_visible(browser, url, label):
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
     if url not in PAGES:
-        raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
+        raise ValueError(_INVALID_URL)
     if not _valid_label(label):
-        raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
-    return _read(browser, _SCRIPT, url, 64, label)
+        raise ValueError(_INVALID_LABEL)
+    try:
+        # The page reads runs of spaces as one, so the label must too.
+        value = _read(browser, _SCRIPT, url, 64, " ".join(label.split()))
+        require(re.fullmatch(
+            r"(?:\$(?:0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.[0-9]{2})?"
+            r"|(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,9})?%(?: (?:used|remaining))?)", value))
+        if "%" in value:
+            require(Fraction(value.split("%", 1)[0]) <= 100)
+        return value
+    except Exception as error:
+        message = _problem(error, "--url page", _NO_OBSERVATION)
+    raise _Problem(message)
 
 
 def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]]:
@@ -410,26 +519,25 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
     """
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
-    if source not in _PROFILES:
+    if not isinstance(source, str) or source not in _PROFILES:
         raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
     extra = []
     if account is not None:
-        name = " ".join(account.split()) if isinstance(account, str) else ""
+        name = " ".join(account.split()) if isinstance(account, str) and account.isprintable() else ""
         if not (0 < len(name) <= 128 and name.isprintable()):
             raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
         extra.append(name)
     try:
         url, width = _PROFILES[source]
-        program = _PROGRAMS[source, account is not None]
-        rows = json.loads(_read(browser, program, url, 8192, *extra))
+        rows = json.loads(_read(browser, _PROGRAMS[source, account is not None], url, 8192, *extra))
         require(isinstance(rows, list) and 1 <= len(rows) <= 32)
         for row in rows:
             require(isinstance(row, list) and len(row) == width)
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
-                require(row[0] in _LABELS and row[2].startswith("Resets "))
+                require(row[0] in _LABELS and row[2].startswith("Resets ") and row[2][7:].strip())
                 match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
                 require(match and Fraction(match[1] + (match[2] or "")) <= 100)
         if source == "claude":
@@ -439,15 +547,17 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         message = _problem(error, "usage dashboard",
                            "No matching visible usage dashboard. Open the usage dashboard in the "
                            "front tab, check the account, wait for it to finish loading, and retry.")
-        raise ValueError(message) from None
+    raise ValueError(message)
 
 
 def remaining(value, args):
     if args.limit_cents is not None:
-        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.([0-9]{2}))?", value)
+        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
         require(match)
         cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
-        require(cents <= args.limit_cents)
+        if cents > args.limit_cents:
+            raise _Problem("The visible balance exceeds --limit-cents. Check the original grant "
+                           "and --limit-cents, then retry.")
         return cents * 10000 // args.limit_cents
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
     require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
@@ -458,6 +568,20 @@ def remaining(value, args):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
+        # These argparse messages name options only, never a typed value.
+        if (message.startswith(("the following arguments are required: ", "one of the arguments ")) or
+                (message.startswith("argument --") and message.endswith(": expected one argument"))):
+            raise _Problem(f"The browser was not read: {message}. Add what is missing and retry.")
+        if message.startswith("argument --reset-at: "):
+            raise _Problem("The reset time is not a whole number, so the browser was not read. Set "
+                           "--reset-at to a future Unix timestamp in seconds and retry.")
+        if message.startswith("argument --limit-cents: invalid int value:"):
+            raise _Problem("The grant limit is not a whole number, so the browser was not read. Set "
+                           "--limit-cents to a whole number of cents and retry.")
+        if message.startswith("argument --url: invalid choice:"):
+            raise _Problem(_INVALID_URL)
+        if message.startswith("argument --browser: invalid choice:"):
+            raise _Problem("Unsupported browser. Use 'chrome' or 'safari' and retry.")
         require_option(False)
 
 
@@ -477,39 +601,57 @@ def observe(argv):
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
-    require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
-    require_option(_valid_label(args.label))
-    require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
+        raise _Problem("The window name is invalid, so the browser was not read. Set --window to "
+                       "1 to 96 ASCII letters, digits, underscores or hyphens, then retry.")
+    if not _valid_label(args.label):
+        raise _Problem(_INVALID_LABEL)
+    if args.limit_cents is not None and args.limit_cents > 10**14:
+        raise _Problem("The grant limit exceeds 100000000000000 cents. Check the original grant "
+                       "and enter --limit-cents in cents within that limit, then retry.")
+    if args.limit_cents is not None and args.limit_cents < 1:
+        raise _Problem("The grant limit must be at least 1 cent. Check the original grant "
+                       "and enter --limit-cents in cents, then retry.")
     def check_reset(at):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "
                            "and retry.")
-    now = int(time.time())
+    now = time.time()
     if args.reset_at > 253402300799:
         raise _Problem("The reset time is out of range. Set --reset-at to a future Unix "
                        "timestamp in seconds and retry.")
     check_reset(now)
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
-    finished = int(time.time())
+    finished = time.time()
     if finished < now:
         raise _Problem("The system clock moved backward during the browser read. "
                        "Check the system clock and retry.")
     check_reset(finished)
-    return {"version": 1, "observed_at": now, "windows": {
+    return {"version": 1, "observed_at": int(now), "windows": {
         args.window: {"remaining_bps": bps, "reset_at": args.reset_at},
     }}
 
 
 def main(argv):
     try:
-        print(json.dumps(observe(argv), separators=(",", ":")))
-        return 0
+        result = json.dumps(observe(argv), separators=(",", ":"))
     except Exception as error:
-        problem = _problem(error, "--url page",
-                           "No visible amount matched the case-sensitive label exactly once. "
-                           "Open the exact page given by --url in the front tab, keep that tab "
-                           "focused, check the exact label given by --label, and retry.")
-    print(problem, file=sys.stderr)
+        problem = _problem(error, "--url page", _NO_OBSERVATION)
+    else:
+        try:
+            require(sys.stdout)  # print() to a missing stream silently does nothing.
+            print(result, flush=True)
+            return 0
+        except (OSError, ValueError):
+            # Unwritten bytes stay buffered; flushing them again at exit would exit 120.
+            sys.stdout = None
+            problem = ("The observation could not be written to standard output. "
+                       "Check the output stream and retry.")
+    try:
+        if sys.stderr:  # print(file=None) would write to stdout.
+            print(problem, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        sys.stderr = None
     return 1
 
 

@@ -37,6 +37,7 @@ const RECORD: &str = "service.json";
 /// The supervisor has this lock for as long as it lives.
 const LIFE: &str = "service.lock";
 const LOG: &str = "service.log";
+const UNLOAD: &str = "service.unload";
 /// Once the log is longer than this, its older half goes.
 const LOG_BYTES: u64 = 1 << 20;
 /// How long a round takes when no command says.
@@ -44,6 +45,8 @@ const ROUND: u64 = 4 * 3600;
 /// Who ends sooner than this did little, so the next try can wait.
 const SOON: u64 = 60;
 const LONGEST_PAUSE: u64 = 600;
+/// How often to ask whether the queue was stopped under a command that runs.
+const LOOK: Duration = Duration::from_secs(10);
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -149,7 +152,7 @@ impl Order {
         );
         ensure!(
             !matches!(leaf.try_get_one("plan"), Ok(Some(true))),
-            "--plan only shows what would happen, so there is nothing to keep going"
+            "--plan only shows what would happen, so there is nothing to keep going. To see the plan, run spool {line} with --plan and your other arguments, without service start"
         );
         let number = |id| leaf.try_get_one::<u64>(id).ok().flatten().copied();
         let seconds = match number("for_seconds") {
@@ -157,7 +160,7 @@ impl Order {
             Some(seconds) => seconds,
             None if line == "remote serve" || number("watch").is_some() => 0,
             None => bail!(
-                "spool {line} ends by itself, so there is nothing to keep going. Name a command that can run for long, such as queue work, improve run or remote serve"
+                "spool {line} ends by itself, so there is nothing to keep going. Name a command that can run for long, such as queue work, improve run, remote serve or usage --watch 60"
             ),
         };
         let args = without_time(command);
@@ -199,10 +202,15 @@ struct Kept {
 }
 
 impl Kept {
-    fn due(&self) -> bool {
+    fn delay(&self) -> Option<u64> {
         // A clock that was set back must not keep it waiting.
-        let left = self.next_at.unwrap_or(0).saturating_sub(now());
-        left == 0 || left > LONGEST_PAUSE
+        self.next_at
+            .and_then(|at| at.checked_sub(now()))
+            .filter(|left| (1..=LONGEST_PAUSE).contains(left))
+    }
+
+    fn due(&self) -> bool {
+        self.delay().is_none()
     }
 
     /// Whoever stops the queue, from a phone for example, means it.
@@ -233,33 +241,55 @@ impl Kept {
     }
 
     fn command(&self) -> String {
-        format!("spool {}", self.order.args.join(" "))
+        let words: Vec<_> = self.order.args.iter().map(|word| quote(word)).collect();
+        format!("spool {}", words.join(" "))
+    }
+
+    fn pool_flag(&self) -> String {
+        pool_flag(&self.order.pool, Some(&self.order.folder))
     }
 
     fn row(&self, alive: bool) -> Value {
         json!({
             "status":self.status(alive), "command":self.command(), "starts":self.starts,
             "since":self.since.filter(|_| alive), "ended_at":self.ended_at, "ended":self.ended,
-            "error":self.error, "next_at":self.next_at.filter(|_| alive),
+            "error":self.error, "next_at":self.next_at.filter(|_| alive && !self.stopped),
         })
+    }
+
+    /// The line that keeps it going as it was, under the same name.
+    fn retry(&self, name: &str) -> String {
+        let args = with_time(&self.order.args, self.order.seconds);
+        let args: Vec<_> = args.iter().map(|arg| quote(arg)).collect();
+        format!(
+            "spool {}service start --name {} {}",
+            self.pool_flag(),
+            quote(name),
+            args.join(" ")
+        )
     }
 
     /// The same for a person, beside its name.
     fn text(&self, name: &str, wide: usize, alive: bool) -> String {
-        let ago = |at: Option<u64>| countdown(now().saturating_sub(at.unwrap_or(0)).max(1));
-        let next = match self.next_at.filter(|at| *at > now()) {
-            Some(at) => format!("starts again in {}", countdown(at - now())),
+        let ago = |at: u64| countdown(now().saturating_sub(at).max(1));
+        let next = match self.delay() {
+            Some(left) => format!("starts again in {}", countdown(left)),
             None => "starts again with the next round".into(),
         };
         let mut lines = vec![match self.status(alive) {
             "off" => "does not run".into(),
             "stopping" => "finishes what it began, then stays off".into(),
-            "running" => format!("running for {}", ago(self.since)),
-            "failed" => format!("failed {} ago, {next}", ago(self.ended_at)),
+            "running" => format!("running for {}", ago(self.since.unwrap_or(0))),
+            "failed" => match self.ended_at {
+                Some(at) => format!("failed {} ago, {next}", ago(at)),
+                None => format!("failed, {next}"),
+            },
             _ if self.after => "starts once the one before it has finished".into(),
             _ if self.error.is_some() => format!("waits, because one runs here already, {next}"),
-            _ if self.ended_at.is_some() => format!("ended {} ago, {next}", ago(self.ended_at)),
-            _ => "waits for its start".into(),
+            _ => match self.ended_at {
+                Some(at) => format!("ended {} ago, {next}", ago(at)),
+                None => "waits for its start".into(),
+            },
         }];
         match self.starts {
             0 => {}
@@ -267,42 +297,27 @@ impl Kept {
             many => lines[0] += &format!(", started {many} times"),
         }
         lines.push(self.command());
+        if let (None, Some(ended)) = (self.since, &self.ended) {
+            lines.push(format!("Last run ended: {ended}"));
+        }
         if self.status(alive) == "failed" {
-            let quote = |text: &str| {
-                if !text.is_empty()
-                    && text
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
-                {
-                    text.to_owned()
-                } else {
-                    format!("'{}'", text.replace('\'', "'\\''"))
-                }
-            };
-            let pool = match self.order.pool.strip_prefix(&self.order.folder) {
-                Ok(rel) if rel == Path::new("pool.json") => None,
-                Ok(rel) => Some(rel),
-                Err(_) if self.order.pool.as_os_str().is_empty() => None,
-                Err(_) => Some(self.order.pool.as_path()),
-            };
-            let pool = pool.map_or_else(String::new, |path| {
-                format!("--pool {} ", quote(&path.to_string_lossy()))
-            });
-            let args: Vec<_> = with_time(&self.order.args, self.order.seconds)
-                .iter()
-                .map(|arg| quote(arg))
-                .collect();
-            lines.push(format!(
-                "To try now: spool {pool}service start --name {} {}",
-                quote(name),
-                args.join(" ")
-            ));
+            lines.push(format!("To try now: {}", self.retry(name)));
+            if !self.order.folder.as_os_str().is_empty() {
+                lines.push(format!(
+                    "Run in: {}",
+                    quote(&self.order.folder.to_string_lossy())
+                ));
+            }
         }
         if let Some(error) = self.failure() {
             let before = self
                 .since
                 .filter(|_| alive)
                 .map_or("", |_| "Before that it failed: ");
+            let error: String = error
+                .chars()
+                .map(|c| if c.is_control() { '�' } else { c })
+                .collect();
             lines.push(format!("{before}{error}"));
         }
         let gap = format!("\n{:wide$}  ", "");
@@ -341,8 +356,10 @@ impl Book {
 /// An empty one if there is none.
 fn load(state: &Path) -> Result<Book> {
     let path = state.join(RECORD);
-    if !path.try_exists()? {
-        return Ok(Book::default());
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Book::default()),
+        Err(err) => return Err(err).with_context(|| format!("cannot check {}", path.display())),
     }
     let book: Book = read(&path)?;
     ensure!(book.version == 1, "{} has an unknown form", path.display());
@@ -408,7 +425,7 @@ pub(crate) fn keeps(state: &Path, name: &str) -> bool {
 /// and whether it is the queue.
 pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
     // One that only just started can fail as it did before.
-    let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
+    let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at.saturating_add(SOON));
     let bad = |(name, kept): (&String, &Kept)| {
         let why = kept.failure().filter(|_| bad(kept))?;
         Some((name.clone(), why.clone(), kept.is_queue()))
@@ -433,7 +450,13 @@ fn log(state: &Path, mut row: Value) {
     let Ok(mut file) = options.open(&path) else {
         return;
     };
-    let len = file.metadata().map_or(0, |file| file.len());
+    let Ok(metadata) = file.metadata() else {
+        return;
+    };
+    if !entry::own_metadata(&metadata) {
+        return;
+    }
+    let len = metadata.len();
     if len > LOG_BYTES {
         let mut text = vec![];
         if file
@@ -441,7 +464,7 @@ fn log(state: &Path, mut row: Value) {
             .and_then(|_| file.read_to_end(&mut text))
             .is_ok()
         {
-            let newer = &text[text.len() / 2..];
+            let newer = &text[(text.len() / 2).saturating_sub(1)..];
             let line = newer.iter().position(|byte| *byte == b'\n');
             let half = &newer[line.map_or(newer.len(), |at| at + 1)..];
             let end = half.iter().rposition(|byte| *byte == b'\n');
@@ -489,8 +512,8 @@ pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Resu
             let (first, order) = Order::new(command, state, pool)?;
             start(&name.unwrap_or(first), order, &entry, state, pool)
         }
-        Action::Status => Ok(status(&entry, state)),
-        Action::Stop { name } => stop(name.as_deref(), &entry, state),
+        Action::Status => Ok(status(&entry, state, pool)),
+        Action::Stop { name } => stop(name.as_deref(), &entry, state, pool),
         Action::Run { copied } => Keeper::new(state, pool).run(&entry, copied),
     }
 }
@@ -516,7 +539,10 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
         Some(same) if again => same,
         // Whoever asks again does not want to wait either.
         _ => {
-            order.turn += 1;
+            order.turn = order
+                .turn
+                .checked_add(1)
+                .context("service turn is too large")?;
             Kept {
                 order,
                 after: runs,
@@ -536,16 +562,31 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     while !held(&life) && Instant::now() < end {
         thread::sleep(Duration::from_millis(50));
     }
+    let record = state.join(RECORD);
+    let mut marked = stamp(&record);
+    let mut reads = 0;
     drop(hold);
     // Say right away if a file is missing or a port is in use.
     let kept = loop {
-        let kept = load(state)?.commands.remove(name);
-        let kept = kept.with_context(|| format!("somebody stopped {name} again"))?;
-        let settled = kept
-            .since
-            .map_or(kept.ended_at.is_some(), |at| now() > at + 1);
-        if settled || kept.after || Instant::now() > end {
-            break kept;
+        let mark = stamp(&record);
+        if mark != marked {
+            book = load(state)?;
+            reads += 1;
+            marked = mark;
+        }
+        let (settled, after) = {
+            let kept = book
+                .commands
+                .get(name)
+                .with_context(|| format!("somebody stopped {name} again"))?;
+            (
+                kept.since
+                    .map_or(kept.ended_at.is_some(), |at| now() > at.saturating_add(1)),
+                kept.after,
+            )
+        };
+        if settled || after || Instant::now() > end {
+            break book.commands.remove(name).unwrap();
         }
         thread::sleep(Duration::from_millis(100));
     };
@@ -563,44 +604,61 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     };
     row["version"] = json!(1);
     row["name"] = json!(name);
+    row["record_reads"] = json!(reads);
     row["summary"] = json!(format!(
-        "{}\n{again}{linger}\nTo end it: spool service stop {name}",
-        kept.text(name, name.len(), alive)
+        "{}\n{again}{linger}\nTo end it: spool {}service stop {}",
+        kept.text(name, name.len(), alive),
+        kept.pool_flag(),
+        quote(name)
     ));
     Ok(row)
 }
 
-fn status(entry: &Entry, state: &Path) -> Value {
+fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
     let (alive, known) = (alive(state), entry.known());
     let (book, error) = match load(state) {
         Ok(book) => (book, None),
         Err(err) => (Book::default(), Some(format!("{err:#}"))),
     };
-    let wide = book.commands.keys().map(String::len).max().unwrap_or(0);
+    // One long name need not push every command across the screen.
+    let wide = book
+        .commands
+        .keys()
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .min(32);
     let (mut commands, mut lines) = (Map::new(), String::new());
     for (name, kept) in &book.commands {
         commands.insert(name.clone(), kept.row(alive));
         lines += &kept.text(name, wide, alive);
     }
+    let pool = pool_flag(pool, env::current_dir().ok().as_deref());
     let more = if let Some(error) = &error {
         format!(
-            "The record cannot be read: {error}\nGive each command to spool service start again."
+            "The record cannot be read: {error}\nGive each command to spool {pool}service start again."
         )
     } else {
         match book.wanted().next() {
-            None if lines.is_empty() => {
-                "Nothing is kept going. To begin: spool service start queue work --all-in --live --learn"
+            None if lines.is_empty() => format!(
+                "Nothing is kept going. To begin: spool {pool}service start queue work --all-in --live --learn"
+            ),
+            None => "Nothing starts again.".into(),
+            Some((name, kept)) if !known || !alive => {
+                let lead = if known {
+                    "It starts when you sign in. To start now"
+                } else {
+                    "The system does not know about this. To set it up again"
+                };
+                let place = if kept.order.folder.as_os_str().is_empty() {
+                    String::new()
+                } else {
+                    format!(" in {}", quote(&kept.order.folder.to_string_lossy()))
+                };
+                format!("{lead}, run{place}: {}", kept.retry(name))
             }
-            None => "Nothing starts again.",
-            Some(_) if !known => {
-                "The system does not know about this. Give a line from above to spool service start."
-            }
-            Some(_) if !alive => {
-                "It starts when you sign in. To start now, give a line from above to spool service start."
-            }
-            Some(_) => "It also starts when you sign in.",
+            Some(_) => "It also starts when you sign in.".into(),
         }
-        .into()
     };
     let gap = if lines.is_empty() { "" } else { "\n" };
     json!({
@@ -609,28 +667,29 @@ fn status(entry: &Entry, state: &Path) -> Value {
     })
 }
 
-fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
+fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<Value> {
     let _hold = hold(state)?;
     let alive = alive(state);
     let (mut book, unreadable) = load_or_empty(state)?;
+    let pool = pool_flag(pool, env::current_dir().ok().as_deref());
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
         ensure!(
             !unreadable,
-            "the record cannot be read, so {name} cannot be stopped by name. To stop all of it: spool service stop"
+            "the record cannot be read, so {name} cannot be stopped by name. To stop all of it: spool {pool}service stop"
         );
         let names: Vec<_> = book.wanted().map(|(id, _)| id.as_str()).collect();
         let names = match names.join(", ") {
-            none if none.is_empty() => "Nothing is".into(),
+            none if none.is_empty() => "Nothing is kept going".into(),
             names => format!("This is: {names}"),
         };
-        bail!("{name} is not kept going. {names}");
+        bail!("{name} is not kept going. {names}. To see their status: spool {pool}service status");
     }
     let (mut stopped, mut finishing, mut already) = (vec![], vec![], vec![]);
-    for (id, kept) in &mut book.commands {
+    book.commands.retain(|id, kept| {
         if name.is_some_and(|name| name != id) {
-            continue;
+            return true;
         }
         if !kept.stopped {
             kept.stopped = true;
@@ -638,30 +697,45 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
         } else {
             already.push(id.clone());
         }
-        if kept.stopped && alive && (kept.since.is_some() || kept.after) {
+        if alive && (kept.since.is_some() || kept.after) {
             finishing.push(id.clone());
         }
-    }
-    if !alive {
-        book.commands
-            .retain(|id, kept| !kept.stopped || name.is_some_and(|name| name != id));
-    }
+        alive
+    });
     let left = book.wanted().next().is_some();
+    let mut removed_record = false;
     if left || alive {
         // The supervisor drops what has finished, and the record at the end.
-        store(state, &mut book)?;
+        if !alive || !stopped.is_empty() || book.version == 0 {
+            store(state, &mut book)?;
+        }
     } else {
-        let _ = fs::remove_file(state.join(RECORD));
+        match fs::remove_file(state.join(RECORD)) {
+            Ok(()) => removed_record = true,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).context("cannot remove service.json, so nothing was stopped");
+            }
+        }
     }
     if !left {
-        entry.remove()?;
+        let pending = state.join(UNLOAD);
+        let removed = match entry.remove() {
+            Ok(removed) => removed,
+            Err(err) => {
+                let _ = fs::write(&pending, "");
+                return Err(err);
+            }
+        };
         if !alive {
-            entry.unload();
+            let needed = fs::remove_file(&pending).is_ok();
+            if removed || removed_record || needed {
+                entry.unload();
+            }
         }
     }
     let said = |what, names: &[String]| {
-        let names = (!names.is_empty()).then(|| names.join(", "));
-        names.map(|names| format!("{what}: {names}"))
+        (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
     };
     let lines = [
         said("Stopped for good", &stopped),
@@ -670,12 +744,13 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     ];
     let mut text = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
     if text.is_empty() {
-        let empty = if unreadable {
-            "The record cannot be read, so nothing is kept going. Give each command to spool service start again."
+        text = if unreadable {
+            format!(
+                "The record cannot be read, so nothing is kept going. Give each command to spool {pool}service start again."
+            )
         } else {
-            "Nothing is kept going."
+            "Nothing is kept going.".into()
         };
-        text = empty.into();
     }
     Ok(
         json!({"version":1, "stopped":stopped, "already":already, "finishing":finishing, "summary":text}),
@@ -712,18 +787,13 @@ fn follow_links(out: &mut PathBuf, path: &Path, links: &mut u8) {
     }
 }
 
-fn linked(path: &Path, mut links: u8) -> PathBuf {
-    let mut out = PathBuf::new();
-    follow_links(&mut out, path, &mut links);
-    out
-}
-
 /// Whether the pool is there. A disk can come later than the sign-in, but what
 /// is missing in the home folder was deleted.
 pub fn await_pool(pool: &Path) -> bool {
     let home = env::home_dir().and_then(|home| home.canonicalize().ok());
     while let Ok(false) = pool.try_exists() {
-        let target = linked(pool, 40);
+        let mut target = PathBuf::new();
+        follow_links(&mut target, pool, &mut 40);
         if home.as_ref().is_some_and(|home| target.starts_with(home)) {
             return false;
         }
@@ -790,6 +860,9 @@ fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
     let mut command = apart(program);
     // The app can end, and this goes on.
     command.env_remove("SPOOL_FROM_APP");
+    if more.contains(&"--copied") {
+        command.env("SPOOL_SERVICE_ORIGINAL", env::current_exe()?);
+    }
     command.arg("--pool").arg(pool).args(["service", "run"]);
     command
         .args(more)
@@ -852,34 +925,30 @@ enum Note {
 }
 
 impl Note {
-    fn apply(self, book: &mut Book) {
+    fn apply(self, book: &mut Book) -> bool {
+        let (name, order) = match &self {
+            Self::Started { name, order, .. } | Self::Ended { name, order, .. } => (name, order),
+        };
+        let Some(kept) = book
+            .commands
+            .get_mut(name)
+            .filter(|kept| &kept.order == order)
+        else {
+            return false;
+        };
         match self {
-            Self::Started { name, order, at } => {
-                if let Some(kept) = book
-                    .commands
-                    .get_mut(&name)
-                    .filter(|kept| kept.order == order)
-                {
-                    kept.starts += 1;
-                    (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
-                }
+            Self::Started { at, .. } => {
+                kept.starts = kept.starts.saturating_add(1);
+                (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
             }
             Self::Ended {
-                name,
-                order,
                 status,
                 error,
                 quick,
-            } => {
-                if let Some(kept) = book
-                    .commands
-                    .get_mut(&name)
-                    .filter(|kept| kept.order == order)
-                {
-                    kept.finish(status, error, quick);
-                }
-            }
+                ..
+            } => kept.finish(status, error, quick),
         }
+        true
     }
 }
 
@@ -887,11 +956,14 @@ struct Keeper<'a> {
     state: &'a Path,
     pool: &'a Path,
     record: PathBuf,
+    this: PathBuf,
     book: Book,
     marked: Stamp,
     reads: u64,
+    edit_reads: u64,
     writes: u64,
     stop_checks: u64,
+    order_checks: usize,
 }
 
 impl<'a> Keeper<'a> {
@@ -900,13 +972,25 @@ impl<'a> Keeper<'a> {
             state,
             pool,
             record: state.join(RECORD),
+            this: PathBuf::new(),
             book: Book::default(),
             marked: None,
             reads: 1,
+            edit_reads: 0,
             writes: 0,
             stop_checks: 0,
+            order_checks: 0,
         }
     }
+
+    fn program(&self) -> &Path {
+        if self.book.program.as_os_str().is_empty() {
+            &self.this
+        } else {
+            &self.book.program
+        }
+    }
+
     fn log(&self, row: Value) {
         log(self.state, row);
     }
@@ -927,16 +1011,24 @@ impl<'a> Keeper<'a> {
         }
     }
 
-    fn edit(&mut self, change: impl FnOnce(&mut Book)) -> Result<bool> {
+    fn edit(&mut self, change: impl FnOnce(&mut Book) -> bool) -> Result<bool> {
         let _hold = hold(self.state)?;
-        let Some(mut book) = self.load()? else {
-            return Ok(false);
+        let mut book = if stamp(&self.record) == self.marked {
+            std::mem::take(&mut self.book)
+        } else {
+            let Some(book) = self.load()? else {
+                return Ok(false);
+            };
+            self.reads += 1;
+            self.edit_reads += 1;
+            book
         };
-        change(&mut book);
-        store(self.state, &mut book)?;
+        if change(&mut book) {
+            store(self.state, &mut book)?;
+            self.writes += 1;
+        }
         self.book = book;
         self.marked = stamp(&self.record);
-        self.writes += 1;
         Ok(true)
     }
 
@@ -965,13 +1057,19 @@ impl<'a> Keeper<'a> {
             };
             self.book = book;
         }
-        let this = absolute(env::current_exe()?)?;
+        self.this = absolute(if copied {
+            env::var_os("SPOOL_SERVICE_ORIGINAL")
+                .map(PathBuf::from)
+                .unwrap_or(env::current_exe()?)
+        } else {
+            env::current_exe()?
+        })?;
         if cfg!(windows) && !copied {
             // A program that runs cannot be replaced there. So a copy does this
             // work, and an update finds the original at rest between two rounds.
             let copy = self.state.join("service.exe");
             let mut tries = 100;
-            while let Err(err) = fs::copy(&this, &copy) {
+            while let Err(err) = fs::copy(&self.this, &copy) {
                 // The copy before this one can take a moment to leave.
                 tries -= 1;
                 ensure!(tries > 0, "cannot write {}: {err}", copy.display());
@@ -981,7 +1079,11 @@ impl<'a> Keeper<'a> {
             release(&copy, self.pool, &["--copied"])?;
             return Ok(Value::Null);
         }
-        let own = stamp(if copied { &self.book.program } else { &this });
+        let own = stamp(if copied {
+            self.program()
+        } else {
+            self.this.as_path()
+        });
         // Status still calls the last run running until this is written. Do it
         // before `began`, so whoever waits for that sees how those runs ended.
         if self.book.commands.values().any(|kept| kept.since.is_some())
@@ -995,6 +1097,7 @@ impl<'a> Keeper<'a> {
                     kept.ended = Some("cut off".into());
                     (kept.since, kept.ended_at, kept.error) = (None, None, None);
                 }
+                true
             })?
         {
             return Ok(Value::Null);
@@ -1014,7 +1117,8 @@ impl<'a> Keeper<'a> {
                 if self.book.wanted().next().is_none() {
                     let _ = fs::remove_file(&self.record);
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
-                    self.log(json!({"event":"finished", "error":error, "record_reads":self.reads, "record_writes":self.writes, "stop_checks":self.stop_checks}));
+                    self.log(json!({"event":"finished", "error":error, "record_reads":self.reads, "edit_reads":self.edit_reads, "record_writes":self.writes, "stop_checks":self.stop_checks, "order_checks":self.order_checks}));
+                    let _ = fs::remove_file(self.state.join(UNLOAD));
                     drop(life);
                     entry.unload();
                     return Ok(Value::Null);
@@ -1024,7 +1128,7 @@ impl<'a> Keeper<'a> {
             if !self.refresh()? {
                 return Ok(Value::Null);
             }
-            let new = stamp(&self.book.program);
+            let new = stamp(self.program());
             if new.is_none() || new == own {
                 continue;
             }
@@ -1032,14 +1136,14 @@ impl<'a> Keeper<'a> {
             #[cfg(unix)]
             {
                 // The process stays the same, so the system does not notice.
-                let mut next = crate::own_umask(Command::new(&self.book.program));
+                let mut next = crate::own_umask(Command::new(self.program()));
                 next.arg("--pool").arg(self.pool).args(["service", "run"]);
                 let err = std::os::unix::process::CommandExt::exec(&mut next);
                 self.log(json!({"event":"renewed", "error":err.to_string()}));
             }
             #[cfg(windows)]
             {
-                release(&self.book.program, self.pool, &[])?;
+                release(self.program(), self.pool, &[])?;
                 return Ok(Value::Null);
             }
         }
@@ -1050,6 +1154,7 @@ impl<'a> Keeper<'a> {
         let mut began: Option<Instant> = None;
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
+        let mut looked: Option<Instant> = None;
         loop {
             let over = |(name, run): (&String, &mut Run)| {
                 let status = run.child.try_wait().ok()??;
@@ -1063,11 +1168,14 @@ impl<'a> Keeper<'a> {
             }
             if !ended.is_empty()
                 && !self.edit(|book| {
+                    let mut changed = false;
                     for note in ended {
-                        note.apply(book);
+                        changed |= note.apply(book);
                     }
+                    let before = book.commands.len();
                     book.commands
                         .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+                    changed || book.commands.len() != before
                 })?
             {
                 return Ok(false);
@@ -1075,11 +1183,27 @@ impl<'a> Keeper<'a> {
             if !self.refresh()? {
                 return Ok(false);
             }
-            let stops = if self
-                .book
-                .wanted()
-                .any(|(_, kept)| kept.order.stops.is_some() && kept.due())
-            {
+            let remaining = |book: &Book| {
+                let longest = book
+                    .wanted()
+                    .filter(|(name, kept)| runs.contains_key(*name) || kept.due())
+                    .map(|(_, kept)| kept.order.seconds)
+                    .max();
+                let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
+                began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()))
+            };
+            // One that may start is asked about at once.
+            let late = looked.is_none_or(|at| at.elapsed() >= LOOK);
+            let may_start = remaining(&self.book) > 0;
+            let stops = if self.book.wanted().any(|(name, kept)| {
+                kept.order.stops.is_some()
+                    && if runs.contains_key(name) {
+                        late
+                    } else {
+                        may_start && kept.due()
+                    }
+            }) {
+                looked = Some(Instant::now());
                 self.stop_checks += 1;
                 queue.stop_generation()?
             } else {
@@ -1097,23 +1221,22 @@ impl<'a> Keeper<'a> {
                         kept.stopped |= kept.halted(stops);
                     }
                     book.commands.retain(|name, kept| !gone(name, kept));
+                    true
                 })?
             {
                 return Ok(false);
             }
-            let longest = self
-                .book
-                .wanted()
-                .filter(|(name, kept)| runs.contains_key(*name) || kept.due())
-                .map(|(_, kept)| kept.order.seconds)
-                .max();
-            let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
-            let left = began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()));
+            let left = remaining(&self.book);
             // One without an end of its own goes on until the others are done.
             let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
+            self.order_checks = self.order_checks.max(runs.len());
             for (name, run) in &mut runs {
-                let same = |(id, kept): (&String, &Kept)| id == name && kept.order == run.order;
-                if last || !self.book.wanted().any(same) {
+                let same = self
+                    .book
+                    .commands
+                    .get(name)
+                    .is_some_and(|kept| !kept.stopped && kept.order == run.order);
+                if last || !same {
                     run.child.stdin = None;
                 }
             }
@@ -1150,9 +1273,11 @@ impl<'a> Keeper<'a> {
             }
             if !started.is_empty()
                 && !self.edit(|book| {
+                    let mut changed = false;
                     for note in started {
-                        note.apply(book);
+                        changed |= note.apply(book);
                     }
+                    changed
                 })?
             {
                 return Ok(false);
@@ -1168,7 +1293,8 @@ impl<'a> Keeper<'a> {
     }
 
     fn begin(&self, name: &str, order: &Order, left: u64) -> Result<(Option<Run>, Note)> {
-        let mut command = apart(&self.book.program);
+        let program = self.program();
+        let mut command = apart(program);
         command.arg("--pool").arg(&order.pool).arg("--kept");
         let mut seconds = left;
         if order.seconds > 0 {
@@ -1190,7 +1316,7 @@ impl<'a> Keeper<'a> {
         let child = match child {
             Ok(child) => child,
             Err(err) => {
-                let (program, folder) = (self.book.program.display(), order.folder.display());
+                let (program, folder) = (program.display(), order.folder.display());
                 let error = format!("cannot start {program} in {folder}: {err}");
                 let note = self.ended(name, order.clone(), None, Some(error), true);
                 return Ok((None, note));
@@ -1246,20 +1372,29 @@ impl<'a> Keeper<'a> {
     /// Nothing runs now, so agents' programs and Spool itself can be replaced.
     /// Before it is time this does nothing, and other programs need permission.
     fn upkeep(&self) -> Result<()> {
+        let pool = self
+            .book
+            .wanted()
+            .find(|(_, kept)| kept.order.pool == self.pool)
+            .or_else(|| self.book.wanted().next())
+            .map(|(_, kept)| kept.order.pool.as_path());
+        let Some(pool) = pool else {
+            return Ok(());
+        };
         let orders = || {
             self.book
                 .wanted()
                 .map(|(_, kept)| &kept.order)
-                .filter(|order| order.pool == self.pool)
+                .filter(|order| order.pool == pool)
         };
         let mut command = apart(if cfg!(windows) {
             env::current_exe()?
         } else {
-            self.book.program.clone()
+            self.program().to_owned()
         });
         #[cfg(windows)]
-        command.env(crate::upkeep::ORIGINAL, &self.book.program);
-        command.arg("--pool").arg(self.pool);
+        command.env(crate::upkeep::ORIGINAL, self.program());
+        command.arg("--pool").arg(pool);
         command.args(["upkeep", "maintain", "--if-due"]);
         // It may use what the commands of this pool may use.
         for flag in ["--all-in", "--live"] {
@@ -1315,7 +1450,10 @@ fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
     (!status.success()).then(|| {
         let text = told["error"]
             .as_str()
-            .or_else(|| (!said.is_empty() && status.code().is_some()).then_some(said));
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                (!told.is_object() && !said.is_empty() && status.code().is_some()).then_some(said)
+            });
         text.map_or_else(
             || status.to_string(),
             |text| text.chars().take(500).collect(),
@@ -1323,9 +1461,36 @@ fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
     })
 }
 
+fn pool_flag(pool: &Path, folder: Option<&Path>) -> String {
+    if pool.as_os_str().is_empty() {
+        return String::new();
+    }
+    let pool = match folder.and_then(|folder| pool.strip_prefix(folder).ok()) {
+        Some(rel) if rel == Path::new("pool.json") => None,
+        rel => Some(rel.unwrap_or(pool)),
+    };
+    pool.map_or_else(String::new, |path| {
+        let path = path.to_string_lossy();
+        let gap = if path.starts_with('-') { "=" } else { " " };
+        format!("--pool{gap}{} ", quote(&path))
+    })
+}
+
+fn quote(text: &str) -> String {
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./-=".contains(c))
+    {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
 /// 10 seconds at first, then twice as long each time.
 fn pause(last: u64) -> u64 {
-    (last * 2).clamp(10, LONGEST_PAUSE)
+    last.saturating_mul(2).clamp(10, LONGEST_PAUSE)
 }
 
 #[cfg(test)]

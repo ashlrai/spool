@@ -23,10 +23,12 @@ use http::{Reply, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::sync::OnceLock;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -77,10 +79,10 @@ pub enum Action {
     },
     /// List paired phones and linked chats.
     Devices,
-    /// Remove a phone. It loses access at once.
+    /// Remove one phone or more. They lose access at once.
     Revoke {
         #[arg(required_unless_present = "all")]
-        id: Option<String>,
+        id: Vec<String>,
         #[arg(long, conflicts_with = "id")]
         all: bool,
     },
@@ -150,6 +152,15 @@ struct Pairing {
     attempts: u8,
 }
 
+impl Pairing {
+    /// A clock that was set back must not keep a code open for longer. A small
+    /// correction does no harm.
+    fn valid(&self) -> bool {
+        let left = self.expires_at.saturating_sub(now());
+        self.attempts > 0 && (1..=2 * PAIR_SECONDS).contains(&left)
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Book {
@@ -185,8 +196,11 @@ fn edit<T>(state: &Path, f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
         }
     };
     let mut book = load(state)?;
+    let before = json!(book);
     let result = f(&mut book)?;
-    save(&state.join("remote.json"), &book)?;
+    if json!(book) != before {
+        save(&state.join("remote.json"), &book)?;
+    }
     Ok(result)
 }
 
@@ -218,7 +232,7 @@ fn code() -> Result<String> {
 /// Accept the code however it was typed.
 fn tidy(code: &str) -> String {
     code.chars()
-        .filter(|c| !matches!(c, ' ' | '-'))
+        .filter(|c| !c.is_whitespace() && !matches!(*c, '-' | '\u{2010}'..='\u{2015}'))
         .map(|c| c.to_ascii_uppercase())
         .collect()
 }
@@ -232,12 +246,27 @@ fn outside(url: &str) -> Result<String> {
         .to_ascii_lowercase();
     let host = host
         .strip_suffix(":443")
+        .filter(|name| !name.contains(':'))
         .unwrap_or(host.as_str())
         .to_owned();
     ensure!(
-        !host.is_empty()
+        host.split_once(':').is_none_or(|(_, port)| {
+            // A browser drops a leading zero, so its Host would never match.
+            !port.starts_with('0')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|port| port != 0)
+        }) && !host.is_empty()
             && host.len() <= 253
             && host.contains('.')
+            && host.split(':').next().is_some_and(|name| {
+                let name = name.strip_suffix('.').unwrap_or(name);
+                name.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                })
+            })
             && host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':')),
@@ -261,12 +290,17 @@ const TAILSCALE: [&str; 2] = [
 /// macOS terminates the sandboxed Tailscale app when given another HOME.
 #[cfg(unix)]
 fn account_home() -> Option<String> {
-    let out = Command::new("/bin/sh")
-        .args(["-c", "u=$(id -un) && eval \"h=~$u\" && printf %s \"$h\""])
-        .output()
-        .ok()?;
-    let home = String::from_utf8(out.stdout).ok()?;
-    (out.status.success() && Path::new(&home).is_absolute()).then_some(home)
+    static ACCOUNT_HOME: OnceLock<Option<String>> = OnceLock::new();
+    ACCOUNT_HOME
+        .get_or_init(|| {
+            let out = Command::new("/bin/sh")
+                .args(["-c", "u=$(id -un) && case \"x$u\" in x|x*[!A-Za-z0-9._-]*) exit 1;; esac && eval \"h=~$u\" && printf %s \"$h\""])
+                .output()
+                .ok()?;
+            let home = String::from_utf8(out.stdout).ok()?;
+            (out.status.success() && Path::new(&home).is_absolute()).then_some(home)
+        })
+        .clone()
 }
 
 #[cfg(not(unix))]
@@ -331,7 +365,8 @@ impl Front {
 
 fn front(host: &str) -> Option<Front> {
     let (program, config) = tailscale(&["serve", "status", "--json"])?;
-    let key = format!("{host}:443");
+    let (name, port) = host.split_once(':').unwrap_or((host, "443"));
+    let key = format!("{}:{port}", name.trim_end_matches('.'));
     let named = |map: &Value| {
         let map = map.as_object()?;
         map.iter()
@@ -410,7 +445,8 @@ fn connect(off: bool, port: u16) -> Result<Value> {
         // Serving over it would silently replace whatever the operator put there.
         ensure!(
             mine || before.proxy.is_none(),
-            "Tailscale already serves something else at https://{host}"
+            "Tailscale already serves something else at https://{host}. If nobody needs that, run {} serve --https=443 --set-path=/ off, then connect again",
+            before.program
         );
         if !mine {
             let port = port.to_string();
@@ -434,7 +470,7 @@ fn invite(state: &Path, host: Option<&String>) -> Result<(String, u64)> {
     edit(state, |book| {
         ensure!(
             book.devices.len() < MAX_DEVICES,
-            "remove a phone or chat before adding another"
+            "all {MAX_DEVICES} places are taken, so remove a phone or chat before adding another. spool remote devices lists them, and spool remote revoke ID removes one"
         );
         if let Some(host) = host {
             book.host = Some(host.clone());
@@ -543,9 +579,7 @@ fn devices(state: &Path) -> Result<Value> {
                 "paired_at":d.paired_at, "seen_at":d.seen_at})
         })
         .collect();
-    let pairing = book
-        .pairing
-        .filter(|p| p.expires_at > now() && p.attempts > 0);
+    let pairing = book.pairing.filter(Pairing::valid);
     let more = rows.is_empty().then_some("spool remote pair");
     Ok(json!({
         "version":1, "serving":serving(state), "devices":rows, "more":more,
@@ -563,9 +597,14 @@ pub fn run(action: Action, state: &Path, pool: &Path) -> Result<Value> {
         Action::Devices => devices(state),
         Action::Revoke { id, all } => {
             edit(state, |book| {
-                let before = book.devices.len();
-                book.devices.retain(|d| !all && id.as_ref() != Some(&d.id));
-                ensure!(all || book.devices.len() < before, "no phone has that ID");
+                // All or none, so a wrong ID never leaves half of them behind unnoticed.
+                for id in &id {
+                    ensure!(
+                        book.devices.iter().any(|d| d.id == *id),
+                        "no phone has that ID. spool remote devices lists every phone and chat. Because of {id} nothing was removed"
+                    );
+                }
+                book.devices.retain(|d| !all && !id.contains(&d.id));
                 if all {
                     // An unused code would let the next phone in.
                     book.pairing = None;
@@ -581,6 +620,8 @@ struct Question {
     id: String,
     message: String,
     at: u64,
+    /// The turns before it, once they were read.
+    turns: Option<Value>,
 }
 
 struct Server {
@@ -593,6 +634,8 @@ struct Server {
     /// Whoever starts one now.
     shift: Mutex<()>,
     asking: Mutex<Option<Question>>,
+    /// The leader's turns as they were last read.
+    history: Mutex<Option<(Instant, Value)>>,
     /// The chat services that are connected now.
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
@@ -651,6 +694,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         cache: Mutex::new(None),
         shift: Mutex::new(()),
         asking: Mutex::new(None),
+        history: Mutex::new(None),
         lines: Default::default(),
         numbers: Default::default(),
         open: AtomicUsize::new(0),
@@ -674,7 +718,16 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
         let slot = Slot(server.clone());
-        if server.open.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+        let open = server.open.fetch_add(1, Ordering::AcqRel);
+        if (MAX_CONNECTIONS..2 * MAX_CONNECTIONS).contains(&open) {
+            // Closing before the request is read could lose the reply.
+            thread::spawn(move || {
+                let _slot = slot;
+                http::refuse(&mut stream, &fail(503, "Too many connections"));
+            });
+            continue;
+        }
+        if open >= MAX_CONNECTIONS {
             // This is the thread that accepts everyone, so it never waits for
             // one slow reader. A reply this short fits an empty buffer.
             let _ = stream.set_nonblocking(true);
@@ -685,7 +738,9 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
             let reply = match http::read(&mut stream) {
                 Ok(request) => slot.0.handle(&request),
                 Err(Some(408)) => fail(408, "The request took too long to arrive"),
-                Err(Some(status)) => fail(status, "Request refused"),
+                Err(Some(status)) => {
+                    return http::refuse(&mut stream, &fail(status, "Request refused"));
+                }
                 Err(None) => return,
             };
             http::write(&mut stream, &reply);
@@ -694,19 +749,18 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     Ok(Value::Null)
 }
 
-fn fail(status: u16, message: &str) -> Reply {
+fn json_reply(status: u16, body: Vec<u8>) -> Reply {
     Reply {
         status,
         kind: "application/json",
-        body: json!({"error":message}).to_string().into_bytes(),
+        body: body.into(),
     }
 }
+fn fail(status: u16, message: &str) -> Reply {
+    json_reply(status, json!({"error":message}).to_string().into_bytes())
+}
 fn good(value: &Value) -> Reply {
-    Reply {
-        status: 200,
-        kind: "application/json",
-        body: value.to_string().into_bytes(),
-    }
+    json_reply(200, value.to_string().into_bytes())
 }
 
 #[derive(Deserialize)]
@@ -771,14 +825,22 @@ impl Server {
             return reply;
         }
         if !request.post
-            && let Some(reply) = asset(&request.path)
+            && let Some(mut reply) = asset(&request.path)
         {
+            let tag = http::tag(&reply.body);
+            if request
+                .cached
+                .as_ref()
+                .is_some_and(|c| c == "*" || c.contains(&tag))
+            {
+                reply.status = 304;
+            }
             return reply;
         }
         if request.post && request.path == "/api/pair" {
             return match self.join(request) {
                 Ok(value) => good(&value),
-                Err(err) => fail(403, &err.to_string()),
+                Err(err) => fail(403, &short(&err)),
             };
         }
         let Some(device) = known(request, &book) else {
@@ -787,14 +849,10 @@ impl Server {
         let _ = self.seen(&device);
         let result = match (request.post, request.path.as_str()) {
             (false, "/api/state") => {
-                return self.snapshot().map_or_else(
-                    |err| fail(503, &short(&err)),
-                    |body| Reply {
-                        status: 200,
-                        kind: "application/json",
-                        body,
-                    },
-                );
+                return match self.snapshot() {
+                    Ok(body) => json_reply(200, body),
+                    Err(err) => fail(503, &short(&err)),
+                };
             }
             (false, "/api/leader") => self.leader(),
             (false, "/api/tell") => self.told(&device),
@@ -810,6 +868,10 @@ impl Server {
             (true, "/api/queue") => body(request)
                 .and_then(|QueueBody { action, id }| self.control(&action, id, &device)),
             (true, "/api/inbox") => body(request).and_then(|InboxBody { id, answer, text }| {
+                ensure!(
+                    answer.is_none() || text.is_none(),
+                    "Choose an answer or words, not both"
+                );
                 let said = answer.map(inbox::Said::Answer);
                 let said = said.or(text.map(inbox::Said::Words));
                 self.settle(&id, said.context("Choose an answer")?, &device)
@@ -829,7 +891,8 @@ impl Server {
             (true, "/api/leave") => edit(&self.state, |book| {
                 book.devices.retain(|d| d.id != device.id);
                 Ok(json!({"left":true}))
-            }),
+            })
+            .inspect(|_| self.log(&device.id, "leave", None)),
             _ => return fail(404, "Not found"),
         };
         if request.post {
@@ -852,7 +915,12 @@ impl Server {
         } else if book.host.as_ref() == Some(&request.host) {
             // Tailscale names the caller inside the network, and never does
             // for its public Funnel. No name means the internet.
-            if on_tailnet(&request.host) && request.login.is_none() {
+            if on_tailnet(&request.host)
+                && request
+                    .login
+                    .as_deref()
+                    .is_none_or(|login| login.is_empty())
+            {
                 return Err(fail(403, "Open Spool from your private network"));
             }
             "https"
@@ -903,7 +971,7 @@ impl Server {
             let Some(open) = &mut book.pairing else {
                 return Ok(false);
             };
-            if open.expires_at <= now() || open.attempts == 0 {
+            if !open.valid() {
                 book.pairing = None;
                 return Ok(false);
             }
@@ -923,14 +991,17 @@ impl Server {
             book.devices.push(device.clone());
             Ok(true)
         })?;
-        ensure!(joined, "That code is wrong or no longer valid");
+        ensure!(
+            joined,
+            "That code is wrong or no longer valid. Check it, or make a new one with spool remote pair"
+        );
         self.log(&device.id, "paired", None);
         Ok((token, device))
     }
 
     fn seen(&self, device: &Device) -> Result<()> {
         let at = now();
-        if at < device.seen_at + 60 {
+        if at >= device.seen_at && at - device.seen_at < 60 {
             return Ok(());
         }
         edit(&self.state, |book| {
@@ -944,12 +1015,18 @@ impl Server {
     /// What was done and by which phone. Never what was written.
     fn log(&self, device: &str, action: &str, job: Option<&str>) {
         let row = json!({"at":now(), "device":device, "action":action, "job":job});
-        if let Ok(mut file) = fs::File::options()
-            .create(true)
-            .append(true)
-            .open(self.state.join("remote.log"))
-        {
-            let _ = writeln!(file, "{row}");
+        let path = self.state.join("remote.log");
+        // An interrupted write leaves half a row. This one starts below it.
+        let mut last = *b"\n";
+        if let Ok(mut file) = fs::File::open(&path) {
+            let _ = file
+                .seek(SeekFrom::End(-1))
+                .and_then(|_| file.read_exact(&mut last));
+        }
+        if let Ok(mut file) = fs::File::options().create(true).append(true).open(&path) {
+            let start = if last == *b"\n" { "" } else { "\n" };
+            // In one piece, so two phones at once do not mix their rows.
+            let _ = file.write_all(format!("{start}{row}\n").as_bytes());
         }
     }
 
@@ -1136,60 +1213,66 @@ impl Server {
 
     fn note(&self, id: String, text: String, device: &Device) -> Result<Value> {
         identifier(&id)?;
-        self.log(&device.id, "note", Some(&id));
-        self.queue(queue::Command::Note {
-            id,
+        let told = self.queue(queue::Command::Note {
+            id: id.clone(),
             text: Some(text),
-        })
+        })?;
+        self.log(&device.id, "note", Some(&id));
+        Ok(told)
     }
 
     fn control(&self, action: &str, id: Option<String>, device: &Device) -> Result<Value> {
         let job = || -> Result<String> {
-            let id = id.clone().context("Choose a job")?;
+            let id = id.context("Choose a job")?;
             identifier(&id)?;
             Ok(id)
         };
-        let (command, target) = match action {
-            "pause" => (queue::Command::Pause, None),
-            "resume" => (queue::Command::Resume, None),
-            "checkpoint" => (
-                queue::Command::Stop {
-                    checkpoint: true,
-                    hand_over: false,
-                },
-                None,
-            ),
-            "cancel" => {
-                let id = job()?;
-                (queue::Command::Cancel { id: id.clone() }, Some(id))
+        let command = match action {
+            "pause" => queue::Command::Pause,
+            "resume" => {
+                self.reviewed()?;
+                queue::Command::Resume
             }
+            "checkpoint" => queue::Command::Stop {
+                checkpoint: true,
+                hand_over: false,
+            },
+            "cancel" => queue::Command::Cancel { id: job()? },
             "retry" => {
-                let id = job()?;
-                (queue::Command::Retry { id: id.clone() }, Some(id))
+                self.reviewed()?;
+                queue::Command::Retry { id: job()? }
             }
-            _ => bail!("Unknown action"),
+            _ => bail!("Unknown action. Choose pause, resume, checkpoint, cancel or retry"),
         };
-        self.log(&device.id, action, target.as_deref());
+        // Only an ID that was checked goes into the record.
+        let target = match &command {
+            queue::Command::Cancel { id } | queue::Command::Retry { id } => Some(id.clone()),
+            _ => None,
+        };
         let told = self.queue(command)?;
+        self.log(&device.id, action, target.as_deref());
         // An agent at work has to end first.
         Ok(json!({"done":action, "soon":told["cancels"].is_string()}))
     }
 
     /// Pausing the loop stops new requests. What was accepted still goes out.
     fn improve(&self, paused: bool, device: &Device) -> Result<Value> {
-        let pool = if paused {
-            spec::read(&self.pool)?
-        } else {
-            self.reviewed()?
-        };
         let id = LOOP.to_owned();
-        let (name, action) = if paused {
-            ("improve-pause", improve::Action::Pause { id })
+        let (pool, name, action) = if paused {
+            (
+                spec::read(&self.pool)?,
+                "improve-pause",
+                improve::Action::Pause { id },
+            )
         } else {
-            ("improve-continue", improve::Action::Continue { id })
+            (
+                self.reviewed()?,
+                "improve-continue",
+                improve::Action::Continue { id },
+            )
         };
-        self.log(&device.id, name, None);
         improve::run(&pool, &self.state, action)?;
+        self.log(&device.id, name, None);
         Ok(json!({"paused":paused}))
     }
 
@@ -1209,21 +1292,26 @@ impl Server {
     /// waits goes on without it, and the list says how.
     fn settle(&self, id: &str, said: inbox::Said, device: &Device) -> Result<Value> {
         let pool = self.reviewed()?;
-        self.log(&device.id, "answer", Some(id));
-        let (state, path, id) = (self.state.clone(), self.pool.clone(), id.to_owned());
+        let (state, path, asked) = (self.state.clone(), self.pool.clone(), id.to_owned());
         let (done, answered) = mpsc::channel();
         thread::spawn(move || {
-            let _ = done.send(inbox::answer((&pool, &state, &path), &id, &said, true));
+            let _ = done.send(inbox::answer((&pool, &state, &path), &asked, &said, true));
         });
-        let answered = answered.recv_timeout(Duration::from_secs(5));
-        answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))
+        // Until the inbox took it, the ID is only what a phone wrote.
+        let (id, told) = match answered.recv_timeout(Duration::from_secs(5)) {
+            Ok(told) => (Some(id), told?),
+            Err(_) => (None, json!({"version":1,"answered":[]})),
+        };
+        self.log(&device.id, "answer", id);
+        Ok(told)
     }
 
     /// Leave one kind of what waits to Spool, or ask the person again.
     fn always(&self, kind: &str, on: bool, device: &Device) -> Result<Value> {
         let pool = self.reviewed()?;
+        let told = inbox::always((&pool, &self.state, &self.pool), kind, on)?;
         self.log(&device.id, if on { "always" } else { "ask" }, Some(kind));
-        inbox::always((&pool, &self.state, &self.pool), kind, on)
+        Ok(told)
     }
 
     /// Spool again, for work that outlives a request. A newer one if it came.
@@ -1255,9 +1343,13 @@ impl Server {
     fn start(&self, hours: u8, device: &Device) -> Result<Value> {
         ensure!(
             self.options.start,
-            "Starting work from away is turned off on your computer"
+            "Starting work from away is turned off on your computer. Restart spool remote serve with --start there"
         );
-        ensure!(hours <= self.options.max_hours, "That shift is too long");
+        ensure!(
+            hours <= self.options.max_hours,
+            "That shift is too long. Choose at most {}h",
+            self.options.max_hours
+        );
         let _one = self.shift.lock().expect("remote shift");
         ensure!(!self.working()?, "The queue is already running");
         let seconds = |hours: u8| (u32::from(hours) * 3600).to_string();
@@ -1279,7 +1371,6 @@ impl Server {
             command.arg("--allowed-pool").arg(file);
         }
         self.permit(&mut command);
-        self.log(&device.id, "start", None);
         // It says so if it cannot run.
         let out = command.stdin(Stdio::null()).output()?;
         if !out.status.success() {
@@ -1287,10 +1378,30 @@ impl Server {
             let line = said.lines().find(|l| !l.trim().is_empty());
             bail!("{}", line.unwrap_or("The shift could not start"));
         }
+        self.log(&device.id, "start", None);
         Ok(json!({"started":true}))
     }
 
     fn turns(&self) -> Result<Value> {
+        // Phones look often while the leader answers. One reading serves them all.
+        if let Some(Question {
+            turns: Some(turns), ..
+        }) = &*self.asking.lock().expect("remote leader")
+        {
+            return Ok(turns.clone());
+        }
+        let mut history = self.history.lock().expect("remote history");
+        if let Some((at, turns)) = &*history
+            && at.elapsed() < FRESH
+        {
+            return Ok(turns.clone());
+        }
+        let turns = self.read_turns()?;
+        *history = Some((Instant::now(), turns.clone()));
+        Ok(turns)
+    }
+
+    fn read_turns(&self) -> Result<Value> {
         let command = self.spool(&["lead", "--history", "--include-text", "--limit", "20"])?;
         let out = transport::run(command, b"", 10_000, 4 << 20)?;
         let report: Value = transport::object(&out.stdout).context("Leader history unavailable")?;
@@ -1300,7 +1411,7 @@ impl Server {
     fn leader(&self) -> Result<Value> {
         ensure!(
             !self.options.leader.is_empty(),
-            "Messaging the leader from away is turned off on your computer"
+            "Messaging the leader from away is turned off on your computer. Restart spool remote serve with --leader WORKER there"
         );
         let asking = self
             .asking
@@ -1314,13 +1425,12 @@ impl Server {
     fn ask(&self, message: String, device: &Device) -> Result<String> {
         ensure!(
             !self.options.leader.is_empty(),
-            "Messaging the leader from away is turned off on your computer"
+            "Messaging the leader from away is turned off on your computer. Restart spool remote serve with --leader WORKER there"
         );
         ensure!(
             !message.trim().is_empty() && message.len() <= 8192,
             "Write a message of up to 8,192 bytes"
         );
-        let earlier = self.turns()?;
         let id = format!("lead-{}", &secret()?[..24]);
         {
             let mut asking = self.asking.lock().expect("remote leader");
@@ -1329,10 +1439,19 @@ impl Server {
                 id: id.clone(),
                 message: message.clone(),
                 at: now(),
+                turns: None,
             });
         }
-        self.log(&device.id, "leader", None);
-        let result = self.answer(&id, &message, &earlier);
+        // Read after taking the place, so the answer before this one is in it.
+        let result = self.read_turns().and_then(|earlier| {
+            if let Some(question) = &mut *self.asking.lock().expect("remote leader") {
+                question.turns = Some(earlier.clone());
+            }
+            self.log(&device.id, "leader", None);
+            self.answer(&id, &message, &earlier)
+        });
+        // The answer changes what the next reading finds.
+        *self.history.lock().expect("remote history") = None;
         *self.asking.lock().expect("remote leader") = None;
         result?;
         Ok(id)
@@ -1390,31 +1509,25 @@ fn short(err: &anyhow::Error) -> String {
 }
 
 const SVG: &str = "image/svg+xml";
+const JS: &str = "text/javascript; charset=utf-8";
 
 /// The desktop app's marks. Their sources and terms are in NOTICE.txt there.
 fn brand(name: &str) -> Option<&'static [u8]> {
-    Some(match name {
-        "anthropic.svg" => include_bytes!("../desktop/public/brands/anthropic.svg"),
-        "antigravity.svg" => include_bytes!("../desktop/public/brands/antigravity.svg"),
-        "chatgpt-dot.svg" => include_bytes!("../desktop/public/brands/chatgpt-dot.svg"),
-        "claude.svg" => include_bytes!("../desktop/public/brands/claude.svg"),
-        "claude-duet.svg" => include_bytes!("../desktop/public/brands/claude-duet.svg"),
-        "codex.svg" => include_bytes!("../desktop/public/brands/codex.svg"),
-        "devin.svg" => include_bytes!("../desktop/public/brands/devin.svg"),
-        "devin-bot.svg" => include_bytes!("../desktop/public/brands/devin-bot.svg"),
-        "gemini.svg" => include_bytes!("../desktop/public/brands/gemini.svg"),
-        "grok.svg" => include_bytes!("../desktop/public/brands/grok.svg"),
-        "grokbot.svg" => include_bytes!("../desktop/public/brands/grokbot.svg"),
-        "instinct.svg" => include_bytes!("../desktop/public/brands/instinct.svg"),
-        "muse.svg" => include_bytes!("../desktop/public/brands/muse.svg"),
-        "ollama.svg" => include_bytes!("../desktop/public/brands/ollama.svg"),
-        "openai.svg" => include_bytes!("../desktop/public/brands/openai.svg"),
-        "openclaw.svg" => include_bytes!("../desktop/public/brands/openclaw.svg"),
-        "qwen.svg" => include_bytes!("../desktop/public/brands/qwen.svg"),
-        "xai.svg" => include_bytes!("../desktop/public/brands/xai.svg"),
-        "zai.svg" => include_bytes!("../desktop/public/brands/zai.svg"),
-        _ => return None,
-    })
+    // Each name is also the name of its file.
+    macro_rules! marks {
+        ($($mark:literal)*) => {
+            match name {
+                $($mark => include_bytes!(concat!("../desktop/public/brands/", $mark)),)*
+                _ => return None,
+            }
+        };
+    }
+    Some(marks!(
+        "anthropic.svg" "antigravity.svg" "chatgpt-dot.svg" "claude.svg" "claude-duet.svg"
+        "codex.svg" "devin.svg" "devin-bot.svg" "gemini.svg" "grok.svg" "grokbot.svg"
+        "instinct.svg" "muse.svg" "ollama.svg" "openai.svg" "openclaw.svg" "qwen.svg"
+        "xai.svg" "zai.svg"
+    ))
 }
 
 fn asset(path: &str) -> Option<Reply> {
@@ -1423,18 +1536,9 @@ fn asset(path: &str) -> Option<Reply> {
             "text/html; charset=utf-8",
             include_bytes!("remote/page/index.html"),
         ),
-        "/app.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("remote/page/app.js"),
-        ),
-        "/worker.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("remote/page/worker.js"),
-        ),
-        "/markdown.mjs" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../desktop/src/markdown.mjs"),
-        ),
+        "/app.js" => (JS, include_bytes!("remote/page/app.js")),
+        "/worker.js" => (JS, include_bytes!("remote/page/worker.js")),
+        "/markdown.mjs" => (JS, include_bytes!("../desktop/src/markdown.mjs")),
         "/app.css" => (
             "text/css; charset=utf-8",
             include_bytes!("remote/page/app.css"),

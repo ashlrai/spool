@@ -112,6 +112,10 @@ fn project(
     if s.pool_sha256.as_ref().is_some_and(|h| h != pool_hash) {
         return Ok(None);
     }
+    // The request is saved before the first record, so this is no damage.
+    if !has_proof(&path)? && !has_proof(&dir.join("lead-completion.json"))? {
+        return Ok(None);
+    }
     let r: Record = checkpoint(&path)?;
     if s.pool_sha256.is_none() && r.pool_sha256 != pool_hash {
         return Ok(None);

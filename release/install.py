@@ -1913,7 +1913,7 @@ def receive(folder):
                 and isinstance(item[0], str) and item[0] not in (".", "..")
                 and re.fullmatch("[A-Za-z0-9._-]+", item[0])
                 and item[0].casefold() not in seen
-                and type(item[1]) is int and 0 < item[1] <= 192 * MIB, "invalid_metadata")
+                and type(item[1]) is int and item[1] > 0, "invalid_metadata")
         seen.add(item[0].casefold())
     require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in files) + 256 * MIB, "disk_full")
     for name, size in files:

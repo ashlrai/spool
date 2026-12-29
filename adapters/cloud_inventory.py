@@ -32,18 +32,29 @@ MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
 IDENTITIES = {
-    "codex": rf"codex-cli {VERSION}",
+    "codex": rf"codex-cli {VERSION}(?:-[0-9A-Za-z.-]{{1,40}})?",
     "claude": rf"{VERSION} \(Claude Code\)",
     "devin": rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
+NAMES = frozenset((*IDENTITIES, "freefall", "noca", "chatgpt"))  # All that executable() is asked for.
+WINDOWS_NAMES = frozenset(name + suffix for name in NAMES for suffix in (".exe", ".cmd"))
+FAILURES = (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError)
+
+
 def local_path(path):
-    return path.is_absolute() and not str(path).startswith(("\\\\", "//"))
+    return (path.is_absolute() and "\0" not in str(path)
+            and not str(path).startswith(("\\\\", "//"))
+            and ".." not in path.parts)
 
 
 # Exclude relative, empty and double-slash entries even on Windows, where
 # which() can otherwise resolve a file from the current checkout before PATH.
-SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+# cmd.exe accepts a quoted PATH entry, and no Windows file name holds a quote.
+# A semicolon between quotes belongs to the folder's name.
+SEARCH = tuple(p for p in (Path(entry.replace('"', "") if WINDOWS else entry)
+                           for entry in (re.findall(r'(?:"[^"]*"|[^;])+', os.environ.get("PATH", ""))
+                                         if WINDOWS else os.environ.get("PATH", "").split(os.pathsep)))
                if local_path(p) and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 
@@ -52,20 +63,16 @@ def search_entries(entries):
     return tuple(dict.fromkeys(entries))
 
 
-@lru_cache(maxsize=1)
-def search_path(entries):
-    return os.pathsep.join(map(str, search_entries(entries)))
-
-
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=None)
 def folder_entries(folder, windows):
     try:
-        names = os.listdir(folder)
-    except (FileNotFoundError, NotADirectoryError):
+        # An updater can leave a claude.exe.old.<time> behind each time: keep exact names.
+        return (WINDOWS_NAMES if windows else NAMES).intersection(
+            name.casefold() for name in os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return frozenset()
     except OSError:
         return None
-    return frozenset(name.casefold() if windows else name for name in names)
 
 
 @lru_cache(maxsize=1)
@@ -100,16 +107,25 @@ def executable(name):
 
 @lru_cache(maxsize=16)
 def executable_in(name, entries, windows):
-    suffixes = (".exe", ".cmd") if windows else ("",)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        return None
+    filenames = (name + ".exe", name + ".cmd") if windows else (name,)
+    keys = tuple(filename.casefold() for filename in filenames) if windows else filenames
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
-        for suffix in suffixes:
-            filename = name + suffix
-            key = filename.casefold() if windows else filename
+        for filename, key in zip(filenames, keys):
             if names is not None and key not in names:
                 continue
             try:
                 candidate = parent / filename
+                # cmd.exe interprets metacharacters in a shim's path. Without a space
+                # the path is not quoted, and these separators end the command name.
+                if windows and filename.endswith(".cmd") and any(
+                        char in str(candidate) for char in
+                        '&|<>^%!"' + ("" if " " in str(candidate) else ",;=")):
+                    continue
+                if windows and candidate.is_symlink():
+                    continue
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     return candidate
             except OSError:
@@ -137,7 +153,7 @@ def computer_use():
             home = user_home()
             if local_path(home):
                 roots.append(home / "Applications")
-        except (RuntimeError, KeyError):
+        except (OSError, RuntimeError, KeyError):
             pass
 
         def installed(name):
@@ -158,42 +174,64 @@ def computer_use():
 @lru_cache(maxsize=1)
 def validated_system_root(value):
     root = Path(value)
-    return root if root.is_absolute() and re.fullmatch(r"[A-Za-z]:", root.drive) else None
+    return root if local_path(root) and re.fullmatch(r"[A-Za-z]:", root.drive) else None
 
 
-def system_root():
-    return validated_system_root(os.environ.get("SystemRoot", ""))
+@lru_cache(maxsize=1)
+def system_directory():
+    # Windows itself says where it is installed; SystemRoot can be forged.
+    try:
+        import ctypes
+    except (ImportError, OSError):  # An application control policy can block its library.
+        return Path(r"C:\Windows\System32")
+    buffer = ctypes.create_unicode_buffer(260)
+    if hasattr(ctypes, "windll"):
+        ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
+    return Path(buffer.value or r"C:\Windows\System32")
+
+
+def environment(folder):
+    return environment_for(folder, SEARCH, WINDOWS, os.environ.get("SystemRoot", "")).copy()
 
 
 @lru_cache(maxsize=8)
-def environment(folder):
+def search_path(entries):
+    return os.pathsep.join('"' + entry + '"' if os.pathsep in entry else entry
+                           for entry in map(str, search_entries(entries)))
+
+
+@lru_cache(maxsize=8)
+def environment_for(folder, entries, windows, root):
     # A tool's starts share one disposable folder: build its settings once.
     # Copy the shared mapping to add to it; never write into it.
-    home = str(folder)
     clean = dict.fromkeys(
         "HOME USERPROFILE TMPDIR TMP TEMP APPDATA LOCALAPPDATA XDG_CONFIG_HOME"
-        " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), home)
-    if WINDOWS and system_root():
-        clean["SystemRoot"] = os.environ["SystemRoot"]
-    clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
+        " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), str(folder))
+    if windows and validated_system_root(root):
+        clean["SystemRoot"] = str(system_directory().parent)
+    clean.update(PATH=search_path(entries),
+                 LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     return clean
 
 
-def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
+def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=True):
     until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
-    env = environment(cwd)
+    env = environment_for(cwd, SEARCH, WINDOWS, os.environ.get("SystemRoot", ""))
     if profile is not None:
         # Only the supported active-session metadata command needs the
         # operator's default Claude directory. HOME and cwd stay disposable.
-        require(args == ["agents", "--json", "--setting-sources", ""])
+        # Other platforms cannot enforce read-only access to that directory.
+        require(MAC and args == ["agents", "--json", "--setting-sources", ""])
         profile = Path(profile)
         require(local_path(profile))
         profile = profile.resolve()
+        require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
+        require(sandbox_exec(Path.is_file))
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
         rule = "(version 1) (allow default) (deny network*)"
@@ -202,6 +240,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
             options = ["-D", "PROFILE=" + str(profile)]
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
+    if until <= time.monotonic():
+        raise TimeoutError()
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
@@ -211,19 +251,22 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         with child.stdout as stream:
             return stream.read(limit + 1)
 
+    started = killed = False
     try:
-        body = background(read).result(timeout=max(0, until - time.monotonic()))
+        task = background(read)
+        started = True
+        body = task.result(timeout=max(0, until - time.monotonic()))
         require(len(body) <= limit)
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
         require(body)
-        return body.decode("utf8")
-    except Exception:
+        return body.decode("utf8") if text else body
+    except BaseException:
         if child.returncode is None:
             try:
                 if WINDOWS:
                     # kill() alone ends a shim's cmd.exe but not its node child.
-                    taskkill = (system_root() or Path(r"C:\Windows")) / "System32/taskkill.exe"
+                    taskkill = system_directory() / "taskkill.exe"
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -232,16 +275,22 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                     finally:
                         child.kill()
                 else:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        killed = True
+                    except OSError:
+                        child.kill()
             except (OSError, subprocess.TimeoutExpired):
                 pass
             try:
                 child.wait(timeout=0.3)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        if not started:
+            child.stdout.close()
         raise
     finally:
-        if not WINDOWS:
+        if not (WINDOWS or killed):
             # A CLI that already exited can leave a helper in its group.
             try:
                 os.killpg(child.pid, signal.SIGKILL)
@@ -249,34 +298,54 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                 pass
 
 
+@lru_cache(maxsize=16)
+def usage_pattern(usage, windows):
+    tool, *rest = usage.split(" ", 1)
+    head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if windows else "")
+    tail = re.escape(" " + rest[0]).replace(r"\ ", r"[ \t]+") if rest else ""
+    return re.compile(r"(?im)^usage:[ \t]*(?:\n[ \t]*)?" + head + tail + r"(?:\|[a-z0-9-]+)?(?:[ \t]|$)")
+
+
 def help_fields(text, usage):
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
+    return cached_help_fields(text, usage, WINDOWS)
+
+
+@lru_cache(maxsize=1)
+def cached_help_fields(text, usage, windows):
+    plain = re.sub(r"\x1b\[[0-9;:]*m", "", text) if "\x1b" in text else text
     if "\r\n" in plain:
         plain = plain.replace("\r\n", "\n")
-    tool, *rest = usage.split(" ", 1)
-    head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
-    tail = re.escape(" " + rest[0]) if rest else ""
-    require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
-    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
+    require(not re.search(r"[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]", plain))
+    require(usage_pattern(usage, windows).search(plain))
+    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)*--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
-    for line in plain.splitlines():
-        if not line.strip():
-            section = False
+    seen = set()
+    # Only a page with a table's heading can list commands: do not walk the
+    # others, even when an option's description mentions the word.
+    named = re.search(r"(?im)^(?=\S).*(?:commands|sessions):[^\S\n]*$", plain)
+    for line in plain.splitlines() if named else ():
+        if section and (not line or line.isspace()):
+            section = not indented  # A blank line under the heading is not the end.
+            continue
+        indented = line[:1].isspace()
         if line and not line[0].isspace():
             # Cobra and the like qualify the table, e.g. "Available Commands:".
-            heading = line.strip().lower()
-            section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
-                       or (usage == "devin" and heading == "sessions:"))
-        if section:
-            match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
-                             r"(?=\s{2,}|\s+[\[<]|$)", line, re.I)
+            heading = line.strip()
+            section = heading.endswith(":") and (
+                heading.rsplit(None, 1)[-1].lower() in ("commands:", "subcommands:")
+                or (usage == "devin" and heading.lower() == "sessions:"))
+        elif section and not line[:5].isspace() and line not in seen:
+            seen.add(line)
+            match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*(?:,\s*|\|))*[a-z][a-z0-9-]*)"
+                             r"(?=\t|\s{2,}|\s+[\[<]|\s*$)", line, re.I)
             if match:
-                commands.update(name.strip().lower() for name in match[1].split(","))
-    return flags, commands
+                commands.update(name.strip().lower() for name in match[1].replace("|", ",").split(","))
+    return frozenset(flags), frozenset(commands)
 
 
 def active_count(body):
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
+    rows = decode_object(body if isinstance(body, bytes) else body.encode("utf-8"),
+                         256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
@@ -310,10 +379,14 @@ def inspect(tool, exe, folder, deadline):
     version = identity[1]
 
     def help_for(*commands):
-        args = [*prefix, *commands, "--help"]
-        return help_fields(run(exe, args, folder, deadline), " ".join((tool, *commands)))
+        return help_fields(run(exe, [*prefix, *commands, "--help"], folder, deadline, wait=DEADLINE if not commands else 4), " ".join((tool, *commands)))
 
-    flags, commands = help_for()
+    try:
+        flags, commands = help_for()
+    except (Invalid, UnicodeError):
+        return {**empty("unrecognized"), "cli_version": version}
+    except FAILURES:
+        return {**empty("failed"), "cli_version": version}
 
     answered = set()
 
@@ -324,7 +397,9 @@ def inspect(tool, exe, folder, deadline):
                 result = help_for(*path)
                 answered.add(path)
                 return result
-        except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+        except UnicodeError:
+            raise Invalid()
+        except (Invalid, *FAILURES):
             pass
         return set(), set()
 
@@ -354,11 +429,13 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = user_home() / ".claude"
-                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
+                # On Windows, following a link can sign in to a network share.
+                if local_path(profile) and (stat.S_ISDIR(profile.lstat().st_mode)
+                                            or not WINDOWS and stat.S_ISDIR(profile.stat().st_mode)):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
-                               limit=256 * 1024, profile=profile)
+                               limit=256 * 1024, profile=profile, text=False)
                     active = active_count(body)
-            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
+            except (Invalid, KeyError, *FAILURES):
                 pass
     elif tool == "devin":
         local = record("print" in flags, "devin_print")
@@ -386,22 +463,25 @@ def probe(tool, deadline):
         finally:
             try:
                 tmp.cleanup()
-            except OSError:
+            except (OSError, RecursionError):  # Windows can retry a busy folder without end.
                 pass  # A CLI's leftover child must not lose the result.
     except (Invalid, UnicodeError):
         return empty("unrecognized")
-    except (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError):
+    except FAILURES:
         return empty("failed")
 
 
 def report():
     deadline = time.monotonic() + DEADLINE
     work = {}
+    for folder in search_entries(SEARCH):
+        folder_entries(folder, WINDOWS)  # Or probes starting together each list it.
     for tool in IDENTITIES:
         try:
             work[tool] = background(probe, tool, deadline - CLEANUP)
         except Exception:
             work[tool] = None
+    use = computer_use()
     providers = {}
     for tool, task in work.items():
         try:
@@ -409,22 +489,58 @@ def report():
         except Exception:
             providers[tool] = empty("failed")
     return {"version": 1, "observed_at": int(time.time()), "providers": providers,
-            "computer_use": computer_use()}
+            "computer_use": use}
 
 
 def write_report(data):
+    if sys.stdout is None:
+        sys.exit("cloud inventory could not write its report; run it again with an open stdout")
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
-    except OSError as error:
+    except (OSError, ValueError) as error:
+        # A name this platform lacks stays text and matches no error.
+        refusals = {getattr(errno, name, name): advice for names, advice in (
+            ("ENOSPC", "; free space on the output device and run it again"),
+            ("EACCES EPERM EROFS", "; choose an output destination you can write to and run it again"),
+            ("ESTALE", " because the output file handle is stale; reopen the output destination and run it again"),
+            ("ENXIO" if WINDOWS else "EIO ENXIO", " because the output device failed or its terminal closed; choose another output destination and run it again"),
+            ("EFBIG", "; choose an output destination with a higher file size limit and run it again"),
+            ("EDQUOT", " because the disk quota is exhausted; free space within your quota or ask for a higher quota, then run it again"),
+        ) for name in names.split()}
+        advice = refusals.get(getattr(error, "errno", None))
+        if advice:
+            try:
+                sys.stdout.close()  # Or shutdown retries the write and exits with 120.
+            except OSError: pass
+            sys.exit("cloud inventory could not write its report" + advice)
         # Windows can report a closed pipe as an invalid argument on flush.
-        if (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+        timed_out = isinstance(error, TimeoutError)
+        unreachable = getattr(error, "errno", -1) in [
+            getattr(errno, name, 0) for name in ("ENETDOWN", "ENETUNREACH", "EHOSTUNREACH", "EHOSTDOWN", "ENOTCONN")]
+        if isinstance(error, ValueError):
+            if not sys.stdout.closed:
+                raise
+        elif (not timed_out and not unreachable and not isinstance(error, (ConnectionError, BlockingIOError))
+                and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        if devnull != sys.stdout.fileno():
-            os.close(devnull)
+        try:
+            fd = sys.stdout.fileno()
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, fd)
+            finally:
+                if devnull != fd:
+                    os.close(devnull)
+        except (OSError, ValueError):
+            pass
+        if unreachable:
+            sys.exit("cloud inventory could not write its report because the output network was unreachable; run it again when the connection is restored")
+        if timed_out:
+            sys.exit("cloud inventory could not write its report because the output connection timed out; run it again when the connection is responsive")
+        if isinstance(error, BlockingIOError):
+            sys.exit("cloud inventory could not write its report because the output connection was not ready; run it again when the connection is responsive")
         sys.exit("cloud inventory could not write its report; run it again with an open stdout")
 
 

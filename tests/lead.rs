@@ -888,6 +888,25 @@ fn attacks() -> [(&'static str, &'static str, Fixture, Value); 4] {
 }
 
 #[test]
+fn a_leader_reads_the_earlier_answers_that_fit_in_one_round() {
+    let f = roomy();
+    let long = "x".repeat(8192);
+    let turn = json!({"version":1,"message":"What did you say?","history":[
+        {"role":"assistant","text":ATTACK,"quoted":true},
+        {"role":"assistant","text":long,"quoted":true}
+    ]});
+    f.write("primary", "ask 1");
+    f.write("questions", r#"["earlier"]"#);
+    f.write("steps", PAUSE);
+    let result = f.cli(&acting("turn"), &turn.to_string(), 0);
+    let told = f.read("primary.input")["feedback"].to_string();
+    assert!(told.contains(ATTACK) && !told.contains(&long));
+    assert_eq!(result["quoted"], true);
+    assert_eq!(result["steps"][0]["state"], "offered");
+    assert!(!paused(&f));
+}
+
+#[test]
 fn what_others_wrote_is_never_the_reason_for_a_step() {
     for (place, word, f, turn) in attacks() {
         f.write("steps", PAUSE);
@@ -1464,6 +1483,22 @@ fn history_reports_a_symlinked_turn_directory_as_unreadable() {
     assert_eq!(restored["unreadable"], 0);
     assert_eq!(restored["turns"][0]["id"], "turn");
     assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn history_skips_a_turn_that_has_no_record_yet() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let run = f.dir.path().join(".spool/runs/turn");
+    // A proof without its record is damage.
+    fs::remove_file(run.join("record.json")).unwrap();
+    assert_eq!(f.cli(HISTORY, "", 0)["unreadable"], 1);
+    // The request alone is a turn that has not recorded anything.
+    fs::remove_file(run.join("lead-completion.json")).unwrap();
+    assert_eq!(
+        f.cli(HISTORY, "", 0),
+        json!({"version":1,"turns":[],"unreadable":0})
+    );
 }
 
 #[test]
@@ -2044,6 +2079,22 @@ fn project_instructions_are_bounded_and_selected_by_name() {
         std::os::unix::fs::symlink("UNRELATED.md", f.dir.path().join("SPOOL.md")).unwrap();
         f.cli(&["team", "project", "."], "", 2);
     }
+}
+
+#[test]
+fn a_missing_handoff_names_the_id_and_where_to_find_valid_ids() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("present", "operator", "primary", None, "Please review.");
+    let err = f.cli(
+        &["team", "respond", "--id", "missing", "--all-in", "--live"],
+        "",
+        2,
+    );
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("unknown handoff missing"), "{message}");
+    assert!(message.contains("spool team status"), "{message}");
+    assert!(f.calls().is_empty());
 }
 
 #[test]
@@ -3073,6 +3124,60 @@ fn focus_relay_answer_carries_a_warning_without_the_external_thread() {
         assert!(!input.to_string().contains(hidden));
     }
     assert_eq!(f.cli(&["team", "status"], "", 0), before);
+}
+
+#[test]
+fn focus_refuses_a_long_external_thread_without_looking_up_its_jobs() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.cli(
+        &["team", "add-client", "--id", "room", "--revision", "1"],
+        "",
+        0,
+    );
+    // Offline local receipt fixtures. No Slack adapter or connector is used.
+    let mut packet = json!({"transport":"slack","workspace":"T0000000000","target":"C0000000000"});
+    f.cli(&["bus", "bind", "--agent", "room"], &packet.to_string(), 0);
+    f.send("m0", "operator", "room", None, "Posted request");
+    let expect = f.cli(&["bus", "preview", "--id", "m0"], "", 0);
+    let args = ["--id", "m0", "--expect", expect["expect"].as_str().unwrap()];
+    f.cli(&[&["bus", "claim"][..], &args].concat(), "", 0);
+    let sent = f.cli(&["bus", "pending", "--id", "m0"], "", 0)["submitted"].clone();
+    packet["external_id"] = json!(format!("{sent}.123456"));
+    packet["text"] = json!("Posted request");
+    f.cli(
+        &[&["bus", "deliver"][..], &args].concat(),
+        &packet.to_string(),
+        0,
+    );
+    for n in 1..12 {
+        let (from, to) = if n % 2 == 1 {
+            ("room", "operator")
+        } else {
+            ("operator", "room")
+        };
+        let parent = format!("m{}", n - 1);
+        f.send(&format!("m{n}"), from, to, Some(&parent), "Local reply");
+    }
+    let request = f.focus("m11");
+    let scope = request["focus"]["pool_sha256"].as_str().unwrap();
+    // A lookup of the one linked reply would change the reported error.
+    let lookups = (1..12)
+        .filter(|n| {
+            let digest = Sha256::digest(format!("team-job-v1:{scope}:m{n}"));
+            let job = format!(".spool/queue/jobs/team-{digest:x}");
+            let job = f.dir.path().join(job);
+            fs::create_dir_all(&job).unwrap();
+            let err = f.cli(LEAD, &request.to_string(), 2);
+            fs::remove_dir(&job).unwrap();
+            let message = err["error"].as_str().unwrap();
+            assert!(message.contains("external thread"), "{message}");
+            message.contains("linked job")
+        })
+        .count();
+    assert_eq!(lookups, 0, "looked up jobs of an external thread");
+    assert!(f.calls().is_empty());
 }
 
 #[test]

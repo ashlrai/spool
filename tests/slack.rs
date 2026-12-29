@@ -166,6 +166,23 @@ fn an_invalid_preview_digest_explains_where_to_find_it() {
 }
 
 #[test]
+fn an_invalid_reconcile_digest_points_to_the_pending_request() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    let output = f
+        .slack(&format!(
+            "reconcile --sender {SENDER} --expect invalid --timestamp 1800000000.000100"
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("expect from bus pending --id"), "{error}");
+    assert_eq!(f.get("bus pending --id handoff")["expect"], f.digest);
+}
+
+#[test]
 fn an_invalid_slack_sender_explains_where_to_find_it() {
     let f = Fixture::setup();
     let output = f
@@ -180,6 +197,23 @@ fn an_invalid_slack_sender_explains_where_to_find_it() {
         "{error}"
     );
     assert_eq!(receipt(f.slack(&f.post()), 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
+fn an_invalid_reconcile_sender_points_to_the_pending_check() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!(
+            "reconcile --sender C0000000000 --expect {} --timestamp 1800000000.000100",
+            f.digest
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("check --pending"), "{error}");
     f.unclaimed();
 }
 
@@ -245,6 +279,11 @@ fn an_invalid_reply_cursor_explains_where_to_find_it() {
         "{error}"
     );
     assert!(error.contains("1800000000.000100"), "{error}");
+    assert!(
+        error.contains("omit --after to resume from the saved position"),
+        "{error}"
+    );
+    assert_eq!(receipt(f.slack("replies"), 1), hold("missing_oauth"));
     f.unclaimed();
 }
 
@@ -529,6 +568,9 @@ if mode == 'fake_delivered':
     sys.exit()
 if mode == 'fake_checked':
     print(json.dumps(dict(state='checked', matched=0, imported=0, replay='--replay' in sys.argv, more=False, after=None)))
+    sys.exit()
+if mode == 'stale_empty':
+    print(json.dumps(dict(state='checked', matched=0, imported=0, replay=False, more=False, after=(base/'submitted').read_text())))
     sys.exit()
 old_run = subprocess.run
 def local(argv, **kw):
@@ -1021,6 +1063,16 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_reply_scan_cannot_rewind_or_repeat_the_saved_cursor() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        let scan = f.call("replies", "ok", 0);
+        assert_eq!(f.call("replies", "uncommitted", 1), hold("unavailable"));
+        assert_eq!(f.call("replies", "stale_empty", 1), hold("unavailable"));
+        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
+    }
+
+    #[test]
     fn an_empty_reply_replay_preserves_the_saved_cursor() {
         let f = Fixture::simulated();
         f.call(&f.post(), "ok", 0);
@@ -1191,6 +1243,38 @@ sys.exit(code)
             f.digest
         );
         assert_eq!(receipt(f.slack(&early), 1), hold("invalid_receipt"));
+    }
+
+    #[test]
+    fn a_reply_cannot_reconcile_at_its_thread_root_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        let digest = f.followup();
+        let root = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let seconds = root.split_once('.').unwrap().0;
+        f.get(&format!(
+            "bus --expect-pool {} claim --id next --expect {digest} --sender-sha256 {} --service-time {seconds}",
+            f.pool,
+            "a".repeat(64)
+        ));
+        let pending = f.get("bus pending --id next");
+        assert_eq!(pending["thread"], root);
+        let count = || {
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let starts = count();
+        let reconcile = format!("reconcile --sender {SENDER} --expect {digest} --timestamp {root}");
+        for _ in 0..3 {
+            assert_eq!(
+                f.call_for("next", &reconcile, "ok", 1),
+                hold("invalid_receipt")
+            );
+        }
+        assert_eq!(count(), starts);
+        assert_eq!(f.get("bus pending --id next"), pending);
+        assert_eq!(f.attempts(), 1);
     }
 
     #[test]
@@ -1424,6 +1508,39 @@ sys.exit(code)
         }
         assert!(!f.root.path().join("runtime/starts").exists());
         assert!(!f.root.path().join("runtime/methods").exists());
+        f.unclaimed();
+    }
+
+    #[test]
+    fn an_overlong_message_check_is_held_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        f.write(
+            "team send --from operator --to room --id long",
+            json!({"text": "x".repeat(4001)}),
+        );
+        assert_eq!(
+            receipt(f.slack_for("long", "check"), 1),
+            hold("message_too_long")
+        );
+        for i in 0..10 {
+            let action = if i % 2 == 0 {
+                "check"
+            } else {
+                "check --labels"
+            };
+            assert_eq!(
+                f.call_for("long", action, "ok", 1),
+                hold("message_too_long")
+            );
+        }
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
+        let methods = fs::read_to_string(f.root.path().join("runtime/methods"))
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
+        assert_eq!(starts, 0);
+        assert_eq!(methods, 0);
         f.unclaimed();
     }
 }

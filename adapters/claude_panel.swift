@@ -7,7 +7,10 @@ import Carbon
 import Foundation
 
 enum PanelError: Error, Equatable {
-    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
+    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeCopies, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
+    var stopsPolling: Bool {
+        self == .chromeNotRunning || self == .chromeCopies || self == .tooManyWindows || self == .accessibility || self == .automation
+    }
 }
 func check(_ value: Bool, _ error: PanelError = .unavailable) throws {
     if !value { throw error }
@@ -23,18 +26,20 @@ func text(_ node: AXUIElement, _ key: String) -> String { text(attr(node, key) a
 var knownRoles = [AXUIElement: String]()
 var knownSubroles = [AXUIElement: String]()
 var knownParents = [AXUIElement: AXUIElement]()
-func role(_ node: AXUIElement) -> String {
-    if let known = knownRoles[node] { return known }
-    let value = text(node, "AXRole")
-    knownRoles[node] = value
+func clearSnapshot() {
+    knownRoles.removeAll()
+    knownSubroles.removeAll()
+    knownParents.removeAll()
+}
+func cached<Key: Hashable, Value>(_ key: Key, cache: inout [Key: Value],
+                                  _ body: (Key) throws -> Value) rethrows -> Value {
+    if let known = cache[key] { return known }
+    let value = try body(key)
+    cache[key] = value
     return value
 }
-func subrole(_ node: AXUIElement) -> String {
-    if let known = knownSubroles[node] { return known }
-    let value = text(node, "AXSubrole")
-    knownSubroles[node] = value
-    return value
-}
+func role(_ node: AXUIElement) -> String { cached(node, cache: &knownRoles) { text($0, "AXRole") } }
+func subrole(_ node: AXUIElement) -> String { cached(node, cache: &knownSubroles) { text($0, "AXSubrole") } }
 func address(_ node: AXUIElement) -> String? { (attr(node, "AXURL") as? URL)?.absoluteString }
 func named(_ node: AXUIElement, _ label: String) -> Bool {
     text(node,"AXDescription") == label || text(node,"AXTitle") == label
@@ -44,9 +49,24 @@ func only<T>(_ items: [T]) throws -> T {
     guard items.count == 1, let first = items.first else { throw PanelError.unavailable }
     return first
 }
-func matches(_ value: String, _ pattern: String) -> Bool { value.range(of:pattern,options:.regularExpression) != nil }
+func oneChrome<T>(_ apps: [T]) throws -> T {
+    try check(!apps.isEmpty, .chromeNotRunning)
+    try check(apps.count == 1, .chromeCopies)
+    return apps[0]
+}
+var knownPatterns = [String:NSRegularExpression]()
+func cachedRegex(_ pattern: String, cache: inout [String:NSRegularExpression],
+                 compile: (String) throws -> NSRegularExpression = { try NSRegularExpression(pattern:$0) }) throws -> NSRegularExpression {
+    try cached(pattern, cache: &cache) { try compile($0) }
+}
+func regexMatches(_ value: String, _ pattern: String, cache: inout [String:NSRegularExpression],
+                  compile: (String) throws -> NSRegularExpression = { try NSRegularExpression(pattern:$0) }) -> Bool {
+    guard let expression = try? cachedRegex(pattern,cache:&cache,compile:compile) else { return false }
+    return expression.firstMatch(in:value,range:NSRange(value.startIndex...,in:value)) != nil
+}
+func matches(_ value: String, _ pattern: String) -> Bool { regexMatches(value,pattern,cache:&knownPatterns) }
 func children(_ n: AXUIElement) throws -> [AXUIElement] {
-    let nodes = attr(n, "AXChildren") as? [AXUIElement] ?? []
+    let nodes = try (attr(n, "AXChildren") as? [AXUIElement]).unwrap()
     try check(nodes.count <= 512)
     return nodes
 }
@@ -64,37 +84,52 @@ enum UsageSite: String {
         }
     }
 }
+func permitted(_ url: String, site: UsageSite = .claude) -> Bool {
+    site.urls.contains(url) || (site == .claude && url == "https://claude.ai/new")
+}
 func permitted(_ n: AXUIElement, site: UsageSite = .claude) -> Bool {
     guard let url = address(n) else { return false }
-    return site.urls.contains(url) || (site == .claude && url == "https://claude.ai/new")
+    return permitted(url,site:site)
+}
+func windowList<Element>(_ windows: [Element]?) throws -> [Element] {
+    let windows = try windows.unwrap()
+    try check(windows.count <= 32)
+    return windows
+}
+func findAreas<Element>(_ windows: [Element], role: (Element) -> String,
+                        permitted: (Element) -> Bool, children: (Element) throws -> [Element]) throws -> [Element] {
+    // A role that failed to read in an earlier search must not hide the page now.
+    clearSnapshot()
+    var todo = windows, matches = [Element]()
+    for visited in 0..<3000 {
+        guard let n = todo.popLast() else { return matches }
+        switch role(n) {
+        case "AXWebArea":
+            if permitted(n) { matches.append(n) }
+        case "AXWindow", "AXGroup", "AXSplitGroup", "AXScrollArea", "AXTabGroup":
+            let items = try children(n)
+            try check(visited + 1 + todo.count + items.count <= 3000)
+            todo.append(contentsOf: items)
+        default: break
+        }
+    }
+    try check(todo.isEmpty)
+    return matches
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     try check(AXIsProcessTrusted(), .accessibility)
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier:"com.google.Chrome")
-    try check(!apps.isEmpty, .chromeNotRunning)
-    let app = try only(apps)
+    let app = try oneChrome(apps)
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.45)
-    var todo = attr(root, "AXWindows") as? [AXUIElement] ?? []
-    try check(todo.count <= 32)
-    var matches = [AXUIElement]()
-    for _ in 0..<3000 {
-        guard let n = todo.popLast() else { return matches }
-        switch role(n) {
-        case "AXWebArea":
-            if permitted(n,site:site) { matches.append(n) }
-        case "AXWindow", "AXGroup", "AXSplitGroup", "AXScrollArea", "AXTabGroup":
-            todo.append(contentsOf: try children(n))
-        default: break
-        }
-    }
-    throw PanelError.unavailable
+    let windows = try windowList(attr(root, "AXWindows") as? [AXUIElement])
+    return try findAreas(windows,role:role,permitted:{ permitted($0,site:site) },children:children)
 }
-func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: Bool = false) throws -> [AXUIElement] {
+func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: Bool = false, entering onlyDialog: AXUIElement? = nil) throws -> [AXUIElement] {
     var todo = try children(root)
     for item in todo {knownParents[item]=root}
     var out = [AXUIElement]()
-    for _ in 0..<1800 {
+    for visited in 0..<1800 {
         guard let n = todo.popLast() else { return out }
         let r = role(n)
         let kind = r == "AXGroup" ? subrole(n) : r
@@ -104,7 +139,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
         }
         let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
         // A confirmation can be inside the dialog that it covers.
-        if dialog && !findDialogs {continue}
+        if dialog && !findDialogs {throw PanelError.unavailable}
         if dialog == findDialogs {
             if singleDialog {
                 try check(out.isEmpty)
@@ -112,19 +147,20 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
             }
             out.append(n)
         }
-        if (["AXGroup","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || (r == "AXList" && !findDialogs)) || frame || dialog {
+        let enterDialog = dialog && (onlyDialog.map { CFEqual($0,n) } ?? true)
+        if ((["AXGroup","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) && !dialog) || (r == "AXList" && !findDialogs)) || frame || enterDialog {
             let items=try children(n)
+            try check(visited + 1 + todo.count + items.count <= 1800)
             for item in items {knownParents[item]=n}
             todo.append(contentsOf:items)
         }
     }
-    throw PanelError.unavailable
+    try check(todo.isEmpty)
+    return out
 }
 func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
     // A previous reading must not answer this one.
-    knownRoles.removeAll()
-    knownSubroles.removeAll()
-    knownParents.removeAll()
+    clearSnapshot()
     let pages = try areas()
     if let prior, pages.count == 1, CFEqual(pages[0], prior) { throw PanelError.unavailable }
     let candidates = pages.filter { url == nil || address($0) == url }
@@ -160,9 +196,7 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
 
 func parent(_ n: AXUIElement) throws -> AXUIElement {
     if let known=knownParents[n] { return known }
-    guard let value=attr(n,"AXParent"), CFGetTypeID(value)==AXUIElementGetTypeID() else {
-        throw PanelError.unavailable
-    }
+    guard let value=attr(n,"AXParent"), CFGetTypeID(value)==AXUIElementGetTypeID() else { throw PanelError.unavailable }
     return value as! AXUIElement
 }
 func ancestors(of panel: AXUIElement, in area: AXUIElement) throws -> [AXUIElement] {
@@ -182,21 +216,29 @@ func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skippin
         out.append(n)
         todo.append(contentsOf:grouped[n] ?? [])
     }
-    throw PanelError.unavailable
+    try check(todo.isEmpty)
+    return out
+}
+
+func resetLabels(_ labels: [String], matching: (String, String) -> Bool = matches) -> [String] {
+    var cache = [String:Bool]()
+    return labels.filter {
+        cached($0, cache: &cache) { value in
+            value.hasPrefix("Resets ") && matching(value,#"^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M$"#)
+        }
+    }
 }
 
 func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]]) throws -> [String]? {
     let keys = ["This week","Claude Duet credit","24-hour limit","Fable","Claude Fable"]
     let description=text(bar,"AXDescription")
-    var title: String?
-    func hasName(_ key: String) -> Bool {
-        if description == key { return true }
-        if title == nil { title=text(bar,"AXTitle") }
-        return title == key
-    }
-    guard let label = keys.first(where:hasName) else {return nil}
+    let title=text(bar,"AXTitle")
+    guard let label = keys.first(where:{ description == $0 || title == $0 }) else {return nil}
+    try check([description,title].filter{!$0.isEmpty}.allSatisfy{$0==label})
     let value = text(bar,"AXValueDescription")
-    let readable = value.count <= 80 && matches(value,#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#)
+    let readable = value.count <= 80 && matches(value,#"^([0-9]+(?:\.[0-9]+)?%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#)
+    // Only Duet can keep its reset without a readable value.
+    try check(readable || label == "Claude Duet credit")
     var reset = "", p = bar
     for _ in 0..<6 where reset.isEmpty {
         let seen = p
@@ -205,13 +247,10 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
         let scope=try inside(p,grouped,skipping:seen)
         // Past its own card, a reset can belong to another meter.
         if scope.contains(where:{role($0)=="AXLevelIndicator"}) {break}
-        let resets=scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
-            matches($0,#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#)
-        }
+        let resets=resetLabels(scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")})
         if !resets.isEmpty {reset=try only(resets)}
     }
-    // offers.py accepts a blank only for Duet, which is separate from the week.
-    try check(readable && !reset.isEmpty || ["Claude Duet credit","24-hour limit"].contains(label))
+    try check(!reset.isEmpty || label == "24-hour limit" || label == "Claude Duet credit")
     return [label,readable ? value : "",reset]
 }
 struct View {
@@ -219,6 +258,7 @@ struct View {
     let panel: AXUIElement
     let rows: [[String]]
     var buttons = [AXUIElement]()
+    var offer: AXUIElement?
     var expiration = ""
     var boost = ""
     var deadline = ""
@@ -233,17 +273,30 @@ struct View {
         let bars=nodes.filter{role($0)=="AXLevelIndicator" && text($0,"AXSubrole")=="AXMeter"}
         let sections=nodes.filter{role($0)=="AXGroup" && subrole($0)=="AXApplicationGroup"}
         try check(bars.count <= 32)
-        rows=try bars.compactMap{try meter($0,panel,grouped)}
-        try check(rows.filter{$0[0]=="This week"}.count==1)
-        try check(Set(rows.map{$0[0]}).count==rows.count)
+        var labels = Set<String>()
+        rows=try bars.compactMap { bar in
+            guard let row = try meter(bar,panel,grouped) else { return nil }
+            try check(labels.insert(row[0]).inserted)
+            return row
+        }
+        try check(labels.contains("This week"))
         var groups=[AXUIElement](), promo=[AXUIElement]()
         for section in sections {
             let description=text(section,"AXDescription"), title=text(section,"AXTitle")
-            if description=="Weekly reset" || title=="Weekly reset" { groups.append(section) }
-            if description=="2x usage and a free reset" || title=="2x usage and a free reset" { promo.append(section) }
+            let names=[description,title].filter{!$0.isEmpty}
+            if names.contains("Weekly reset") {
+                try check(names.allSatisfy{$0=="Weekly reset"})
+                groups.append(section)
+            }
+            if names.contains("2x usage and a free reset") {
+                try check(names.allSatisfy{$0=="2x usage and a free reset"})
+                promo.append(section)
+            }
         }
         if !groups.isEmpty {
-            let items=try inside(try only(groups),grouped)
+            let weeklyReset=try only(groups)
+            offer=weeklyReset
+            let items=try inside(weeklyReset,grouped)
             let labels=items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
             let expires=labels.filter{
                 matches($0,#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#)
@@ -255,9 +308,10 @@ struct View {
                 }
             }
         }
-        if promo.count==1 {
-            let texts=try inside(promo[0],grouped).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
-            let re = try NSRegularExpression(pattern:#"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\.\z"#)
+        if !promo.isEmpty {
+            let texts=try inside(try only(promo),grouped).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
+            let promoPattern = #"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\.\z"#
+            let re = try cachedRegex(promoPattern,cache:&knownPatterns)
             for t in texts {
                 if let m=re.firstMatch(in:t,range:NSRange(t.startIndex...,in:t)), let a=Range(m.range(at:1),in:t),let b=Range(m.range(at:2),in:t) {
                     try check(boost.isEmpty)
@@ -266,8 +320,9 @@ struct View {
                 }
             }
         }
-        try check(permitted(area))
-        if let url { try check(address(area) == url) }
+        let current = address(area)
+        try check(current.map { permitted($0) } == true)
+        if let url { try check(current == url) }
     }
     func payload() -> [String:Any] {
         ["rows":rows,"weekly_reset":expiration,"boost_until":boost,"claim_by":deadline,"timezone":TimeZone.current.identifier]
@@ -306,12 +361,7 @@ func grokRows<Element>(
     field: (Element, String) -> String?, descend: (Element) throws -> [Element]
 ) throws -> (panel: Element, rows: [[String]]) {
     let label = "Weekly included usage"
-    func hasName(_ node: Element, _ wanted: String) -> Bool {
-        return [field(node,"AXDescription"), field(node,"AXTitle")].contains {
-            $0?.utf8.elementsEqual(wanted.utf8) == true
-        }
-    }
-    var accounts = 0, panels = [Element](), bars = [Element](), resets = [String]()
+    var accounts = 0, panels = [Element](), bars = [(Element,String)](), resets = [String]()
     var pending = [(area, GrokScope.document)]
     var budget = 1800
     while let (node, scope) = pending.popLast() {
@@ -330,19 +380,31 @@ func grokRows<Element>(
             next = .navigation
         case "AXLandmarkRegion":
             try check(scope != .weekly)
-            if hasName(node,label) {
-                try check(scope == .page)
+            let names = ["AXDescription","AXTitle"].compactMap { field(node,$0) }.filter { !$0.isEmpty }
+            if names.contains(where: { $0.utf8.elementsEqual(label.utf8) }) {
+                try check(scope == .page && names.allSatisfy { $0.utf8.elementsEqual(label.utf8) })
                 panels.append(node)
                 next = .weekly
+            } else if !names.isEmpty {
+                continue
             }
         case "AXButton", "AXPopUpButton":
             if scope == .navigation {
                 try check(field(node,kAXElementBusyAttribute) == nil)
-                if hasName(node,account) { accounts += 1 }
+                let names = ["AXDescription","AXTitle"].compactMap { field(node,$0) }.filter { !$0.isEmpty }
+                if names.contains(where: { $0.utf8.elementsEqual(account.utf8) }) {
+                    try check(names.allSatisfy { $0.utf8.elementsEqual(account.utf8) })
+                    accounts += 1
+                }
             }
             continue
         case "AXLevelIndicator", "AXProgressIndicator":
-            if scope == .weekly { bars.append(node) }
+            if scope == .weekly || role == "AXProgressIndicator" {
+                try check(field(node,kAXElementBusyAttribute) == nil)
+            }
+            if scope == .weekly {
+                bars.append((node,role))
+            }
             continue
         case "AXStaticText":
             if scope == .weekly {
@@ -367,26 +429,40 @@ func grokRows<Element>(
         pending.append(contentsOf:items.map { ($0,next) })
     }
     try check(accounts == 1, .accountMismatch)
-    let bar = try only(bars), panel = try only(panels), reset = try only(resets)
+    let (bar,barRole) = try only(bars), panel = try only(panels), reset = try only(resets)
     // Chrome reports a zero numeric range on a text-valued meter. Require
     // both strings to match. Never derive capacity from min/max alone.
-    guard field(bar,"AXRole") == "AXLevelIndicator", field(bar,"AXSubrole") == "AXMeter",
-          field(bar,kAXElementBusyAttribute) == nil, hasName(bar,label), let used = field(bar,"AXValue"),
+    try check(barRole == "AXLevelIndicator" && field(bar,"AXSubrole") == "AXMeter")
+    let names = ["AXDescription","AXTitle"].compactMap { field(bar,$0) }.filter { !$0.isEmpty }
+    guard names.contains(where: { $0.utf8.elementsEqual(label.utf8) }), let used = field(bar,"AXValue"),
           used == field(bar,"AXValueDescription"),
           matches(used,#"\A(?:0|[1-9][0-9]?|100)% used\z"#),
           matches(reset,#"\AResets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4} \(UTC\)\z"#)
     else { throw PanelError.unavailable }
+    try check(names.allSatisfy { $0.utf8.elementsEqual(label.utf8) })
     // dashboard.normalize validates the UTC calendar date and seven-day horizon.
     return (panel,[["weekly",used,reset]])
 }
 
 func allDistinct<Row: Hashable>(_ rows: [Row]) -> Bool { Set(rows).count == rows.count }
 
+func pagination(_ name: String, cache: inout [String:Bool],
+                normalize: (String) -> String = { text($0).lowercased() },
+                matching: (String, String) -> Bool = matches) -> Bool {
+    cached(name, cache: &cache) { matching(normalize($0),#"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|(?:next|previous|prev) [0-9]+ (?:rows?|results?)|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev|first|last)$"#) }
+}
+
+func hasControls(_ value: String, cache: inout [String:Bool],
+                 matching: (String, String) -> Bool = matches) -> Bool {
+    cached(value, cache: &cache) { matching($0,#"\p{C}"#) }
+}
+
 // Only the two organization dashboards expose table data. Collect metadata
 // before reading any rows. Never descend into forms, inputs or invoice bodies.
 func grantRows<Element: Equatable>(
     _ area: Element, site: UsageSite, account: String,
-    field: (Element,String) -> String?, list: (Element,String) throws -> [Element]?
+    field: (Element,String) -> String?, list: (Element,String) throws -> [Element]?,
+    normalize: (String) -> String = { text($0) }, matching: (String, String) -> Bool = matches
 ) throws -> (panel: Element, rows: [[String]]) {
     try check(site.grants && field(area,"AXRole") == "AXWebArea")
     let openAI = site == .openai
@@ -403,13 +479,15 @@ func grantRows<Element: Equatable>(
     func count(_ node: Element, _ key: String, _ expected: Int) throws {
         if let value = field(node,key) { try check(value == String(expected)) }
     }
-    func verifyCell(_ cell: Element, _ row: Int, _ column: Int) throws {
-        try check(field(cell,"AXRole") == "AXCell")
+    func verifyCell(_ cell: Element, _ row: Int, _ column: Int, roleChecked: Bool = false) throws {
+        try check(roleChecked || field(cell,"AXRole") == "AXCell")
         try count(cell,"AXRowIndexRange",row)
         try count(cell,"AXColumnIndexRange",column)
+        try count(cell,"AXARIARowIndex",row+1)
         try count(cell,"AXARIAColumnIndex",column+1)
     }
     var accounts = 0, partial = false, tables = [Element]()
+    var paginationCache = [String:Bool]()
     var pending = try items(area)
     while let node = pending.popLast() {
         let role = try field(node,"AXRole").unwrap()
@@ -418,28 +496,29 @@ func grantRows<Element: Equatable>(
         case "AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet":
             throw PanelError.unavailable
         case "AXTable":
+            try check(field(node,kAXElementBusyAttribute) == nil)
             tables.append(node)
             try check(tables.count <= 8)
             continue
         case "AXLandmarkForm","AXTextField","AXTextArea","AXWebArea":
             continue
+        case "AXComboBox":
+            throw PanelError.unavailable
         default: break
         }
         let control = ["AXButton","AXPopUpButton","AXLink","AXComboBox"].contains(role)
+        if role == "AXProgressIndicator" { try check(field(node,kAXElementBusyAttribute) == nil) }
         if control || ["AXLandmarkNavigation","AXLandmarkRegion","AXToolbar"].contains(kind) {
-            try check(field(node,kAXElementBusyAttribute) == nil)
+            if control { try check(field(node,kAXElementBusyAttribute) == nil) }
             let title = field(node,"AXTitle") ?? "", description = field(node,"AXDescription") ?? ""
             if role == "AXPopUpButton" && title.utf8.elementsEqual(account.utf8) {
-                try check(description.isEmpty || description == title)
+                try check(description.isEmpty || description.utf8.elementsEqual(title.utf8))
                 accounts += 1
-            } else {
-                for name in [title,description] where !name.isEmpty {
-                    try check(name.utf8.count <= 1024)
-                    let normalized = text(name).lowercased()
-                    if matches(normalized,
-                        #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#) {
-                        partial = true
-                    }
+            }
+            for name in [title,description] where !name.isEmpty {
+                try check(name.utf8.count <= 1024)
+                if pagination(name,cache:&paginationCache) {
+                    partial = true
                 }
             }
             if control { continue }
@@ -452,23 +531,25 @@ func grantRows<Element: Equatable>(
     try check(accounts == 1, .accountMismatch)
     try check(!partial, .partialGrants)
 
-    func value(_ node: Element) throws -> String {
-        try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
+    var controlCache = [String:Bool](), textCache = [String:String]()
+    func value(_ node: Element, roleChecked: Bool = false) throws -> String {
+        try check((roleChecked || field(node,"AXRole") == "AXStaticText") && field(node,kAXElementBusyAttribute) == nil)
         let raw = try field(node,"AXValue").unwrap()
-        try check(raw.utf8.count <= 1024 && !matches(raw,#"\p{C}"#))
-        return text(raw)
+        try check(raw.utf8.count <= 1024 && !hasControls(raw,cache:&controlCache))
+        return cached(raw, cache: &textCache) { normalize($0) }
     }
     var candidates = [(Element,[Element])]()
     for table in tables {
         let rows = try items(table,"AXRows")
         guard let header = rows.first, field(header,"AXRole") == "AXRow" else { continue }
         let cells = try items(header)
-        guard cells.count == headings.count, field(cells[0],"AXRole") == "AXCell",
+        guard !cells.isEmpty, field(cells[0],"AXRole") == "AXCell",
               let firstLeaves = try Optional(items(cells[0])), let start = firstLeaves.first, field(start,"AXRole") == "AXStaticText",
-              try value(start) == headings[0] else { continue }
+              try value(start,roleChecked:true) == headings[0] else { continue }
         // A matching first column with a changed layout is ambiguous.
+        try check(cells.count == headings.count)
         for (index,cell) in cells.enumerated() {
-            try verifyCell(cell,0,index)
+            try verifyCell(cell,0,index,roleChecked:index == 0)
             var leaves = firstLeaves
             if index != 0 { leaves = try items(cell) }
             if !openAI && index == 2 {
@@ -476,24 +557,28 @@ func grantRows<Element: Equatable>(
                 try check(field(info,"AXRole") == "AXPopUpButton" && field(info,kAXElementBusyAttribute) == nil
                           && field(info,"AXTitle") == "More info" && field(info,"AXDescription") == "More info")
             }
-            try check(try value(only(leaves)) == headings[index])
+            if index == 0 {
+                try check(leaves.count == 1)
+            } else {
+                try check(try value(only(leaves)) == headings[index])
+            }
         }
         candidates.append((table,rows))
     }
     let (table,rows) = try only(candidates)
-    try check(rows.count >= 2)
     try check(rows.count <= 33, .partialGrants)
     if let visible = try list(table,"AXVisibleRows"), visible != rows {
         throw visible.count < rows.count && visible.allSatisfy { rows.contains($0) }
             ? PanelError.partialGrants : PanelError.unavailable
     }
     for attr in ["AXRowCount","AXARIARowCount"] {
-        if let value = field(table,attr), let reported = Int(value),
-           String(reported) == value, reported > rows.count {
+        guard let value = field(table,attr) else { continue }
+        if let reported = Int(value), String(reported) == value, reported > rows.count {
             throw PanelError.partialGrants
         }
-        try count(table,attr,rows.count)
+        try check(value == String(rows.count))
     }
+    try check(rows.count >= 2)
     for attr in ["AXColumnCount","AXARIAColumnCount"] { try count(table,attr,headings.count) }
     let date = #"\A(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4}(?:, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?\z"#
     func cents(_ amount: String) throws -> Int64 {
@@ -502,6 +587,7 @@ func grantRows<Element: Equatable>(
         return amount.contains(".") ? digits : digits * 100
     }
     var result = [[String]](), deadlines = Set<[String]>()
+    var loadingCache = [String:Bool]()
     for (i,row) in rows.enumerated() {
         try check(field(row,"AXRole") == "AXRow")
         try count(row,"AXIndex",i)
@@ -512,20 +598,22 @@ func grantRows<Element: Equatable>(
         var data = [String]()
         for (j,cell) in cells.enumerated() {
             try verifyCell(cell,i,j)
-            let leaves = try items(cell).map(value)
+            let leaves = try items(cell)
             let label: String
             if j == (openAI ? 2 : 1) {
                 // Chrome can split "$x of $y" into four leaves, one blank.
                 try check((1...4).contains(leaves.count))
-                label = leaves.filter{!$0.isEmpty}.joined(separator:" ")
+                label = try leaves.map{try value($0)}.filter{!$0.isEmpty}.joined(separator:" ")
                 let amounts = label.components(separatedBy:openAI ? " / " : " of ")
                 try check(amounts.count == 2)
                 let left = try cents(amounts[0]), total = try cents(amounts[1])
                 try check(total > 0 && left <= total)
             } else {
-                label = try only(leaves)
+                label = try value(only(leaves))
             }
-            try check((1...256).contains(label.count) && !matches(label.lowercased(),#"…|\.{3}|\Aloading\z"#))
+            try check((1...256).contains(label.count) && !cached(label.lowercased(),cache:&loadingCache) {
+                matching($0,#"…|\.{3}|\Aloading\z"#)
+            })
             data.append(label)
         }
         try check(matches(data[openAI ? 0 : 4],date))
@@ -656,13 +744,11 @@ final class ChromeUsage {
         self.allowOpen = allowOpen
         try check(AXIsProcessTrusted(), .accessibility)
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
-        try check(!apps.isEmpty, .chromeNotRunning)
-        let chrome = try only(apps)
-        app = chrome
-        let target = NSAppleEventDescriptor(processIdentifier: chrome.processIdentifier)
+        app = try oneChrome(apps)
+        let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
         // A refresh may run unattended. Never prompt for a new permission.
         try check(AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr, .automation)
-        alive = { !chrome.isTerminated }
+        alive = { [app] in !app.isTerminated }
         compile = { source in
             let script = try NSAppleScript(source:source).unwrap()
             var error: NSDictionary?
@@ -685,28 +771,18 @@ final class ChromeUsage {
         self.compile = compile
     }
 
+    // Chrome having quit explains more than whatever the step returned or threw.
+    private func whileAlive<T>(_ step: () throws -> T) throws -> T {
+        let result = Result { try step() }
+        try check(alive(), .chromeNotRunning)
+        return try result.get()
+    }
+
     func execute(_ source: String) throws -> NSAppleEventDescriptor {
         try check(alive(), .chromeNotRunning)
-        let run: () throws -> NSAppleEventDescriptor
-        if let cached = scripts[source] {
-            run = cached
-        } else {
-            do { run = try compile(source) }
-            catch {
-                try check(alive(), .chromeNotRunning)
-                throw error
-            }
-            try check(alive(), .chromeNotRunning)
-            scripts[source] = run
-        }
-        let result: NSAppleEventDescriptor
-        do { result = try run() }
-        catch {
-            try check(alive(), .chromeNotRunning)
-            throw error
-        }
-        try check(alive(), .chromeNotRunning)
-        return result
+        let run = try scripts[source] ?? whileAlive({ try self.compile(source) })
+        scripts[source] = run
+        return try whileAlive(run)
     }
 
     func lookup() throws -> UsageTab? {
@@ -755,7 +831,7 @@ final class ChromeUsage {
                 if try areas(site).count == 1 { return }
             } else {
                 do { _ = try usage(at:tab.url); return }
-                catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+                catch let error as PanelError where error.stopsPolling { throw error }
                 catch {}
             }
         }
@@ -787,10 +863,11 @@ private func stableUsage<Element: Equatable>(
 ) throws -> Data {
     func peek() throws -> UsageTab? {
         do { return try lookup() }
-        catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+        catch let error as PanelError where error.stopsPolling { throw error }
         catch { return nil }
     }
     var last: RenderedUsage<Element>?
+    var lastTab: UsageTab?
     var failure: PanelError?
     for _ in 0..<attempts {
         if waitFirst && !pause() { break }
@@ -801,24 +878,27 @@ private func stableUsage<Element: Equatable>(
             continue
         }
         try check(sameTab(current))
+        if lastTab != current { last = nil }
+        lastTab = current
         var next: RenderedUsage<Element>?
         failure = nil
         if !current.loading {
             do { next = try read(current.url) }
-            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+            catch let error as PanelError where error.stopsPolling { throw error }
             catch let error as PanelError { failure = error }
             catch {}
         }
-        var verified = true
         if let usage = next, previous.map({ usage.replaces($0) }) ?? true {
             if let confirmation = try peek() {
-                try check(confirmation == current)
-                if usage == last { return usage.data }
+                try check(sameTab(confirmation))
+                if confirmation != current {
+                    next = nil
+                } else if usage == last { return usage.data }
             } else {
-                verified = false
+                next = nil
             }
         }
-        last = verified ? next : nil
+        last = next
         if !waitFirst && !pause() { break }
     }
     throw failure ?? PanelError.unavailable
@@ -873,11 +953,14 @@ func grantField(_ raw: CFTypeRef?, _ key: String) -> String? {
         else { return "invalid" }
         return String(range.location)
     case "AXTitle","AXDescription","AXRole","AXSubrole","AXValue","AXValueDescription": return raw as? String
-    default: return (raw as? NSNumber)?.stringValue ?? raw as? String ?? "invalid"
+    default:
+        if CFGetTypeID(raw) == CFBooleanGetTypeID() { return "invalid" }
+        return (raw as? NSNumber)?.stringValue ?? raw as? String ?? "invalid"
     }
 }
 
 private func accountReading(_ site: UsageSite, _ account: String, replacing prior: AXUIElement? = nil) throws -> Render {
+    clearSnapshot()
     let area = try only(areas(site))
     if let prior, CFEqual(area, prior) { throw PanelError.unavailable }
     try check(permitted(area,site:site))
@@ -892,8 +975,8 @@ private func accountReading(_ site: UsageSite, _ account: String, replacing prio
         try check(site == .grok)
         view = try grokRows(area,account:account,field:field,descend:children)
     }
-    try check(permitted(area,site:site))
     try check(try only(areas(site)) == area)
+    try check(permitted(area,site:site))
     return Render(area:area,panel:view.panel,data:try panelData(view.rows))
 }
 
@@ -969,7 +1052,14 @@ extension Optional {
     }
 }
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
-    try check(permitted(area) && role(b)=="AXButton" && attr(b,"AXEnabled") as? Bool==true)
+    // Re-read parents because a button can move after the usage snapshot.
+    clearSnapshot()
+    try check(permitted(area) && role(b)=="AXButton" && attr(b,"AXEnabled") as? Bool==true && !isBusy(b))
+    let path = try ancestors(of:b,in:area)
+    try check(path.last.map { CFEqual($0,area) } == true && path.dropLast().allSatisfy {
+        role($0) != "AXWebArea" || UsageSite.claude.urls.contains(address($0) ?? "")
+    })
+    try check(path.dropFirst().allSatisfy { !isBusy($0) })
     try check(AXUIElementPerformAction(b,kAXPressAction as CFString) == .success)
 }
 
@@ -995,24 +1085,26 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     try check(weekly[1].hasSuffix("% used"))
     guard let percent=Double(weekly[1].dropLast(6)) else {throw PanelError.unavailable}
     try check(percent.isFinite && percent>=0 && percent<=100 && abs(percent*100-Double(10000-remaining))<0.001)
-    knownRoles.removeAll()
-    knownSubroles.removeAll()
-    knownParents.removeAll()
+    clearSnapshot()
     let dialogs=try descendants(view.area,findDialogs:true)
     try check(dialogs.count==1 && CFEqual(dialogs[0],view.panel))
     let button=try only(view.buttons)
-    try check(named(button,"Reset for free Weekly reset"))
+    clearSnapshot()
+    let path=try ancestors(of:button,in:view.area)
+    try check(path.contains(where: { CFEqual($0,view.panel) }))
+    try check(view.offer.map { offer in path.contains(where: { CFEqual($0,offer) }) } == true)
+    let buttonNames = [text(button,"AXDescription"), text(button,"AXTitle")].filter { !$0.isEmpty }
+    try check(!buttonNames.isEmpty && buttonNames.allSatisfy { $0 == "Reset for free Weekly reset" })
     try press(button,view.area)
     for _ in 0..<20 {
         Thread.sleep(forTimeInterval:0.2)
         try check(permitted(view.area))
-        knownRoles.removeAll()
-        knownSubroles.removeAll()
-        knownParents.removeAll()
-        let next=try descendants(view.area,findDialogs:true).filter{!CFEqual($0,view.panel)}
+        clearSnapshot()
+        let next=try descendants(view.area,findDialogs:true,entering:view.panel).filter{!CFEqual($0,view.panel)}
         if next.isEmpty {continue}
         let modal = try only(next)
-        try check(!isBusy(modal))
+        // A slow page is still filling it. Read it again at the next poll.
+        if isBusy(modal) {continue}
         // Walk every allowed role inside the confirmation so nothing hides inside a heading, image or button.
         let allowed = ["AXGroup","AXList","AXListMarker","AXScrollArea","AXStaticText","AXHeading","AXImage","AXButton"]
         var todo = try children(modal).map { ($0, false) }, items = [AXUIElement](), proseNodes = [AXUIElement]()
@@ -1020,44 +1112,58 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             guard let (n, inButton) = todo.popLast() else { break }
             try check(!isBusy(n))
             let r = role(n)
-            let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
-            try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind))
+            let kind = r == "AXGroup" ? subrole(n) : r
+            try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet","AXLandmarkForm"].contains(kind))
             try check(allowed.contains(r))
             items.append(n)
             if !inButton && ["AXStaticText","AXHeading"].contains(r) { proseNodes.append(n) }
-            let kids = try children(n)
-            try check(kids.count + todo.count <= 1800)
+            // A failed read is not an empty group: a charge could be in it.
+            // Check the very list that is walked, so it is read only once.
+            let read = attr(n,"AXChildren") as? [AXUIElement]
+            try check(!["AXGroup","AXList","AXScrollArea"].contains(r) || read != nil)
+            let kids = read ?? []
+            try check(kids.count <= 512 && kids.count + todo.count <= 1800)
             todo.append(contentsOf: kids.map { ($0, inButton || r == "AXButton") })
         }
         try check(todo.isEmpty)
         var names = [AXUIElement: [String]]()
-        func nameParts(_ node: AXUIElement) -> [String] {
+        var labelLength = 0
+        func nameParts(_ node: AXUIElement) throws -> [String] {
             if let known = names[node] { return known }
-            let value = [text(node,"AXValue"), text(node,"AXTitle"), text(node,"AXDescription")]
+            var value = [String]()
+            for key in ["AXValue","AXTitle","AXDescription"] {
+                let raw = attr(node,key) as? String ?? ""
+                labelLength += raw.utf8.count
+                try check(labelLength < 1500)
+                value.append(text(raw))
+            }
             names[node] = value
             return value
         }
-        let prose = proseNodes.flatMap { nameParts($0) }
+        let prose = try proseNodes.flatMap { try nameParts($0) }
             .joined(separator:" ").lowercased()
         try check(prose.contains("weekly") && prose.contains("reset") && prose.count < 1500)
         // A charge can be named by the dialog, a picture or a group, not only in prose.
-        let labels=([modal]+items).flatMap{nameParts($0)}
+        let labels=try ([modal]+items).flatMap{try nameParts($0)}
             .joined(separator:" ").lowercased()
         try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable","cost","fee","price","dollar"].contains(where:{labels.contains($0)}))
         let controls=items.filter{role($0)=="AXButton"}
-        try check(controls.allSatisfy{named($0,"Reset for free") || named($0,"Cancel") || named($0,"Close")})
-        let confirm=try only(controls.filter{named($0,"Reset for free")})
-        try check(Int(Date().timeIntervalSince1970)<deadline && CFEqual(try parentArea(confirm),view.area))
+        var confirmButtons=[AXUIElement]()
+        for control in controls {
+            let parts = try nameParts(control)
+            let buttonNames = [parts[2],parts[1]].filter { !$0.isEmpty }
+            try check(Set(buttonNames).count == 1 && ["Reset for free","Cancel","Close"].contains(buttonNames[0]))
+            if buttonNames[0] == "Reset for free" { confirmButtons.append(control) }
+        }
+        let confirm=try only(confirmButtons)
+        clearSnapshot()
+        let path = try ancestors(of:confirm,in:view.area)
+        try check(Int(Date().timeIntervalSince1970)<deadline && path.contains(where: { CFEqual($0,modal) }))
+        // The page can rename the button after the scan. Read its name again.
+        let confirmNames = [text(confirm,"AXDescription"), text(confirm,"AXTitle")].filter { !$0.isEmpty }
+        try check(!confirmNames.isEmpty && confirmNames.allSatisfy { $0 == "Reset for free" })
         try press(confirm,view.area)
         return
-    }
-    throw PanelError.unavailable
-}
-func parentArea(_ n: AXUIElement) throws -> AXUIElement {
-    var p=n
-    for _ in 0..<40 {
-        if let known=knownParents[p] {p=known} else {p=try parent(p)}
-        if role(p)=="AXWebArea" {return p}
     }
     throw PanelError.unavailable
 }
@@ -1095,26 +1201,33 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .arguments:
         return "Invalid arguments. Use --reload, --open --reload, --behind --reload, --grok [--open] --reload, --grant <openai|anthropic> [--open] --reload, or --redeem-free <deadline> <remaining>.\n"
     case .accessibility:
-        return "macOS Accessibility permission is not granted for this program. Run `spool browser access`, then allow Accessibility with `--request accessibility --expect-pool POOL_SHA256`.\n"
+        return "macOS Accessibility permission is not granted for this program. Copy the Pool sha256 from `spool pool`, then replace POOL_SHA256 in `spool browser access --request accessibility --expect-pool POOL_SHA256` and run it. If macOS does not ask, access was denied before: turn on this program in System Settings > Privacy & Security > Accessibility, then try again.\n"
     case .automation:
-        return "macOS Automation permission for Google Chrome is not granted for this program. Run `spool browser access`, then allow Automation with `--request automation --expect-pool POOL_SHA256`.\n"
+        return "macOS Automation permission for Google Chrome is not granted for this program. Copy the Pool sha256 from `spool pool`, then replace POOL_SHA256 in `spool browser access --request automation --expect-pool POOL_SHA256` and run it. If macOS does not ask, access was denied before: turn on Google Chrome under this program in System Settings > Privacy & Security > Automation, then try again.\n"
     case .chromeNotRunning:
         return "Google Chrome is not running. Open Chrome and leave one signed-in copy of \(page) alone in a normal window that is not minimized; then try again.\n"
+    case .chromeCopies:
+        return "More than one Google Chrome is running, so Spool cannot tell which one to read for \(page). Quit the extra one, such as a copy started by automation or with another profile folder, then try again.\n"
     case .chromeActive:
         return "Skipped background refresh because Google Chrome is active. Switch away from Chrome or run without `--behind`.\n"
     case .pageMissing:
-        return "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized, or pass `--open` (`--open-usage` in `spool browser`).\n"
+        let missing = "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized"
+        if arguments == ["--behind","--reload"] { return missing + ", then try again; or use `--open --reload` instead of `--behind --reload`.\n" }
+        return missing + ", or insert `--open` immediately before `--reload` (for `spool browser`, add `--open-usage` to the same `--refresh` command).\n"
     case .accountInput:
-        return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`.\n"
+        return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`. Keep the whole JSON object within 2048 bytes, including whitespace. Remove extra whitespace outside the account name if needed. Use 1 to 128 UTF-8 bytes for the account name with no control characters or leading, trailing or repeated spaces.\n"
     case .accountMismatch:
-        return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button letter by letter, and that only one matching account button is shown; then try again.\n"
+        return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button exactly, including its Unicode form, and that only one matching account button is shown; copy the button text into `browser.json` and try again.\n"
     case .partialGrants:
         return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again.\n"
     case .unavailable:
         if arguments.first == "--redeem-free" {
             return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
         }
-        return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again.\n"
+        let hidden = arguments.contains("--open") ? "" : " If it still fails, the window may be on another desktop, where Spool cannot see it. Move it to this one, or " + (arguments.first == "--behind" ? "replace `--behind` with `--open`" : "insert `--open` immediately before `--reload`") + " (for `spool browser`, add `--open-usage` to the same `--refresh` command)."
+        let unverified = "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again."
+        if target.grants { return unverified + " Two credits that end at the same time cannot be read by this reader. You can read the page once with dashboard.py in Safari and pass its output to `spool observe`; run `python3 -I dashboard.py --help` in the pool's folder for instructions.\(hidden)\n" }
+        return unverified + "\(hidden)\n"
     }
 }
 
@@ -1129,7 +1242,7 @@ func claudeReadExitCode(_ arguments: [String], _ error: Error) -> Int32 {
     case .chromeNotRunning: return 43
     case .chromeActive: return 44
     case .pageMissing: return 45
-    case .unavailable: return 46
+    case .unavailable, .chromeCopies: return 46
     case .arguments, .accountInput, .accountMismatch, .partialGrants: return 1
     }
 }

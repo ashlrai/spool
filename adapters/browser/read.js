@@ -2,21 +2,27 @@
 function readDashboard(source, account, labels, offers) {
   "use strict";
   const dialog = '[role="dialog"]';
+  const modal = 'dialog,[role="dialog"],[role="alertdialog"]';
   const meter = 'div[role="meter"]';
-  const unsafe = "input,textarea,select,[contenteditable],form,table,iframe";
+  const unsafe = 'input,textarea,select,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],form,table,iframe';
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const busy = '[aria-busy="true"]';
   const group = 'div[role="group"]';
   const names = ["This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"];
   const clean = text => text.trim().replace(/\s+/g, " ");
   const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
-  const text = el => clean(el.innerText ?? "");
+  const texts = new Map();
+  const text = el => {
+    if (!texts.has(el)) texts.set(el, clean(el.innerText ?? ""));
+    return texts.get(el);
+  };
 
   // The page cannot change during one synchronous read. Check each node once,
   // caching both visible and hidden subtrees from the top down.
   const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
   const visible = new Map();
   const outcomes = new Map();
+  const controlled = new Set();
 
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
@@ -25,8 +31,13 @@ function readDashboard(source, account, labels, offers) {
     let p = el;
     for (; p && !visible.has(p); p = p.parentElement) path.push(p);
     let ok = !p || visible.get(p);
+    let control = controlled.has(p);
     for (let i = path.length - 1; i >= 0; i--) {
       const node = path[i];
+      if (source === "claude" && (control || node.matches(clickable))) {
+        control = true;
+        controlled.add(node);
+      }
       if (ok) {
         if (node.matches(hidden)) {
           ok = false;
@@ -75,19 +86,29 @@ function readDashboard(source, account, labels, offers) {
       const title = g.getAttribute("aria-label");
       const target = title === "Weekly reset" ? item :
         title === "2x usage and a free reset" ? promos : null;
-      if (target && !under.has(g) && !inside(g, blocked) && rendered(g)) target.push(g);
+      if (target && !g.closest(clickable) && !under.has(g) && !inside(g, blocked) && rendered(g) &&
+          target.push(g) > 1) return null;
     }
-    if (item.length > 1 || promos.length > 1) return null;
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
-      const controls = nodes.filter(b => b.matches("button") && item[0].contains(b) &&
-        !inside(b, blocked) && rendered(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
-        (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset"));
-      const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
-        /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s));
-      if (controls.length === 1 && matches.length === 1) weekly_reset = matches[0].slice(8);
+      const controls = [], buttons = [];
+      for (const b of nodes) {
+        if (!b.matches("button") || !item[0].contains(b)) continue;
+        buttons.push(b);
+        if (!inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
+            (text(b) === "Reset for free" ||
+             (!text(b) && b.getAttribute("aria-label") === "Reset for free Weekly reset"))) {
+          if (controls.push(b) > 1) break;
+        }
+      }
+      const matches = controls.length === 1 ? item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
+        /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s)) : [];
+      if (matches.length === 1 && !buttons.some(b => text(b).includes(matches[0]))) {
+        weekly_reset = matches[0].slice(8);
+      }
     }
-    if (promos.length) {
+    if (promos.length && !nodes.some(b =>
+      b.matches('button,a,[role="button"],[role="link"]') && promos[0].contains(b) && rendered(b))) {
       const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2])(?::[0-5][0-9])? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\./.exec(text(promos[0]));
       if (match) [, boost_until, claim_by] = match;
     }
@@ -97,32 +118,34 @@ function readDashboard(source, account, labels, offers) {
   function usage() {
     const requested = labels;
     if ((account != null && account !== "") || (!offers && !requested.length) ||
-        requested.length > names.length || new Set(requested).size !== requested.length ||
-        !requested.every(label => names.includes(label))) return null;
+        new Set(requested).size !== requested.length || !requested.every(label => names.includes(label))) return null;
     if (offers) labels = [...new Set([...requested, "This week"])];
     // Never examine chat text, including on /new. Start only at an open dialog.
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
-    const pass = [heading, busy, meter, unsafe, dialog, group, "button"].join(",");
-    const looks = [...document.querySelectorAll(dialog)].filter(d => rendered(d) && !d.closest(unsafe)).map(d => {
+    const pass = [heading, busy, meter, unsafe, modal, '[role="progressbar"]'].join(",") +
+      (offers ? "," + group + ',button,a,[role="button"],[role="link"]' : "");
+    const matches = [];
+    for (const d of document.querySelectorAll(dialog)) {
+      if (d.closest(unsafe + ',[role="alertdialog"],[role="progressbar"]') ||
+          d.parentElement?.closest('dialog')) continue;
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
       const blocked = new Map([[d, false]]);
       for (const u of nodes) {
-        if (u.matches(unsafe)) {
+        if (u.matches(unsafe) || u.matches(modal) || u.matches('[role="progressbar"]')) {
           blocked.set(u, true);
           for (let p = u; p && p !== d; p = p.parentElement) {
             if (under.has(p)) break;
             under.add(p);
           }
-        } else if (u.matches(dialog)) {
-          blocked.set(u, true);
         }
       }
-      return { d, nodes, under, blocked };
-    });
-    const matches = looks.filter(({ nodes, under, blocked }) => nodes.some(h =>
-      h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage"));
+      if (!nodes.some(h =>
+        h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage")) continue;
+      if (!rendered(d)) continue;
+      if (matches.push({ d, nodes, under, blocked }) > 1) return null;
+    }
     if (matches.length !== 1 || matches[0].d.closest(busy) || matches[0].nodes.some(n => n.matches(busy))) return null;
     const { d: panel, nodes, under, blocked } = matches[0];
     const meters = nodes.filter(n => n.matches(meter));
@@ -130,8 +153,11 @@ function readDashboard(source, account, labels, offers) {
     // Count meters per ancestor once so unrequested cards do not rescan shared containers.
     const counts = new Map();
     const deep = [];
+    const wrappers = new Map();
     for (const bar of meters) {
       counts.set(bar, counts.has(bar) ? null : bar);
+      const chain = [];
+      wrappers.set(bar, chain);
       let p = bar, depth = 0;
       for (; depth < 5; depth++) {
         p = p.parentElement;
@@ -139,31 +165,48 @@ function readDashboard(source, account, labels, offers) {
         const seen = counts.get(p);
         if (seen === null) break;
         counts.set(p, seen ? null : bar);
+        chain.push(p);
       }
       if (depth === 5) deep.push(bar);
     }
+    // The outermost wrapper of one meter holds the text of all inner ones. Without
+    // a requested label there, nothing else about that meter needs measuring.
+    const asked = bar => {
+      let outer = null;
+      for (const p of wrappers.get(bar)) {
+        if (counts.get(p) !== bar) break;
+        outer = p;
+      }
+      if (!outer) return false;
+      const all = text(outer);
+      return !all || labels.some(label => all.includes(label));
+    };
     const found = new Map();
     for (const bar of meters) {
-      if (inside(bar, blocked) || !rendered(bar)) continue;
+      if (inside(bar, blocked) || !asked(bar) || !rendered(bar)) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
-        if (!p || p === panel || counts.get(p) !== bar ||
-            deep.some(m => m !== bar && p.contains(m)) || under.has(p)) break;
+        if (!p || p === panel || counts.get(p) !== bar) break;
         if (!rendered(p)) continue;
-        const lines = p.innerText.split(/\r?\n/).map(clean);
+        const lines = (p.innerText ?? "").split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
         const resets = lines.filter(line => /^Resets\b/.test(line));
         if (!keys.some(k => labels.includes(k))) continue;
+        // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
+        if (deep.some(m => m !== bar && p.contains(m))) break;
+        // A requested card that holds an unsafe or loading part is partial too.
+        if (under.has(p) || controlled.has(bar)) return null;
         if (keys.length !== 1 || resets.length > 1 || found.has(keys[0])) return null;
         pending = !resets.length;
         if (pending) continue;
         const value = clean(bar.getAttribute("aria-valuetext") || "");
-        const pct = /^(\d{1,3}(?:\.\d{1,6})?)% used$/.exec(value);
+        const pct = /^((?:0|[1-9]\d{0,2})(?:\.\d{1,6})?)% used$/.exec(value);
         if (pct ? Number(pct[1]) > 100 :
             !value.endsWith(" USD used") || balance(value.slice(0, -9), " / ") === null) return null;
         if (!/^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M$/.test(resets[0])) return null;
+        if ([...p.querySelectorAll('button,a,[role="button"],[role="link"]')].some(control =>
+          rendered(control) && text(control).includes(resets[0]))) return null;
         found.set(keys[0], [keys[0], value, resets[0]]);
         break;
       }
@@ -179,89 +222,121 @@ function readDashboard(source, account, labels, offers) {
 
   function turnsPage(b, label = text(b)) {
     return [label, clean(b.getAttribute("aria-label") || "")].some(v =>
-      /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
+      /^(?:(?:go to )?(?:next|prev(?:ious)?|first|last)(?: page)?|go to page 1|(?:go to )?page (?:[2-9]|[1-9]\d+)|(?:show|load) more(?: rows)?)$/i.test(v));
   }
 
-  function matchesAccount(tableButtons) {
+  const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev(?:ious)?)$/i.test(token));
+
+  function matchesAccount(table) {
     const wanted = typeof account === "string" ? clean(account) : "";
     if (!valid(wanted) || wanted.length > 128) return false;
     const button = 'button,[role="button"]';
-    const controls = document.querySelectorAll(tableButtons ? button + ",a[href]" : button);
-    if (controls.length > 64) return false;
+    const control = table ? button + ',a,[role="link"]' : button;
+    const paging = '[aria-label*="pagination" i],a[rel]';
+    const controls = new Set(document.querySelectorAll(table ? control + "," + paging : control));
+    let controlCount = 0;
     let count = 0;
     const owners = new Map();
     for (const b of controls) {
+      const isPaging = table && b.matches(paging);
+      const isControl = !table || !isPaging || b.matches(control);
+      if (isControl && ++controlCount > 64) return false;
+      if (isPaging && rendered(b) &&
+          (b.matches('[aria-label*="pagination" i]') || pageLink(b))) return false;
+      if (!isControl) continue;
+      if (!table && text(b) !== wanted) continue;
       const container = b.closest("form,table");
       if (!container) {
         if (!rendered(b)) continue;
         const label = text(b);
-        if (tableButtons && turnsPage(b, label)) return false;
-        if (label === wanted && (!tableButtons || b.matches(button)) && !b.querySelector(unsafe)) count++;
-      } else if (tableButtons) {
-        let tables = owners.get(container);
-        if (tables === undefined) {
-          tables = [];
-          for (let p = container; p; p = p.parentElement) {
-            if (p.matches("form")) {
-              tables = null;
-              break;
-            }
-            if (p.matches("table")) tables.push(p);
-          }
-          owners.set(container, tables);
+        if (table && turnsPage(b, label)) return false;
+        if (label === wanted && (!table || b.matches(button))) {
+          const hit = b.querySelector(unsafe + "," + modal + "," + busy + ',[role="progressbar"]') ||
+            b.closest(unsafe + "," + modal + "," + busy + ',[role="progressbar"]');
+          if (hit?.closest(busy) || (hit && b.querySelector(busy))) return false;
+          if (!hit && ++count > 1) return false;
         }
-        if (tables) {
-          for (const t of tables) tableButtons.push([t, b]);
-        } else if (rendered(b) && turnsPage(b)) return false;
+      } else if (table) {
+        if (!owners.has(container)) {
+          let owner = container.closest("form");
+          for (let p = container; !owner && p; p = p.parentElement) if (p === table) owner = p;
+          owners.set(container, owner);
+        }
+        if (owners.get(container) && rendered(b) && turnsPage(b)) return false;
       }
     }
     return count === 1;
   }
 
+  function singleRendered(nodes, label) {
+    let found = null;
+    for (const node of nodes) {
+      if ((label && node.getAttribute("aria-label") !== label) || !rendered(node)) continue;
+      if (found) return null;
+      found = node;
+    }
+    return found;
+  }
+
   function weekly() {
     if (labels.length !== 1 || labels[0] !== "weekly" || !matchesAccount(null)) return null;
     const label = "Weekly included usage";
-    const sections = [...document.querySelectorAll('div[role="region"]')].filter(el =>
-      el.getAttribute("aria-label") === label && rendered(el));
-    if (sections.length !== 1) return null;
-    const section = sections[0];
-    if (section.closest(unsafe + ',[aria-busy="true"]') ||
-        section.querySelector(unsafe + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
-    const bars = [...section.querySelectorAll('[role="meter"]')].filter(rendered);
-    if (bars.length !== 1 || bars[0].getAttribute("aria-label") !== label ||
-        bars[0].getAttribute("aria-valuemin") !== "0" || bars[0].getAttribute("aria-valuemax") !== "100") return null;
-    const amount = bars[0].getAttribute("aria-valuenow");
-    const value = bars[0].getAttribute("aria-valuetext");
+    const section = singleRendered(document.querySelectorAll('div[role="region"]'), label);
+    if (!section) return null;
+    if (section.closest(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]') ||
+        section.querySelector(unsafe + "," + modal + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
+    const bar = singleRendered(section.querySelectorAll('[role="meter"]'));
+    if (!bar || bar.closest(clickable) || bar.getAttribute("aria-label") !== label ||
+        bar.getAttribute("aria-valuemin") !== "0" || bar.getAttribute("aria-valuemax") !== "100") return null;
+    const amount = bar.getAttribute("aria-valuenow");
+    const value = bar.getAttribute("aria-valuetext");
     if (!/^(?:0|[1-9]\d?|100)$/.test(amount) || value !== amount + "% used") return null;
     const resets = section.innerText.split(/\r?\n/).map(clean).filter(line => /^Resets\b/.test(line));
     if (resets.length !== 1 || !/^Resets [A-Z][a-z]{2} \d{1,2}, \d{4} \(UTC\)$/.test(resets[0])) return null;
+    if ([...section.querySelectorAll('button,a,[role="button"],[role="link"]')].some(control =>
+      rendered(control) && text(control).includes(resets[0]))) return null;
     return [["weekly", value, resets[0]]];
   }
 
+  function grantCell(cell, i) {
+    const index = cell.getAttribute("aria-colindex");
+    if (i === 0) {
+      const start = cell.parentElement.getAttribute("aria-colindex");
+      if (start !== null && start !== "1") return false;
+    }
+    return (index === null || index === String(i + 1)) &&
+      rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1;
+  }
+
   function grants() {
-    const tableButtons = [];
-    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(tableButtons)) return null;
+    if (labels.length && (labels.length !== 1 || labels[0] !== "credit")) return null;
     const openai = source === "openai";
     const headers = openai ? ["Received", "State", "Balance", "Expires"] :
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
-    const tables = [...document.querySelectorAll("table")].filter(table => {
-      if (!rendered(table) || table.parentElement?.closest(unsafe) ||
-          table.tHead?.rows.length !== 1) return false;
+    const tables = [];
+    for (const table of document.querySelectorAll("table")) {
+      if (table.tHead?.rows.length !== 1 || table.tHead.rows[0].cells.length !== headers.length) continue;
+      if (!rendered(table) || table.matches(modal + ',[role="textbox"],[role="searchbox"],[role="combobox"],[role="progressbar"]') ||
+          table.parentElement?.closest(unsafe + "," + modal + ',[role="progressbar"]')) continue;
       const cells = [...table.tHead.rows[0].cells];
-      return cells.length === headers.length && cells.every((cell, i) =>
-        rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
-        !cell.querySelector(unsafe) && (headers[i] === null ?
-          /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]));
-    });
+      if (cells.every((cell, i) =>
+        grantCell(cell, i) && !cell.querySelector(unsafe + "," + modal) && (headers[i] === null ?
+          /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]))) {
+        if (tables.push(table) > 1) return null;
+      }
+    }
     if (tables.length !== 1) return null;
     const table = tables[0];
-    const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
-    if (table.closest('[aria-busy="true"]') ||
-        table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
-        [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
-          rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el))) ||
-        tableButtons.some(([owner, b]) => owner === table && rendered(b) && turnsPage(b))) return null;
+    if (table.tFoot?.rows.length) return null;
+    const columns = table.getAttribute("aria-colcount");
+    if (columns !== null && columns !== String(headers.length)) return null;
+    const index = table.tHead.rows[0].getAttribute("aria-rowindex");
+    if (index !== null && index !== "1") return null;
+    if (!matchesAccount(table) || table.closest('[aria-busy="true"]') ||
+        table.querySelector(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]')) return null;
+    if ([...table.tBodies].reduce((total, body) => total + body.rows.length, 0) > 32) return null;
     const rows = [];
+    const seen = new Set();
     const deadlines = new Set();
     let positive = false;
     const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
@@ -270,11 +345,14 @@ function readDashboard(source, account, labels, offers) {
         const cells = [...tr.cells];
         const index = tr.getAttribute("aria-rowindex");
         if (index !== null && index !== String(rows.length + 2)) return null;
-        if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
-            !cells.every(c => rendered(c) && c.colSpan === 1 && c.rowSpan === 1)) return null;
+        if (!rendered(tr) || cells.length !== headers.length || !cells.every(grantCell)) return null;
         const row = cells.map(text);
+        if (cells.some((cell, i) => [...cell.querySelectorAll('button,[role="button"],a[href],[role="link"]')]
+          .some(control => rendered(control) && text(control) && row[i].includes(text(control))))) return null;
+        const key = JSON.stringify(row);
         if (!row.every(valid) || row.some(v => /^(?:loading(?:\.\.\.|…)?|\.\.\.|…)$/i.test(v)) ||
-            rows.some(old => row.every((v, i) => old[i] === v))) return null;
+            seen.has(key)) return null;
+        seen.add(key);
         if (openai && !["Active", "Expired", "Inactive"].includes(row[1])) return null;
         // A row that gives no work still reaches the host. Keep other page text out of it.
         if (openai && (!date.test(row[0]) || !(date.test(row[3]) || /^(?:[-–—]|Never|None|N\/A)$/.test(row[3])))) return null;
@@ -285,7 +363,7 @@ function readDashboard(source, account, labels, offers) {
           // Keep complete rows for native calendar and scope checks. Multiple
           // tranches may share a label, but identical deadlines are ambiguous.
           const key = JSON.stringify([openai ? "credit" : row[0], row[3]]);
-          if (!date.test(row[3]) || !date.test(openai ? row[0] : row[4]) || deadlines.has(key)) return null;
+          if (!date.test(row[3]) || (!openai && !date.test(row[4])) || deadlines.has(key)) return null;
           deadlines.add(key);
           if (left) positive = true;
         }

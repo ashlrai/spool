@@ -315,6 +315,22 @@ fn a_disabled_worker_may_not_use_apps() {
 }
 
 #[test]
+fn a_broken_link_at_the_stop_marker_still_stops_hands() {
+    let project = Project::new();
+    let marker = project.path().join("hands.stop");
+    std::os::unix::fs::symlink("missing", &marker).unwrap();
+    let hands = |verb: &str| project.json(&["hands", "--shared", ".", verb]);
+    assert_eq!(hands("stop")["stopped"], true);
+    assert_eq!(hands("status")["stopped"], true);
+    let see = ["hands", "--shared", ".", "--worker", "maker", "see", "Demo"];
+    let (code, _, why) = project.spool(&see);
+    assert_eq!(code, 2);
+    assert!(why.contains("The operator stopped all hands"), "{why}");
+    assert_eq!(hands("resume")["stopped"], false);
+    assert!(!marker.is_symlink());
+}
+
+#[test]
 fn stopping_and_resuming_read_the_pool_zero_times() {
     let project = Project::new();
     fs::write(project.path().join("pool.json"), "{").unwrap();
@@ -1861,6 +1877,52 @@ fn a_password_field_does_not_lend_its_context_menu_to_a_row() {
     assert_eq!(row.part.menu, None);
     assert_eq!(password.part.menu, None);
     assert!(password.part.does.is_empty());
+}
+
+#[test]
+fn what_a_disabled_field_holds_is_not_copied_into_the_label_of_its_row() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    // A web page puts what a field holds into a text inside it.
+    let field = view::Part {
+        role: "TextField".into(),
+        value: Some("typed draft".into()),
+        disabled: true,
+        kids: vec![text("typed draft")],
+        ..Default::default()
+    };
+    let row = view::Part {
+        role: "Row".into(),
+        selectable: true,
+        kids: vec![text("Account"), field],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![row],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let row = view
+        .lines
+        .iter()
+        .find(|l| l.part.role == "Row")
+        .expect("row");
+    // The record of each action keeps this label.
+    assert_eq!(row.part.label(80), "row \"Account\"");
+    let shown = view.show(None);
+    assert!(
+        shown.contains("field = \"typed draft\" disabled"),
+        "{shown}"
+    );
 }
 
 #[test]

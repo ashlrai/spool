@@ -1,8 +1,10 @@
 //! The smallest HTTP server that can carry the phone page. One request per
 //! connection, fixed limits, and anything unusual is refused, not interpreted.
+use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     io::{ErrorKind, Read, Write},
-    net::TcpStream,
+    net::{Shutdown, TcpStream},
     time::{Duration, Instant},
 };
 
@@ -20,6 +22,8 @@ pub struct Request {
     /// Set by Tailscale Serve for requests from inside the private network.
     /// It removes a copy sent by the client.
     pub login: Option<String>,
+    /// The tags of the copies that the browser has already.
+    pub cached: Option<String>,
     /// Some proxy passed this request on, so it did not start on this computer.
     pub forwarded: bool,
     pub body: Vec<u8>,
@@ -28,7 +32,17 @@ pub struct Request {
 pub struct Reply {
     pub status: u16,
     pub kind: &'static str,
-    pub body: Vec<u8>,
+    pub body: Cow<'static, [u8]>,
+}
+
+/// Search only positions that could not have been checked before.
+pub fn head_end(raw: &[u8], checked: &mut usize) -> Option<usize> {
+    let found = raw[*checked..]
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|at| *checked + at);
+    *checked = found.map_or(raw.len().saturating_sub(3), |at| at + 1);
+    found
 }
 
 /// Returns the status to refuse with, or None when nothing usable arrived.
@@ -56,14 +70,15 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
             }
         }
     };
+    let mut checked = 0;
     let head = loop {
-        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(at) = head_end(&raw, &mut checked) {
             if at > MAX_HEAD {
                 return Err(Some(431));
             }
             break at;
         }
-        if raw.len() > MAX_HEAD {
+        if raw.len() > MAX_HEAD + 3 {
             return Err(Some(431));
         }
         more(&mut raw)?;
@@ -76,8 +91,17 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
     if raw.len() > start + length {
         return Err(Some(400));
     }
-    request.body = raw.split_off(start);
+    request.body = body(raw, start);
     Ok(request)
+}
+
+/// Keep the allocation that received the request for its body.
+pub fn body(mut raw: Vec<u8>, start: usize) -> Vec<u8> {
+    if start == raw.len() {
+        return Vec::new();
+    }
+    raw.drain(..start);
+    raw
 }
 
 fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
@@ -89,6 +113,9 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
     else {
         return Err(400);
     };
+    if target.chars().any(char::is_control) {
+        return Err(400);
+    }
     let mut request = Request {
         post: match method {
             "GET" => false,
@@ -110,6 +137,10 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
             return Err(400);
         }
         let value = value.trim_matches([' ', '\t']);
+        // A bare line feed can hide a header, and an escape can reach a terminal.
+        if value.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(400);
+        }
         let once = |slot: &mut Option<String>| {
             slot.replace(value.to_owned())
                 .map_or(Ok(()), |_| Err(400u16))
@@ -118,6 +149,7 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
             "host" => once(&mut host)?,
             "origin" => once(&mut request.origin)?,
             "content-length" => once(&mut length)?,
+            "if-none-match" => once(&mut request.cached)?,
             "tailscale-user-login" => once(&mut request.login)?,
             "authorization" => {
                 let token = value.strip_prefix("Bearer ").ok_or(400u16)?;
@@ -127,7 +159,8 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
             }
             "content-type" => once(&mut content_type)?,
             "transfer-encoding" | "upgrade" | "expect" => return Err(400),
-            "forwarded" | "x-forwarded-for" | "x-forwarded-host" | "x-forwarded-proto" => {
+            "forwarded" | "via" | "x-forwarded-for" | "x-forwarded-host" | "x-forwarded-proto"
+            | "x-real-ip" => {
                 request.forwarded = true;
             }
             _ => {}
@@ -156,9 +189,15 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
     Ok((request, length))
 }
 
+/// Names exactly this content, so a browser can ask whether its copy is current.
+pub fn tag(body: &[u8]) -> String {
+    format!("\"{:x}\"", Sha256::digest(body))
+}
+
 pub fn write(stream: &mut TcpStream, reply: &Reply) {
     let reason = match reply.status {
         200 => "OK",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -169,9 +208,15 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
         503 => "Service Unavailable",
         _ => "Refused",
     };
+    // The page's own files may stay on the phone. What a factory says never does.
+    let cache = if reply.kind == "application/json" {
+        "no-store".to_owned()
+    } else {
+        format!("no-cache\r\netag: {}", tag(&reply.body))
+    };
     let head = format!(
         "HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\
-         cache-control: no-store\r\nx-content-type-options: nosniff\r\nx-frame-options: DENY\r\n\
+         cache-control: {cache}\r\nx-content-type-options: nosniff\r\nx-frame-options: DENY\r\n\
          referrer-policy: no-referrer\r\ncross-origin-resource-policy: same-origin\r\n\
          content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; \
          img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
@@ -180,11 +225,34 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
         reply.kind,
         reply.body.len()
     );
+    let body: &[u8] = if reply.status == 304 {
+        b""
+    } else {
+        &reply.body
+    };
     let _ = stream.set_write_timeout(Some(PATIENCE));
     // The phone may have gone away. There is nobody to tell.
     let _ = stream
         .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(&reply.body));
+        .and_then(|()| stream.write_all(body));
+}
+
+/// Answer a request that was not read to its end. Closing with bytes unread
+/// resets the connection, and the phone can lose the reply.
+pub fn refuse(stream: &mut TcpStream, reply: &Reply) {
+    write(stream, reply);
+    let _ = stream.shutdown(Shutdown::Write);
+    let end = Instant::now() + PATIENCE;
+    let mut chunk = [0; 4096];
+    loop {
+        // With no time left, setting the timeout fails and this ends.
+        let left = end.saturating_duration_since(Instant::now());
+        if stream.set_read_timeout(Some(left)).is_err()
+            || !matches!(stream.read(&mut chunk), Ok(1..))
+        {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -99,6 +99,7 @@ func simulate(_ timeline: [UsageTab], _ pages: [Screen?] = [], previous: Screen?
 }
 let twice = [tab,tab,tab,tab,tab,tab]
 simulate([tab,tab,busy,tab,tab,tab,tab],[fresh,fresh],expected:fresh)
+simulate([tab,tab,tab,busy,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
 simulate([tab,tab]+twice,[nil,old,fresh,fresh],expected:fresh)
 // A page that is still loading shows other values, or none, for a moment.
 simulate(twice+[tab,tab],[fresh,later,later],expected:later)
@@ -148,7 +149,7 @@ precondition(recovered == fresh.data)
 let readErrors: [(PanelError, Int32)] = [
     (.accessibility,41), (.automation,42), (.chromeNotRunning,43),
     (.chromeActive,44), (.pageMissing,45), (.unavailable,46),
-    (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1)
+    (.chromeCopies,46), (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1)
 ]
 for flags in [["--reload"],["--open","--reload"],["--behind","--reload"]] {
     for (error, code) in readErrors {
@@ -175,6 +176,7 @@ func opening(_ timeline: [UsageTab?], _ pages: [Screen?], expected: Screen? = ni
 }
 opening([nil,busy,tab,tab,tab,tab],[fresh,fresh],expected:fresh)
 opening([others[2],others[2],tab,tab,tab,tab],[fresh,later,later],expected:later)
+opening([others[2],others[2],tab,tab],[fresh,fresh])
 opening([tab,tab,nil,tab,tab],[fresh,fresh])
 opening([tab,tab,nil,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
 opening([tab,tab],[fresh])
@@ -190,6 +192,12 @@ for (flags,site,page) in [(["--reload"],"Claude",direct),(["--grok","--reload"],
     precondition(message.contains("finish loading") && message.contains("close other dialogs and extra copies"))
     precondition(message.contains("then try again") && !message.contains("spool browser access"))
 }
+for (flags,hint) in [(["--reload"],"insert `--open` immediately before `--reload`"),(["--behind","--reload"],"replace `--behind` with `--open`"),
+                     (["--grant","openai","--reload"],"insert `--open` immediately before `--reload`")] {
+    let message = panelFailure(flags)
+    precondition(message.contains("another desktop") && message.contains(hint) && message.contains("--open-usage"))
+}
+precondition(!panelFailure(["--open","--reload"]).contains("another desktop"))
 do {
     _ = try PanelAction(["--bad"])
     preconditionFailure("Expected invalid arguments error")
@@ -200,14 +208,58 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
-precondition(panelFailure(["--reload"], PanelError.accessibility).contains("--request accessibility"))
-precondition(panelFailure(["--reload"], PanelError.automation).contains("--request automation"))
+for (error, permission) in [(PanelError.accessibility,"accessibility"),(PanelError.automation,"automation")] {
+    let message = panelFailure(["--reload"], error)
+    precondition(message.contains("Pool sha256") && message.contains("`spool pool`"))
+    precondition(message.contains("`spool browser access --request \(permission) --expect-pool POOL_SHA256`"))
+}
 precondition(panelFailure(["--redeem-free","15","5"], PanelError.unavailable).contains("if the This week meter already reset, do not try again"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))
+// macOS asks for Automation once. After a denial only System Settings can grant it.
+let deniedAutomation = panelFailure(["--reload"], PanelError.automation)
+precondition(deniedAutomation.contains("System Settings > Privacy & Security > Automation") && deniedAutomation.contains("then try again"))
+let deniedAccessibility = panelFailure(["--reload"], PanelError.accessibility)
+precondition(deniedAccessibility.contains("System Settings > Privacy & Security > Accessibility") && deniedAccessibility.contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
-precondition(panelFailure(["--grok","--reload"], PanelError.pageMissing).contains("https://grok.com/dashboard/usage"))
+precondition((try? oneChrome([7])) == 7)
+precondition((try? windowList(Optional<[Int]>.none)) == nil)
+precondition((try? windowList([Int]())) == [])
+precondition((try? windowList(Array(repeating: 1, count: 33))) == nil)
+// A completed search at the node limit is valid; one more node is not.
+func areaSearch(_ count: Int) throws -> [Int] {
+    try findAreas(Array(0..<count),role:{ $0 == 0 ? "AXWebArea" : "AXStaticText" },
+                  permitted:{ _ in true },children:{ _ in [] })
+}
+precondition((try? areaSearch(3000)) == [0])
+precondition((try? areaSearch(3001)) == nil)
+// Stop when the pending groups cannot fit in the remaining visits.
+var groupReads = 0
+let wideSearch = try? findAreas([0],role:{ _ in "AXGroup" },permitted:{ _ in false },children:{ _ in
+    groupReads += 1
+    return Array(repeating:0,count:512)
+})
+precondition(wideSearch == nil && groupReads == 6)
+do {
+    _ = try oneChrome([7,8])
+    preconditionFailure("Expected a second Chrome to be refused")
+} catch let error as PanelError {
+    precondition(error == .chromeCopies)
+    precondition(panelFailure(["--reload"], error).contains("Quit the extra one"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
+let missingBehind = panelFailure(["--behind","--reload"], PanelError.pageMissing)
+precondition(missingBehind.contains("No active Chrome tab") && missingBehind.contains("--open --reload") && missingBehind.contains("instead of `--behind --reload`"))
+let missingGrok = panelFailure(["--grok","--reload"], PanelError.pageMissing)
+precondition(missingGrok.contains("https://grok.com/dashboard/usage"))
+precondition(missingGrok.contains("insert `--open` immediately before `--reload`"))
+precondition(missingGrok.contains("add `--open-usage` to the same `--refresh` command"))
 precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))
+for provider in ["openai", "anthropic"] {
+    let message = panelFailure(["--grant",provider,"--reload"], PanelError.unavailable)
+    precondition(message.contains("Two credits that end at the same time") && message.contains("dashboard.py --help") && message.contains("spool observe"))
+}
 // Refresh and open polling compile the tab-lookup AppleScript once per session.
 func descriptor(_ items: [NSAppleEventDescriptor]) -> NSAppleEventDescriptor {
     let list = NSAppleEventDescriptor.list()
@@ -507,6 +559,75 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
+// Permission failures, extra Chrome copies and too many windows stop polling at once.
+for fatal in [PanelError.chromeCopies, .tooManyWindows, .accessibility, .automation] {
+    var refreshReads = 0, refreshLookups = 0, refreshPauses = 0
+    do {
+        _ = try refreshed(selected: {
+            refreshLookups += 1
+            return tab
+        }, prior: { _ in old }, reload: { _ in true }, read: { (_: String) throws -> Screen? in
+            refreshReads += 1
+            throw fatal
+        }, pause: {
+            refreshPauses += 1
+            return true
+        })
+        preconditionFailure("Expected fatal error from refresh read")
+    } catch let error as PanelError {
+        precondition(error == fatal && refreshReads == 1 && refreshLookups == 3 && refreshPauses == 0)
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+    var refreshConfirmLookups = 0, refreshConfirmPauses = 0
+    do {
+        _ = try refreshed(selected: {
+            refreshConfirmLookups += 1
+            if refreshConfirmLookups == 4 { throw fatal }
+            return tab
+        }, prior: { _ in old }, reload: { _ in true }, read: { _ in fresh }, pause: {
+            refreshConfirmPauses += 1
+            return true
+        })
+        preconditionFailure("Expected fatal error on refresh confirmation")
+    } catch let error as PanelError {
+        precondition(error == fatal && refreshConfirmLookups == 4 && refreshConfirmPauses == 0)
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+    var openReads = 0, openFatalLookups = 0, openFatalPauses = 0
+    do {
+        _ = try opened(target: grokTab, lookup: {
+            openFatalLookups += 1
+            return grokTab
+        }, read: { (_: String) throws -> Screen? in
+            openReads += 1
+            throw fatal
+        }, pause: {
+            openFatalPauses += 1
+        })
+        preconditionFailure("Expected fatal error from open read")
+    } catch let error as PanelError {
+        precondition(error == fatal && openReads == 1 && openFatalLookups == 1 && openFatalPauses == 1)
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+    var openConfirmLookups = 0, openConfirmPauses = 0
+    do {
+        _ = try opened(target: grokTab, lookup: {
+            openConfirmLookups += 1
+            if openConfirmLookups == 2 { throw fatal }
+            return grokTab
+        }, read: { _ in fresh }, pause: {
+            openConfirmPauses += 1
+        })
+        preconditionFailure("Expected fatal error on open confirmation")
+    } catch let error as PanelError {
+        precondition(error == fatal && openConfirmLookups == 2 && openConfirmPauses == 1)
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+}
 print("ok")
 """
 
@@ -522,6 +643,15 @@ let label = try readPanelAccount()
 precondition(label == "Example Plan")
 func account(_ text: String) -> String? { try? panelAccount(Data(text.utf8)) }
 precondition(account(#"{"account":"Example Plan"}"#) == label)
+do {
+    _ = try panelAccount(Data(#"{"account":"Example  Plan"}"#.utf8))
+    preconditionFailure("Expected account input error for repeated spaces")
+} catch let error as PanelError {
+    precondition(error == .accountInput)
+    let message = panelFailure(["--grok","--reload"], error)
+    precondition(message.contains("128 UTF-8 bytes") && message.contains("repeated spaces"))
+    precondition(message.contains("2048 bytes") && message.contains("whitespace outside the account name"))
+}
 precondition(account(#" { "account" : "Demo \"α\"" } "#) == "Demo \"α\"")
 for invalid in [
     "", "{}", #"{"account":""}"#, #"{"account":"  "}"#, #"{"account":"bad  label"}"#,
@@ -609,6 +739,9 @@ editor.fields["AXValue"] = "PRIVATE"
 let credits = Node("AXGroup","AXLandmarkRegion",[Node("AXLevelIndicator","AXMeter"), Node("AXStaticText")])
 credits.fields["AXTitle"] = "API credits"
 credits.items.forEach { $0.fields["AXValue"] = "PRIVATE" }
+let privateCredit = Node("AXGroup")
+privateCredit.fields["AXRole"] = "PRIVATE"
+credits.items.append(privateCredit)
 let unrelated = Node("AXButton")
 unrelated.fields["AXTitle"] = "PRIVATE"
 let area = Node("AXWebArea","",[nav,main,credits,editor,unrelated])
@@ -621,6 +754,17 @@ func result(_ expected: String = label) -> [[String]]? {
 let captured = try result().unwrap()
 let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
+var titleReads = 0, barRoleReads = 0, barBusyReads = 0, barNameReads = 0
+let counted = try grokRows(area,account:label,field:{ node, key in
+    if key == "AXTitle" { titleReads += 1 }
+    if node === bar && key == "AXRole" { barRoleReads += 1 }
+    if node === bar && key == kAXElementBusyAttribute { barBusyReads += 1 }
+    if node === bar && ["AXDescription","AXTitle"].contains(key) { barNameReads += 1 }
+    return node.field(key)
+},descend:{ $0.items })
+// Check the meter title for a conflicting name too.
+precondition(counted.rows == expected && titleReads == 4)
+precondition(barRoleReads == 1 && barBusyReads == 1 && barNameReads == 2)
 precondition(result() == expected && result("Other") == nil)
 let precomposed = "Caf\u{E9} Plan"
 let decomposed = "Cafe\u{301} Plan"
@@ -634,6 +778,7 @@ do {
     precondition(error == .accountMismatch)
     let message = panelFailure(["--grok","--reload"], error)
     precondition(message.contains("exactly one account button") && message.contains("browser.json") && message.contains(url) && !message.contains("Other"))
+    precondition(message.contains("Unicode form") && message.contains("copy the button text"))
 } catch {
     preconditionFailure("Unexpected error")
 }
@@ -650,6 +795,10 @@ do {
 }
 nav.items.removeLast()
 precondition(result() == expected)
+duplicateAccount.fields["AXDescription"] = "Other Plan"
+nav.items.append(duplicateAccount)
+precondition(result() == nil)
+nav.items.removeLast()
 button.fields["AXRole"] = "AXButton"
 nav.fields["AXRole"] = "AXLandmarkNavigation"
 panel.fields["AXRole"] = "AXLandmarkRegion"
@@ -665,12 +814,19 @@ func invalid(_ node: Node, _ field: String, _ values: [String?]) {
 }
 invalid(button,"AXRole",["AXLink","AXTextField"])
 invalid(button,"AXTitle",[nil,"example plan","Example Plan extra"])
+invalid(button,"AXDescription",["Other Plan"])
+button.fields["AXDescription"] = label
+precondition(result() == expected)
+invalid(button,"AXTitle",["Other Plan"])
+button.fields["AXDescription"] = nil
 invalid(nav,"AXRole",["AXScrollArea"])
 invalid(panel,"AXRole",["AXScrollArea"])
 invalid(panel,"AXDescription",["API usage",nil])
+invalid(panel,"AXTitle",["API usage"])
 invalid(bar,"AXRole",["AXProgressIndicator","AXSlider"])
 invalid(bar,"AXSubrole",["AXProgressIndicator",nil])
 invalid(bar,"AXDescription",["Used",nil])
+invalid(bar,"AXTitle",["API credits"])
 invalid(bar,"AXValue",["1","2% used",nil])
 invalid(bar,"AXValueDescription",["1","2% used",nil])
 for node in [area,main,nav,button,panel,bar,reset] { invalid(node,kAXElementBusyAttribute,["busy"]) }
@@ -691,8 +847,35 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
-button.fields["AXTitle"] = label
 button.fields[kAXElementBusyAttribute] = nil
+bar.fields[kAXElementBusyAttribute] = "busy"
+do {
+    _ = try grokRows(area,account:label,field:{ $0.field($1) },descend:{ $0.items })
+    preconditionFailure("Expected unavailable for busy meter")
+} catch let error as PanelError {
+    precondition(error == .unavailable)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+bar.fields[kAXElementBusyAttribute] = nil
+let busySpinner = Node("AXProgressIndicator")
+busySpinner.fields[kAXElementBusyAttribute] = "busy"
+panel.items.append(busySpinner)
+do {
+    _ = try grokRows(area,account:label,field:{ $0.field($1) },descend:{ $0.items })
+    preconditionFailure("Expected unavailable for busy progress indicator")
+} catch let error as PanelError {
+    precondition(error == .unavailable)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+panel.items.removeLast()
+button.fields["AXTitle"] = label
+main.items.append(busySpinner)
+precondition(result() == nil)
+busySpinner.fields[kAXElementBusyAttribute] = nil
+precondition(result() == expected)
+main.items.removeLast()
 let busyText = Node("AXStaticText")
 busyText.fields["AXValue"] = "Loading"
 busyText.fields[kAXElementBusyAttribute] = "busy"
@@ -845,12 +1028,65 @@ precondition(comparisons.value == 496)
 comparisons.value = 0
 precondition(allDistinct(distinct) && comparisons.value < 49)
 precondition(!allDistinct(distinct + [distinct[0]]))
-var headerReads = 0
-let counted = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ node, key in
+var controlCache = [String:Bool](), controlChecks = 0
+for value in Array(repeating:"Active",count:100) + Array(repeating:"Trial\u{200B}",count:100) {
+    let found = hasControls(value,cache:&controlCache) { value, pattern in
+        controlChecks += 1
+        return matches(value,pattern)
+    }
+    precondition(found == (value == "Trial\u{200B}"))
+}
+precondition(controlChecks == 2)
+var paginationCache = [String:Bool](), paginationChecks = 0, normalizations = 0
+for name in Array(repeating:" Export  CSV ",count:100) + Array(repeating:" Next\npage ",count:100) {
+    let found = pagination(name,cache:&paginationCache,normalize:{ value in
+        normalizations += 1
+        return text(value).lowercased()
+    }) { value, pattern in
+        paginationChecks += 1
+        return matches(value,pattern)
+    }
+    precondition(found == (name == " Next\npage "))
+}
+precondition(paginationChecks == 2 && normalizations == 2)
+var headerReads = 0, headerValueReads = 0, headerRoleReads = 0, rowCountReads = [String:Int]()
+var headingRoleReads = 0
+let counted = try grantRows(area,site:site,account:label,field:{ node, key in
+    if node === headers.items[0] && key == "AXRole" { headerRoleReads += 1 }
+    if node === headers.items[0].items[0] && key == "AXValue" { headerValueReads += 1 }
+    if key == "AXRole" && (node === headers.items[0].items[0] || node === invoices.items[0].items[0].items[0]) { headingRoleReads += 1 }
+    if node === table && ["AXRowCount","AXARIARowCount"].contains(key) {
+        rowCountReads[key,default:0] += 1
+        return String(table.items.count)
+    }
+    return node.field(key)
+},list:{ node, key in
     if node === headers.items[0] && key == "AXChildren" { headerReads += 1 }
     return node.nodes(key)
 })
-precondition(counted.rows == expected && headerReads == 1)
+precondition(counted.rows == expected && headerReads == 1 && headerValueReads == 1 && headerRoleReads == 1)
+precondition(rowCountReads == ["AXRowCount":1,"AXARIARowCount":1])
+precondition(headingRoleReads == 2)
+let originalRows = table.items
+let repeatName = openAI ? "Active" : "Trial"
+let repeatedRows = (1...30).map { day in
+    let expires = "Mar " + String(day) + ", 2030"
+    return row(openAI ? ["Jan 1, 2030","Active","$1.00 / $2.00",expires] :
+                        ["Trial","$1.00 of $2.00","API",expires,"Jan 1, 2030"])
+}
+table.items.append(contentsOf:repeatedRows)
+table.visible = table.items
+var repeatedNormalizations = 0, repeatedChecks = 0
+let repeatedReading = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ $0.nodes($1) },normalize:{ value in
+    if value == repeatName { repeatedNormalizations += 1 }
+    return text(value)
+},matching:{ value, pattern in
+    if value == repeatName.lowercased() { repeatedChecks += 1 }
+    return matches(value,pattern)
+})
+precondition(repeatedReading.rows.count == 32 && repeatedNormalizations == 1 && repeatedChecks == 1)
+table.items = originalRows
+table.visible = table.items
 precondition(capture() == expected && capture("Other") == nil)
 do {
     _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })
@@ -876,6 +1112,12 @@ area.items.removeLast()
 precondition(capture() == expected)
 button.fields["AXDescription"] = nil
 precondition(capture() == expected)
+let composedAccount = "Caf\u{E9} Org"
+button.fields["AXTitle"] = composedAccount
+button.fields["AXDescription"] = "Cafe\u{301} Org"
+precondition(capture(composedAccount) == nil)
+button.fields["AXTitle"] = label
+button.fields["AXDescription"] = nil
 func invalid(_ node: Node, _ key: String, _ values: [String?]) {
     let old = node.fields[key]
     for value in values {
@@ -895,11 +1137,15 @@ invalid(active,"AXARIARowIndex",["6"])
 invalid(active,"AXRole",["AXGroup"])
 invalid(active.items[0],"AXRole",["AXButton"])
 invalid(active.items[0],"AXRowIndexRange",["0","2"])
+invalid(active.items[0],"AXARIARowIndex",["1","3"])
 invalid(headers.items[1],"AXColumnIndexRange",["0","3"])
 var single = CFRange(location:3,length:1), merged = CFRange(location:3,length:2)
 precondition(grantField(AXValueCreate(.cfRange,&single),"AXColumnIndexRange") == "3")
 precondition(grantField(AXValueCreate(.cfRange,&merged),"AXRowIndexRange") == "invalid")
 precondition(grantField(NSNumber(value:3),"AXTitle") == nil)
+precondition(grantField(kCFBooleanTrue,"AXRowCount") == "invalid")
+precondition(grantField(kCFBooleanFalse,"AXRowCount") == "invalid")
+precondition(grantField(NSNumber(value:3),"AXRowCount") == "3")
 invalid(active.items[0].items[0],"AXValue",["Loading…","...",String(repeating:"a",count:257),"Trial\u{200B}"])
 let expiry = active.items[3].items[0]
 invalid(expiry,"AXValue",["-","Feb 30…","tomorrow","Feb 1, 2030, 9:45 AM GMT+","Feb 1, 2030, 9:45 AM +1"])
@@ -923,7 +1169,10 @@ precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
 precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
 let prev = Node("AXButton")
 prev.fields["AXDescription"] = " Prev "
-for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
+for extra in [table,button,Node("AXTable",[row([openAI ? "Received" : "Name"])]),
+              Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
+              Node("AXButton",[],"Next 10 rows"),Node("AXButton",[],"Previous 10 rows"),
+              Node("AXButton",[],"Next 10 results"),Node("AXButton",[],"Previous 10 results"),
               Node("AXLandmarkNavigation",[],"Pagination"),Node("AXPopUpButton",[],"Filters"),
               Node("AXButton",[],"Show 5 more"),Node("AXButton",[]," Next "),
               Node("AXButton",[],"Next\npage"),Node("AXLink",[],"Show  5\u{00A0}more"),
@@ -935,12 +1184,36 @@ for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Sho
 main.items.append(Node("AXButton",[]," Export  CSV "))
 precondition(capture() == expected)
 main.items.removeLast()
+let combo = Node("AXComboBox")
+combo.unreadable = true
+main.items.append(combo)
+precondition(capture() == nil)
+main.items.removeLast()
+for pageControl in [Node("AXButton",[],"First"),Node("AXButton",[],"Last")] {
+    main.items.append(pageControl)
+    precondition(capture() == nil)
+    main.items.removeLast()
+}
 for extra in [Node("AXTextField"),Node("AXButton"),Node("AXProgressIndicator"),leaf("extra")] {
     active.items[0].items.append(extra)
     precondition(capture() == nil)
     active.items[0].items.removeLast()
 }
 let original = money.items
+let oversized = (0..<128).map { _ in leaf("$1") }
+money.items = oversized
+var oversizedReads = 0
+do {
+    _ = try grantRows(area,site:site,account:label,field:{ node, key in
+        if key == "AXValue" && oversized.contains(node) { oversizedReads += 1 }
+        return node.field(key)
+    },list:{ $0.nodes($1) })
+    preconditionFailure("Expected oversized balance rejection")
+} catch let error as PanelError {
+    precondition(error == .unavailable && oversizedReads == 0)
+} catch {
+    preconditionFailure("Unexpected error")
+}
 for bad in ["$31|$30","$0|$0","$2.3|$30","$2,00|$30","USD 1|$30","$12|$30|$40"] {
     money.items = [leaf(bad.replacingOccurrences(of:"|",with:openAI ? " / " : " of "))]
     precondition(capture() == nil)
@@ -970,6 +1243,9 @@ func grantError(_ name: String = label) -> PanelError? {
         preconditionFailure("Unexpected error")
     }
 }
+button.fields["AXTitle"] = "Filters"
+precondition(grantError("Filters") == .partialGrants)
+button.fields["AXTitle"] = label
 main.items.append(Node("AXPopUpButton",[],"Filters"))
 precondition(grantError() == .partialGrants)
 precondition(grantError("Other") == .accountMismatch)
@@ -1000,10 +1276,18 @@ table.fields["AXRowCount"] = nil
 table.items = [headers]+Array(repeating:active,count:33)
 precondition(grantError() == .partialGrants)
 table.items = [headers]
+table.fields["AXRowCount"] = "14"
+precondition(grantError() == .partialGrants)
+table.fields["AXRowCount"] = nil
 precondition(grantError() == .unavailable)
 table.items = complete
 precondition(capture() == expected)
 // Busy controls are still loading, not an account mismatch or a complete page.
+let busyProgress = Node("AXProgressIndicator")
+busyProgress.fields[kAXElementBusyAttribute] = "busy"
+main.items.append(busyProgress)
+precondition(grantError() == .unavailable)
+main.items.removeLast()
 let busyControl = Node("AXButton")
 busyControl.fields[kAXElementBusyAttribute] = "busy"
 main.items.append(busyControl)
@@ -1017,8 +1301,14 @@ main.items.removeLast()
 button.fields["AXTitle"] = ""
 button.fields[kAXElementBusyAttribute] = "busy"
 precondition(grantError() == .unavailable)
-button.fields["AXTitle"] = label
 button.fields[kAXElementBusyAttribute] = nil
+table.fields[kAXElementBusyAttribute] = "busy"
+precondition(grantError() == .unavailable)
+button.fields["AXTitle"] = label
+main.items.append(Node("AXPopUpButton",[],"Filters"))
+precondition(grantError() == .unavailable)
+main.items.removeLast()
+table.fields[kAXElementBusyAttribute] = nil
 if !openAI {
     info.fields[kAXElementBusyAttribute] = "busy"
     precondition(grantError() == .unavailable)
@@ -1038,6 +1328,19 @@ if openAI {
     table.items.removeLast()
     precondition(capture() == expected)
 }
+// A landmark or toolbar is asked once whether it is busy.
+let marks = [Node("AXToolbar"),Node("AXGroup"),Node("AXGroup")]
+marks[1].fields["AXSubrole"] = "AXLandmarkNavigation"
+marks[2].fields["AXSubrole"] = "AXLandmarkRegion"
+main.items.append(contentsOf:marks)
+var markReads = 0
+let marked = try grantRows(area,site:site,account:label,field:{ node, key in
+    if key == kAXElementBusyAttribute && marks.contains(node) { markReads += 1 }
+    return node.field(key)
+},list:{ $0.nodes($1) })
+precondition(marked.rows == expected && markReads == marks.count)
+for mark in marks { invalid(mark,kAXElementBusyAttribute,["busy"]) }
+main.items.removeLast(marks.count)
 let result = try panelData(try capture().unwrap())
 precondition((try? panelData([[String(repeating:"a",count:8192)]])) == nil)
 FileHandle.standardOutput.write(result)
@@ -1050,9 +1353,13 @@ CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 var onPress: (() -> Void)? = nil
+var moveConfirm = false
+var renameConfirm = false
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
-var attrReads = 0, areaCalls = 0
+var attrReads = 0, areaCalls = 0, urlReads = 0
+var navigateOnAreaCall = 0
+var busyReads = [AXUIElement:Int](), slowPolls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
     if pressed.count > 1 { return }
@@ -1063,15 +1370,37 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
 }
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     attrReads += 1
+    if key == "AXURL" { urlReads += 1 }
     if key == "AXRole" { reads[node,default:0] += 1 }
+    if key == kAXElementBusyAttribute, let left = busyReads[node], left > 0 {
+        busyReads[node] = left - 1
+        return kCFBooleanTrue
+    }
     if key == "AXSubrole" { subroleReads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
-    if key == "AXValue" { valueReads[node,default:0] += 1 }
+    if key == "AXValue" {
+        valueReads[node,default:0] += 1
+        if moveConfirm && fields[node]?["AXTitle"] as? String == "Reset for free" {
+            fields[node]!["AXParent"] = page
+        }
+    }
     if key == "AXDescription" || key == "AXTitle" { nameReads += 1 }
     if key == "AXParent" { parentReads[node,default:0] += 1 }
+    if renameConfirm && key == "AXParent" && fields[node]?["AXTitle"] as? String == "Reset for free" {
+        fields[node]!["AXTitle"] = "Buy credits"
+    }
     return fields[node]?[key] as CFTypeRef?
 }
-func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { areaCalls += 1; return [page] + extraPages }
+var windowRoot: AXUIElement? = nil
+func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
+    areaCalls += 1
+    if areaCalls == navigateOnAreaCall { fields[page]!["AXURL"] = URL(string:"https://example.com")! }
+    if let windowRoot = windowRoot {
+        guard role(windowRoot) == "AXWindow" else { return [] }
+        return try children(windowRoot).filter { role($0) == "AXWebArea" && permitted($0,site:site) }
+    }
+    return [page] + extraPages
+}
 
 func node(_ role: String, _ values: [String:Any] = [:], _ items: [AXUIElement] = []) -> AXUIElement {
     let me = AXUIElementCreateApplication(900_001 + pid_t(fields.count))
@@ -1096,12 +1425,42 @@ func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
     page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[main])
     return (try? View(at:UsageSite.claude.urls[0]))?.rows.sorted { $0[0] > $1[0] }
 }
+var patternCache = [String:NSRegularExpression](), patternCompiles = 0
+for value in Array(repeating:"Resets Friday 6:00 PM",count:100) {
+    precondition(regexMatches(value,#"^Resets [A-Za-z]+ [0-9]+:[0-9]+ [AP]M$"#,cache:&patternCache) { pattern in
+        patternCompiles += 1
+        return try NSRegularExpression(pattern:pattern)
+    })
+}
+precondition(patternCompiles == 1)
+precondition(!regexMatches("other",#"^Resets [A-Za-z]+ [0-9]+:[0-9]+ [AP]M$"#,cache:&patternCache))
+precondition(!regexMatches("anything","[",cache:&patternCache))
+var resetChecks = 0
+let resetCandidates = Array(repeating:"Unrelated label",count:100) + ["Resets Friday 6:00 PM"]
+let foundResets = resetLabels(resetCandidates) { value, pattern in
+    resetChecks += 1
+    return matches(value,pattern)
+}
+precondition(foundResets == ["Resets Friday 6:00 PM"] && resetChecks == 1)
+resetChecks = 0
+let repeatedResets = Array(repeating:"Resets Friday 6:00 PM",count:100)
+let repeatedFound = resetLabels(repeatedResets) { value, pattern in
+    resetChecks += 1
+    return matches(value,pattern)
+}
+precondition(repeatedFound == repeatedResets && resetChecks == 1)
+precondition(resetLabels(["Resets tomorrow", "Resets at 19:08 AM", "Resets at 9:99 AM", "Resets at 9:08 AM"]) == ["Resets at 9:08 AM"])
+precondition(resetLabels(["Resets Funday 6:00 PM", "Resets Monday 6:00 PM", "Resets Thu 6:00 PM"]) == ["Resets Monday 6:00 PM", "Resets Thu 6:00 PM"])
 let week = ["This week","70% used","Resets Friday 6:00 PM"]
 let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
 let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]
 nameReads = 0
 precondition(rows([day,credit,week]) == [week,credit,day])
-precondition(nameReads == 7)
+precondition(nameReads == 8)
+let conflictingCard = card(week[0],week[1],week[2])
+let conflictingBar = try children(conflictingCard)[0]
+fields[conflictingBar]!["AXTitle"] = credit[0]
+precondition(rows([],[conflictingCard]) == nil)
 childReads = [:]
 valueReads = [:]
 let deepWeek = deepCard(week[0],week[1],week[2])
@@ -1120,23 +1479,39 @@ let crowded = node("AXGroup",[:],[node("AXGroup",[:],[card(week[0],week[1],"")])
                                   node("AXLevelIndicator"),node("AXStaticText",["AXValue":week[2]])])
 precondition(rows([],[crowded]) == nil)
 precondition(rows([week,[credit[0],"Unlimited",credit[2]]]) == [week,[credit[0],"",credit[2]]])
-for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week","",week[2]]] {
+precondition(rows([week,[day[0],"Unlimited",day[2]]]) == nil)
+// An unreadable week cannot be rescued by any of its reset labels.
+let unreadableWeek = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":week[0],"AXValueDescription":"Unlimited"])
+let resetNotes = (0..<100).map { _ in node("AXStaticText",["AXValue":week[2]]) }
+let unreadableCard = node("AXGroup",[:],[unreadableWeek] + resetNotes)
+valueReads = [:]
+precondition(rows([],[unreadableCard]) == nil)
+precondition(valueReads.values.reduce(0,+) == 0)
+for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week","",week[2]],["This week","1..2% used",week[2]]] {
     precondition(rows([bad,credit,day]) == nil)
 }
 for fable in [["Fable","5% used",""],["Fable","",week[2]]] { precondition(rows([week,fable]) == nil) }
 precondition(rows([week,["Extra usage","2% used",""]]) == [week])
 precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
+// Two identical meters already make the whole reading ambiguous.
+valueReads = [:]
+precondition(rows(Array(repeating:week,count:32)) == nil)
+precondition(valueReads.values.reduce(0,+) == 6)
 let fable = ["Fable","5% used",week[2]]
 precondition(rows([week,fable]) == [week,fable])
 precondition(rows([week,fable,fable]) == nil)
 // A confirmation inside Usage covers it like one beside it.
 let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
 precondition(rows([week],[confirmation]) == nil && (try? View()) == nil)
+let coveredList = node("AXList",[:],[confirmation])
+precondition(rows([week],[coveredList]) == nil && (try? View()) == nil)
 for covering in [node("AXSheet"),node("AXDialog"),node("AXApplicationDialog"),
                  node("AXApplicationAlertDialog"),node("AXGroup",["AXSubrole":"AXSheet"])] {
     precondition(rows([week],[covering]) == nil && (try? View()) == nil)
 }
 precondition(rows([week]) == [week])
+urlReads = 0
+precondition((try? View(at:UsageSite.claude.urls[0])) != nil && urlReads == 3)
 let sheet = node("AXSheet")
 fields[page]!["AXChildren"] = try children(page) + [sheet]
 fields[sheet]!["AXParent"] = page
@@ -1170,6 +1545,25 @@ page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[deepMai
 parentReads = [:]
 precondition((try? View())?.rows == [week])
 precondition(parentReads.values.reduce(0,+) == 0)
+let boundary = node("AXGroup",[:],(0..<4).map { _ in
+    node("AXGroup",[:],(0..<449).map { _ in node("AXStaticText") })
+})
+precondition((try? descendants(boundary).count) == 1800)
+let insideRoot = node("AXGroup")
+let insideItems = (0..<1801).map { _ in node("AXStaticText") }
+precondition((try? inside(insideRoot,[insideRoot:Array(insideItems.prefix(1800))]).count) == 1800)
+precondition((try? inside(insideRoot,[insideRoot:insideItems])) == nil)
+// Stop as soon as the pending nodes cannot fit in the remaining budget.
+var oversized = [AXUIElement]()
+for _ in 0..<4 {
+    let leaves = (0..<450).map { _ in node("AXStaticText") }
+    oversized = [node("AXGroup",[:],leaves + oversized)]
+}
+let oversizedRoot = node("AXGroup",[:],oversized)
+clearSnapshot()
+reads = [:]
+precondition((try? descendants(oversizedRoot)) == nil)
+precondition(reads.values.reduce(0,+) == 4)
 // Never enumerate chats, forms, input fields or nested web areas on Claude.
 let chat = node("AXStaticText",["AXValue":"Secret chat"])
 let chatList = node("AXList",[:],[chat])
@@ -1265,11 +1659,31 @@ let titledBanner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"2
     node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST."])])
 let extraSections = (0..<12).map { _ in node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Other"]) }
 precondition(rows([week],[titledOffer,titledBanner]+extraSections) == [week])
+var captureCache = [String:NSRegularExpression](), captureCompiles = 0
+let capturePattern = #"^As a holiday gift"#
+for _ in 0..<10 {
+    _ = try cachedRegex(capturePattern,cache:&captureCache) { pattern in
+        captureCompiles += 1
+        return try NSRegularExpression(pattern:pattern)
+    }
+}
+precondition(captureCompiles == 1)
+knownPatterns.removeAll()
+_ = try View()
+let promoPatterns = knownPatterns.count
+_ = try View()
+precondition(promoPatterns == 4 && knownPatterns.count == promoPatterns)
 nameReads = 0
 let sectionView = try View()
 precondition(sectionView.expiration == "Dec 25, 2:59 AM EST" && sectionView.boost == "Jan 3, 4 PM PT" && sectionView.deadline == "Dec 25, 2:59 AM EST" && sectionView.buttons == [sectionReset])
-precondition(nameReads == 4 + 2 * (extraSections.count + 2))
+precondition(nameReads == 5 + 2 * (extraSections.count + 2))
+for conflict in [node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset","AXTitle":"Other"]),
+                 node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset","AXTitle":"Other"]),
+                 node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset","AXTitle":"2x usage and a free reset"])] {
+    precondition(rows([week],[conflict]) == nil)
+}
 precondition(rows([week],[titledOffer,node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"])]) == nil)
+precondition(rows([week],[titledOffer,titledBanner,node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset"])]) == nil)
 // Confirm a free reset only if everything in its confirmation was read.
 let deadline = Int(Date().timeIntervalSince1970) + 86400
 let format = DateFormatter()
@@ -1287,21 +1701,54 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     modal = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog","AXTitle":title],
                  [node("AXStaticText",["AXValue":"Use your weekly reset?"]),branch] + extra)
     guard let view = try? View() else { return false }
+    busyReads[modal] = slowPolls
     pressed = []
     parentReads = [:]
     valueReads = [:]
+    subroleReads = [:]
+    nameReads = 0
     let done = (try? redeem(view,deadline:deadline,remaining:0)) != nil
     precondition(pressed == (done ? [reset,confirm] : [reset]))
-    precondition(parentReads.values.reduce(0,+) == 0)
+    precondition(!done || parentReads.values.reduce(0,+) > 0)
     precondition(valueReads.values.allSatisfy { $0 <= 1 })
+    precondition(!done || subroleReads[branch,default:0] == 1)
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+renameConfirm = true
+precondition(!confirms([]))
+renameConfirm = false
+moveConfirm = true
+precondition(!confirms([]))
+moveConfirm = false
+precondition(!confirms([node("AXButton",["AXTitle":"Cancel","AXDescription":"Close"])]))
+// Confirmation button checks reuse cached names from the modal scan.
+let extraCancels = (0..<9).map { _ in node("AXButton",["AXTitle":"Cancel"]) } + [node("AXButton",["AXDescription":"Close"])]
+precondition(confirms(extraCancels) && nameReads == 56)
+// Finding the confirmation does not walk it; the verification does.
+let counted = node("AXGroup",[:],[node("AXStaticText",["AXValue":"Once"])])
+childReads = [:]
+precondition(confirms([counted]) && childReads[counted] == 1)
+precondition(childReads[modal] == 1)
+let unread = node("AXGroup")
+fields[unread]!["AXChildren"] = "unread"
+precondition(!confirms([unread]))
+// A confirmation that is still loading is read again, never confirmed while busy.
+slowPolls = 2
+precondition(confirms([]))
+slowPolls = 100
+precondition(!confirms([]))
+slowPolls = 0
 precondition(!confirms([node("AXStaticText",["AXValue":"Loading",kAXElementBusyAttribute:true])]))
+precondition(!confirms([node("AXImage",["AXDescription":String(repeating:"x",count:1500)])]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
 precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
+let privateText = node("AXStaticText",["AXValue":"Private account details"])
+let privateForm = node("AXGroup",["AXSubrole":"AXLandmarkForm"],[privateText])
+precondition(!confirms([privateForm]))
+precondition(valueReads[privateText] == nil)
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
@@ -1328,6 +1775,19 @@ func redeemSetup(_ others: [AXUIElement]) throws -> (View, AXUIElement) {
     precondition(rows([["This week","100% used",week[2]]],[offer] + others) != nil)
     return (try View(), reset)
 }
+let (movedView, movedReset) = try redeemSetup([])
+fields[movedReset]!["AXParent"] = page
+pressed = []
+precondition((try? redeem(movedView,deadline:deadline,remaining:0)) == nil && pressed.isEmpty)
+let straySlot = node("AXGroup")
+let (strayView, strayReset) = try redeemSetup([straySlot])
+fields[strayReset]!["AXParent"] = straySlot
+pressed = []
+precondition((try? redeem(strayView,deadline:deadline,remaining:0)) == nil && pressed.isEmpty)
+let (conflictingView, conflictingReset) = try redeemSetup([])
+fields[conflictingReset]!["AXTitle"] = "Buy credits"
+pressed = []
+precondition((try? redeem(conflictingView,deadline:deadline,remaining:0)) == nil && pressed.isEmpty)
 let (renamedView, renamedReset) = try redeemSetup([])
 fields[renamedReset]!["AXDescription"] = "Buy credits"
 pressed = []
@@ -1352,7 +1812,7 @@ onPress = {
 pressed = []
 parentReads = [:]
 precondition((try? redeem(reusedView,deadline:deadline,remaining:0)) != nil)
-precondition(pressed == [reusedReset, reusedConfirm] && parentReads.values.reduce(0,+) == 0)
+precondition(pressed == [reusedReset, reusedConfirm] && parentReads.values.reduce(0,+) > 0)
 let morphedChild = node("AXGroup")
 let morphedConfirm = node("AXButton",["AXTitle":"Reset for free"])
 let morphedSlot = node("AXGroup",[:],[morphedChild])
@@ -1504,6 +1964,14 @@ let refreshedGrok = try refreshed(selected:{ grokTab }, prior:{ _ in
     return try? accountReading(.grok,"Example Plan",replacing:priorArea)
 }, pause:{ poll < 16 })
 precondition(poll == 12 && staleGrokReads == 0 && staleGrokAreas == 10)
+urlReads = 0
+precondition((try? accountReading(.grok,"Example Plan")) != nil)
+precondition(urlReads == 2)
+areaCalls = 0
+navigateOnAreaCall = 2
+precondition((try? accountReading(.grok,"Example Plan")) == nil)
+navigateOnAreaCall = 0
+fields[page]!["AXURL"] = URL(string:UsageSite.grok.urls[0])!
 precondition(String(data:refreshedGrok,encoding:.utf8) == #"[["weekly","2% used","Resets Dec 28, 2026 (UTC)"]]"#)
 do {
     _ = try opened(target:grokTab, lookup:{ grokTab }, read:{ _ in
@@ -1515,7 +1983,30 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
+let shellWindow = node("AXWindow",[:],[page])
+windowRoot = shellWindow
+precondition((try? accountReading(.grok,"Example Plan")) != nil)
+fields[shellWindow]!["AXRole"] = "AXStaticText"
+precondition((try? accountReading(.grok,"Example Plan")) == nil)
+windowRoot = nil
+// A role that could not be read once is read again by the next search.
+let lateWindow = node("",[:],[page])
+func lateSearch() -> [AXUIElement]? {
+    try? findAreas([lateWindow],role:role,permitted:{ permitted($0,site:.grok) },children:children)
+}
+precondition(lateSearch() == [])
+fields[lateWindow]!["AXRole"] = "AXWindow"
+precondition(lateSearch() == [page])
 _ = rows([week,credit,unused])
+let hiddenGroup = node("AXGroup")
+let visibleItems = try children(page)
+fields[page]!["AXChildren"] = visibleItems + [hiddenGroup]
+fields[hiddenGroup]!["AXParent"] = page
+fields[hiddenGroup]!["AXChildren"] = nil
+precondition((try? View()) == nil)
+fields[hiddenGroup]!["AXChildren"] = "unread"
+precondition((try? View()) == nil)
+fields[page]!["AXChildren"] = visibleItems
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """
 
@@ -1524,6 +2015,40 @@ FileHandle.standardOutput.write(try panelData(View().payload()))
 class ClaudePanel(unittest.TestCase):
     def run_fixture(self, code, *flags, data=b"", source=SOURCE):
         return together.swift(self, "SPOOL_RELOAD_TEST", source + "\n" + code, *flags, data=data)
+
+    def test_moved_reset_button_is_checked_again_before_press(self):
+        native = r"(?s)\nfunc attr\(.*?\n}\n"
+        code = r"""
+var fields = [AXUIElement:[String:Any]]()
+var parentReads = 0
+func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+    if key == "AXParent" { parentReads += 1 }
+    return fields[node]?[key] as CFTypeRef?
+}
+let area = AXUIElementCreateApplication(900100)
+let foreign = AXUIElementCreateApplication(900101)
+let button = AXUIElementCreateApplication(900102)
+fields[area] = ["AXRole":"AXWebArea","AXURL":URL(string:UsageSite.claude.urls[0])!]
+fields[foreign] = ["AXRole":"AXWebArea","AXURL":URL(string:"https://example.com")!]
+fields[button] = ["AXRole":"AXButton","AXEnabled":true,"AXParent":foreign]
+knownParents[button] = area
+ do {
+    try press(button,area)
+    preconditionFailure("Expected moved button to be refused")
+} catch {
+    precondition(parentReads > 0)
+}
+parentReads = 0
+let busyButton = AXUIElementCreateApplication(900103)
+fields[busyButton] = ["AXRole":"AXButton","AXEnabled":true,"AXParent":area,kAXElementBusyAttribute:true]
+do {
+    try press(busyButton,area)
+    preconditionFailure("Expected busy button to be refused")
+} catch {
+    precondition(parentReads == 0)
+}
+"""
+        self.run_fixture(code, source=re.sub(native, "\n", SOURCE))
 
     def test_exact_reload_and_racing_tabs_without_chrome(self):
         self.assertEqual(self.run_fixture(FIXTURE), b"ok\n")

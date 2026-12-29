@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import stat
 import sys
@@ -40,8 +41,11 @@ PLANS = {
 MAX_PERIOD = {"daily": 25 * 3600, "weekly": 169 * 3600}
 UNITS = {"day": 86400, "hour": 3600, "minute": 60}
 MAX_BYTES = 4096
+# Blank and byte order mark bytes may come before the byte that starts an object, the only input.
+JSON_LEADING = b" \t\r\n\xef\xbb\xbf"
+JSON_STARTS = b"{"
 USED_RE = re.compile(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used")
-RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)")
+RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,4}) (day|hour|minute)(s?)")
 
 
 class Failure(ValueError):
@@ -52,17 +56,23 @@ TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
 TOOLS_READY = False
+ERROR_MAPS = {}
+
 
 def error_map():
     process = sys.modules.get("subprocess")
-    # Missing or unconfigured Apple developer tools are named after a shim failure.
-    mapping = {FileNotFoundError: TOOLS_ERROR}
-    if process is not None:
-        mapping[process.CalledProcessError] = TOOLS_ERROR
-        # The tools check or Swift helper never finished, so the panel may be fine.
-        mapping[process.TimeoutExpired] = (
-            "No display reading. The macOS reader timed out. Try again."
-        )
+    mapping = ERROR_MAPS.get(process)
+    if mapping is None:
+        # Missing or unconfigured Apple developer tools are named after a shim failure.
+        mapping = {FileNotFoundError: TOOLS_ERROR}
+        if process is not None:
+            mapping[process.CalledProcessError] = TOOLS_ERROR
+            # The tools check or Swift helper never finished, so the panel may be fine.
+            mapping[process.TimeoutExpired] = (
+                "No display reading. The macOS reader timed out. "
+                "Try again or use an offline mode listed in --help."
+            )
+        ERROR_MAPS[process] = mapping
     return mapping
 
 
@@ -79,34 +89,27 @@ def regular_file(path):
         return None
     except OSError:
         return False
-    try:
-        folder = path.parent.lstat()
-    except OSError:
-        return False
     writable = stat.S_IWGRP | stat.S_IWOTH
     owners = (0, os.geteuid())
-    ancestor = os.path.dirname(os.path.realpath(path.parent))
-    while True:
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid not in owners
+        or info.st_mode & writable
+        or not os.access(path, os.R_OK)
+    ):
+        return False
+    for i, folder in enumerate(path.absolute().parents):
         try:
-            info_ancestor = os.stat(ancestor)
+            info = folder.lstat()
         except OSError:
             return False
-        if (not stat.S_ISDIR(info_ancestor.st_mode) or info_ancestor.st_uid not in owners
-                or (info_ancestor.st_mode & writable and not info_ancestor.st_mode & stat.S_ISVTX)):
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid not in owners
+            or (info.st_mode & writable and (i == 0 or not info.st_mode & stat.S_ISVTX))
+        ):
             return False
-        parent = os.path.dirname(ancestor)
-        if parent == ancestor:
-            break
-        ancestor = parent
-    return (
-        stat.S_ISREG(info.st_mode)
-        and stat.S_ISDIR(folder.st_mode)
-        and os.access(path, os.R_OK)
-        and info.st_uid in owners
-        and folder.st_uid in owners
-        and not (info.st_mode & writable)
-        and not (folder.st_mode & writable)
-    )
+    return True
 
 
 def read_rows():
@@ -127,35 +130,75 @@ def read_rows():
         start_new_session=True,
         **options,
     ) as child:
-        try:
-            code = child.wait(timeout=15)
-        except BaseException:
+        def stop():
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
+
+        try:
+            code = child.wait(timeout=15)
+        except BaseException:
+            stop()
             raise
-        if code == 0:
-            TOOLS_READY = True
-        elif not TOOLS_READY:
-            subprocess.run(
-                ["/usr/bin/xcode-select", "--print-path"],
-                stdout=subprocess.DEVNULL,
-                timeout=2,
-                check=True,
-                **options,
+        if code < 0:
+            raise Failure(
+                "No display reading. The macOS reader was terminated by a signal. "
+                "Try again or use an offline mode listed in --help."
             )
-            TOOLS_READY = True
+        if code != 0 and not TOOLS_READY:
+            try:
+                subprocess.run(
+                    ["/usr/bin/xcode-select", "--print-path"],
+                    stdout=subprocess.DEVNULL,
+                    timeout=2,
+                    check=True,
+                    **options,
+                )
+            except subprocess.CalledProcessError as error:
+                if error.returncode >= 0:
+                    raise
+                # A stopped check says nothing about whether the tools are installed.
+                raise Failure(
+                    "No display reading. The Apple developer tools check was terminated by a signal. "
+                    + TRY_OFFLINE
+                ) from None
+            except subprocess.TimeoutExpired:
+                raise Failure(
+                    "No display reading. The Apple developer tools check timed out. Try again."
+                ) from None
+            except FileNotFoundError:
+                raise
+            except OSError:
+                raise Failure(
+                    "No display reading. The Apple developer tools check could not start. "
+                    "Try again or use an offline mode listed in --help."
+                ) from None
+        TOOLS_READY = True
         require(code == 0)
         raw = b""
+        deadline = time.monotonic() + 15
         while len(raw) <= 512:
-            chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+            ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
+            if not ready:
+                stop()
+                raise subprocess.TimeoutExpired(child.args, 15)
+            try:
+                chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+            except OSError:
+                raise Failure(
+                    "No display reading. The macOS reader's output could not be read. Try again."
+                )
             if not chunk:
                 break
             raw += chunk
-    if len(raw) > 512:
-        # Oversized helper output is a desktop.swift problem, not a panel problem.
-        raise Failure("No display reading. desktop.swift printed more than 512 bytes.")
+        if len(raw) > 512:
+            stop()
+            # Oversized helper output is a desktop.swift problem, not a panel problem.
+            raise Failure(
+                "No display reading. desktop.swift printed more than 512 bytes. "
+                "Restore the original file or use an offline mode listed in --help."
+            )
     return json.loads(raw.decode("utf-8"))
 
 
@@ -165,6 +208,13 @@ def report(rows, now, plan=None):
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
         label, value, hint = row
+        if not all(isinstance(part, str) for part in row):
+            raise Failure(
+                "No display reading. desktop.swift printed a quota row with a nontext value. "
+                "Restore the original file or use an offline mode listed in --help."
+            )
+        # A failed lookup would carry unknown panel text in its KeyError.
+        require(label in LABELS)
         key = LABELS[label]
         require(key not in windows)
         match = USED_RE.fullmatch(value)
@@ -182,35 +232,81 @@ def report(rows, now, plan=None):
             "No display reading. The visible quota rows do not match the selected --plan. "
             "Check --plan or run without it."
         )
+    windows = {key: windows[key] for key in ("daily", "weekly") if key in windows}
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
+
+
+def reject_constant(value):
+    raise json.JSONDecodeError("Invalid JSON constant", value, 0)
 
 
 def unique(pairs):
     obj = {}
+    size = 0
+    setdefault = obj.setdefault
+    length = len
     for key, value in pairs:
-        if key in obj:
+        size += 1
+        setdefault(key, value)
+        if length(obj) != size:
             raise Failure(
                 "No reading. The input contains a duplicate key. "
                 "Remove it and send the included balance shown in --demo."
             )
-        obj[key] = value
     return obj
 
 
 def normalize(data, plan, now):
-    require(
-        isinstance(data, dict) and data.keys() == {"version", "plan", "observed_at", "included"}
-    )
-    require(type(data["version"]) is int and data["version"] == 1)
+    if not isinstance(data, dict):
+        raise Failure(
+            "No reading. The input must be a JSON object. "
+            "Send the included balance in the input format shown in --demo."
+        )
+    if data.get("demo") is True:
+        raise Failure(
+            "No reading. The input is a --demo example. "
+            "Send a fresh included balance in the input format shown in --demo."
+        )
+    if data.get("source") == "devin-desktop":
+        raise Failure(
+            "No reading. The input is a devin-desktop display report "
+            "with rounded reset times. Send exact Unix reset_at seconds "
+            "in the input format shown in --demo."
+        )
+    if "windows" in data and "included" not in data:
+        raise Failure(
+            "No reading. The input is already a normalized report. "
+            "Send a fresh included balance in the input format shown in --demo."
+        )
+    if data.keys() != {"version", "plan", "observed_at", "included"}:
+        raise Failure(
+            "No reading. The input must have exactly version, plan, observed_at "
+            "and included. Use the input format shown in --demo."
+        )
+    if type(data["version"]) is not int or data["version"] != 1:
+        raise Failure(
+            "No reading. The input version must be integer 1. "
+            "Use the input format shown in --demo."
+        )
     if data["plan"] != plan:
         raise Failure(
             f"No reading. The input plan does not match --plan {plan}. "
             "Pass the matching --plan or send a balance for that plan."
         )
     observed = data["observed_at"]
-    require(type(observed) is int)
+    if type(observed) is not int:
+        raise Failure(
+            "No reading. observed_at must be integer Unix seconds. "
+            "Use the input format shown in --demo."
+        )
     included = data["included"]
-    require(isinstance(included, dict) and included.keys() == PLANS[plan].keys())
+    periods = PLANS[plan]
+    require(isinstance(included, dict))
+    if included.keys() != periods.keys():
+        raise Failure(
+            f"No reading. The input included limits do not match --plan {plan}. "
+            "Send exactly the included periods shown in --demo."
+        )
     if not (0 < observed <= now and now - observed <= 30):
         # The demo clock is historical, so comparing with --demo cannot fix this.
         raise Failure(
@@ -219,12 +315,34 @@ def normalize(data, plan, now):
         )
     windows = {}
     ended = False
-    for period, name in PLANS[plan].items():
+    for period, name in periods.items():
         row = included[period]
-        require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
+        if not isinstance(row, dict) or row.keys() != {"remaining_bps", "reset_at"}:
+            raise Failure(
+                f"No reading. The {period} limit must be an object with exactly "
+                "remaining_bps and reset_at. Use the input format shown in --demo."
+            )
         remaining, reset = row["remaining_bps"], row["reset_at"]
-        require(type(remaining) is int and 0 <= remaining <= 10_000)
-        require(type(reset) is int and observed <= reset <= observed + MAX_PERIOD[period])
+        if type(remaining) is not int or not 0 <= remaining <= 10_000:
+            raise Failure(
+                f"No reading. The {period} remaining_bps must be an integer from 0 to 10000. "
+                "Send basis points, where 6300 means 63% remaining, as shown in --demo."
+            )
+        if type(reset) is not int:
+            raise Failure(
+                f"No reading. The {period} reset_at must be integer Unix seconds. "
+                "Send exact reset_at seconds in the input format shown in --demo."
+            )
+        if reset < observed:
+            raise Failure(
+                f"No reading. The {period} reset_at is earlier than observed_at. "
+                "Read the balance again and send exact Unix reset_at seconds."
+            )
+        if reset > observed + MAX_PERIOD[period]:
+            raise Failure(
+                f"No reading. The {period} reset_at is later than its quota period allows. "
+                "Send exact Unix reset_at seconds in the input format shown in --demo."
+            )
         ended = ended or reset <= now
         windows[name] = {"remaining_bps": remaining, "reset_at": reset}
     if ended:
@@ -238,6 +356,8 @@ DEMO_JSON = {}
 
 
 def demo(plan):
+    import copy
+
     cached = DEMOS.get(plan)
     if cached is not None:
         return cached
@@ -261,35 +381,107 @@ def main(argv):
     try:
         plan = None
         output = None
-        if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
-            output = __doc__
+        if argv[-1:] in (["--help"], ["-h"]):
+            # -OO strips the docstring, and a help request must still never read the panel.
+            output = __doc__ or "No help text under -OO. Run again without it."
         elif argv != ["devin"]:
             require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
             plan = argv[2]
         if output is not None:
             pass
-        elif len(argv) == 4:
+        elif sys.stdout is None:
+            # No report can be delivered, so launch no reader and consume no input.
+            output = ""
+        elif output is None and len(argv) == 4:
             message = "No reading. Check the plan and fresh included limits against --demo."
             if argv[3] == "--demo":
                 output = DEMO_JSON.get(plan)
                 if output is None:
-                    output = json.dumps(demo(plan), separators=(",", ":"))
-                    DEMO_JSON[plan] = output
+                    output = DEMO_JSON[plan] = json.dumps(demo(plan), separators=(",", ":"))
             elif argv[3] == "--stdin":
+                import threading
+
                 try:
-                    raw = sys.stdin.buffer.read(MAX_BYTES + 1)
-                except (OSError, ValueError):
+                    raw = bytearray()
+                    extend = raw.extend
+                    stream = sys.stdin.buffer
+                    # A timed-out reader must not hold stdin's buffered shutdown lock.
+                    stream = getattr(stream, "raw", stream)
+                    read = stream.read
+                    outcome = []
+                    stopped = threading.Event()
+                    is_stopped = stopped.is_set
+                    monotonic = time.monotonic
+
+                    def read_stdin():
+                        try:
+                            limit = MAX_BYTES + 1
+                            size = 0
+                            head = b""
+                            # A stop can arrive during the append, so check before each read too.
+                            while not is_stopped():
+                                chunk = read(limit - size)
+                                if chunk is None:
+                                    raise OSError("Standard input would block")
+                                if is_stopped():
+                                    break
+                                if chunk:
+                                    extend(chunk)
+                                    size = len(raw)
+                                # No later byte can turn a wrong start into an object, so wait for none.
+                                if (
+                                    not chunk or size >= limit
+                                    or (not head and (head := chunk.lstrip(JSON_LEADING)[:1])
+                                        and head not in JSON_STARTS)
+                                ):
+                                    outcome.append((monotonic(), None))
+                                    break
+                        except BaseException as exc:
+                            outcome.append((monotonic(), exc))
+
+                    reader = threading.Thread(target=read_stdin, daemon=True)
+                    deadline = monotonic() + 15
+                    reader.start()
+                    try:
+                        reader.join(max(0, deadline - monotonic()))
+                    finally:
+                        stopped.set()
+                    # A stopped reader also exits, so only its own record shows complete input.
+                    timed_out = not outcome or outcome[0][0] > deadline
+                    if not timed_out and outcome[0][1] is not None:
+                        raise OSError("Standard input could not be read") from None
+                except (AttributeError, OSError, ValueError, RuntimeError):
                     raise Failure(
                         "No reading. Standard input could not be read. "
                         "Run again with it open and readable."
+                    )
+                if timed_out:
+                    raise Failure(
+                        "No reading. Standard input did not finish within 15 seconds. "
+                        "Close it after the included balance shown in --demo."
                     )
                 if len(raw) > MAX_BYTES:
                     raise Failure(
                         f"No reading. The input is larger than {MAX_BYTES} bytes. "
                         "Send only the included balance shown in --demo."
                     )
+                # Drop an accepted byte order mark in place, so one alone is still empty input.
+                if raw.startswith(b"\xef\xbb\xbf"):
+                    del raw[:3]
+                # A blank that JSON does not allow stops the reader, so it is not empty input.
+                if not raw or (raw.isspace() and raw[-1:] in JSON_LEADING):
+                    raise Failure(
+                        "No reading. Standard input contains no balance. "
+                        "Send the included balance shown in --demo, then close standard input."
+                    )
                 try:
-                    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                    data = json.loads(
+                        raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant
+                    )
+                except RecursionError:
+                    raise Failure(
+                        "No reading. The input JSON is nested too deeply. Compare it with --demo."
+                    )
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     raise Failure(
                         "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
@@ -325,18 +517,25 @@ def main(argv):
                 rows = read_rows()
             except (UnicodeDecodeError, json.JSONDecodeError):
                 raise Failure(
-                    "No display reading. desktop.swift did not print one UTF-8 JSON document."
+                    "No display reading. desktop.swift did not print one UTF-8 JSON document. "
+                    "Restore the original file or use an offline mode listed in --help."
                 )
             result = report(rows, int(time.time()), plan)
         if output is None:
             output = json.dumps(result, separators=(",", ":"))
         try:
+            require(sys.stdout is not None)
             print(output, flush=True)
         except (OSError, ValueError):
+            # Closing drops unwritten text, which shutdown would flush again and exit 120.
+            try:
+                sys.stdout.close()
+            except (AttributeError, OSError, ValueError):
+                pass
             raise Failure(
                 "No output. The report could not be written to standard output. "
                 "Run again with it open and writable."
-            )
+            ) from None
         return 0
     except Exception as exc:
         print(exc if isinstance(exc, Failure) else error_map().get(type(exc), message), file=sys.stderr)
@@ -344,4 +543,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        # End quietly, as the other signals do, rather than print a traceback.
+        sys.exit(128 + signal.SIGINT)

@@ -1648,6 +1648,15 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(updater.PARCEL["folder"], folder)
         self.assertEqual((folder / "asset.bin").read_bytes(), b"abcd")
 
+    def test_receive_accepts_files_larger_than_the_release_asset_limit(self):
+        self.enterContext(patch.object(updater, "MIB", 64))
+        data = b"x" * (192 * updater.MIB) + b"y"
+        raw = json.dumps({"files": [["asset.bin", len(data)]]}).encode() + b"\n" + data
+        with patch.object(updater, "PARCEL", None), \
+             patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+            updater.receive(self.home)
+        self.assertEqual((self.home / "asset.bin").read_bytes(), data)
+
     def test_receive_rejects_more_files_than_a_parcel_can_need(self):
         folder = self.home / "parcel"
         folder.mkdir()

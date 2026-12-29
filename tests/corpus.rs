@@ -157,11 +157,89 @@ fn odd_text_keeps_only_the_bytes_it_uses() {
 }
 
 #[test]
+fn word_does_not_scan_the_rest_of_the_text_for_quotes() {
+    let text = format!("a {}", "x".repeat(10_000));
+    let mut inspected = 0;
+    assert_eq!(odd::word_with(text.as_bytes(), 0, || inspected += 1), 0..1);
+    assert_eq!(inspected, 1);
+}
+
+#[test]
+fn repeating_an_empty_segment_does_not_copy() {
+    let mut text = b"abcdef".to_vec();
+    let mut copies = 0;
+    odd::repeat(&mut text, 2..2, 200, || copies += 1);
+    assert_eq!(copies, 0);
+    assert_eq!(text, b"abcdef");
+}
+
+#[test]
+fn repeated_segments_take_fewer_copies() {
+    let mut text = b"abcdef".to_vec();
+    let mut copies = 0;
+    odd::repeat(&mut text, 1..3, 200, || copies += 1);
+    assert_eq!(copies, 9);
+    assert_eq!(&text[..6], b"abcdef");
+    assert_eq!(&text[6..], &b"bc".repeat(200)[..]);
+}
+
+#[test]
+fn odd_change_scans_for_a_word_only_when_replacing_one() {
+    let mut scanned = 0usize;
+    let mut skipped = 0usize;
+    let other = b"delta epsilon";
+    for seed in 0..64u64 {
+        let mut rng = odd::Odd::new(seed);
+        let mut text = b"alpha beta gamma".to_vec();
+        let before = scanned;
+        rng.change_with(&mut text, other, |bytes, at| {
+            scanned += 1;
+            odd::word(bytes, at)
+        });
+        if scanned == before {
+            skipped += 1;
+        }
+    }
+    assert!(
+        skipped > 0 && skipped < 64,
+        "skipped word scan on {skipped} of 64 changes"
+    );
+}
+
+#[test]
+fn a_byte_change_with_no_byte_to_change_stays_a_no_op() {
+    let seed = (0..1024u64)
+        .find(|&seed| {
+            let mut probe = odd::Odd::new(seed);
+            probe.below(1);
+            probe.below(24);
+            probe.below(10) == 0
+        })
+        .expect("no seed chose a byte change");
+    let mut scanned = false;
+    let mut text = Vec::new();
+    odd::Odd::new(seed).change_with(&mut text, b"other", |bytes, at| {
+        scanned = true;
+        odd::word(bytes, at)
+    });
+    assert!(!scanned, "seed {seed} scanned for a word");
+    assert!(text.is_empty(), "seed {seed} changed empty text");
+}
+
+#[test]
 fn quoted_text_is_one_word() {
     let text = br#"xx "a b" yy"#;
     assert_eq!(odd::word(text, 4), 3..8);
     assert_eq!(odd::word(text, 5), 3..8);
     assert_eq!(odd::word(br#""a b""#, 2), 0..5);
+}
+
+#[test]
+fn unfinished_quoted_text_is_one_word() {
+    let text = br#"xx "a b"#;
+    assert_eq!(odd::word(text, 4), 3..7);
+    assert_eq!(odd::word(text, 7), 3..7);
+    assert_eq!(odd::word(text, 0), 0..2);
 }
 
 #[test]
@@ -185,6 +263,20 @@ fn tabs_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"a\t123", 0), 0..1);
     assert_eq!(odd::word(b"a\t123", 3), 2..5);
     assert_eq!(odd::word(b"\"a b\"\t\"c\"", 5), 0..5);
+}
+
+#[test]
+fn vertical_tabs_separate_words_in_odd_text() {
+    assert_eq!(odd::word(b"a\x0b123", 0), 0..1);
+    assert_eq!(odd::word(b"a\x0b123", 3), 2..5);
+    assert_eq!(odd::word(b"\"a b\"\x0b\"c\"", 5), 0..5);
+}
+
+#[test]
+fn form_feeds_separate_words_in_odd_text() {
+    assert_eq!(odd::word(b"a\x0c123", 0), 0..1);
+    assert_eq!(odd::word(b"a\x0c123", 3), 2..5);
+    assert_eq!(odd::word(b"\"a b\"\x0c\"c\"", 5), 0..5);
 }
 
 #[test]
@@ -588,6 +680,31 @@ fn a_reader_that_takes_only_empty_odd_text_is_refused() {
 }
 
 #[test]
+fn a_fingerprint_reads_the_text_only_once() {
+    use std::hash::Hasher;
+    struct Counted(usize);
+    impl Hasher for Counted {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0 += bytes.len();
+        }
+        fn finish(&self) -> u64 {
+            self.0 as u64
+        }
+    }
+    let text = vec![b'x'; 4096];
+    let mut hash = Counted(0);
+    let [first, second] = odd::fingerprint_with(&text, &mut hash);
+    assert_ne!(first, second);
+    // The text once, its length and one more number.
+    assert!(
+        hash.0 >= text.len() && hash.0 <= text.len() + 16,
+        "hashed {} bytes for a text of {}",
+        hash.0,
+        text.len()
+    );
+}
+
+#[test]
 fn odd_text_is_hashed_once_when_first_seen() {
     use std::{
         collections::HashMap,
@@ -703,11 +820,87 @@ fn empty_examples_error_says_what_happened_and_what_to_do() {
 }
 
 #[test]
+#[should_panic(expected = "empty range; pass a positive upper bound to below")]
+fn an_empty_range_names_the_bound_to_correct() {
+    odd::Odd::new(1).below(0);
+}
+
+#[test]
+fn odd_text_has_numbers_at_each_limit_and_just_past_it() {
+    let texts: std::collections::HashSet<Vec<u8>> = (0..8192)
+        .map(|seed| odd::Odd::new(seed).text(&["1"]))
+        .collect();
+    for number in [
+        i128::MIN.to_string(),
+        "-170141183460469231731687303715884105729".to_string(),
+        u128::MAX.to_string(),
+        "340282366920938463463374607431768211456".to_string(),
+    ] {
+        assert!(
+            texts.contains(number.as_bytes()),
+            "no odd text was {number}"
+        );
+    }
+    let minimums = [
+        i8::MIN as i128,
+        i16::MIN as i128,
+        i32::MIN as i128,
+        i64::MIN as i128,
+    ];
+    for number in minimums
+        .into_iter()
+        .flat_map(|minimum| [minimum, minimum - 1])
+    {
+        assert!(
+            texts.contains(number.to_string().as_bytes()),
+            "no odd text was {number}"
+        );
+    }
+    for limit in [
+        i8::MAX as u128,
+        u8::MAX as u128,
+        i16::MAX as u128,
+        u16::MAX as u128,
+        i32::MAX as u128,
+        u32::MAX as u128,
+        i64::MAX as u128,
+        u64::MAX as u128,
+        i128::MAX as u128,
+    ] {
+        for number in [limit, limit + 1] {
+            assert!(
+                texts.contains(number.to_string().as_bytes()),
+                "no odd text was {number}"
+            );
+        }
+    }
+}
+
+#[test]
 fn odd_text_generates_pieces_when_given_no_valid_examples() {
     let mut rng = odd::Odd::new(1);
     let empty: &[&[u8]] = &[];
     let any_non_empty = (0..32).any(|_| !rng.text(empty).is_empty());
     assert!(any_non_empty);
+}
+
+#[test]
+fn odd_text_reads_its_starting_example_at_most_once() {
+    use std::cell::Cell;
+    struct Counted(Cell<usize>);
+    impl AsRef<[u8]> for Counted {
+        fn as_ref(&self) -> &[u8] {
+            self.0.set(self.0.get() + 1);
+            b"one two three"
+        }
+    }
+    let valid = [Counted(Cell::new(0))];
+    for seed in 0..256 {
+        valid[0].0.set(0);
+        odd::Odd::new(seed).text(&valid);
+        let reads = valid[0].0.get();
+        assert!(reads <= 1, "seed {seed} read the example {reads} times");
+    }
 }
 
 #[test]

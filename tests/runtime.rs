@@ -69,6 +69,32 @@ impl Project {
 }
 
 #[test]
+fn queued_notes_keep_the_oldest_that_fit() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"]["context_bytes"] = json!(1024);
+    let request = p.root().join("request");
+    p.pool["resources"]["a"]["command"] = json!([
+        "python3",
+        "-I",
+        "-c",
+        r#"import json,sys
+req=json.load(sys.stdin)
+open(sys.argv[1], 'w').write(req['goal'])
+print(json.dumps(dict(brief='fixed', edits=dict(code='new'))))"#,
+        request
+    ]);
+    p.out(&["queue", "add", "m.json", "--id", "notes"], 0);
+    let oldest = format!("oldest {}", "a".repeat(400));
+    let newest = format!("newest {}", "b".repeat(400));
+    p.out(&["queue", "note", "notes", &oldest], 0);
+    p.out(&["queue", "note", "notes", &newest], 0);
+    p.out(&["queue", "work"], 0);
+    let goal = fs::read_to_string(request).unwrap();
+    assert!(goal.contains(&oldest));
+    assert!(!goal.contains(&newest));
+}
+
+#[test]
 fn directory_in_place_of_pool_returns_a_structured_error() {
     let p = Project::new();
     for path in ["/", "."] {
@@ -195,6 +221,28 @@ print(json.dumps(dict(brief="proposal", edits=dict(code="new" if "wrong" in req[
 }
 
 #[test]
+fn repeated_failed_edit_does_not_repeat_the_check() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(3);
+    p.pool["resources"]["a"]["command"] = json!([
+        "printf",
+        "%s",
+        r#"{"brief":"same edit","edits":{"code":"wrong"}}"#
+    ]);
+    let count = p.root().join("checks");
+    fs::write(
+        p.root().join("check"),
+        format!("echo x >> '{}'\ngrep -qx new code", count.display()),
+    )
+    .unwrap();
+    let result = p.run(1);
+    assert_eq!(result["units"], 3);
+    assert_eq!(result["status"], "failed");
+    assert_eq!(fs::read_to_string(count).unwrap().lines().count(), 2);
+}
+
+#[test]
 fn failed_infrastructure_can_resume_without_a_second_worker_call() {
     let p = Project::new();
     let flag = p.root().join("offline");
@@ -252,6 +300,29 @@ fn a_check_that_crashes_runs_once_more_and_then_counts() {
     checks("kill -KILL $$");
     p.run(2);
     assert_eq!(ran(), 1);
+}
+
+#[test]
+fn a_crashing_check_cannot_hide_a_changed_input_on_retry() {
+    let p = Project::new();
+    let marker = p.root().join("crashed");
+    fs::write(
+        p.root().join("check"),
+        format!(
+            "if [ ! -f '{}' ]; then touch '{}'; echo changed > code; exit 139; fi\nexit 1",
+            marker.display(),
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let error = p.run(2);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("verifier modified its inputs: code")
+    );
+    assert!(!p.root().join(".spool/capacity.json").exists());
 }
 
 #[test]

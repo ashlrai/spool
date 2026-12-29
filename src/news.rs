@@ -215,6 +215,9 @@ struct Feed {
     read_at: u64,
     /// The last check could not read this page.
     failing: bool,
+    /// Undated entries still on the page whose full records were dropped.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    undated: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -258,6 +261,8 @@ struct Finding {
     spool: bool,
     by: String,
     found_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reading: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dismissed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,7 +276,7 @@ struct Fetched {
     observed_at: u64,
     sources: BTreeMap<String, Page>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Page {
     ok: bool,
@@ -319,7 +324,7 @@ impl News {
 
     fn merge(&mut self, fetched: Fetched) {
         let at = now();
-        for (id, page) in fetched.sources {
+        for (id, mut page) in fetched.sources {
             if known(&id).is_none() {
                 continue;
             }
@@ -329,25 +334,37 @@ impl News {
                 continue;
             }
             let site = fixed_host(&id);
-            feed.url = safe_link(page.url, site.as_deref());
-            // Many pages name only the day, so the last reading's own day counts too.
-            let since = match feed.read_at {
-                0 => at.saturating_sub(14 * DAY),
-                last => last.saturating_sub(DAY),
-            };
+            feed.url = safe_link(page.url, site);
+            let since = since(feed.read_at, at);
             feed.read_at = at;
-            let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
+            let mut standing = BTreeSet::new();
+            page.entries.retain(|row| {
+                self.entries
+                    .get(&row.id)
+                    .is_none_or(|entry| entry.source == id)
+                    && standing.insert(row.id.clone())
+            });
             // Without dates, only what stands above a known entry is new. When none
             // is known, the page is new or was rewritten, and the newest two will do.
             let fresh = page
                 .entries
                 .iter()
-                .position(|row| self.entries.contains_key(&row.id))
+                .position(|row| {
+                    self.entries.contains_key(&row.id) || feed.undated.contains(&row.id)
+                })
                 .unwrap_or(2);
+            let undated = page
+                .entries
+                .iter()
+                .filter(|row| row.at.is_none())
+                .map(|row| row.id.clone())
+                .collect();
             for (n, row) in page.entries.into_iter().enumerate() {
                 if let Some(e) = self.entries.get_mut(&row.id) {
                     if let Some(entry_at) = &mut e.at {
-                        *entry_at = (*entry_at).min(at);
+                        *entry_at = (*entry_at).min(row.at.unwrap_or(*entry_at)).min(at);
+                    } else if let Some(entry_at) = row.at {
+                        e.at = Some(entry_at.min(at));
                     } else {
                         // Without dates the page's order counts. An edit further
                         // down must not pass for the newest entry.
@@ -360,8 +377,12 @@ impl News {
                 // of history. Later, an entry from before the last reading only
                 // means a page was edited.
                 let row_at = row.at.map(|t| t.min(at));
-                let recent = row_at.map(|t| t >= since);
-                let wanted = recent.unwrap_or(n < fresh);
+                // Adding a date to an entry kept only by id does not make it new.
+                let wanted =
+                    row_at.map_or(n < fresh, |t| t >= since && !feed.undated.contains(&row.id));
+                if row_at.is_none() && !wanted && n >= 64 {
+                    continue;
+                }
                 // The content id is the identity. The same title can be two notes.
                 let mut title: String = row.title.chars().filter(|c| !hidden(*c)).collect();
                 let keep = floor(&title, 200);
@@ -380,7 +401,7 @@ impl News {
                         // Copied into goals later, where no reader's check applies.
                         title,
                         at: row_at,
-                        url: safe_link(row.url, site.as_deref()),
+                        url: safe_link(row.url, site),
                         text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
@@ -397,29 +418,18 @@ impl News {
                 .collect();
             for (key, e) in &mut self.entries {
                 let covered = e.text.as_ref().is_some_and(|old| {
-                    newer.iter().any(|(title, url, text)| {
-                        *title == e.title && *url == e.url && text.contains(old.as_str())
-                    })
+                    !old.is_empty()
+                        && newer.iter().any(|(title, url, text)| {
+                            *title == e.title && *url == e.url && text.contains(old.as_str())
+                        })
                 });
                 if covered && e.source == id && !standing.contains(key) {
                     e.text = None;
                 }
             }
-            // Remember what can still return as new, and some of what has left
-            // the page, without growing forever.
-            let mut old: Vec<_> = self
-                .entries
-                .iter()
-                .filter(|(key, e)| {
-                    let outdated = e.text.is_none() && e.at.is_some_and(|at| at < since);
-                    e.source == id && (!standing.contains(*key) || outdated)
-                })
-                .map(|(key, e)| (std::cmp::Reverse((e.found_at, e.age())), key.clone()))
-                .collect();
-            old.sort();
-            for (_, key) in old.into_iter().skip(64) {
-                self.entries.remove(&key);
-            }
+            prune(&mut self.entries, &id, since, Some(&standing));
+            feed.undated = undated;
+            feed.undated.retain(|key| !self.entries.contains_key(key));
         }
         self.checked_at = fetched.observed_at.min(at);
     }
@@ -437,12 +447,20 @@ impl News {
         while !by.is_empty() {
             by.retain(|_, rows| {
                 if let Some((id, e)) = rows.pop() {
-                    let size = e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200;
-                    if size <= left && out.len() < 48 {
+                    let size = if e.title.is_empty() && e.text.as_deref() == Some("") {
+                        json!({"change":out.len(),"source":e.source,"title":e.title,
+                            "published":date(e.at),"text":""})
+                        .to_string()
+                        .len()
+                            + 1
+                    } else {
+                        e.text.as_ref().map_or(0, String::len).min(excerpt(room)) + 200
+                    };
+                    if size <= left && out.len() < 480 {
                         left -= size;
                         out.push((id, e));
-                        return true;
                     }
+                    return !rows.is_empty() && out.len() < 480;
                 }
                 false
             });
@@ -461,21 +479,30 @@ impl News {
         if listed.is_empty() {
             listed = SOURCES.iter().collect();
         }
+        let mut rows: BTreeMap<&str, (usize, Option<&Entry>)> = BTreeMap::new();
+        let mut unread = 0;
+        for e in self.entries.values() {
+            let row = rows.entry(&e.source).or_insert((0, None));
+            row.0 += usize::from(e.text.is_some());
+            if row.1.is_none_or(|old| e.age() > old.age()) {
+                row.1 = Some(e);
+            }
+            unread += usize::from(e.text.is_some());
+        }
         let mut view = json!({
             "version":1, "checked_at":self.checked_at,
             "sources":listed.iter().map(|s| {
                 let feed = self.sources.get(s.id);
-                let mut rows: Vec<_> = self.entries.values().filter(|e| e.source == s.id).collect();
-                rows.sort_by_key(|e| std::cmp::Reverse(e.age()));
+                let (unread, latest) = rows.get(s.id).copied().unwrap_or((0, None));
                 json!({
                     "id":s.id, "name":s.name, "used":mine.contains(s.id),
                     "url":feed.map(|f| &f.url), "read_at":feed.map(|f| f.read_at),
                     "failing":feed.is_some_and(|f| f.failing),
-                    "unread":rows.iter().filter(|e| e.text.is_some()).count(),
-                    "latest":rows.first().map(|e| json!({"title":e.title,"at":e.at,"url":e.url})),
+                    "unread":unread,
+                    "latest":latest.map(|e| json!({"title":e.title,"at":e.at,"url":e.url})),
                 })
             }).collect::<Vec<_>>(),
-            "unread":self.entries.values().filter(|e| e.text.is_some()).count(),
+            "unread":unread,
             "findings":findings.iter().map(|f| {
                 let mut row = json!(f);
                 row["name"] = json!(known(&f.source).map(|s| s.name));
@@ -492,11 +519,40 @@ impl News {
             .collect();
         if !unnamed.is_empty() {
             view["note"] = json!(format!(
-                "{} can't name its model server. Use --source to follow it, such as lm-studio",
+                "{} can't name its model server. Run `spool news check --source lm-studio`, replacing lm-studio with its server's ID",
                 unnamed.join(", ")
             ));
         }
         view
+    }
+}
+
+/// Many pages name only the day, so the last reading's own day counts too.
+fn since(read_at: u64, at: u64) -> u64 {
+    match read_at {
+        last if last == 0 || last > at => at.saturating_sub(14 * DAY),
+        last => last.saturating_sub(DAY),
+    }
+}
+
+/// Remember what can still return as new, and some of what has left the page,
+/// without growing forever.
+fn prune(entries: &mut Map<Entry>, id: &str, since: u64, standing: Option<&BTreeSet<String>>) {
+    let mut old: Vec<_> = entries
+        .iter()
+        .filter(|(key, e)| {
+            e.source == id
+                && e.text.is_none()
+                && match standing {
+                    Some(standing) => !standing.contains(*key) || e.at.is_none_or(|at| at < since),
+                    None => e.at.is_some_and(|at| at < since),
+                }
+        })
+        .map(|(key, e)| (std::cmp::Reverse((e.found_at, e.age())), key.clone()))
+        .collect();
+    old.sort();
+    for (_, key) in old.into_iter().skip(64) {
+        entries.remove(&key);
     }
 }
 
@@ -533,24 +589,28 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     } else if source.is_empty() {
         used(pool).into_iter().map(String::from).collect()
     } else {
+        let mut seen = BTreeSet::new();
         source
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .collect()
     };
-    ensure!(!ids.is_empty(), "no followed tools, use --all or --source");
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    ensure!(
+        !ids.is_empty(),
+        "no followed tools; use `spool news check --all` or choose an ID from `spool news status` with `spool news check --source ID`"
+    );
+    let mut child = adapter()?;
     child.args(&ids);
     let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
-    ensure!(out.success, "the changelogs could not be read");
+    ensure!(
+        out.success,
+        "the changelogs could not be read; run `spool news check` to try again"
+    );
     let mut fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
+    fetched.sources.retain(|id, _| ids.contains(id));
     for id in &ids {
-        fetched.sources.entry(id.clone()).or_insert_with(|| Page {
-            ok: false,
-            url: String::new(),
-            why: None,
-            entries: vec![],
-        });
+        fetched.sources.entry(id.clone()).or_default();
     }
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
@@ -562,12 +622,17 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
             let why: String = page
                 .why
                 .as_deref()
-                .unwrap_or("no answer")
+                .unwrap_or("")
                 .chars()
                 .filter(|c| !hidden(*c))
+                .take(400)
                 .collect();
-            let site = fixed_host(id);
-            let url = safe_link(page.url.clone(), site.as_deref());
+            let why = if why.trim().is_empty() {
+                "no answer"
+            } else {
+                why.as_str()
+            };
+            let url = safe_link(page.url.clone(), fixed_host(id));
             Some(json!({"name":name,"why":why,"url":url}))
         })
         .collect();
@@ -604,7 +669,7 @@ struct Pick {
 /// Characters a person can't see, but an agent given the finding would read.
 fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{e0000}'..='\u{e0fff}')
 }
@@ -616,17 +681,16 @@ fn host(url: &str) -> Option<&str> {
     let (host, valid_port) = match authority.split_once(':') {
         Some((host, port)) => (
             host,
-            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0),
+            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>() == Ok(443),
         ),
         None => (authority, true),
     };
-    let valid_host = !host.is_empty()
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
+    let valid_host = host.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    });
     (valid_host && valid_port).then_some(host)
 }
 
@@ -638,30 +702,22 @@ fn domain(host: &str) -> &str {
     &host[host.len() - tld.len() - name.len() - 1..]
 }
 
-fn fixed_host(id: &str) -> Option<String> {
+fn fixed_host(id: &str) -> Option<&'static str> {
     for line in SCRIPT.lines() {
         let mut parts = line.split('"');
         if parts.next() == Some("    ") && parts.next() == Some(id) && parts.next() == Some(": ") {
-            return host(parts.next()?).map(|host| host.to_owned());
+            return host(parts.next()?);
         }
     }
     None
 }
 
 fn safe_link(url: String, site: Option<&str>) -> String {
-    let url = safe_url(url);
-    let same_site = host(&url)
-        .zip(site)
-        .is_some_and(|(a, b)| domain(a).eq_ignore_ascii_case(domain(b)));
+    let same_site = !url.chars().any(|c| hidden(c) || c.is_whitespace())
+        && host(&url)
+            .zip(site)
+            .is_some_and(|(a, b)| domain(a).eq_ignore_ascii_case(domain(b)));
     if same_site { url } else { String::new() }
-}
-
-fn safe_url(url: String) -> String {
-    if url.starts_with("https://") && !url.chars().any(|c| hidden(c) || c.is_whitespace()) {
-        url
-    } else {
-        String::new()
-    }
 }
 
 /// The whole of what a reader can say. A link or a hidden character has no
@@ -670,7 +726,9 @@ fn picks(raw: &[u8], changes: usize) -> Option<Vec<Pick>> {
     let line = |s: &str, max: usize| {
         !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden) && {
             let lower = s.to_ascii_lowercase();
-            !["://", "www.", "]("].iter().any(|bad| lower.contains(bad))
+            !["://", "www.", "mailto:", "]("]
+                .iter()
+                .any(|bad| lower.contains(bad))
         }
     };
     let picked = transport::object::<Picked>(raw)?.findings;
@@ -730,10 +788,11 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         .copied()
         .collect();
     let choices = if ready.is_empty() {
-        String::new()
+        ". Enable a worker with a solo action in pool.json".to_owned()
     } else {
         format!(", choose from {}", ready.join(", "))
     };
+    let mut active = Vec::new();
     let mut units = 0u32;
     let mut largest = 0;
     for id in by {
@@ -741,20 +800,43 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             solo.contains(id.as_str()),
             "no solo action for {id}{choices}"
         );
+        if pool.resources[id].disabled {
+            continue;
+        }
         units = units.saturating_add(pool.resources[id].units);
         largest = largest.max(pool.resources[id].units);
+        active.push(id.clone());
     }
+    ensure!(
+        !active.is_empty(),
+        "no enabled reader in {}{choices}",
+        by.join(", ")
+    );
     // One reader at a time, but a slow one must not block the desktop's view.
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news-read.lock")).context("a worker is already reading")?;
     let news = News::load(state)?;
+    if !news.entries.values().any(|e| e.text.is_some()) {
+        let mut view = news.view(pool);
+        view["status"] = json!("nothing_new");
+        return Ok(view);
+    }
     // Every chosen worker must be able to take over with the same input. Leave
     // room for the goal and for escaping.
-    let limit = by.iter().map(|id| pool.resources[id].input_limit()).min();
+    let limit = active
+        .iter()
+        .map(|id| pool.resources[id].input_limit())
+        .min();
     let room = (limit.unwrap_or(0) / 2).saturating_sub(4_000).min(BATCH);
     ensure!(
         room >= 2_000,
-        "these readers accept too little text; choose readers with at least 12,000 bytes of input context"
+        "these readers accept too little text ({}). Choose readers with at least 12,000 bytes of input context",
+        active
+            .iter()
+            .filter(|id| pool.resources[*id].input_limit() < 12_000)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     let batch = news.batch(room);
     if batch.is_empty() {
@@ -763,6 +845,10 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         return Ok(view);
     }
     let ids: Vec<String> = batch.iter().map(|(id, _)| (*id).clone()).collect();
+    let seen: BTreeMap<String, String> = batch
+        .iter()
+        .map(|(id, e)| ((*id).clone(), e.text.clone().unwrap_or_default()))
+        .collect();
     let changes: Vec<_> = batch
         .iter()
         .enumerate()
@@ -826,7 +912,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         timeout_ms: 240_000,
         attempts: 1,
         requires: vec![],
-        allow_resources: by.to_vec(),
+        allow_resources: active,
         public: false,
         last_time: String::new(),
         limits: Map::new(),
@@ -843,7 +929,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         plans: Default::default(),
     };
     if permissions.all_in && !pool.collectors.is_empty() {
-        let keys = by.iter().collect();
+        let keys = mission.allow_resources.iter().collect();
         meter::QueueMeters::default().refresh(pool, state, &mut Ledger::load(state)?, &keys)?;
     }
     let choice = lead::choose(&engine)?;
@@ -865,13 +951,17 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
     let mut news = News::load(state)?;
     let at = now();
-    let found = picked.len();
+    let mut found = 0usize;
+    let mut existing: BTreeSet<_> = news.findings.iter().map(|f| f.id.clone()).collect();
     for p in picked {
         let Some(e) = news.entries.get(&ids[p.change]) else {
             continue;
         };
+        if e.text.as_ref() != seen.get(&ids[p.change]) {
+            continue;
+        }
         let id = hash(&(&ids[p.change], &p.summary))?[..12].to_owned();
-        if news.findings.iter().any(|f| f.id == id) {
+        if !existing.insert(id.clone()) {
             continue;
         }
         news.findings.push(Finding {
@@ -886,17 +976,25 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             spool: p.spool,
             by: by.clone(),
             found_at: at,
+            reading: Some(run.clone()),
             dismissed: false,
             job: None,
         });
+        found += 1;
     }
+    let mut touched = BTreeSet::new();
     for id in &ids {
-        if let Some(e) = news.entries.get_mut(id) {
+        if let Some(e) = news.entries.get_mut(id)
+            && e.text.as_ref() == seen.get(id)
+        {
             e.text = None;
+            touched.insert(e.source.clone());
         }
     }
-    let extra = news.findings.len().saturating_sub(200);
-    news.findings.drain(..extra);
+    for source in touched {
+        let cutoff = since(news.sources.get(&source).map_or(0, |f| f.read_at), at);
+        prune(&mut news.entries, &source, cutoff, None);
+    }
     save(&state.join("news.json"), &news)?;
     let mut view = news.view(pool);
     view["status"] = json!("read");
@@ -923,19 +1021,30 @@ fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value
     let job = format!("news-{id}");
     let queued =
         Queue::new(state).improve(&job, pool, &with.mission, &with.test_file, &note, None)?;
-    f.job = Some(job);
-    save(&state.join("news.json"), &news)?;
+    if f.job.as_ref() != Some(&job) {
+        f.job = Some(job);
+        save(&state.join("news.json"), &news)?;
+    }
     Ok(json!({"version":1,"status":"queued","job":queued}))
 }
 
 /// The leader's view: a handful of open findings, in fixed fields.
 pub(crate) fn brief(state: &Path) -> Result<Vec<Value>> {
     let news = News::load(state)?;
-    Ok(news
+    let at = now();
+    let mut open: Vec<_> = news
         .findings
         .iter()
-        .rev()
-        .filter(|f| !f.dismissed && now().saturating_sub(f.found_at) <= 30 * DAY)
+        .filter(|f| !f.dismissed && at.saturating_sub(f.found_at) <= 30 * DAY)
+        .collect();
+    // Later readings win ties; the stable sort keeps each reader's order.
+    let mut readings = BTreeMap::new();
+    for (n, f) in news.findings.iter().enumerate() {
+        readings.insert((f.found_at, &f.reading), n);
+    }
+    open.sort_by_key(|f| std::cmp::Reverse((f.found_at, readings[&(f.found_at, &f.reading)])));
+    Ok(open
+        .into_iter()
         .take(8)
         .map(|f| {
             json!({"tool":known(&f.source).map(|s| s.name),"entry":f.title,"kind":f.kind,
@@ -974,12 +1083,14 @@ pub(crate) fn maintain(
             .iter()
             .filter_map(|f| f.job.as_ref())
             .any(|job| queue.unfinished(job));
-        let next = news
-            .findings
-            .iter()
-            .find(|f| f.spool && !f.dismissed && f.job.is_none());
-        if let Some(f) = next.filter(|_| !busy) {
-            out["queued"] = improve(pool, state, &f.id, with)?["job"]["id"].clone();
+        if !busy {
+            if let Some(f) = news
+                .findings
+                .iter()
+                .find(|f| f.spool && !f.dismissed && f.job.is_none())
+            {
+                out["queued"] = improve(pool, state, &f.id, with)?["job"]["id"].clone();
+            }
         }
     }
     Ok(out)
@@ -1002,9 +1113,8 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
 }
 
 pub fn repair(options: &Repair) -> Result<Value> {
-    let ecosystem = options.ecosystem;
     if options.all {
-        return repair_batch(&options.project, ecosystem);
+        return repair_batch(&options.project, options.ecosystem);
     }
     let (Some(package), Some(advisory), Some(fixed)) =
         (&options.package, &options.advisory, &options.fixed)
@@ -1013,7 +1123,7 @@ pub fn repair(options: &Repair) -> Result<Value> {
     };
     run_repair(
         &options.project,
-        ecosystem,
+        options.ecosystem,
         false,
         &[package, advisory, fixed],
     )
@@ -1053,26 +1163,26 @@ fn run_repair(
         !path.is_empty(),
         "repair needs Git and the ecosystem toolchain on PATH"
     );
+    let env = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
             if matches!(ecosystem, RepairEcosystem::Pypi) {
                 for key in ["HOME", "PYTHONUSERBASE"] {
-                    if let Some(value) = std::env::var_os(key) {
+                    if let Some(value) = env(key).and_then(|value| std::path::absolute(value).ok())
+                    {
                         child.env(key, value);
                     }
                 }
             }
             if matches!(ecosystem, RepairEcosystem::Cargo) {
-                let rustup = std::env::var_os("RUSTUP_HOME")
+                let rustup = env("RUSTUP_HOME")
                     .map(PathBuf::from)
-                    .or_else(|| {
-                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup"))
-                    });
+                    .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".rustup")));
                 if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
                     child.env("RUSTUP_HOME", rustup);
                 }
-                if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+                if let Some(toolchain) = env("RUSTUP_TOOLCHAIN") {
                     child.env("RUSTUP_TOOLCHAIN", toolchain);
                 }
             }
@@ -1083,22 +1193,34 @@ fn run_repair(
     )
 }
 
+/// The Python adapter, ready for its arguments.
+fn adapter() -> Result<std::process::Command> {
+    let script = transport::with_runtime(SCRIPT);
+    transport::isolated_python(&script).context("Python 3.9 or later is required")
+}
+
+/// Fail with the error in a reply, cleaned and cut, or with `silent` if nothing is left.
+fn reported(reply: &Value, silent: &str) -> Result<()> {
+    if let Some(error) = reply["error"].as_str() {
+        let error: String = error.chars().filter(|c| !hidden(*c)).take(400).collect();
+        let error = error.trim();
+        anyhow::bail!("{}", if error.is_empty() { silent } else { error });
+    }
+    Ok(())
+}
+
 fn security_report(
     args: impl FnOnce(&mut std::process::Command),
     timeout: u64,
     limit: usize,
     unfinished: &'static str,
 ) -> Result<Value> {
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    let mut child = adapter()?;
     args(&mut child);
     let out = transport::run(child, b"", timeout, limit).context(unfinished)?;
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
-    if let Some(error) = report["error"].as_str() {
-        anyhow::bail!("{error}");
-    }
+    reported(&report, unfinished)?;
     ensure!(report["version"] == 1, "invalid advisory report");
     Ok(report)
 }
@@ -1106,19 +1228,19 @@ fn security_report(
 /// What DeepWiki, a public service, says about a public repository on GitHub. Somebody
 /// else wrote all of it.
 pub(crate) fn wiki(repository: &str, question: &str) -> Result<String> {
-    let script = transport::with_runtime(SCRIPT);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    let mut child = adapter()?;
     child.arg("--wiki");
     let asked = json!({"repository":repository,"question":question}).to_string();
     let out = transport::run(child, asked.as_bytes(), 120_000, 1024 * 1024)
         .context("DeepWiki did not answer")?;
     ensure!(out.success, "DeepWiki did not answer");
     let said: Value = transport::object(&out.stdout).context("DeepWiki did not answer")?;
-    if let Some(error) = said["error"].as_str() {
-        anyhow::bail!("{error}");
-    }
+    reported(&said, "DeepWiki did not answer")?;
     let answer = said["answer"].as_str().context("DeepWiki did not answer")?;
+    ensure!(
+        !answer.trim().is_empty(),
+        "DeepWiki returned an empty answer; try a narrower question"
+    );
     Ok(answer.into())
 }
 
@@ -1152,8 +1274,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             fs::create_dir_all(state)?;
             let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
             let mut news = News::load(state)?;
-            news.finding(&id)?.dismissed = true;
-            save(&state.join("news.json"), &news)?;
+            let finding = news.finding(&id)?;
+            if !finding.dismissed {
+                finding.dismissed = true;
+                save(&state.join("news.json"), &news)?;
+            }
             Ok(news.view(pool))
         }
     }
@@ -1335,6 +1460,30 @@ mod tests {
         ] {
             assert!(picks(bad.as_bytes(), 2).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn brief_puts_the_later_reading_first_when_times_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = now();
+        let findings: Vec<_> = (0..10)
+            .map(|n| {
+                json!({"id":n.to_string(),"source":"ollama","title":n.to_string(),
+                "at":null,"url":"","kind":"fix","summary":"A fix.","advice":"Use it.",
+                "spool":false,"by":"solo","found_at":at,
+                "reading":if n < 8 { "old" } else { "new" }})
+            })
+            .collect();
+        fs::write(
+            dir.path().join("news.json"),
+            json!({"version":1,"checked_at":0,
+            "sources":{},"entries":{},"findings":findings})
+            .to_string(),
+        )
+        .unwrap();
+        let brief = brief(dir.path()).unwrap();
+        let entries: Vec<_> = brief.iter().map(|f| f["entry"].as_str().unwrap()).collect();
+        assert_eq!(entries, ["8", "9", "0", "1", "2", "3", "4", "5"]);
     }
 
     #[test]

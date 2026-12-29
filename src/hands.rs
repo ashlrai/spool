@@ -1036,7 +1036,12 @@ pub fn refused() -> Option<String> {
 
 /// Whether the operator stopped the hands of every agent, in every project.
 pub fn stopped(shared: &Path) -> Result<bool> {
-    Ok(shared.join(STOP).try_exists()?)
+    // A broken link still prevents stop from creating the marker.
+    match shared.join(STOP).symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(why) => Err(why.into()),
+    }
 }
 
 /// What agents did with apps in one run, oldest first.

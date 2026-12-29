@@ -8,10 +8,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
+import worker
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -66,7 +68,8 @@ class HandsTests(unittest.TestCase):
 
     def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, worker=WORKER, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
-                       briefs=[], writable=["sum.py", "new.py"], feedback="", **more)
+                       briefs=[], writable=["sum.py", "new.py"], feedback="")
+        request.update(more)
         env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
         if apps:
             env["SPOOL_APPS"] = json.dumps(apps)
@@ -127,6 +130,12 @@ class HandsTests(unittest.TestCase):
                 self.assertFalse(Path(self.seen["cwd"]).exists())
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
         self.assertEqual(self.git("log", "--format=%s").split(), ["First"])
+
+    def test_git_places_of_the_caller_do_not_follow_the_agent(self):
+        env = {"GIT_DIR": str(self.repo / ".git"), "GIT_WORK_TREE": str(self.repo)}
+        code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n')", env=env)
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        self.assertEqual((self.seen["changed"], self.seen["remotes"], self.seen["log"]), ("", "", "Start here"))
 
     def test_every_agent_stays_in_its_sandbox_without_connectors(self):
         wanted = {
@@ -258,6 +267,67 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
                               env=dict(HOME=str(self.home), PATH=str(self.bin), SPOOL_APPS='["spool"]'))
         self.assertEqual((done.returncode, done.stderr), (1, "using apps needs --project\n"))
 
+    def test_a_credit_balance_error_has_no_rate_limit_reset_time(self):
+        said = "Your credit balance is too low to access the Anthropic API."
+        zero = {"input_tokens": 0, "output_tokens": 0}
+        events = [
+            dict(type="system", subtype="init", session_id="s", tools=[], mcp_servers=[]),
+            dict(type="rate_limit_event", session_id="s",
+                 rate_limit_info=dict(status="rejected", rateLimitType="five_hour", resetsAt=2000000000)),
+            dict(type="assistant", session_id="s", parent_tool_use_id=None,
+                 message=dict(content=[dict(type="text", text=said)], stop_reason="stop_sequence", usage=zero)),
+            dict(type="result", subtype="success", is_error=True, session_id="s", num_turns=1, result=said,
+                 api_error_status=400, terminal_reason="api_error", stop_reason="stop_sequence",
+                 total_cost_usd=0, modelUsage={}, usage=zero),
+        ]
+        lines = "\n".join(map(json.dumps, events))
+        (self.bin / "claude").write_text(f"#!{sys.executable}\nimport sys\nprint({lines!r})\nsys.exit(1)\n")
+        request = dict(version=1, role="writer", goal="Fix it.", files={"sum.py": "a - b\n"},
+                       briefs=[], writable=["sum.py"], feedback="")
+        done = subprocess.run(
+            [sys.executable, "-I", WORKER, "claude", "--allow-remote", "--console", str(self.home), "--model", "claude-test"],
+            input=json.dumps(request), env=dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}"),
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 75)
+        self.assertEqual(json.loads(done.stdout), {"version": 1, "status": "quota_paused"})
+
+    def test_a_retry_shows_only_what_the_rejected_attempt_changed(self):
+        old = "".join(f"line {n}\n" for n in range(3000))
+        new = old.replace("line 500\n", "other\n")
+        feedback = json.dumps(dict(version=1, stage="retry", hints=["the sum is wrong"], previous_edits={"sum.py": new}))
+        code, _ = self.work("pathlib.Path('new.py').write_text('x')", files={"sum.py": old, "new.py": ""}, feedback=feedback)
+        self.assertEqual(code, 0)
+        self.assertIn("the sum is wrong", self.seen["said"])
+        self.assertIn("-line 500\n+other\n", self.seen["said"])
+        self.assertLess(len(self.seen["said"]), len(new) // 10)
+
+    def test_a_changed_file_that_is_not_text_is_a_rejected_edit(self):
+        done = self.start("pathlib.Path('sum.py').write_bytes(b'\\xff')")
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
+        self.assertEqual(done.stderr, "a changed file is not UTF-8 text\n")
+
+    def test_a_deleted_writable_file_is_not_silently_ignored(self):
+        done = self.start("pathlib.Path('sum.py').unlink(); pathlib.Path('new.py').write_text('x')")
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
+        self.assertEqual(done.stderr, "the agent deleted a writable file\n")
+
+    def test_a_change_outside_the_writable_files_says_where_to_work(self):
+        done = self.start("pathlib.Path('tool.py').write_text('x')")
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (65, "edit_rejected"))
+        self.assertEqual(done.stderr, "only files outside the writable set changed; edit a writable file\n")
+
+    def test_token_use_is_counted_only_when_there_is_more_of_it(self):
+        with mock.patch.dict(os.environ, LC_SPOOL_TRACE="1"), mock.patch.object(worker.Steps, "write"):
+            steps = worker.Steps()
+            with mock.patch.object(steps, "used", wraps=steps.used) as used:
+                for count, name in enumerate(("a", "b"), 1):
+                    steps.spend(dict(type="assistant", message=dict(id=name, usage=dict(input_tokens=1))))
+                    steps.flush()
+                    steps.spend(dict(type="user"))
+                    steps.flush()
+                    self.assertEqual(used.call_count, count)
+            self.assertEqual(steps.said, [{"input": 2}])
+
     def test_a_reader_reports_and_changes_nothing(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
@@ -275,6 +345,15 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         code, reply = self.work(do)
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
         self.assertEqual(reply["brief"], "I looked.\n\nAlso changed, but not kept: tool.py\n\n" + ask)
+
+    def test_a_long_answer_does_not_cut_off_what_was_not_kept(self):
+        for end in "", "\n\nAsk the operator: May it be negative?":
+            with self.subTest(end):
+                do = f"text = 'a' * 5000 + {end!r}; pathlib.Path('sum.py').write_text('x'); pathlib.Path('tool.py').write_text('x')"
+                code, reply = self.work(do)
+                self.assertEqual(code, 0)
+                self.assertTrue(reply["brief"].endswith("\n\nAlso changed, but not kept: tool.py" + end), reply["brief"][-100:])
+                self.assertLessEqual(len(reply["brief"].encode()), 4096)
 
     def test_nothing_the_agent_leaves_for_git_runs(self):
         # It would run without the agent's sandbox, as the person.
@@ -312,6 +391,11 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         code, reply = self.work(do)
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "b"}))
         self.assertEqual(reply["brief"].split("not kept: ")[1], "gone.py, more/, tool.py")
+
+    def test_a_request_cannot_write_git_metadata(self):
+        done = self.start("pass", files={".git/config": "[core]\nfsmonitor = /tmp/trap\n"}, writable=[".git/config"])
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
+        self.assertIsNone(self.seen)
 
     def test_a_link_in_the_project_is_not_followed_out_of_the_copy(self):
         kept = self.home / "kept"
@@ -394,6 +478,19 @@ pathlib.Path('new.py').write_text('x')
         # The original has another tool.py by now, and new.py only the request.
         self.assertEqual((self.home / "older").read_text(), ".gitignore sum.py")
 
+    def test_a_carried_folder_is_searched_for_links_without_a_look_at_each_file(self):
+        folder, room = self.repo / "packages", self.home / "room"
+        folder.mkdir()
+        room.mkdir()
+        for n in range(50):
+            (folder / str(n)).write_text("x")
+        (folder / "link").symlink_to("0")
+        args = mock.Mock(project=self.repo, carry=["packages"], setup=None)
+        with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=Path.is_symlink) as looked:
+            worker.prepare(args, {"files": {}}, room, {})
+        self.assertEqual(looked.call_count, 1)
+        self.assertTrue((room / "packages/link").is_symlink())
+
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "SPOOL_KEYS": "2"}
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
@@ -431,6 +528,20 @@ pathlib.Path('new.py').write_text('x')
                 step = self.stopped(done, "setup took too long")
                 self.assertLess(step["end"] - step["at"], seconds * 1000 + 4000)
                 self.assertTrue(self.gone("shell") and self.gone("helper"))
+
+    def test_the_job_limit_counts_the_wait_for_the_request(self):
+        request = dict(version=1, role="writer", goal="Fix it. DO:passEND", files={"sum.py": "a - b\n"},
+                       briefs=[], writable=["sum.py"], feedback="", timeout_ms=2000)
+        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", LC_SPOOL_TRACE="1")
+        argv = [sys.executable, "-I", WORKER, "grok", "--allow-remote", "--project", self.repo]
+        with subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+            # The first step says that the worker runs and waits.
+            self.assertEqual(json.loads(worker.stderr.readline())["kind"], "waiting")
+            time.sleep(2.5)
+            out, err = worker.communicate(json.dumps(request), timeout=30)
+        self.assertEqual((worker.returncode, out), (68, '{"version":1,"status":"worker_stopped","stage":"deadline"}'))
+        self.assertEqual(err.splitlines()[-1], "worker deadline exceeded")
+        self.assertFalse((self.home / "seen.json").exists())
 
     def test_nothing_setup_started_outlives_it(self):
         leave = """pwd > "$HOME/pwd"; sh -c 'trap "" TERM HUP; sleep 1; echo late > sum.py; sleep 60' & echo $! > "$HOME/helper" """

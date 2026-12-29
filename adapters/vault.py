@@ -10,12 +10,15 @@ Reads one line of JSON, prints its port, and ends when its input closes.
 """
 
 import base64
-import binascii
+import bisect
 import functools
 import heapq
+from email.errors import MissingHeaderBodySeparatorDefect
+import html
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
+import os
 from pathlib import Path
 import re
 import select
@@ -34,6 +37,10 @@ HOP = {
     "transfer-encoding", "upgrade",
 }
 LOCAL = re.compile(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?")
+PARENT = re.compile(r"(?:^|[/<\\])(?:%2e|\.){2}(?=[/\\?#>]|$)", re.I)
+TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
+# Header names joined by ":", which no parsed name holds, so one search checks them all.
+NAMES = rf"{TOKEN}(?::{TOKEN})*"
 
 
 class Refused(Exception):
@@ -54,7 +61,10 @@ def trust():
         and not context.cert_store_stats()["x509_ca"]
         and not ssl.get_default_verify_paths().capath
     ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
+        try:
+            context.load_verify_locations("/etc/ssl/cert.pem")
+        except OSError:
+            raise Refused(500, "the root certificates in /etc/ssl/cert.pem could not be read, so nothing was sent; restore that file or install certificates for this Python, then try again") from None
     return context
 
 
@@ -68,68 +78,128 @@ def connect(host, timeout=600):
 def forms(secret):
     """The key itself, and the encodings a careless program often prints."""
     pct = lambda fmt: "".join(chr(b) if bytes((b,)).isalnum() or chr(b) in "-_.~" else fmt % b for b in secret).encode()
-    found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
-             base64.b64encode(secret), base64.b64encode(secret).rstrip(b"="),
-             base64.urlsafe_b64encode(secret), base64.urlsafe_b64encode(secret).rstrip(b"="),
-             pct("%%%02X"), pct("%%%02x")}
+    upper, lower = pct("%%%02X"), pct("%%%02x")
+    encoded = base64.urlsafe_b64encode(secret)
+    standard = base64.b64encode(secret)
+    hexed = secret.hex()
+    text = secret.decode()
+    latin1 = text.encode("latin-1") if all(ord(c) <= 255 for c in text) else secret
+    escaped_html = html.escape(text)
+    found = {secret, latin1, hexed.encode(), hexed.upper().encode(),
+             standard, standard.rstrip(b"="),
+             encoded, encoded.rstrip(b"="),
+             upper, lower,
+             upper.replace(b"%20", b"+"), lower.replace(b"%20", b"+"),
+             upper.replace(b"%2F", b"/"), lower.replace(b"%2f", b"/"),
+             escaped_html.encode(),
+             escaped_html.replace("&#x27;", "'").encode(),
+             escaped_html.replace("&#x27;", "&#39;").encode(),
+             # Jinja and Go write both quotes as decimal numbers.
+             escaped_html.replace("&#x27;", "&#39;").replace("&quot;", "&#34;").encode(),
+             escaped_html.replace("&#x27;", "&apos;").encode(),
+             html.escape(text, quote=False).encode()}
+    for ascii_only in (True, False):
+        escaped = json.dumps(text, ensure_ascii=ascii_only)[1:-1]
+        found.update((escaped.encode(), escaped.replace("/", "\\/").encode()))
+        for variant in (escaped, escaped.replace("/", "\\/")):
+            found.add(re.sub(r"\\u[0-9a-f]{4}", lambda hit: hit[0][:2] + hit[0][2:].upper(), variant).encode())
+        # Go writes these three this way in JSON unless told not to.
+        found.add(escaped.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e").encode())
     return [form for form in found if form]
 
 
 @functools.lru_cache(maxsize=128)
 def table(pairs):
     """Every encoding of these keys. A reply used to rebuild this for each header."""
-    entries = [(form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode())]
+    shared = {secret: forms(secret.encode()) for secret in dict.fromkeys(secret for _, secret in pairs)}
+    entries = []
+    for name, secret in pairs:
+        label = f"[{name}]".encode()
+        entries.extend((form, label) for form in shared[secret])
     entries.sort(key=lambda item: len(item[0]), reverse=True)
     return tuple(entries)
+
+
+@functools.lru_cache(maxsize=128)
+def merged(entries, more):
+    """Both tables, longest form first. Each name and password request used to sort them again."""
+    return tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
 
 
 class Whole:
     """Replace overlapping forms longest first."""
 
     def __init__(self, entries):
-        forms = tuple(dict.fromkeys(form for form, _ in entries))
-        self.rank = {form: n for n, form in enumerate(forms)}
+        self.rank = {form: n for n, form in enumerate(dict.fromkeys(form for form, _ in entries))}
+        # Only these lengths can be a shorter form. An overlap used to try every byte of a long key.
+        self.lengths = sorted({len(form) for form in self.rank}, reverse=True)
+        # A separator of answer headers must avoid these. Each answer used to search every form.
+        self.taken = frozenset(b"".join(form + label for form, label in entries))
         self.search = re.compile(
-            b"(?=(" + b"|".join(re.escape(form) for form in forms) + b"))"
+            b"(?=(" + b"|".join(re.escape(form) for form in self.rank) + b"))"
         ).finditer
 
     def spans(self, data):
-        found = []
+        spans = []
         for hit in self.search(data):
-            start = hit.start()
             form = hit[1]
-            found.append((self.rank[form], start, start + len(form), form))
-        return sorted(found)
+            spans.append((self.rank[form], hit.start(), hit.end(1), form))
+        return spans
 
     def sub(self, replace, data, spans=None):
         if not self.rank:
             return data
         if spans is None:
             spans = self.spans(data)
-        if not spans:
-            return data
-        used = bytearray(len(data))
-        chosen = []
-        pending = list(spans)
-        heapq.heapify(pending)
-        while pending:
-            _, start, end, form = heapq.heappop(pending)
-            free = used.find(b"\x01", start, end)
-            if free < 0:
-                used[start:end] = b"\x01" * (end - start)
-                chosen.append((start, end, form))
-                continue
-            for stop in range(free, start, -1):
-                piece = form[:stop - start]
-                if piece in self.rank:
-                    heapq.heappush(pending, (self.rank[piece], start, stop, piece))
-                    break
+        following = iter(spans)
+        next(following, None)
+        if all(left[2] <= right[1] for left, right in zip(spans, following)):
+            chosen = [(start, end, form) for _, start, end, form in spans]
+        else:
+            used = bytearray(len(data))
+            chosen = []
+            pending = list(spans)
+            heapq.heapify(pending)
+            while pending:
+                _, start, end, form = heapq.heappop(pending)
+                free = used.find(b"\x01", start, end)
+                if free < 0:
+                    used[start:end] = b"\x01" * (end - start)
+                    chosen.append((start, end, form))
+                    continue
+                for size in self.lengths:
+                    if size <= free - start and (piece := form[:size]) in self.rank:
+                        heapq.heappush(pending, (self.rank[piece], start, start + size, piece))
+                        break
+            chosen.sort()
         out, at = [], 0
-        for start, end, form in sorted(chosen):
+        for start, end, form in chosen:
             out += [data[at:start], replace(form)]
             at = end
         out.append(data[at:])
         return b"".join(out)
+
+
+class Part:
+    """Find the earliest ending that may start a form. Only the forms are kept:
+    a pattern of all their beginnings grew with the square of a key's length."""
+
+    def __init__(self, found):
+        self.forms = sorted(found)
+        # Ordinary text is full of first letters. Look closer only where four bytes agree, or all that are left.
+        heads = {form[:4] for form in self.forms}
+        starts = {re.escape(head) for head in heads}
+        starts.update(re.escape(head[:n]) + rb"\Z" for head in heads for n in range(1, len(head)))
+        self.starts = re.compile(b"(?=" + (b"|".join(starts) or b"(?!)") + b")").finditer
+
+    def search(self, data, at=0):
+        for hit in self.starts(data, at):
+            tail = data[hit.start():]
+            # A longer form that begins with this ending sorts right after it.
+            n = bisect.bisect_right(self.forms, tail)
+            if n < len(self.forms) and self.forms[n].startswith(tail):
+                return hit
+        return None
 
 
 @functools.lru_cache(maxsize=128)
@@ -137,8 +207,7 @@ def passes(entries):
     """The two searches over a chunk, however many forms. A reply used to go over each
     chunk once per form, and compare its ending with the start of every form."""
     whole = Whole(entries)
-    prefixes = dict.fromkeys(form[:n] for form, _ in entries for n in range(len(form) - 1, 0, -1))
-    part = re.compile(b"(?:" + b"|".join(map(re.escape, prefixes)) + b")\\Z")
+    part = Part(whole.rank)
     # A form that two keys share keeps the name of the first, as before.
     return whole, part, dict(reversed(entries))
 
@@ -150,7 +219,7 @@ class Scrub:
         entries = table(tuple((k["name"], k["secret"]) for k in keys))
         if extra:
             more = table(tuple((k["name"], k["secret"]) for k in extra))
-            entries = tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
+            entries = merged(entries, more)
         self.keys = entries
         self.whole, self.part, self.names = passes(entries)
         # No ending longer than the longest form minus one can start a form.
@@ -159,25 +228,20 @@ class Scrub:
 
     def feed(self, data, last=False):
         data = self.rest + data
-        stop = len(data)
-        if self.keys:
-            spans = self.whole.spans(data)
-            if not last:
-                found = self.part.search(data, max(0, stop - self.cut))
-                if found:
-                    start = found.start()
-                    for _, begin, end, _ in sorted(
-                        spans, key=lambda span: span[1], reverse=True
-                    ):
-                        if begin < start < end:
-                            start = begin
-                    stop = start
-        self.rest = data[stop:]
-        data = data[:stop]
-        if self.keys:
-            spans = [span for span in spans if span[2] <= stop]
-            data = self.whole.sub(lambda form: self.names[form], data, spans)
-        return data
+        self.rest = b""
+        if not self.keys or not data:
+            return data
+        spans = self.whole.spans(data)
+        if not last:
+            found = self.part.search(data, max(0, len(data) - self.cut))
+            if found:
+                stop = found.start()
+                for _, begin, end, _ in reversed(spans):
+                    if begin < stop < end:
+                        stop = begin
+                self.rest, data = data[stop:], data[:stop]
+                spans = [span for span in spans if span[2] <= stop]
+        return self.whole.sub(self.names.__getitem__, data, spans)
 
 
 @functools.lru_cache(maxsize=128)
@@ -200,34 +264,48 @@ def prepare(keys):
 def unlock(keys, host, headers, prepared=None, used_keys=None):
     """The headers with every stand-in replaced, and the pairs that hold a key."""
     used, pairs, out = [], [], []
-    if prepared is None:
-        prepared = prepare(keys)
-    standins, scan, boundary = prepared
+    standins, scan, boundary = prepare(keys) if prepared is None else prepared
 
     units = []
+    decoded = {}
     for name, value in headers:
-        scheme, _, rest = value.partition(" ")
-        basic = name.lower() == "authorization" and scheme.lower() == "basic"
+        scheme, _, rest = value.partition(" ") if name.lower() == "authorization" else ("", "", "")
+        basic = scheme.lower() == "basic"
         if basic:
             # Git and Stripe send the key as half of a name and password.
             try:
-                value = base64.b64decode(rest.strip(), validate=True).decode()
-            except (binascii.Error, UnicodeDecodeError):
-                raise Refused(400, "the Authorization header is not valid") from None
+                encoded = rest.strip()
+                if encoded not in decoded:
+                    value = base64.b64decode(encoded, validate=True).decode()
+                    if (value and ":" not in value) or re.search(r"[\x00-\x1f\x7f]", value):
+                        raise ValueError
+                    decoded[encoded] = value
+                value = decoded[encoded]
+            except ValueError:
+                raise Refused(400, "the Authorization header is not valid; send Basic followed by base64-encoded UTF-8 username:password with the stand-in where the key belongs") from None
         units.append((name, value, scheme, basic))
 
     last = [None] * len(units)
     seen = [set() for _ in units]
+    checked = set()
 
     def use(hit, n):
         key = standins[hit[0]]
-        if host not in key["hosts"]:
-            allowed = ", ".join(sorted(key["hosts"]))
-            why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
-            raise Refused(403, why)
+        if id(key) not in checked:
+            if host not in key["hosts"] and host.lower() not in (h.lower() for h in key["hosts"]):
+                allowed = ", ".join(sorted(key["hosts"]))
+                why = (
+                    f"{key['name']} may only go to {allowed}, not {host}, so nothing was sent; send its stand-in only on a path that starts with an allowed host"
+                    if allowed
+                    else f"{key['name']} has no allowed hosts, so nothing was sent; ask the operator to allow {host} for it and restart the vault"
+                )
+                raise Refused(403, why)
+            if not key["secret"]:
+                raise Refused(500, f"the key saved as {key['name']} is empty, so nothing was sent; ask the operator to save it again and restart the vault")
+            checked.add(id(key))
+            used.append(key)
         if id(key) not in seen[n]:
             seen[n].add(id(key))
-            used.append(key)
             last[n] = key
         return key["secret"]
 
@@ -235,11 +313,10 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
     if boundary is None or len(texts) < 2:
         values = [scan(lambda hit, n=n: use(hit, n), text) for n, text in enumerate(texts)]
     else:
-        ends, widths, at = [], [], 0
-        for text in texts:
-            widths.append(len(text))
-            ends.append(at + len(text))
-            at += len(text) + 1
+        ends, widths, at = [], list(map(len, texts)), 0
+        for width in widths:
+            ends.append(at + width)
+            at += width + 1
         index = 0
 
         def swap(hit):
@@ -256,16 +333,18 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
             values.append(joined[at:at + width])
             at += width + 1
 
-    for n, (name, _, scheme, basic) in enumerate(units):
-        value = values[n]
+    reencoded = {}
+    for (name, _, scheme, basic), value, key in zip(units, values, last):
         if basic:
-            value = base64.b64encode(value.encode()).decode()
-            if last[n]:
-                pairs.append({**last[n], "secret": value})
+            if value not in reencoded:
+                reencoded[value] = base64.b64encode(value.encode()).decode()
+            value = reencoded[value]
+            if key:
+                pairs.append({**key, "secret": value})
             value = f"{scheme} {value}"
         out.append((name, value))
     if not used:
-        names = ", ".join(sorted({k["name"] for k in keys if host in k["hosts"]}))
+        names = ", ".join(sorted({k["name"] for k in keys if host.lower() in (h.lower() for h in k["hosts"])}))
         why = (
             f"send the stand-in for {names} from the environment where the key belongs"
             if names
@@ -280,9 +359,20 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
 class Door(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     keys = ()
+    hosts = frozenset()
 
     def log_message(self, *_):
         pass
+
+    def send_error(self, code, message=None, explain=None):
+        # The standard page is HTML, and names neither the vault nor what to do next.
+        fix = "use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS" if code == 501 else "correct or shorten the request line and headers, then try again"
+        self.say(code, f"the request was not accepted ({message or 'it could not be read'}), so nothing was sent; {fix}")
+
+    def parse_request(self):
+        # Some clients send letters outside ASCII as they are. Read as text, a byte of à or Å is a space.
+        self.raw_requestline = re.sub(rb"[^\x00-\x7f]", lambda c: b"%%%02X" % c[0][0], self.raw_requestline)
+        return super().parse_request()
 
     def take(self, size):
         while size:
@@ -292,16 +382,14 @@ class Door(BaseHTTPRequestHandler):
             size -= len(data)
             yield data
 
-    def body(self, chunked):
+    def body(self, chunked, lengths):
         if not chunked:
-            yield from self.take(int(self.headers.get("Content-Length") or 0))
+            yield from self.take(int(lengths[0]) if lengths else 0)
             return
         while True:
             line = self.rfile.readline(100)
-            if not line.endswith(b"\r\n"):
-                raise Refused(400, "the chunked body is not valid")
             raw = line.split(b";")[0].strip()
-            if not re.fullmatch(rb"[0-9a-fA-F]+", raw):
+            if not line.endswith(b"\r\n") or not re.fullmatch(rb"[0-9a-fA-F]+", raw):
                 raise Refused(400, "the chunked body is not valid")
             size = int(raw, 16)
             if not size:
@@ -309,15 +397,13 @@ class Door(BaseHTTPRequestHandler):
             yield from self.take(size)
             if self.rfile.readline(100) != b"\r\n":
                 raise Refused(400, "the chunked body is not valid")
-        while True:
-            line = self.rfile.readline(CHUNK)
-            if not line.endswith(b"\r\n"):
+        while (line := self.rfile.readline(CHUNK)) != b"\r\n":
+            name, separator, _ = line.partition(b":")
+            if not line.endswith(b"\r\n") or not separator or not re.fullmatch(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
                 raise Refused(400, "the chunked body is not valid")
-            if line == b"\r\n":
-                break
 
     def say(self, status, why):
-        data = json.dumps({"error": f"Spool vault: {why}"}).encode()
+        data = Scrub(self.keys).feed(json.dumps({"error": f"Spool vault: {why}"}).encode(), True)
         self.close_connection = True
         self.send_response_only(status)
         self.send_header("Content-Type", "application/json")
@@ -355,43 +441,49 @@ class Door(BaseHTTPRequestHandler):
     def through(self):
         # A web page must not reach this by pointing its own name here.
         port = self.server.server_address[1]
-        if self.command == "CONNECT":
-            raise Refused(501, f"CONNECT is not supported; call http://127.0.0.1:{port}/api.example.com/v1/x with the stand-in instead")
+        if self.command == "CONNECT" or re.match(r"https?://", self.path, re.I):
+            if self.hosts:
+                fix = f"remove the proxy setting and call http://127.0.0.1:{port}/{min(self.hosts)}/v1/x with the stand-in instead"
+            else:
+                fix = "no key has an allowed host; ask the operator to save a key with one and restart the vault"
+            raise Refused(501, f"proxy requests such as CONNECT are not supported, so nothing was sent; {fix}")
         hosts = self.headers.get_all("Host", ())
-        if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        if len(hosts) != 1 or hosts[0].lower() not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
-        if "websocket" in self.headers.get("Upgrade", "").lower():
-            raise Refused(501, "WebSockets are not supported")
+        if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in self.headers.defects) or not re.fullmatch(NAMES, ":".join(self.headers)):
+            raise Refused(400, "header names must only contain valid token characters")
+        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", "".join(self.headers.values())):
+            raise Refused(400, "header values must not contain control characters or line breaks")
+        if any("websocket" in value.lower() for value in self.headers.get_all("Upgrade", ())):
+            raise Refused(501, "WebSockets are not supported; configure the client to use HTTP requests instead")
         # A query may follow the host at once, as in a rewritten Location.
         host, rest = re.match(r"([^/?]*)/?(.*)", self.path[1:]).groups()
         host = host.lower()
-        if not any(host in k["hosts"] for k in self.keys):
-            allowed = ", ".join(sorted({h for k in self.keys for h in k["hosts"]}))
-            why = f"start the path with an allowed host: {allowed}" if allowed else "no keys are available"
+        if host not in self.hosts:
+            allowed = ", ".join(sorted(self.hosts))
+            why = f"start the path with an allowed host: {allowed}" if allowed else "no key has an allowed host, so nothing was sent; ask the operator to save a key with one and restart the vault"
             raise Refused(404, why)
         # In a part of an answer, half a key would pass unseen.
         drop = HOP | {"range"} | {n.strip().lower() for v in self.headers.get_all("Connection", ()) for n in v.split(",")}
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
-        # Some clients send letters outside ASCII as they are.
-        path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
+        path = "/" + rest
+        if re.search(r"[\x00-\x20\x7f]", path):
+            raise Refused(400, "the path must not contain control characters or spaces; percent-encode them")
+        transfer_encodings = self.headers.get_all("Transfer-Encoding", ())
         codings = [
             n.strip().lower()
-            for v in self.headers.get_all("Transfer-Encoding", ())
+            for v in transfer_encodings
             for n in v.split(",")
             if n.strip()
         ]
-        if (
-            any(n not in ("identity", "chunked") for n in codings)
-            or codings.count("chunked") > 1
-            or ("chunked" in codings and codings[-1] != "chunked")
-        ):
-            raise Refused(400, "the Transfer-Encoding header is not valid")
+        if transfer_encodings and not re.fullmatch(r"(?:identity,)*chunked", ",".join(codings)):
+            raise Refused(400, "the Transfer-Encoding header is not valid; use chunked once as the final coding, or omit the header")
         chunked = "chunked" in codings
         lengths = self.headers.get_all("Content-Length", ())
-        if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]+", v) for v in lengths):
-            raise Refused(400, "the Content-Length header is not valid")
+        if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]{1,18}", v) for v in lengths):
+            raise Refused(400, "the Content-Length header is not valid, so nothing was sent; send one nonnegative byte count of at most 18 digits")
         if lengths and codings:
-            raise Refused(400, "the request cannot have both Content-Length and Transfer-Encoding")
+            raise Refused(400, "the request cannot have both Content-Length and Transfer-Encoding; send only one of them")
         # The keys are noted only after they are sent.
         used = []
         headers, pairs = unlock(self.keys, host, kept, self.prepared, used)
@@ -399,7 +491,11 @@ class Door(BaseHTTPRequestHandler):
             conn.putrequest(self.command, path, skip_host=True)
             conn.putheader("Host", host)
             for name, value in headers:
-                conn.putheader(name, value)
+                try:
+                    conn.putheader(name, value)
+                except ValueError:
+                    why = f"the key for the {name} header holds a line break or a character HTTP cannot send, so nothing was sent"
+                    raise Refused(500, f"{why}; save the key again without it and restart the vault") from None
             if chunked:
                 conn.putheader("Transfer-Encoding", "chunked")
             elif lengths:
@@ -411,7 +507,10 @@ class Door(BaseHTTPRequestHandler):
                 fix = "check this computer's clock, root certificates and any proxy before trying again"
                 raise Refused(502, f"{why}; {fix}") from None
 
-        upstream = self.server.borrow(host)
+        try:
+            upstream = self.server.borrow(host)
+        except http.client.InvalidURL:
+            raise Refused(500, f"the allowed host {host} is not a valid host name with an optional port number, so nothing was sent; ask the operator to correct it and restart the vault") from None
         reused = upstream.sock is not None
         keep = False
         try:
@@ -424,13 +523,20 @@ class Door(BaseHTTPRequestHandler):
                     raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
                 upstream.close()
                 upstream = connect(host)
-                send_head(upstream)
+                upstream.connect()
+                try:
+                    send_head(upstream)
+                except (ConnectionError, ssl.SSLEOFError):
+                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             for key in {k["mark"]: k for k in used}.values():
                 try:
                     mark = Path(key["mark"])
-                    if not mark.is_symlink():
-                        mark.touch()
-                except OSError:
+                    try:
+                        os.utime(mark, None, follow_symlinks=False)
+                    except (FileNotFoundError, NotImplementedError):
+                        if not mark.is_symlink():
+                            mark.touch()
+                except (OSError, ValueError, NotImplementedError):
                     pass
             gone = False
 
@@ -444,8 +550,12 @@ class Door(BaseHTTPRequestHandler):
                         gone = True
 
             # The whole upload is still read, so the program can hear that answer.
-            for data in self.body(chunked):
-                send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+            try:
+                for data in self.body(chunked, lengths):
+                    send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+            except Refused as error:
+                why = f"{error}; the service may have received part of the request, so check whether it acted before sending the whole body again with a matching Content-Length or valid chunks"
+                raise Refused(error.status, why) from None
             if chunked:
                 send(b"0\r\n\r\n")
             try:
@@ -454,7 +564,12 @@ class Door(BaseHTTPRequestHandler):
                 # It was reached, so asking again could repeat work.
                 raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             # A service may quote any key it knows, not only the one it was sent.
-            self.back(answer, host, pairs)
+            try:
+                self.back(answer, host, pairs)
+            except Refused as error:
+                # The service answered, so asking again could repeat work.
+                why = f"{error}; the service may still have acted on the request; check whether it acted before trying again"
+                raise Refused(error.status, why) from None
             keep = not gone and not answer.will_close and answer.isclosed()
         finally:
             if keep:
@@ -463,6 +578,10 @@ class Door(BaseHTTPRequestHandler):
                 upstream.close()
 
     def back(self, answer, host, extra=()):
+        if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in (answer.reason or "")):
+            raise Refused(502, "the service sent a status message with control characters or line breaks")
+        if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in answer.headers.defects):
+            raise Refused(502, "the service sent an invalid header name")
         empty = self.command == "HEAD" or answer.status in (204, 304)
         lengths = answer.headers.get_all("Content-Length", ())
         codings = answer.headers.get_all("Transfer-Encoding", ())
@@ -473,59 +592,100 @@ class Door(BaseHTTPRequestHandler):
             or (lengths and codings)
             or any(v.strip().lower() != "chunked" for v in codings)
         ):
-            raise Refused(502, "the service sent an answer whose length was not clear")
+            raise Refused(502, "the service sent an answer whose length was not clear; configure it to send one correct Content-Length or use chunked transfer encoding alone")
         # No upgrade was asked for, so the bytes after this are not HTTP.
         if answer.status == 101:
             raise Refused(502, "the service tried to switch protocols, where a key could not be seen")
+        if 100 <= answer.status < 200:
+            raise Refused(502, "the service sent an informational response that is not supported")
         # Some services compress without being asked, and a key would pass unseen.
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
-            raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
+            raise Refused(502, "the service sent a compressed answer, where a key could not be seen; configure the service to send an uncompressed answer")
         # A part of an answer can start in the middle of a key.
-        if not empty and (answer.status == 206 or answer.getheader("Content-Range")):
-            raise Refused(502, "the service sent a part of an answer, where a key could not be seen")
+        if not empty and (
+            answer.status == 206
+            or answer.getheader("Content-Range")
+            or any(
+                value.split(";", 1)[0].strip().lower() == "multipart/byteranges"
+                for value in answer.headers.get_all("Content-Type", ())
+            )
+        ):
+            raise Refused(502, "the service sent a part of an answer, where a key could not be seen; configure the service to send the whole answer")
+        # http.client misses "chunked " with a space, and a key split by the chunk sizes would pass unseen.
+        if codings and not empty and not answer.chunked:
+            answer.chunked, answer.chunk_left = True, None
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
         stream = not empty and self.request_version != "HTTP/1.0"
-        drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
+        # Services share the door's host, so cookies and client hint settings could reach other jobs.
+        drop = HOP | {"accept-ch", "alt-svc", "clear-site-data", "critical-ch", "nel", "refresh", "report-to", "reporting-endpoints", "set-cookie", "strict-transport-security"} | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         kept = []
-        for name, value in answer.getheaders():
-            if name.lower() in drop:
+        there = None
+        given = answer.getheaders()
+        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", "".join(value for _, value in given)):
+            raise Refused(502, "the service sent a header value with control characters or line breaks")
+        if given and not re.fullmatch(NAMES, ":".join(name for name, _ in given)):
+            raise Refused(502, "the service sent an invalid header name")
+        for name, value in given:
+            lower = name.lower()
+            if lower in drop:
                 continue
-            if name.lower() in ("link", "location"):
+            if lower in ("link", "location"):
+                targets = (value,) if lower == "location" else re.findall(r"<([^>]*)>", value)
+                # Clients drop tabs and outer spaces from a URL, so ".\t." is ".." to them.
+                if any(PARENT.search(target.replace("\t", "").strip().partition("?")[0].partition("#")[0]) for target in targets):
+                    raise Refused(502, "the service sent a link target with .. path segments, which could reach another service behind the door; configure the service to send plain paths")
                 # Stay on this path while the service moves or continues a page.
-                here = f"http://{self.headers['Host']}/{host}"
-                there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))"
-                value = re.sub(there, rf"\g<1>{here}", value, flags=re.I)
+                if there is None:
+                    door = self.headers['Host']
+                    here = f"http://{door}/{host}"
+                    # Clients read 127.1 and other spellings as this computer, so the port alone decides.
+                    # Many also read "\" as "/", and "http:" without two slashes as a path on the door.
+                    own = re.compile(rf"\\(?![/\\])|http:(?![/\\]{{2}})|(?:http:)?[/\\]{{2,}}[^/\\?#]*:0*{door.rpartition(':')[2]}(?=[/\\?#]|$)", re.I)
+                    escaped = re.escape(host)
+                    there = re.compile(rf"(^|<)[ \t]*(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped}(?::(?:80|443))?)(?=[/?#>]|$)|(?=/(?!/)))", re.I)
+                if any(own.match(target.replace("\t", "").strip()) for target in targets):
+                    raise Refused(502, "the service sent a link to the door itself, which could reach another service behind it; configure the service to send plain paths")
+                # Only a Link puts its targets in "<>". Inside a Location, "<" is part of the address.
+                value = there.sub(lambda hit: hit[0] if lower == "location" and hit.start() else hit[1] + here, value)
             kept.append((name, value))
         raw = [
             (answer.reason or "").encode("latin-1", "replace"),
             *(part.encode("latin-1", "replace") for pair in kept for part in pair),
         ]
-        if len(raw) < 2:
-            cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
-        else:
+        boundary = None
+        if len(raw) >= 2:
             joined = b"".join(raw)
             boundary = next(
                 (bytes((n,)) for n in range(256)
-                 if n not in joined and all(n not in form and n not in label for form, label in scrub.keys)),
+                 if n not in joined and n not in scrub.whole.taken),
                 None,
             )
-            if boundary is None:
-                cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
-            else:
-                cleaned = [part.decode("latin-1") for part in scrub.feed(boundary.join(raw), True).split(boundary)]
+        if boundary is None:
+            cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
+        else:
+            cleaned = [part.decode("latin-1") for part in scrub.feed(boundary.join(raw), True).split(boundary)]
+        # HTTP/1.0 hears the end as a close, so a cut answer would look whole. Read it first.
+        whole = None
+        if not stream and not empty and (answer.chunked or answer.length is not None):
+            whole = scrub.feed(answer.read(), True)
         self.started = True
         self.send_response_only(answer.status, cleaned[0])
         for _, name, value in zip(kept, cleaned[1::2], cleaned[2::2]):
             self.send_header(name, value)
         if stream:
             self.send_header("Transfer-Encoding", "chunked")
-        elif empty and lengths:
+        elif empty and lengths and answer.status != 204:
             self.send_header("Content-Length", lengths[0])
+        elif whole is not None:
+            self.send_header("Content-Length", str(len(whole)))
         elif not empty:
             self.close_connection = True
         self.end_headers()
         if empty:
-            answer.read()
+            answer.close()
+            return
+        if whole is not None:
+            self.wfile.write(whole)
             return
         while True:
             data = answer.read1(CHUNK)
@@ -541,6 +701,28 @@ class Door(BaseHTTPRequestHandler):
             self.wfile.write(b"0\r\n\r\n")
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_CONNECT = forward
+
+
+def quiet(*conns):
+    """The idle connections that are still open, with nothing left over to read."""
+    if not conns:
+        return []
+    try:
+        ready = set(select.select([conn.sock for conn in conns], [], [], 0)[0])
+        return [conn for conn in conns if conn.sock not in ready and not getattr(conn.sock, "pending", lambda: 0)()]
+    except (OSError, TypeError, ValueError):
+        # One bad connection fails the call for all, so ask about each alone.
+        return [conn for conn in conns if len(conns) > 1 and quiet(conn)]
+
+
+def prune(*idles):
+    """Close every connection in these lists that is no longer quiet, with one look at them all."""
+    still = set(quiet(*(conn for idle in idles for conn in idle)))
+    for idle in idles:
+        for conn in idle:
+            if conn not in still:
+                conn.close()
+        idle[:] = [conn for conn in idle if conn in still]
 
 
 # HTTPServer would first look this computer's name up, for seconds on some Macs.
@@ -566,22 +748,31 @@ class Server(socketserver.ThreadingTCPServer):
             idle = self.pool.get(host)
             while idle:
                 conn = idle.pop()
-                if conn.sock is not None:
-                    try:
-                        ready, _, _ = select.select([conn.sock], [], [], 0)
-                        ready = ready or getattr(conn.sock, "pending", lambda: 0)()
-                    except (OSError, TypeError, ValueError):
-                        ready = True
-                    if not ready:
-                        return conn
+                if quiet(conn):
+                    return conn
                 conn.close()
+                # A service often hangs up on many at once. Each used to cost a system call here.
+                prune(idle)
         return connect(host)
+
+    def service_actions(self):
+        # The server loop calls this, even when no file is left to accept a program with.
+        # The longest idle come first, and a service hangs up on those first.
+        with self.pool_lock:
+            # Look again only where one was closed, and there at all the rest in one call.
+            first = {idle[0]: idle for idle in self.pool.values() if idle}
+            still = set(quiet(*first))
+            idles = [idle for conn, idle in first.items() if conn not in still]
+            for idle in idles:
+                idle.pop(0).close()
+            prune(*idles)
 
     def give_back(self, host, conn):
         if conn.sock is not None:
             with self.pool_lock:
                 idle = self.pool.setdefault(host, [])
-                if len(idle) < 16:
+                # Agents ask many things at once, and each connection closed here is a new handshake later.
+                if len(idle) < 128:
                     idle.append(conn)
                     return
         conn.close()
@@ -600,7 +791,8 @@ class Server(socketserver.ThreadingTCPServer):
 
 def serve(keys):
     keys = tuple(keys)
-    door = type("Keys", (Door,), {"keys": keys, "prepared": prepare(keys)})
+    hosts = frozenset(h.lower() for k in keys for h in k["hosts"])
+    door = type("Keys", (Door,), {"keys": keys, "hosts": hosts, "prepared": prepare(keys)})
     return Server(("127.0.0.1", 0), door)
 
 

@@ -421,8 +421,8 @@ fn load_cache<T: Default + serde::de::DeserializeOwned>(
 }
 
 /// Only what routing needs for a crowded computer, without the full sample.
-// Legacy routing caches stored full samples; ignore their extra fields when reading.
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Hint {
     observed_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -456,13 +456,40 @@ impl Routing {
         Self::file_for(&history).ok_or_else(|| anyhow!("invalid machine history path"))
     }
     fn load(file: &Path) -> Result<Self> {
+        // Legacy routing caches stored full samples.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Entry {
+            Hint(Hint),
+            Sample(Box<Sample>),
+        }
+        #[derive(Default, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(deserialize_with = "unique_map")]
+            machines: Map<Entry>,
+        }
         let label = "invalid routing cache";
-        let data: Self = load_cache(file, 256 * 1024, label, label)?;
-        ensure!(
-            data.machines.len() <= 65 && data.machines.values().all(Hint::valid),
-            "{label}"
-        );
-        Ok(data)
+        let raw: Raw = load_cache(file, 256 * 1024, label, label)?;
+        ensure!(raw.machines.len() <= 65, "{label}");
+        let mut machines = Map::new();
+        for (host, entry) in raw.machines {
+            let hint = match entry {
+                Entry::Hint(hint) => {
+                    ensure!(hint.valid(), "{label}");
+                    hint
+                }
+                Entry::Sample(sample) => {
+                    ensure!(sample.valid(), "{label}");
+                    Hint {
+                        observed_at: sample.observed_at,
+                        cpu_busy_bps: sample.cpu_busy_bps,
+                    }
+                }
+            };
+            machines.insert(host, hint);
+        }
+        Ok(Self { machines })
     }
     fn save(file: &Path, history: &History, at: u64) -> Result<()> {
         let machines = history

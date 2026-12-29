@@ -152,12 +152,14 @@ fn with_extra<T>(
             Ok(request) => {
                 let delivery = Delivery {
                     sent: ids(extra.notes),
-                    omitted: ids(&notes[..notes.len() - extra.notes.len()]),
+                    omitted: ids(&notes[extra.notes.len()..]),
                     patch: patch.then_some(extra.patch),
                 };
                 return Ok((request, delivery));
             }
-            Err(_) if !extra.notes.is_empty() => extra.notes = &extra.notes[1..],
+            Err(_) if !extra.notes.is_empty() => {
+                extra.notes = &extra.notes[..extra.notes.len().saturating_sub(1)];
+            }
             Err(_) if extra.patch => {
                 extra = Extra {
                     notes,
@@ -2064,58 +2066,61 @@ impl Engine<'_> {
             let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
         };
-        let (mut dir, mut out) = once()?;
-        let crash = out.crash();
-        // The computer can be the reason that a program crashes. The second time
-        // in a row it is the change, and that is an answer.
-        if crash.is_some() {
-            (dir, out) = once()?;
-        }
-        ensure!(
-            matches!(out.code, Some(0 | 1)) || out.crash().is_some(),
-            "verifier infrastructure failure: {:?}",
-            out.code
-        );
-        self.verify_inputs()?;
-        for (name, body) in files {
-            let rel = Path::new(name);
+        let mut first_crash = None;
+        loop {
+            let (dir, out) = once()?;
+            let crash = out.crash();
             ensure!(
-                rel.is_relative()
-                    && !rel.components().any(|part| {
-                        matches!(
-                            part,
-                            std::path::Component::ParentDir
-                                | std::path::Component::RootDir
-                                | std::path::Component::Prefix(_)
-                        )
-                    }),
-                "verifier replaced its input with a link: {name}"
+                matches!(out.code, Some(0 | 1)) || out.crash().is_some(),
+                "verifier infrastructure failure: {:?}",
+                out.code
             );
-            let mut path = dir.path().to_path_buf();
-            let parts: Vec<_> = rel.iter().collect();
-            for (index, part) in parts.iter().enumerate() {
-                path.push(part);
-                let meta = fs::symlink_metadata(&path)
+            self.verify_inputs()?;
+            for (name, body) in files {
+                let rel = Path::new(name);
+                ensure!(
+                    rel.is_relative()
+                        && !rel.components().any(|part| {
+                            matches!(
+                                part,
+                                std::path::Component::ParentDir
+                                    | std::path::Component::RootDir
+                                    | std::path::Component::Prefix(_)
+                            )
+                        }),
+                    "verifier replaced its input with a link: {name}"
+                );
+                let mut path = dir.path().to_path_buf();
+                let parts: Vec<_> = rel.iter().collect();
+                for (index, part) in parts.iter().enumerate() {
+                    path.push(part);
+                    let meta = fs::symlink_metadata(&path)
+                        .with_context(|| format!("cannot read {name} after the check"))?;
+                    let intact = if index + 1 == parts.len() {
+                        meta.is_file()
+                    } else {
+                        meta.is_dir()
+                    };
+                    ensure!(intact, "verifier replaced its input with a link: {name}");
+                }
+                let after = fs::read(&path)
                     .with_context(|| format!("cannot read {name} after the check"))?;
-                let intact = if index + 1 == parts.len() {
-                    meta.is_file()
-                } else {
-                    meta.is_dir()
-                };
-                ensure!(intact, "verifier replaced its input with a link: {name}");
+                ensure!(
+                    after == body.as_bytes(),
+                    "verifier modified its inputs: {name}"
+                );
             }
-            let after =
-                fs::read(&path).with_context(|| format!("cannot read {name} after the check"))?;
-            ensure!(
-                after == body.as_bytes(),
-                "verifier modified its inputs: {name}"
-            );
+            // Check each copy before retrying, including the one that crashed.
+            if first_crash.is_none() && crash.is_some() {
+                first_crash = crash;
+                continue;
+            }
+            return Ok(Tested {
+                out,
+                crash: first_crash,
+                computer: None,
+            });
         }
-        Ok(Tested {
-            out,
-            crash,
-            computer: None,
-        })
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {
@@ -2397,13 +2402,32 @@ impl Engine<'_> {
             let revision = self.mission.revision.as_ref();
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
+            let prior = rec
+                .events
+                .iter()
+                .rev()
+                .find(|e| {
+                    e["event"] == "check"
+                        && e["detail"]["changed"] == true
+                        && e["detail"]["passed"] == false
+                        && e["detail"]["snapshot_sha256"].as_str() == Some(sha.as_str())
+                })
+                .map(|e| {
+                    let step = e["detail"]["step"].as_u64().unwrap_or(0) as u8;
+                    rec.hint_ids.get(&step).cloned().unwrap_or_default()
+                });
             let check = || self.assess(&files);
             let Verdict {
                 passed,
                 hints,
                 crash,
                 computer,
-            } = if changed {
+            } = if changed && prior.is_some() {
+                Verdict {
+                    hints: prior.unwrap(),
+                    ..Verdict::new(false, None)
+                }
+            } else if changed {
                 queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
             } else {
                 // Exact original bytes already failed the frozen baseline.
