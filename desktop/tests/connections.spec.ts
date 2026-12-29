@@ -1,7 +1,7 @@
 import { type Page } from '@playwright/test'
 import { expect, test, visit } from './app'
 import type { ConnectionReport } from '../src/Connections'
-import type { Operation, Snapshot } from '../src/types'
+import type { Account, Operation, Snapshot } from '../src/types'
 
 type Machine=ConnectionReport['machines'][string]
 const now=Math.floor(Date.now()/1000),hash='b'.repeat(64)
@@ -15,9 +15,9 @@ function machine():Machine{
       codex_mcp:list({id:'playwright',reachable:true,tools:21},{id:'supabase',auth:'signed_out'}),claude_plugins:none,node_sdks:list(),python_sdks:list()}}} as unknown as Machine
 }
 
-async function connections(page:Page,machines:Record<string,Machine>,as_of=now){
+async function connections(page:Page,machines:Record<string,Machine>,as_of=now,accounts?:Account[]){
   const snapshot={pool_sha256:hash,as_of,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
+    accounts,windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]}} as Snapshot
   const errors:string[]=[],calls:Operation[]=[]
   page.on('pageerror',e=>errors.push(e.message))
@@ -28,6 +28,7 @@ async function connections(page:Page,machines:Record<string,Machine>,as_of=now){
     if(r.op==='outside')return {on:false,sessions:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='compute')return {version:1,as_of:now,pool_sha256:hash,machines:{}}
     if(r.op==='integrations')return {version:1,pool_sha256:hash,as_of,machines}
     if(r.op==='accessReport')return {version:1,pool_sha256:hash,as_of:now,machines:Object.fromEntries(Object.keys(machines).map(id=>[id,{scan_failed:false,fresh:false,providers:{}}]))}
     errors.push(r.op);return null
@@ -245,6 +246,45 @@ test('every agent of the table can be found and joined from here',async({page})=
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{document.title=text}}}))
   await view.getByRole('button',{name:'Copy the command for OpenClaw'}).click()
   await expect(page).toHaveTitle('spool pool --connect openclaw --project FOLDER')
+  expect(errors).toEqual([])
+})
+
+test('persistent agent guides distinguish configuration from connection and keep both copy actions',async({page})=>{
+  const entries=[
+    ['chatgpt-dot','OpenAI Dot','https://learn.chatgpt.com/docs/dots'],
+    ['claude-duet','Claude Duet','https://support.claude.com/en/articles/17631495-get-started-with-claude-duet'],
+    ['instinct','Instinct','https://instinct.com/'],
+    ['grok-bot','Grok Bot','https://docs.grok.com/grok-bot/overview'],
+    ['devin-bot','Devin Bot','https://docs.devin.ai/work-with-devin/bots'],
+    ['meta-muse','Meta Muse','https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/'],
+  ] as const
+  const accounts:Account[]=entries.filter(([id])=>!['instinct','meta-muse'].includes(id)).map(([kind,name])=>({id:kind,name,kind:'Persistent agent',state:'no_limit',groups:[],workers:[],limits:[],teammate:{kind,state:'unseen',open:[]}}))
+  const {view,errors,calls}=await connections(page,{local:machine()},now,accounts)
+  await view.getByRole('button',{name:'Agents'}).click()
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{document.title=text}}}))
+  const group=view.getByRole('region',{name:'Persistent agents'})
+  await expect(group.getByText('Connected',{exact:true})).toHaveCount(0)
+  await expect(group).toContainText('A configured teammate is not a confirmed provider session.')
+  for(const [id,name,url] of entries){
+    const row=group.locator('.cnEntry').filter({has:page.getByText(name,{exact:true})})
+    await expect(row).toHaveCount(1)
+    await expect(row.getByText('Configured',{exact:true})).toHaveCount(['instinct','meta-muse'].includes(id)?0:1)
+    const provider=row.getByRole('button',{name:`Copy provider link for ${name}`})
+    await provider.focus();await page.keyboard.press('Enter')
+    await expect(page).toHaveTitle(url)
+    await row.getByRole('button',{name:`Copy the link to the steps for ${name}`}).click()
+    await expect(page).toHaveTitle('https://spoolsf.com/docs/persistent-agents#what-each-one-needs')
+    await expect(page).toHaveURL('http://127.0.0.1:1421/')
+  }
+  await page.setViewportSize({width:820,height:860})
+  await view.getByLabel('Filter agents').fill('Devin Bot')
+  const provider=group.getByRole('button',{name:'Copy provider link for Devin Bot'})
+  await provider.scrollIntoViewIfNeeded()
+  const box=await provider.boundingBox()
+  expect(box&&box.x>=0&&box.x+box.width<=820).toBeTruthy()
+  await expect(provider).toBeVisible()
+  expect(await group.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+  expect(calls.map(r=>r.op).filter(op=>!['bootstrap','catalog','outside','history','snapshot','integrations','accessReport','compute'].includes(op))).toEqual([])
   expect(errors).toEqual([])
 })
 
