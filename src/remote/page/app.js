@@ -635,7 +635,7 @@ function drawNow() {
       h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.run.startsWith('lead-') ? 'a leader reply' : jobName(run.job ?? run.run))),
         h('time', { 'data-since': call.start }, since(call.start))),
       run.job && h('button', { key: run.job, 'aria-label': 'Steer ' + jobName(run.job), onclick: e => job(e, run.job) }, icon('note', 16), 'Steer')))),
-    homeMates(others, stale), homeHosts(stale), shipping(), lanes(), q.awake && awake(q.awake), story(),
+    homeMates(others, stale), homeHosts(stale), shipping(), lanes(stale), q.awake && awake(q.awake), story(),
   ]
 }
 function awake({ here, hosts }) {
@@ -685,19 +685,24 @@ function outcome(run, call) {
   return (call.role === 'writer' && run.marks.find(m => m.step === call.step && ['passed', 'failed'].includes(m.kind))?.kind) || 'replied'
 }
 const legend = ['working', 'passed', 'failed', 'replied', 'stopped', 'lost']
-function lanes() {
-  const from = now() - 3600, by = {}, used = new Set()
+function lanes(stale) {
+  // The chart ends at the computer's observed reading, not the phone's clock.
+  // Use (from, at]: a call ending at the left edge has no time in this hour.
+  const at = data.as_of, from = at - 3600, by = {}, used = new Set()
+  const label = kind => stale && kind === 'working' ? 'last seen working' : kind
   for (const { run, call } of calls()) {
+    if (!Number.isFinite(call.start) || call.start > at || call.end != null &&
+        (!Number.isFinite(call.end) || call.end <= from || call.end < call.start || call.end > at)) continue
     const kind = outcome(run, call), start = Math.max(0, (call.start - from) / 36), end = call.end == null ? 100 : Math.min(100, (call.end - from) / 36)
     used.add(kind)
     ;(by[call.worker] ??= []).push([kind, `left:${Math.min(start, 98.5)}%;width:${Math.max(1.5, end - start)}%`])
   }
-  return used.size > 0 && h('section', { key: 'hour' }, h('h2', 'Last hour'), h('div.panel.lanes',
+  return used.size > 0 && h('section', { key: 'hour' }, h('h2', stale ? 'Hour before last reading' : 'Last hour'), h('div.panel.lanes',
     Object.entries(by).map(([worker, all]) => h('div.lane', mark(worker, 20), h('small', workerName(worker)),
-      h('div', { role: 'img', 'aria-label': legend.map(k => all.filter(([kind]) => kind === k).length + ' ' + k).filter(t => t[0] > 0).join(', ') },
+      h('div', { role: 'img', 'aria-label': legend.map(k => all.filter(([kind]) => kind === k).length + ' ' + label(k)).filter(t => t[0] > 0).join(', ') },
         all.map(([kind, style]) => h('i.' + kind, { style }))))),
-    h('div.scale', h('span', time(from)), h('span', 'Now')),
-    h('div.legend', legend.filter(k => used.has(k)).map(k => h('span', h('i.' + k), pretty(k))))))
+    h('div.scale', h('span', time(from)), h('span', stale ? 'Reading ' + new Date(at * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Now')),
+    h('div.legend', legend.filter(k => used.has(k)).map(k => h('span', h('i.' + k), pretty(label(k)))))))
 }
 const line = (key, id, picture, text, at) => h('li', { key }, h('button.line', { key: id, onclick: e => job(e, id) }, picture, h('span.flow', h('span', text), h('time', at))))
 const marks = { passed: ['check', 'good', ' passed its checks'], failed: ['close', 'warn', ' failed its checks'], handoff: ['move', '', ' moved to '], paused: ['pause', '', ' paused'] }

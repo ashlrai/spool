@@ -35,6 +35,16 @@ def tier(body):
     return body["tier"]
 
 
+def spec_key(key):
+    if not isinstance(key, dict) or key.keys() != {"variant", "accelerator", "shape"}:
+        invalid()
+    variant, accelerator, shape = key["variant"], key["accelerator"], key["shape"]
+    if (not isinstance(variant, str) or accelerator not in ACCELERATORS.get(variant, ())
+            or shape not in ("SHAPE_STANDARD", "SHAPE_HIGHMEM")):
+        invalid()
+    return variant, accelerator, shape
+
+
 def specs(body):
     if (not isinstance(body, dict) or body.keys() != {"runtimeSpecs"}
             or not isinstance(body["runtimeSpecs"], list)):
@@ -44,13 +54,7 @@ def specs(body):
         if not isinstance(row, dict) or not row.keys() <= {"key", "eligible"}:
             invalid()
         key = row.get("key")
-        if not isinstance(key, dict) or key.keys() != {"variant", "accelerator", "shape"}:
-            invalid()
-        variant, accelerator, shape = key["variant"], key["accelerator"], key["shape"]
-        if (not isinstance(variant, str) or accelerator not in ACCELERATORS.get(variant, ())
-                or shape not in ("SHAPE_STANDARD", "SHAPE_HIGHMEM")):
-            invalid()
-        identity = (variant, accelerator, shape)
+        identity = spec_key(key)
         if identity in rows or ("eligible" in row and type(row["eligible"]) is not bool):
             invalid()
         rows[identity] = dict(key, eligible=row.get("eligible"))
@@ -64,7 +68,7 @@ def inventory(raw):
     elif "name" in data:
         data = {"subscription": data}
     elif "specs" not in data or not data.keys() <= {
-        "subscription", "specs", "requested_accelerator", "observed_accelerator"
+        "subscription", "specs", "requested_accelerator", "observed_accelerator", "assigned_runtime_spec"
     }:
         invalid()
     requested = data.get("requested_accelerator")
@@ -72,6 +76,11 @@ def inventory(raw):
     for label in (requested, observed):
         if label is not None and not any(label in names for names in ACCELERATORS.values()):
             invalid()
+    assignment = {}
+    if "assigned_runtime_spec" in data:
+        key = data["assigned_runtime_spec"]
+        spec_key(key)
+        assignment = {"assigned_runtime_spec": key, "assignment_source": "operator_report"}
     return {
         "version": 1, "kind": "compute", "resource_type": "metered_notebook",
         "provider": "google", "product": "colab",
@@ -82,6 +91,7 @@ def inventory(raw):
         "observed_accelerator": observed,
         "observation_source": "operator_report" if observed else None,
         "compute_unit_balance": None, "runtime_available": None, "runtime_allocated": None,
+        **assignment,
     }
 
 
