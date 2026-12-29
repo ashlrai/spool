@@ -2421,6 +2421,24 @@ mod tests {
     }
 
     #[test]
+    fn a_ui_report_keeps_bounded_assertion_coordinates_after_a_long_run() {
+        let rows = (1..=6)
+            .map(|line| format!("UI failure: tests/a.spec.ts:{line}:1; toContainText at tests/a.spec.ts:{line}:2"))
+            .collect::<Vec<_>>();
+        let log = format!(
+            "  ✘  1 tests/a.spec.ts:1:1 › a\n{}\n8 failed\n42 passed\n{}\nUI failures omitted: 2\n",
+            "  ✓  another test\n".repeat(42),
+            rows.join("\n")
+        );
+        let short = reason(&log, 30);
+        assert_eq!(short.lines().count(), 30);
+        for row in rows {
+            assert!(short.contains(&row), "{short}");
+        }
+        assert!(short.ends_with("UI failures omitted: 2"));
+    }
+
+    #[test]
     fn a_log_names_the_checks_that_failed_in_the_end() {
         let said = "job\tstep\t2026-01-01T12:00:00.1Z ✗ engine/a 1.0 s\n✗ engine/b 2.0 s\r\n\
             ✓ docs 0.1 s\n✓ engine/b 2.1 s\n✗ ui: first 60.0 s\n ✗ \nIt failed.";

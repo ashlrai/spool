@@ -963,6 +963,86 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(await night.evaluate(el => el.scrollWidth <= innerWidth))
   }))
 
+  for (const width of [320, 393]) test(`The portrait Spool graph follows the recorded clock at ${width}px`, () => withPage({
+    viewport: { width, height: width === 320 ? 568 : 844 }, reducedMotion: 'reduce', colorScheme: width === 320 ? 'light' : 'dark',
+  }, async page => {
+    const hole = page.locator('.hole.night'), heading = page.getByRole('heading', { name: 'A good night’s work' })
+    await heading.scrollIntoViewIfNeeded()
+    await expect(hole.locator('canvas')).toBeVisible()
+    await expect.poll(() => page.evaluate(() => window.nightFrame?.()?.words?.includes('Spool graph'))).toBe(true)
+    await expect.poll(() => page.evaluate(() => window.nightFrame?.()?.logo)).toBe(true)
+    const evidence = await page.evaluate(() => {
+      const when = el => Date.parse(el.dateTime.slice(0, 19) + 'Z')
+      const runs = [...document.querySelectorAll('#night [data-lane]')].map(el => [...el.querySelectorAll('time')].map(when))
+      const landed = [...document.querySelectorAll('#night tr[data-state=landed]')]
+      const commits = landed.map(tr => when(tr.querySelector('td:last-child time')))
+      const links = landed.reduce((n, tr) => n + tr.querySelectorAll('[data-lane]:not([data-end=stopped])').length, 0)
+      const h = document.querySelector('.hole.night').clientHeight
+      const start = Math.min(...runs.map(r => r[0])) - 300000
+      const stop = Math.max(...runs.map(r => r[1]), ...commits) + 100000
+      const y = at => 90 + (h - 16 - 90) * (at - start) / (stop - start)
+      return { frame: window.nightFrame(), height: h, runs: runs.map(r => y(r[0])).sort((a,b) => a-b),
+        commits: commits.map(y).sort((a,b) => a-b), links }
+    })
+    const { frame, height, runs, commits, links } = evidence
+    assert.equal(frame.bars.length, runs.length)
+    assert.equal(frame.dots.length, commits.length)
+    assert.equal(frame.links, links)
+    assert.ok(frame.words.includes('19') && frame.words.includes('merged') && frame.words.includes('1:30') && frame.words.includes('2:30'))
+    const close = (actual, expected) => {
+      actual.sort((a,b) => a-b)
+      assert.equal(actual.length, expected.length)
+      actual.forEach((v,i) => assert.ok(Math.abs(v - expected[i]) < .01, `${v} != ${expected[i]}`))
+    }
+    close(frame.bars.map(r => r[1]), runs)
+    close(frame.dots.map(d => d[1]), commits)
+    assert.ok(frame.bars.every(([x,y,w,h]) => x >= 0 && y >= 0 && x+w < width && y+h < height))
+    assert.ok(frame.dots.every(([x,y,r],i) => x-r >= 0 && x+r < width && y-r >= 0 && y+r < height &&
+      frame.dots.slice(i+1).every(([u,v,s]) => Math.hypot(x-u,y-v) >= r+s - .01)), 'merged dots never hide one another')
+    assert.ok(height > width * 1.2 && height <= (width === 320 ? 568 : 844) * .8 + 1)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    const table = page.locator('details[aria-label="Spool graph"]')
+    await table.locator('summary').press('Enter')
+    await expect(table).toHaveAttribute('open', '')
+    await expect(table.locator('tbody tr')).toHaveCount(35)
+  }, `
+    const proto = CanvasRenderingContext2D.prototype, frames = new WeakMap()
+    window.nightFrame = () => frames.get(document.querySelector('.hole.night canvas'))
+    // A finished canvas can be painted before attachment. Observe its own last
+    // frame, not the shared offscreen bead atlas or other parts of the story.
+    for (const [method, record] of Object.entries({
+      fillText: (frame,args) => frame.words.push(String(args[0])),
+      roundRect: (frame,args) => frame.bars.push(args.slice(0,4)),
+      arc: (frame,args) => frame.dots.push(args.slice(0,3)),
+      bezierCurveTo: frame => frame.links++,
+      drawImage: (frame,args) => { if (args[0].src?.endsWith('/mark.svg')) frame.logo = true },
+    })) {
+      const original = proto[method]
+      if (!original) continue
+      proto[method] = function(...args) {
+        const frame = frames.get(this.canvas)
+        if (frame) record(frame,args)
+        return original.apply(this,args)
+      }
+    }
+    const clear = proto.clearRect
+    proto.clearRect = function(...args) {
+      frames.set(this.canvas, { words: [], bars: [], dots: [], links: 0, logo: false })
+      return clear.apply(this,args)
+    }
+  `))
+
+  test('Without script, the night keeps its original picture and accessible evidence', () => withPage({
+    viewport: { width: 320, height: 568 }, javaScriptEnabled: false,
+  }, async page => {
+    const hole = page.locator('.hole.night')
+    await hole.scrollIntoViewIfNeeded()
+    await expect.poll(() => hole.locator('img').evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
+    await expect(hole.locator('canvas')).toHaveCount(0)
+    assert.ok(Math.abs((await hole.boundingBox()).height - 320 * .96) <= 1)
+    await expect(page.locator('details[aria-label="Spool graph"] summary')).toHaveText('The night as a table')
+  }))
+
   test('Further down the page winds the thread', () => withPage(phone, async page => {
     const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
     const to = (name, edge) => page.evaluate(([name, edge]) => {

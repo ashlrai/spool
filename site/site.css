@@ -120,6 +120,7 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .step .hole{display:block;position:relative;max-width:none;height:53vw;max-height:80vh;margin:14px calc(-1 * var(--edge))}
   .step .map{height:104vw}
   .step .night{height:96vw}
+  @media (scripting:enabled){.step .night{height:136vw}}
   .hole > *{position:absolute;inset:0;width:100%;height:100%}
   .hole img{width:100%;height:100%;object-fit:contain}
   .hole svg{padding:8px 16px;fill:none;stroke-width:21.7}
