@@ -261,28 +261,145 @@ describe('site pages', { concurrency: 6 }, () => {
     })
     assert.ok(box.left >= 0 && box.right <= box.viewport && !box.clipped)
     assert.ok(Math.abs(box.height / box.width - 1688 / 780) < 0.02)
+    assert.ok(await frame.evaluate(el => {
+      const front = el.getBoundingClientRect(), stage = el.parentElement.getBoundingClientRect()
+      return !matchMedia('(scripting: none)').matches || Math.abs(front.left + front.right - stage.left - stage.right) < 1
+    }))
     await expect(page.locator('.phone')).toContainText('Its host must stay online and reachable.')
   }))
 
-  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The iPhone preview switches five tabs at ${width}px in ${colorScheme}`, () => withPage({ viewport: {width,height:844}, colorScheme }, async page => {
-    const phone = page.locator('.phone-device'), image = phone.locator('img'), tabs = phone.getByRole('group', {name:'Explore phone views'})
+  for (const [width, colorScheme] of [[280, 'dark'], [320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The iPhone preview switches five tabs at ${width}px in ${colorScheme}`, () => withPage({
+    viewport: { width, height: 844 }, colorScheme, hasTouch: width < 900, isMobile: width < 900,
+  }, async page => {
+    const phone = page.locator('.phone-device'), image = phone.locator('img'), tabs = phone.getByRole('group', { name: 'Explore phone views' })
     await phone.scrollIntoViewIfNeeded()
     await expect(tabs).toBeVisible()
-    assert.equal(await phone.locator('.phone-camera').isVisible(), true)
-    for (const name of ['Inbox','Jobs','Usage','Leader','Home']) {
-      const button = tabs.getByRole('button',{name,exact:true})
+    await expect(phone.locator('.phone-camera')).toBeVisible()
+    await expect(page.locator('.phone-back')).toHaveAttribute('aria-hidden', 'true')
+    assert.deepEqual(await tabs.locator('button span').allTextContents(), ['Home', 'Inbox', 'Jobs', 'Usage', 'Leader'])
+    await expect(tabs.locator('button svg')).toHaveCount(5)
+    const dock = () => tabs.evaluate(el => el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top)
+    const top = await dock()
+    for (const name of ['Inbox', 'Jobs', 'Usage', 'Leader', 'Home']) {
+      const button = tabs.getByRole('button', { name, exact: true })
       const box = await button.boundingBox()
-      assert.ok(box.height >= 44 && box.width >= 40)
+      assert.ok(box.height >= 44 && box.width >= 44)
+      assert.ok(await button.evaluate(el => el.scrollWidth <= el.clientWidth))
       if (name === 'Leader') { await button.focus(); await page.keyboard.press('Enter') }
+      else if (width < 900) await button.tap()
       else await button.click()
-      await expect(button).toHaveAttribute('aria-pressed','true')
-      assert.equal(await tabs.locator('[aria-pressed="true"]').count(),1)
-      const file = '/images/phone' + (name==='Home'?'':'-'+name.toLowerCase())+(colorScheme==='dark'?'-dark':'')+'.webp'
+      await expect(button).toHaveAttribute('aria-pressed', 'true')
+      assert.equal(await tabs.locator('[aria-pressed="true"]').count(), 1)
+      const file = '/images/phone' + (name === 'Home' ? '' : '-' + name.toLowerCase()) + (colorScheme === 'dark' ? '-dark' : '') + '.webp'
       await expect.poll(() => image.evaluate(el => el.complete && new URL(el.currentSrc).pathname)).toBe(file)
-      assert.equal(await image.evaluate(el => el.naturalWidth),780)
-      assert.ok((await image.getAttribute('alt')).startsWith(name+':'))
+      assert.equal(await image.evaluate(el => el.naturalWidth), 780)
+      assert.ok((await image.getAttribute('alt')).startsWith(name + ':'))
+      assert.ok(Math.abs(top - await dock()) < 1)
     }
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    assert.ok(await page.evaluate(() => {
+      const rear = document.querySelector('.phone-back').getBoundingClientRect(), front = document.querySelector('.phone-device').getBoundingClientRect()
+      return rear.left >= 0 && rear.left < front.left && front.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth
+    }))
+  }))
+
+  test('The phone demo moves four counted groups only while visible, and can be paused', () => withPage({
+    viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+  }, async page => {
+    const frame = page.locator('.phone-device'), loop = frame.locator('.phone-motion'), groups = loop.locator('.home-bead')
+    await frame.scrollIntoViewIfNeeded()
+    await expect(loop).toHaveAccessibleName('Pause example animation')
+    await expect(loop).toBeVisible()
+    assert.deepEqual(await groups.locator('text').allTextContents(), ['2', '2', '1', '1'])
+    assert.deepEqual(await groups.locator('image').evaluateAll(nodes => nodes.map(el => el.getAttribute('href'))),
+      ['codex', 'claude', 'gemini', 'devin'].map(id => '/marks/' + id + '.svg'))
+    await expect(groups.first()).toHaveCSS('animation-duration', '18s')
+    const position = () => groups.first().evaluate(el => getComputedStyle(el).transform)
+    const start = await position()
+    await expect.poll(position).not.toBe(start)
+    await loop.tap()
+    await expect(loop).toHaveAccessibleName('Play example animation')
+    await expect(groups.first()).toHaveCSS('animation-play-state', 'paused')
+    // CSS reflects the requested pause before the compositor's pending pause
+    // can settle on the next frame. Verify the animation's actual paused state.
+    await groups.first().evaluate(async el => {
+      const animations = el.getAnimations()
+      await Promise.all(animations.map(animation => animation.ready))
+      await new Promise(requestAnimationFrame)
+      if (!animations.length || animations.some(animation => animation.pending || animation.playState !== 'paused')) throw new Error('Orbit did not settle paused')
+    })
+    const paused = await position()
+    await page.waitForTimeout(120)
+    assert.equal(await position(), paused)
+    await loop.tap()
+    await expect.poll(position).not.toBe(paused)
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+    await expect(groups.first()).toHaveCSS('animation-play-state', 'paused')
+    await frame.scrollIntoViewIfNeeded()
+    await expect(groups.first()).toHaveCSS('animation-play-state', 'running')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect(loop).toBeHidden()
+    await expect(page.locator('.phone-back')).toHaveCSS('animation-name', 'none')
+  }))
+
+  test('The phone demo opens the same inbox from Home and Leader and supports keyboard navigation', () => withPage({
+    viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: 'light',
+  }, async page => {
+    const frame = page.locator('.phone-device'), inbox = frame.getByRole('button', { name: 'Open the example inbox' })
+    const active = name => expect(frame.locator('[aria-pressed=true]')).toHaveAccessibleName(name)
+    await frame.scrollIntoViewIfNeeded()
+    await expect(frame.locator('.phone-motion')).toBeHidden()
+    await inbox.click()
+    await active('Inbox')
+    await page.keyboard.press('End')
+    await active('Leader')
+    await inbox.click()
+    await active('Inbox')
+    await page.keyboard.press('ArrowRight')
+    await active('Jobs')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect.poll(() => frame.locator('img').evaluate(el => el.complete && new URL(el.currentSrc).pathname)).toBe('/images/phone-jobs-dark.webp')
+    await page.keyboard.press('Home')
+    await active('Home')
+    await page.keyboard.press('ArrowLeft')
+    await active('Leader')
+    assert.equal(await frame.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
+  }))
+
+  test('The phone demo keeps the last choice after swipes and quick taps', () => withPage({
+    viewport: { width: 320, height: 720 }, hasTouch: true, isMobile: true,
+  }, async page => {
+    const frame = page.locator('.phone-device'), screen = frame.locator('.phone-screen')
+    const swipe = (dx, dy) => screen.evaluate((el, [x, y]) => {
+      const point = { pointerType: 'touch', isPrimary: true, pointerId: 1 }
+      el.dispatchEvent(new PointerEvent('pointerdown', point))
+      el.dispatchEvent(new PointerEvent('pointerup', { ...point, clientX: x, clientY: y }))
+    }, [dx, dy])
+    const active = name => expect(frame.locator('[aria-pressed=true]')).toHaveAccessibleName(name)
+    await frame.scrollIntoViewIfNeeded()
+    await active('Home')
+    await swipe(-110, 4)
+    await active('Inbox')
+    await swipe(96, 1)
+    await active('Home')
+    await swipe(-65, 150)
+    await active('Home')
+    await frame.locator('.phone-tabs button').evaluateAll(buttons => [1, 4, 2, 3].forEach(i => buttons[i].click()))
+    await active('Usage')
+    await expect(frame.locator('img')).toHaveAttribute('src', '/images/phone-usage.webp')
+  }))
+
+  test('The phone demo still works when one view or one mark is unavailable', () => withPage({
+    viewport: { width: 390, height: 844 }, colorScheme: 'light', missing: /^\/(images\/phone-usage\.webp|marks\/devin\.svg)$/,
+  }, async page => {
+    const frame = page.locator('.phone-device')
+    await frame.scrollIntoViewIfNeeded()
+    await frame.getByRole('button', { name: 'Usage' }).click()
+    await expect(page.locator('.phone-preview figcaption')).toContainText('could not load')
+    await expect(frame.locator('.phone-motion')).toBeHidden()
+    await expect(frame.locator('img')).toHaveAttribute('src', '/images/phone.webp')
+    await frame.getByRole('button', { name: 'Jobs' }).click()
+    await expect(frame.locator('[aria-pressed=true]')).toHaveAccessibleName('Jobs')
+    await expect(page.locator('.phone-preview figcaption')).toContainText('read-only')
   }))
 
   test('The story raster is pinned to the original SVG and shares its mark order', () => {
@@ -814,6 +931,7 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
     assert.ok(!loaded.includes('logos.svg'), 'load individual marks, not the entire vector sheet')
     assert.ok(!loaded.some(name => name.startsWith('images/workshop/')), loaded.join())
+    assert.ok(!loaded.some(name => /^(phone-preview\.|images\/phone)/.test(name)), loaded.join())
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 
@@ -1070,26 +1188,35 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(box.locator('code')).not.toBeEmpty()
   }, `Object.defineProperty(navigator,'clipboard',{value:undefined})`))
 
-  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'dark'], [1440, 'light']]) test(`Chat and compute guides work without hover at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false }, async page => {
+  for (const [width, colorScheme, chatColumns, placeColumns] of [
+    [320, 'light', 1, 1], [360, 'light', 2, 2], [390, 'dark', 2, 2],
+    [1024, 'light', 3, 2], [1280, 'dark', 3, 4], [1440, 'light', 3, 4],
+  ]) test(`Chat and compute guides work without hover at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false }, async page => {
     const group = name => page.locator('.works section').filter({ has: page.getByRole('heading', { name, exact: true }) })
     const chat = group('Chat'), places = group('Where it runs')
+    const model = await group('Models').locator('img').first().boundingBox()
     await expect(places.getByRole('link', { name: /^Claude Cloud/ })).toHaveCount(1)
     await expect(chat.locator('p')).toContainText('You choose whether it can start jobs or ask the leader.')
     await expect(places.locator('p')).toContainText('Queue, run and check.')
     await expect(places.locator('p')).toContainText('Keep Spool online for the queue and checks. A hosted Spool factory is planned.')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8').replaceAll('`', '')
-    for (const section of [chat, places]) {
+    for (const [section, columns] of [[chat, chatColumns], [places, placeColumns]]) {
       const links = section.getByRole('link')
       const cards = await links.evaluateAll(rows => rows.map(a => {
         const tip = a.querySelector('.work-tip'), box = a.getBoundingClientRect(), text = tip.getBoundingClientRect()
+        const mark = a.querySelector('img'), icon = mark.getBoundingClientRect(), label = document.createRange()
+        label.selectNodeContents([...a.childNodes].find(n => n.nodeType === Node.TEXT_NODE))
         return {
-          name: [...a.childNodes].find(n => n.nodeType === Node.TEXT_NODE).textContent,
-          tip: tip.textContent, mark: a.querySelector('img').getAttribute('src'), target: a.getAttribute('href'),
+          name: label.toString(), left: icon.left, lines: label.getClientRects().length,
+          tip: tip.textContent, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
           fits: a.scrollWidth <= a.clientWidth + 1 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth + 1
-            && text.height > 0 && text.top >= box.top && text.bottom <= box.bottom && getComputedStyle(tip).opacity === '1',
+            && text.height > 0 && text.top >= icon.bottom && text.bottom <= box.bottom && getComputedStyle(tip).opacity === '1',
         }
       }))
-      for (const { name, tip, mark, target, fits } of cards) {
+      assert.equal(cards[0].left, model.x, 'Marks line up with the model providers')
+      assert.equal(new Set(cards.map(card => card.left)).size, columns)
+      for (const { name, tip, mark, target, fits, lines } of cards) {
+        assert.equal(lines, 1, name)
         assert.ok(fits, name + ' must fit a tap target with its explanation visible')
         assert.ok(plain.includes('- ' + name + ': ' + tip), name)
         assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))

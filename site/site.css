@@ -223,12 +223,16 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .works a.grok-family {min-width: 0; white-space: nowrap}
 .works a.persistent-agent img, .works a.grok-family img {flex: none}
 /* Always show what a chat or a computer can do, also on touch screens. */
-.works ul:has(.resource) {grid-template-columns: repeat(auto-fit, minmax(min(100%, max(9rem, var(--column, 28%))), 1fr)); margin: 0; gap: 10px; padding: 0}
-.works section:has(.place) {--column: 22%}
+.works ul:has(.resource) {grid-template-columns: repeat(auto-fit, minmax(min(100%, max(10.5rem, var(--column, 28%))), 1fr)); row-gap: 8px; padding: 0}
+@media (max-width: 374px) {.works ul:has(.resource) {margin-right: -12px}}
+.works section:has(.resource) p {text-wrap: balance}
+.works section:has(.place) {--column: 40%}
+@media (min-width: 1152px), (min-width: 768px) and (max-width: 900px) {.works section:has(.place) {--column: 22%}}
 .works section:has(.place) p {white-space: pre-line}
 .works section:has(.place) p::first-line {color: var(--dye); font-weight: 600; line-height: 2}
-.works a.resource {display: grid; grid-template-columns: 24px 1fr; align-content: start; gap: 6px 8px; padding: 12px; height: 100%; border: 1px solid var(--line); white-space: normal; overflow-wrap: anywhere; line-height: 1.35}
-.works .resource .work-tip {display: block; position: static; grid-column: 1/-1; font-size: 14px; opacity: 1}
+.works a.resource {display: grid; grid-template-columns: 24px 1fr; align-content: start; row-gap: 4px; height: 100%; white-space: normal; overflow-wrap: anywhere; container-type: inline-size}
+.works .resource .work-tip {display: block; position: static; grid-column: 1/-1; font-size: 14px; line-height: 1.4; text-wrap: balance; opacity: 1}
+@container (min-width: 11rem) {.works .resource .work-tip {grid-column: 2}}
 .yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
 
@@ -293,14 +297,31 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 
 .pair {display: grid; grid-template-columns: 1fr 1fr; gap: 72px; padding-inline: var(--edge)}
 .pair > div {display: grid; align-content: start; gap: 22px}
-/* The real phone screen sits in a quiet, full device frame, never cropped. */
-.phone-preview {margin: 18px 0 0; display: grid; justify-items: center; gap: 14px; min-width: 0}
-.phone-device {display: block; width: min(355px, 100%); box-sizing: border-box; padding: 8px; border: 1px solid #59616f; border-radius: 40px; background: linear-gradient(145deg, #3b424f, #11141b 35%, #252b35 74%, #525960); box-shadow: 0 20px 42px -14px #11182745, inset 0 0 0 2px #ffffff14}
-.phone-device picture {display: block; overflow: hidden; border-radius: 31px; background: var(--paper)}
-.phone-device img {display: block; width: 100%; height: auto}
-.phone-preview figcaption {margin: 0; font-size: 14px; line-height: 1.5; color: var(--soft); text-align: center; max-width: 34ch}
+/* Keep the same footprint before the optional controls and hardware load.
+   The captured bottom bar occupies 66 of the phone's 390 × 844 CSS pixels. */
+.phone-preview {margin: 14px 0 0; display: grid; justify-items: center; gap: 24px; min-width: 0}
+.phone-stage {isolation: isolate; position: relative; width: min(482px, 100%); --handset: min(100%, 56% + 83px, 340px); --glass: #f6f7fa; --dock: #fff; --phone-ink: #192233}
+.phone-device {position: relative; width: var(--handset); margin-left: auto; padding: 8px; border: 1px solid #727b8c; border-radius: 46px; background: #11141b; box-shadow: 0 18px 38px -16px #171a3d4a}
+.phone-glass {position: relative; overflow: hidden; border-radius: 37px; padding-top: 36px; background: var(--glass); color: var(--phone-ink)}
+.phone-screen {position: relative}
+.phone-device picture, .phone-device img {display: block; width: 100%; height: auto}
+.phone-glass::after {content: ""; display: block; height: 74px; margin-top: -16.92308%; background: var(--dock)}
+.phone-preview figcaption {margin: 0; font-size: 14px; line-height: 1.5; color: var(--soft); text-align: center}
+@media (scripting: none) {
+  .phone-device {margin-inline: auto}
+  .phone-glass {padding-top: 14px}
+  .phone-glass::after {height: 12px; margin: 0}
+}
+@media (max-width: 500px) {
+  .phone-stage {width: calc(100% + 16px); margin-inline: -8px}
+  .phone-device {border-radius: 39px}
+  .phone-glass {border-radius: 30px}
+}
+@media (max-width: 319px) {
+  .phone-stage {--handset: min(100%, 244px); width: calc(100% + 32px); margin-inline: -16px}
+}
 @media (prefers-color-scheme: dark) {
-  .phone-device {border-color: #50545c; background: linear-gradient(145deg, #343943, #090b10 35%, #20252e 74%, #414651); box-shadow: 0 20px 42px -14px #0009, inset 0 0 0 2px #ffffff0d}
+  .phone-stage {--glass: #1d2026; --dock: #23262d; --phone-ink: #e2e5ec}
   .ink {filter: brightness(0) invert(1)}
 }
 .keys ol {position: relative; display: grid; gap: 22px; margin: 6px 0 0; padding: 0; list-style: none}

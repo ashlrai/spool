@@ -1,31 +1,169 @@
-/* Full iPhone-style hardware around the real remote interface at its native ratio. */
-.phone-preview {margin: 18px 0 0; display: grid; justify-items: center; gap: 14px; min-width: 0}
-.phone-device {position: relative; width: min(355px, 100%); box-sizing: border-box; padding: 7px; border: 1px solid #777f8f; border-radius: 47px; background: linear-gradient(145deg, #a0a4ac, #242933 28%, #12141a 65%, #555e69); box-shadow: 0 24px 50px -17px #11182765, inset 0 0 0 2px #ffffff24}
-.phone-device::before,.phone-device::after {content: ""; position: absolute; width: 3px; border-radius: 2px; background: #7d8490; top: 22%; height: 8%}
-.phone-device::before {left: -3px; box-shadow: 0 68px 0 #7d8490}
-.phone-device::after {right: -3px; top: 28%; height: 12%}
-.phone-glass {overflow: hidden; border-radius: 39px; border: 2px solid #090b0f; background: #f6f7fa; color: #192233}
-.phone-status {position: relative; height: 40px; display: flex; align-items: center; justify-content: space-between; padding: 5px 9% 0; font: 600 12px/1 system-ui,sans-serif}
-.phone-status > * {visibility:visible}
-.phone-camera {position: absolute; left: 50%; transform: translateX(-50%); top: 8px; width: 32%; height: 22px; border-radius: 20px; background: #08090c; box-shadow: inset 0 0 0 1px #16191f}
-.phone-camera::after {content: ""; position: absolute; width: 8px; height: 8px; top: 7px; right: 8px; border-radius: 50%; background: radial-gradient(circle at 38% 40%, #53659c 0, #1d2740 24%, #100f1b 60%); border: 1px solid #242835}
-.phone-reception {display: flex; gap: 2px; align-items: end}
-.phone-reception i {width: 3px; border-radius: 1px; height: 5px; background: currentColor}
-.phone-reception i:nth-child(2) {height: 7px}.phone-reception i:nth-child(3) {height: 9px}.phone-reception i:nth-child(4) {height: 11px}
-.phone-reception b {width: 17px; height: 9px; border: 1px solid currentColor; border-radius: 3px; margin: 0 0 1px 4px; background: linear-gradient(90deg,currentColor 77%,transparent 77%)}
-.phone-screen {position: relative}
-.phone-device picture,.phone-device img {display: block; width: 100%; height: auto; border-radius:0}
-.phone-tabs:not([hidden]) {position: absolute; display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); inset: auto 4.6% 0; height: 7.82%; min-height: 44px}
-.phone-tabs button {appearance: none; border: 2px solid transparent; border-radius: 9px; background: transparent; cursor: pointer; padding: 0; min-width: 0}
-.phone-tabs button:focus-visible {outline: 2px solid #4656d6; outline-offset: -3px}
-@media(hover:hover) {.phone-tabs button:hover {background: #727de515}}
-.phone-swipe {height: 19px; display: grid; place-items: center; background: #fff}
-.phone-swipe::before {content: ""; width: 32%; height: 4px; border-radius: 4px; background: #192233}
-.phone-preview figcaption {margin: 0; font-size: 14px; line-height: 1.5; color: var(--soft); text-align: center; max-width: 34ch}
+/* The hardware sits behind the capture. Its two halves share a finish. */
+.phone-stage {
+  --titanium: linear-gradient(144deg,#f1f4ff,#8f95a8 13%,#282d3a 30%,#9099ae 52%,#fcfdff 72%,#525c72 96%);
+  --accent: #3e4cce; --quiet: #536075; --tab: #e9edff; --rim: #d7dce7;
+  --back: linear-gradient(120deg,#e3e7fa 0%,#bac3df 25%,#a4afcf 46%,#d4d9ef 84%);
+  --camera: linear-gradient(140deg,#cdd6f1,#9faace 54%,#bac5e3);
+}
+.phone-back, .phone-device {
+  border-color: #646c7e;
+  background: var(--titanium);
+  box-shadow: inset 0 0 0 1px #ffffff6b, 0 2px 3px #15193329, 0 17px 34px -15px #1a245e66;
+}
+.phone-back {
+  position: absolute; z-index: -1; left: 1%; top: 7%; height: 91%; width: min(var(--handset), 76%);
+  border: 1px solid #7e859b; border-radius: 13% / 6%; transform-origin: top left;
+  transform: rotate(-7deg); pointer-events: none;
+}
+.phone-back::before {
+  content: ""; position: absolute; inset: 4px; border-radius: inherit;
+  background: linear-gradient(100deg,#fff3,transparent 17%,#222f5740 42%,transparent 70%),var(--back);
+  box-shadow: inset 0 0 0 1px #ffffff85, 0 0 0 1px #525a7760;
+}
+.phone-back::after {
+  content: ""; position: absolute; height: 10%; width: 3px; left: -3px; top: 24%; border-radius: 2px;
+  background: linear-gradient(#777e94,#a8afc3 14%,#444b60); box-shadow: inset 1px 0 #fff6;
+}
+.phone-lenses {
+  position: absolute; left: 5.7%; top: 2.8%; width: 39%; aspect-ratio: 1; border-radius: 28%;
+  background: var(--camera); box-shadow: inset 0 1px 2px #fffd, inset 0 -1px 2px #222d5e70, 1px 5px 8px #19234147, 0 0 0 1px #5c668343;
+}
+.phone-lenses i {
+  position: absolute; width: 41%; aspect-ratio: 1; left: 6%; top: 5%; border-radius: 50%;
+  background: conic-gradient(from 30deg,#939cb7,#e4e9f8,#59627d,#cfd8f5,#8e99bb,#fff,#737c91,#939cb7);
+  box-shadow: 0 2px 3px #11152899, 0 0 0 1px #68718b;
+}
+.phone-lenses i:nth-child(2) {top: 54%}
+.phone-lenses i:nth-child(3) {left: 53%; top: 29.5%}
+.phone-lenses i::before {
+  content: ""; position: absolute; inset: 5%; border-radius: 50%;
+  background: radial-gradient(ellipse at 42% 39%,#6069b8 0%,#1a2254 4%,transparent 10%),
+    radial-gradient(ellipse at 57% 56%,#313f79 0%,#090e25 8%,transparent 17%),
+    radial-gradient(circle,#080b1a 26%,#22283a 29%,#070914 34%,#181b26 39%,#06070d 59%,#2d303b 65%,#07080b 69%);
+  box-shadow: inset 0 0 2px 1px #090a10;
+}
+.phone-lenses i::after {
+  content: ""; position: absolute; inset: 8%; border-radius: 50%;
+  background: linear-gradient(142deg,#eef5ff5c,transparent 33%,transparent 70%,#6b7cc82b);
+}
+.phone-lenses b {
+  position: absolute; top: 6%; left: 65%; width: 16%; aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle,#fff3d4 24%,#e6dece 30%,#fbf8eb 70%);
+  box-shadow: 0 0 2px 1px #5d66844d, 0 0 0 1px #fff9;
+}
+.phone-device {box-shadow: inset 0 0 0 1px #ffffff59, inset 0 0 0 3px #9da4b2, inset 0 0 0 8px #0a0c13, -8px 12px 20px -4px #1018364a, 0 22px 38px -20px #12203f77}
+.phone-device::before, .phone-device::after {
+  content: ""; position: absolute; width: 3px; height: 8%; top: 22%; border-radius: 2px;
+  background: linear-gradient(#484e59,#c0c6d1 6%,#687183 15%,#acb2c4 84%,#393e4d);
+}
+.phone-device::before {left: -3px; box-shadow: 0 66px 0 #747c8d}
+.phone-device::after {right: -3px; top: 29%; height: 12%}
+.phone-status {
+  position: absolute; inset: 0 0 auto; height: 36px; display: flex; align-items: center;
+  justify-content: space-between; padding: 4px 8% 0 10%; font: 650 13px/1 system-ui,sans-serif; letter-spacing: -.025em;
+}
+.phone-camera {position: absolute; left: 50%; transform: translateX(-50%); top: 7px; width: 31%; height: 23px; border-radius: 20px; background: #07080b}
+.phone-camera::after {
+  content: ""; position: absolute; width: 8px; height: 8px; top: 7px; right: 8px; border-radius: 50%;
+  background: radial-gradient(circle at 38% 40%,#5868a2 0,#1d2740 24%,#0c0d17 62%); border: 1px solid #202534;
+}
+.phone-reception {display: flex; gap: 1px; align-items: end}
+.phone-reception i {width: 2.5px; border-radius: 1px; height: 4px; background: currentColor}
+.phone-reception i:nth-child(2) {height: 6px}
+.phone-reception i:nth-child(3) {height: 8px}
+.phone-reception i:nth-child(4) {height: 10px}
+.phone-reception svg {fill: none; stroke: currentColor; stroke-width: 1.8; margin-inline: 3px}
+.phone-reception b {position: relative; width: 18px; height: 10px; border: 1px solid currentColor; border-radius: 3px; padding: 1px; background: linear-gradient(90deg,currentColor 87%,transparent 87%) content-box}
+.phone-reception b::after {content: ""; position: absolute; width: 1.5px; height: 4px; top: 2px; left: calc(100% + 2px); border-radius: 2px; background: currentColor}
+.phone-swipe {position: absolute; bottom: 7px; left: 32%; width: 36%; height: 4px; border-radius: 4px; background: var(--phone-ink)}
+
+/* A single, full-size navigation surface covers the five pictured tabs. */
+.phone-glass button {
+  appearance: none; border: none; background: transparent; color: inherit; cursor: pointer;
+  padding: 0; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.phone-glass button:focus-visible {outline: 2px solid var(--accent); outline-offset: -2px}
+.phone-tabs {
+  position: absolute; inset: auto 0 18px; display: grid; grid-template-columns: repeat(5,minmax(0,1fr));
+  height: 57px; padding: 4px 5px 1px; background: var(--dock); color: var(--quiet);
+  border-top: 1px solid var(--rim); box-shadow: 0 -8px 12px -5px #1f245a0d;
+}
+.phone-tabs button {
+  z-index: 1; min-width: 0; display: grid; position: relative; justify-items: center; align-content: center; gap: 3px;
+  border-radius: 15px; font: 560 11px/1.16 system-ui,sans-serif; letter-spacing: -.02em;
+}
+.phone-tabs svg {width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round}
+.phone-tabs b {
+  position: absolute; top: 1px; left: calc(50% + 6px); background: #4656d6;
+  color: #fff; width: 15px; height: 15px; border-radius: 50%; font: 650 10px/15px system-ui,sans-serif; box-shadow: 0 0 0 1px var(--dock);
+}
+.phone-tabs button[aria-pressed=true] {font-weight: 680; color: var(--accent)}
+.phone-tabs button[aria-pressed=true] svg {stroke-width: 2.25}
+.phone-tabs button:active svg {transform: scale(.93)}
+.phone-tabs i {grid-area: 1 / 1; background: var(--tab); border-radius: 15px; pointer-events: none}
+.phone-tabs button:first-child {grid-area: 1 / 1}
+.phone-tabs button:nth-child(2)[aria-pressed=true] ~ i {transform: translateX(100%)}
+.phone-tabs button:nth-child(3)[aria-pressed=true] ~ i {transform: translateX(200%)}
+.phone-tabs button:nth-child(4)[aria-pressed=true] ~ i {transform: translateX(300%)}
+.phone-tabs button:nth-child(5)[aria-pressed=true] ~ i {transform: translateX(400%)}
+@media (hover: hover) {
+  .phone-tabs button:hover {color: var(--accent)}
+  .phone-inbox:hover {box-shadow: inset 0 0 0 2px var(--accent)}
+}
+@media (max-width: 356px) {
+  .phone-back {transform: rotate(-5deg)}
+  .phone-tabs {padding-inline: 2px}
+  .phone-tabs button {font-size: 10.5px}
+  .phone-reception svg {margin-inline: 2px}
+  .phone-camera {width: 28%}
+}
+
+/* Let a vertical page scroll start anywhere on the demo. */
+.phone-screen {touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none}
+/* Soften the edge of the second job as it passes behind the tabs. */
+.phone-screen.home::after {
+  content: ""; position: absolute; inset: auto 0 7.82%; height: 5.1%;
+  background: linear-gradient(transparent, var(--glass) 87%); pointer-events: none;
+}
+
+/* Percentages come from the captured 390 × 844 view. */
+.phone-inbox {position: absolute; top: 20.40%; left: 4.615%; width: 90.77%; height: 8.53%; min-height: 44px; transform: translateY(-50%); border-radius: 10px}
+.phone-inbox.leader {top: 22.99%; left: 58.97%; width: 33.08%; height: 5.21%}
+.phone-screen .phone-motion {
+  position: absolute; left: 12.82%; top: 28.807%; width: 74.36%; background: var(--dock); box-shadow: 0 0 0 3px var(--dock);
+}
+.phone-motion::after {
+  content: ""; position: absolute; right: -7%; top: -5%; width: 18px; height: 18px; border-radius: 50%;
+  background: linear-gradient(90deg, var(--quiet) 2px,transparent 2px 5px,var(--quiet) 5px) center/7px 8px no-repeat var(--glass);
+}
+.phone-motion.paused::after {background: var(--quiet); clip-path: polygon(35% 20%,84% 50%,35% 80%)}
+.phone-motion svg {display: block; width: 100%; height: auto}
+.phone-motion .home-front {stroke: #495be1}
+.phone-motion .home-rear {stroke: #a2afff}
+.phone-motion .home-motion {stroke: #fff; stroke-dasharray: 50 600; opacity: .25; animation: phone-light 12s linear infinite paused}
+.phone-motion .home-motion.front {animation-delay: -7s}
+@keyframes phone-light {to {stroke-dashoffset: -650}}
+.phone-motion .home-bead rect {fill: var(--dock); stroke: var(--rim); stroke-width: .5}
+.phone-motion .home-bead text {fill: var(--phone-ink)}
+.phone-motion .home-bead {animation: home-orbit 18s linear infinite paused}
+.phone-motion .bead-1 {animation-delay: -2.25s}
+.phone-motion .bead-2 {animation-delay: -4.5s}
+.phone-motion .bead-3 {animation-delay: -6.75s}
+.phone-motion.running :is(.home-bead,.home-motion) {animation-play-state: running}
 @media (prefers-color-scheme: dark) {
-  .phone-device {border-color: #606570; box-shadow: 0 24px 50px -17px #000b, inset 0 0 0 2px #ffffff16}
-  .phone-glass {background: #1d2026; color: #e2e5ec}
-  .phone-swipe {background: #23262d}
-  .phone-swipe::before {background: #e2e5ec}
-  .phone-tabs button:focus-visible {outline-color: #a3adf2}
+  .phone-stage {
+    --accent: #b5beff; --quiet: #b2bbcc; --tab: #3b4059; --rim: #434a57;
+    --back: linear-gradient(135deg,#656d8c,#3c466a 43%,#252c49 78%);
+    --camera: linear-gradient(135deg,#747c99,#363e59);
+  }
+  .phone-device {box-shadow: inset 0 0 0 1px #ffffff5c, inset 0 0 0 3px #575f72, inset 0 0 0 8px #06080e, -10px 12px 32px #0008, 0 13px 24px #0006}
+  .phone-lenses i {background: conic-gradient(from 40deg,#495069,#cad0e4,#3d455f,#838ba4,#bfc8e5,#555e76,#495069)}
+  .phone-motion .home-rear {stroke: #5a68dd; stroke-opacity: .5}
+  .phone-motion .home-front {stroke: #a2afff}
+}
+@media (prefers-reduced-motion: no-preference) {
+  .phone-stage.revealed .phone-back {animation: phone-reveal .76s cubic-bezier(.18,.75,.28,1) both}
+  .phone-tabs i {transition: transform .24s cubic-bezier(.22,.8,.28,1)}
+  .phone-tabs button {transition: color .16s}
+  @keyframes phone-reveal {from {transform: translate(16%,3%) rotate(-1deg)}}
 }
