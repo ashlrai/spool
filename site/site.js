@@ -53,6 +53,15 @@ for (const box of all('.copy')) {
   box.append(status)
 }
 
+const phone=one('.phone-device')
+if(phone){
+  const load=()=>import(phone.dataset.preview).catch(()=>{})
+  if('IntersectionObserver' in window){
+    const observer=new IntersectionObserver(([entry])=>{if(entry.isIntersecting){observer.disconnect();load()}},{rootMargin:'200px'})
+    observer.observe(phone)
+  }else load()
+}
+
 /* Dated illustration: move beads, never numbers; pause offscreen, hidden or on reduced motion. */
 const factory = one('.factory-illustration')
 if (factory && 'IntersectionObserver' in window) {
@@ -89,7 +98,9 @@ if (factory && 'IntersectionObserver' in window) {
   intersection.observe(one('.factory-loop', factory))
   pause.addEventListener('click', () => {
     stopped = !stopped
-    pause.textContent = stopped ? 'Resume motion' : 'Pause motion'
+    pause.textContent = stopped ? '▶' : 'Ⅱ'
+    pause.title = stopped ? 'Resume motion' : 'Pause motion'
+    pause.setAttribute('aria-label', pause.title)
     reconcile()
   })
   if (motion.addEventListener) motion.addEventListener('change', reconcile)
