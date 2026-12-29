@@ -212,7 +212,8 @@ function story(canvas) {
       if (r.row < 0) r.row = r.lane.rows.length
       r.lane.rows[r.row] = r.to
     }
-    // On a phone everything is closer together.
+    if (!wide && box.h > box.w) return nightDown(box, lanes, runs, kept)
+    // On a phone in landscape everything is closer together.
     const top = box.y, room = box.h, foot = wide ? 40 : 26
     const start = min(...runs.map(r => r.from)) - 3e5, stop = max(...runs.map(r => r.to)) + 1e5
     const count = lanes.reduce((n, l) => n + l.rows.length, 0), x0 = box.x + (wide ? 58 : 40), x1 = box.x + box.w
@@ -236,6 +237,43 @@ function story(canvas) {
         return lane ? [box.x + 20, lane.middle, wide ? 40 : 30, 0, 1] : [mix(x0, x1, (i + .5) / tools.length), rails[i % rails.length], 6, 0, 0]
       }),
       line: tools.map((_, i) => thread(t => [mix(x0, x1, t), rails[i % rails.length]])),
+      width: 1, alpha: .09, own: 0,
+    }
+  }
+
+  // In portrait, time runs down the screen. The same recorded runs and landings
+  // become a vertical thread with a rail for each agent and the project itself.
+  function nightDown(box, lanes, runs, kept) {
+    const top = box.y + 82, bottom = box.y + box.h - 8, left = box.x + 38, merge = box.x + box.w - 17
+    const start = min(...runs.map(r => r.from)) - 3e5
+    const stop = max(...runs.map(r => r.to), ...kept.map(c => c.at)) + 1e5
+    const y = t => mix(top, bottom, (t - start) / (stop - start)), stride = (merge - left - 18) / lanes.length
+    for (const [i, l] of lanes.entries()) {
+      l.left = left + i * stride
+      l.middle = l.left + stride / 2
+      l.step = stride / (l.rows.length + 1)
+    }
+    const x = r => r.lane.left + (r.row + 1) * r.lane.step
+    // Where several actual landings are close in time, move their dots sideways,
+    // never down the clock. Each landing still has its own exact vertical time.
+    const columns = Array(5).fill(-Infinity), offsets = [0, -6, 6, -12, 12]
+    for (const c of [...kept].sort((a, b) => a.at - b.at)) {
+      const at = y(c.at), free = columns.findIndex(last => at - last >= 6)
+      const i = free < 0 ? columns.indexOf(min(...columns)) : free
+      columns[i] = at
+      c.x = merge + offsets[i]
+    }
+    const hours = []
+    for (let h = Math.ceil(start / 18e5) * 18e5; h < stop; h += 18e5) {
+      hours.push([h, y(h)])
+    }
+    const rails = [...lanes.flatMap(l => l.rows.map((_, row) => l.left + (row + 1) * l.step)), merge]
+    return {kind: 'night', time: {down: true, box, lanes, runs, kept, top, bottom, merge, start, stop, hours, x, y},
+      at: tools.map((_, i) => {
+        const lane = lanes.find(l => l.tool === i)
+        return lane ? [lane.middle, box.y + 32, 30, 0, 1] : [rails[i % rails.length], top, 6, 0, 0]
+      }),
+      line: tools.map((_, i) => thread(t => [rails[i % rails.length], mix(top, bottom, t)])),
       width: 1, alpha: .09, own: 0,
     }
   }
@@ -413,6 +451,7 @@ function story(canvas) {
   }
 
   function hours({hours: clock, ...time}, alpha, play) {
+    if (time.down) return hoursDown(clock, time, alpha, play)
     const {named, lanes, runs, kept, step, x0, base, start, stop, x, y} = time
     const until = mix(start, stop, play), thick = min(13, step * .56), done = kept.filter(c => c.at < until)
     for (const l of lanes) if (spots[l.tool].tool && lanes.find(o => o.tool === l.tool) !== l) bead(tools[l.tool].cell, x0 - (wide ? 38 : 20), l.middle, wide ? 40 : 30, 0, alpha)
@@ -452,6 +491,72 @@ function story(canvas) {
     }
     ctx.textAlign = 'center'
     for (const [words, at] of clock) ctx.fillText(words, at, base + 30)
+    ctx.textAlign = 'left'
+    ctx.globalAlpha = 1
+  }
+
+  function hoursDown(clock, {box, lanes, runs, kept, top, bottom, merge, start, stop, x, y}, alpha, play) {
+    const until = mix(start, stop, play), done = kept.filter(c => c.at < until)
+    ctx.globalAlpha = alpha
+    const line = (a, b, c, d, color, width = 1) => {
+      ctx.beginPath()
+      ctx.moveTo(a, b)
+      ctx.lineTo(c, d)
+      ctx.strokeStyle = color
+      ctx.lineWidth = width
+      ctx.stroke()
+    }
+    // The clock and vertical rails are independent of animation.
+    ctx.fillStyle = color.soft
+    type(11)
+    for (const [h, at] of clock) {
+      line(box.x + 34, at, merge + 13, at, color.line)
+      ctx.fillText(`${floor(h / 36e5) % 12 || 12}:${h % 36e5 ? '30' : '00'}`, box.x, at - 2)
+      ctx.fillText(h / 36e5 % 24 < 12 ? 'AM' : 'PM', box.x, at + 10)
+    }
+    for (const l of lanes) for (let row = 0; row < l.rows.length; row++) {
+      const u = l.left + (row + 1) * l.step
+      line(u, top, u, bottom, color.line)
+    }
+    line(merge, top, merge, bottom, color.behind, 1.5)
+    for (const c of kept) c.runs.forEach((r, i) => {
+      const to = c.runs[i + 1], at = to ? to.from : c.at
+      if (at > until) return
+      const u = x(r), v = y(r.to), w = to ? x(to) : c.x, z = y(at), m = max(8, (z - v) / 2)
+      ctx.beginPath()
+      ctx.moveTo(u, v)
+      ctx.bezierCurveTo(u, v + m, w, z - m, w, z)
+      ctx.lineWidth = 1.2
+      ctx.strokeStyle = color.behind
+      ctx.stroke()
+    })
+    for (const r of runs) {
+      if (r.from > until) continue
+      const thick = min(9, r.lane.step * .58), u = x(r), v = y(r.from)
+      const whole = r.landed && !r.froze, fill = r.judged ? color.behind : color.dye
+      ctx.beginPath()
+      ctx.roundRect(u - thick / 2, v, thick, max(thick, y(min(r.to, until)) - v), thick / 2)
+      ctx.fillStyle = whole ? fill : color.paper
+      ctx.fill()
+      ctx.strokeStyle = whole ? fill : r.froze ? color.ink : color.behind
+      ctx.stroke()
+    }
+    for (const c of done) dot(c.x, y(c.at), 2.6, color.ink)
+    // The duplicate Devin lane keeps its own badge and name, just as on desktop.
+    for (const l of lanes) if (tools[l.tool] && lanes.find(o => o.tool === l.tool) !== l) bead(tools[l.tool].cell, l.middle, box.y + 32, 30, 0, alpha)
+    ctx.fillStyle = color.ink
+    type(14, 600)
+    ctx.fillText('Spool graph', box.x, box.y + 12)
+    if (logo.naturalWidth) ctx.drawImage(logo, merge - 14, box.y + 18, 28, 28)
+    ctx.textAlign = 'center'
+    type(11, 600)
+    for (const l of lanes) {
+      const [main, other] = l.name.split(' on ')
+      ctx.fillText(main, l.middle, box.y + 55)
+      if (other) ctx.fillText(other.replace('another ', 'other '), l.middle, box.y + 67)
+    }
+    ctx.fillText(String(done.length), merge, box.y + 55)
+    ctx.fillText('merged', merge, box.y + 67)
     ctx.textAlign = 'left'
     ctx.globalAlpha = 1
   }
