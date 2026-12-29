@@ -954,6 +954,7 @@ test('only jobs that changed come again, and all of them when some are missing',
 })
 
 test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   await boot(page)
   const drawn=await page.evaluate(async()=>{
     await document.fonts.ready
@@ -978,6 +979,7 @@ test('the app is drawn with the letters it brings, and figures stand in columns'
 })
 
 test('a number shows which way it changed, and a press gives way',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const {snapshot:s}=await boot(page)
   await page.emulateMedia({reducedMotion:'no-preference'})
   const work=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true})

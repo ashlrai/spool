@@ -56,10 +56,11 @@ export function openTrace(app:App,run:string,c?:CallAt){
 // A call at work lasts until now. Its first step can come before the next tick.
 const length=(c:TraceCall,now:number)=>c.elapsed_ms??Math.max(1,((c.end??now)-c.start)*1000,...(c.steps??[]).map(s=>s.end??s.at))
 /** Tools can run side by side. Each moment counts once. */
-function split(steps:Step[],total:number){
+function split(steps:Shown[],total:number){
   const time:TimeSplit={}
   let until=0
   for(const s of steps){
+    if(s.inferredEnd)continue
     const end=s.end??total
     if(end>until){time[s.kind]=(time[s.kind]??0)+end-Math.max(s.at,until);until=end}
   }
@@ -68,12 +69,13 @@ function split(steps:Step[],total:number){
 
 type Hand={worker:string;did:string;app:string;control?:string;item?:string;failed?:string}
 /** A step in an app says which one, and why it failed. Below 0 its number means that only its start is known. */
-type Shown=Step&{app?:string;why?:string}
+type Shown=Step&{app?:string;why?:string;inferredEnd?:boolean}
 const act=({did,control,item}:Hand)=>item?'choose '+item+' in '+control:
   did==='see'?'look':did==='picture'?'take a picture':did+(control?(did==='type'?' into ':' ')+control:'')
 /** What an agent did in apps, in place of the tool calls it did it with. */
 function withApps(c:TraceCall,hands:Trace[]):Shown[]{
-  const told=c.steps??[]
+  const inferred=new Set(c.inferred_ends??[])
+  const told=(c.steps??[]).map(s=>inferred.has(s.n)?{...s,inferredEnd:true}:s)
   const left=hands.filter(e=>e.detail.worker===c.worker&&e.at>=c.start&&e.at<=(c.end??Infinity)).map(e=>({at:(e.at-c.start)*1000,hand:e.detail as Hand}))
   if(!left.length)return told
   const shown=(h:Hand)=>({kind:'command' as const,app:h.app,target:act(h),...(h.failed?{failed:true,why:h.failed}:{})})
@@ -91,8 +93,8 @@ function withApps(c:TraceCall,hands:Trace[]):Shown[]{
 }
 
 const says=(s:Shown,total:number)=>[
-  s.n<0?'—':ms((s.end??total)-s.at),(s.app?'Using '+s.app+',':kinds[s.kind].label)+(s.target?' '+s.target:''),
-  s.n<0?'After '+ms(s.at):(s.end==null?'Since ':'From ')+ms(s.at)+(s.end==null?', still going':' to '+ms(s.end))+', '+share((s.end??total)-s.at,total)+' of the call',
+  s.n<0?'—':(s.inferredEnd?'~':'')+ms((s.end??total)-s.at),(s.app?'Using '+s.app+',':kinds[s.kind].label)+(s.target?' '+s.target:''),
+  s.n<0?'After '+ms(s.at):s.inferredEnd?'Estimated span from '+ms(s.at)+': end not reported':(s.end==null?'Since ':'From ')+ms(s.at)+(s.end==null?', still going':' to '+ms(s.end))+', '+share((s.end??total)-s.at,total)+' of the call',
   ...(s.failed?['Failed'+(s.why?': '+s.why:'')]:[]),...(s.undone?['Put back what was there before']:[]),...(s.tokens?[formatNum(s.tokens)+' tokens']:[]),
 ]
 const Row=memo(function Row({id,s,total,on,show}:{id:string;s:Shown;total:number;on:boolean;show:(n:number)=>void}){
@@ -219,6 +221,7 @@ export function TraceView({app,run,live=false,focus}:{app:App;run:string;live?:b
   return <div className="trace">
     {failure&&<div className="errorBox" role="alert">{failure}</div>}
     {calls.length>0&&<div className="traceTotal"><p><b>{ms(total)}</b> of agent time in {calls.length===1?'1 call':calls.length+' calls'}{all&&', '+all}</p>
+      <p className="caption">Worker calls are not model invocation counts. Steps are worker reports, not proof of execution or verification.{calls.some(r=>r.steps.some(s=>s.inferredEnd))&&' Estimated step ends are excluded from recorded time by kind.'}</p>
       <Split time={time} total={total}/><SplitList time={time} total={total}/></div>}
     {rows.map((r,i)=><section key={i}>
       <h3>Attempt {r.step}{r.check&&<><Validator passed={r.check.passed}/>{r.check.took>0&&<span>checks took {duration(r.check.took)}</span>}</>}</h3>

@@ -349,6 +349,9 @@ struct Told {
     #[serde(flatten)]
     call: Call,
     steps: Option<Vec<Step>>,
+    /// Step numbers whose end is only a timeline estimate, not a worker receipt.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inferred_ends: Vec<u32>,
     truncated: bool,
     /// What the model thinks, and its answer as far as it goes. Only for the leader.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -371,6 +374,7 @@ impl Told {
                 Err(_) => {}
             }
         }
+        let mut inferred_ends = Vec::new();
         let steps = raw.map(|raw| {
             let rows = raw
                 .lines()
@@ -392,6 +396,7 @@ impl Told {
                     .unwrap_or(0);
                 let end = call.elapsed_ms.filter(|_| !truncated).unwrap_or(last);
                 for s in steps.iter_mut().filter(|s| s.end.is_none()) {
+                    inferred_ends.push(s.n);
                     s.end = Some(end.max(s.at));
                 }
             }
@@ -400,6 +405,7 @@ impl Told {
         Self {
             call,
             steps,
+            inferred_ends,
             truncated,
             thought: thought.trim().into(),
             text: crate::lead::so_far(&text),
@@ -905,6 +911,44 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_call_marks_only_step_ends_that_were_not_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path(), 0, "ann");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let lines = concat!(
+            "{\"n\":1,\"kind\":\"reading\",\"at\":10,\"end\":20}\n",
+            "{\"n\":2,\"kind\":\"command\",\"at\":30}\n",
+            "{\"n\":3,\"kind\":\"testing\",\"at\":40}\n",
+            "{\"n\":3,\"kind\":\"testing\",\"at\":40,\"end\":50}\n"
+        );
+        fs::write(&file, lines).unwrap();
+        let read = |closed, truncated| {
+            let mut call = Call::default();
+            call.worker = "ann".into();
+            if closed {
+                call.end = Some(1);
+                call.elapsed_ms = Some(90);
+            }
+            fs::write(
+                &file,
+                format!("{lines}{}", if truncated { TRUNCATED } else { "" }),
+            )
+            .unwrap();
+            serde_json::to_value(Told::load(dir.path(), call)).unwrap()
+        };
+        let closed = read(true, false);
+        assert_eq!(closed["inferred_ends"], json!([2]));
+        assert_eq!(closed["steps"][1]["end"], 90);
+        assert_eq!(closed["elapsed_ms"], 90);
+        let truncated = read(true, true);
+        assert_eq!(truncated["inferred_ends"], json!([2]));
+        assert_eq!(truncated["steps"][1]["end"], 50);
+        let live = read(false, false);
+        assert!(live.get("inferred_ends").is_none());
+        assert!(live["steps"][1]["end"].is_null());
+    }
 
     #[test]
     fn a_row_without_a_model_gets_the_one_of_its_call() {

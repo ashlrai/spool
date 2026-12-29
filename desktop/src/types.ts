@@ -171,7 +171,7 @@ export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_b
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
 export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
-export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean
+export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean;inferred_ends?:number[]
   /** What its model thinks, and its answer as far as it goes. Only for the leader. */
   thought?:string;text?:string}
 export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}

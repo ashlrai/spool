@@ -139,4 +139,9 @@ spool trace JOB | jq -c 'select(.event == "dispatch") | .calls[]'
 ```
 
 `at` and `end` of a step are milliseconds from the start of its call. `steps` is null
-where a worker tells nothing.
+where a worker tells nothing. A worker call is not a count of individual model or tool
+invocations, and a step report is not proof of a successful execution. If a call
+ends without a reported tool or step end, its timeline can show an estimated
+end; `inferred_ends` lists those step numbers. The trace marks their duration as
+an estimate and excludes it from recorded time by kind. Older receipts may
+not provide this distinction. Verification is the separate check result.
