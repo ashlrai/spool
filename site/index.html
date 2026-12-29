@@ -154,8 +154,8 @@
       <section class="step">
         <div class="hole night" aria-hidden="true"><picture><source srcset="/images/night-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/night.webp" alt="" loading="lazy"></picture></div>
         <h2>A good night’s work</h2>
-        <p>This is a real night, from Spool’s own records. It was improving itself. One agent wrote each change, another one judged it, and the tests had the last word.</p>
-        <p>When an agent stopped answering, work moved to the next one.</p>
+        <p>December 22, 2026: 35 outcomes in just over two hours. 19 landed.</p>
+        <p>Antigravity <a href="https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9">fixed a pairing-state bug</a>; Spool moved the stalled review to another Mac.</p>
         <ul class="key">
           <li><i class="wrote"></i>Wrote a change</li>
           <li><i class="judged"></i>Judged it</li>
@@ -219,39 +219,48 @@
 
     <section class="change" id="change">
       <div class="beside">
-        <h2>One change, while nobody was looking</h2>
-        <p class="lede">At two in the morning Spool found a flaw in itself and fixed it. This is all of it, from its own log.</p>
+        <h2><span>{{night verified}}</span> verified changes overnight</h2>
+        <p class="lede">From 7 PM on December 22 to 7 AM on December 23, 2026 (EST), {{night landed}} changes reached Spool’s main branch.</p>
+        <figure>
+          <img src="/images/overnight.svg" alt="Verified changes by hour from 7 PM EST, {{night hours}}. With Spool’s marker, {{night marked hours}}." width="720" height="304" loading="lazy">
+          <figcaption>Each dot is a verified commit. The {{night marked}} in white carry <a href="/docs/numbers#the-other-numbers">Spool’s job marker</a>.</figcaption>
+        </figure>
+        <details>
+          <summary>How we counted</summary>
+          <p>Each change is a non-merge commit. The verified ones came through 300 pull requests whose <a href="{{night receipt}}/verified.tsv?plain=1#L49-L349">checks passed before merge</a>. The other 72 commits lack that record.</p>
+          <p>The <a href="{{night receipt}}/numbers.json#L353-L430">hourly counts</a> use Git landing times. Several commits can share a <code>Spool-Job</code> marker. Of the verified commits, 71 name no known agent. <a href="/numbers">See the project totals</a>.</p>
+        </details>
       </div>
-      <ol class="turns">
+      <ol class="turns" aria-label="Five changes that landed that night, Eastern Standard Time">
         <li>
-          <img src="/marks/antigravity.svg" alt="Antigravity" width="64" height="64" loading="lazy">
-          <h3>Antigravity finds the flaw</h3>
-          <p>Someone guessing at the code that pairs a phone gets five tries. After the fifth, the code was dead but still listed as open. Antigravity wrote the fix, and a test for it, in 37 seconds.</p>
-          <time datetime="2026-12-22T01:59:50-05:00">1:59 AM</time>
+          <img src="/marks/claude-code.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Restart after a crash</h3>
+          <p>If Spool crashes before saving a plan, you can start again with the same run ID.</p>
+          <small><time datetime="2026-12-22T19:00:06-05:00">7:00 PM</time> <a href="https://github.com/ashlrai/spool/commit/26dfc387e45aff0fe9457542c9389b6f44d23509">Claude Code’s change</a></small>
         </li>
         <li>
-          <img src="/mark.svg" alt="Spool" width="64" height="64" loading="lazy">
-          <h3>The test has to fail first</h3>
-          <p>Spool runs the new test without the fix, where it fails, and with it, where it passes. A change that proves nothing goes no further.</p>
-          <time datetime="2026-12-22T02:00:27-05:00">2:00 AM</time>
+          <img src="/marks/antigravity.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Notice a lost connection</h3>
+          <p>If a remote computer drops offline, the SSH connection closes after about a minute of silence.</p>
+          <small><time datetime="2026-12-22T22:25:16-05:00">10:25 PM</time> <a href="https://github.com/ashlrai/spool/commit/fb0372dbbb2fa581f8be646f5bdbf14e58d0e927">Antigravity’s change</a></small>
         </li>
         <li>
-          <img src="/marks/devin.svg" alt="Devin" width="64" height="64" loading="lazy">
-          <h3>Devin goes quiet</h3>
-          <p>Another agent has to agree. Spool asks Devin, gets no answer, and takes the question back.</p>
-          <time datetime="2026-12-22T02:01:34-05:00">2:01 AM</time>
+          <img src="/marks/cursor.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Make room for an update</h3>
+          <p>Spool holds new jobs while running ones finish, updates its tools and starts the queue again.</p>
+          <small><time datetime="2026-12-23T01:08:33-05:00">1:08 AM</time> <a href="https://github.com/ashlrai/spool/commit/5583703ba5ff9dfd83c4c419a7ffc00465a682b2">Cursor’s change</a></small>
         </li>
         <li>
-          <img src="/marks/devin.svg" alt="Devin" width="64" height="64" loading="lazy">
-          <h3>A second Mac steps in</h3>
-          <p>Devin on another computer agrees within 32 seconds. <q>Before this, devices still advertised that dead code.</q></p>
-          <time datetime="2026-12-22T02:04:11-05:00">2:04 AM</time>
+          <img src="/marks/grok.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Share the processor</h3>
+          <p>With memory to spare, a check that needs one core can leave the rest for other work.</p>
+          <small><time datetime="2026-12-23T05:24:54-05:00">5:24 AM</time> <a href="https://github.com/ashlrai/spool/commit/6ed92d6a21a819cef6d54944e0d56533e52d29c0">Grok Build’s change</a></small>
         </li>
         <li>
-          <img src="/marks/github.svg" alt="GitHub" width="64" height="64" loading="lazy">
-          <h3>Merged</h3>
-          <p>Every other check passes too. Ten lines in, one line out. <a href="https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9">Read the change</a></p>
-          <time datetime="2026-12-22T02:05:42-05:00">2:05 AM</time>
+          <img src="/marks/devin.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Check who’s ready again</h3>
+          <p>After repeated failures, a short check tells Spool when an agent can take another job.</p>
+          <small><time datetime="2026-12-23T06:15:59-05:00">6:15 AM</time> <a href="https://github.com/ashlrai/spool/commit/58cf9f32779ec5d95bc8bb57b63a554802fcafed">Devin’s change</a></small>
         </li>
       </ol>
     </section>

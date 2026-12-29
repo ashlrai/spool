@@ -172,16 +172,23 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 
 .beside {display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 72px; align-items: end; padding: 0 var(--edge)}
 .change {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 0 72px; padding: 120px var(--edge); background: #3f4bd1; color: #fff}
-.change .beside {position: sticky; top: 110px; display: flex; flex-direction: column; align-items: start; gap: 28px; align-self: start; padding: 0}
+.change .beside {display: flex; flex-direction: column; align-items: start; gap: 22px; align-self: start; padding: 0}
 .change h2 {font-palette: --dye}
+.change p, .change figcaption {text-wrap: pretty}
+.change h2 span {display: block; font-size: 1.45em}
+.change figure {margin: 0; width: min(100%, 720px)}
+.change figcaption, .turns small {display: block; margin-top: 10px; font-size: 15px; color: #e0e4ff}
+.change summary {display: block; color: white; padding: 10px 0}
+.change summary::after {content: " +"}
+.change details[open] summary::after {content: " −"}
+.change details p + p {margin-top: 10px}
 .turns {position: relative; display: grid; gap: 68px; margin: 0; padding: 26px 0; list-style: none}
-.turns li {position: relative; min-height: 116px; padding-left: 196px}
+.turns li {position: relative; min-height: 116px; padding-left: clamp(144px, 13vw, 196px); overflow-wrap: anywhere}
 .turns img {position: absolute; z-index: 1; left: 26px; top: 26px; padding: 12px; border-radius: 50%; background: #fff}
 .turns h3 {margin: 0 0 8px; font-size: 23px; line-height: 1.25}
 .turns p {max-width: 29em}
-.turns time {display: block; margin-top: 8px; color: #c9d0ff; font-size: 15px}
-.turns a {text-decoration-color: currentcolor}
-.turns q {quotes: "“" "”"}
+.turns time {margin-right: 10px; white-space: nowrap}
+.turns a {display: inline-block; text-decoration-color: currentcolor}
 .turns svg {position: absolute; inset: 0; width: 160px; height: 100%; overflow: visible; fill: none; stroke-width: 22}
 .turns .behind {stroke: #8f9bff}
 .turns .gap {stroke: #3f4bd1; stroke-width: 36}
@@ -381,9 +388,9 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 @media (max-width: 900px) {
   .beside, .change, .pair, .ways {grid-template-columns: minmax(0, 1fr)}
   .change {gap: 56px; padding-block: 80px}
-  .change .beside {position: static}
   .turns {gap: 40px}
-  .turns li {padding-left: 128px}
+  .turns li {padding-left: 108px}
+  .turns a {padding-block: 10px}
   .turns svg {width: 104px; stroke-width: 15}
   .turns .gap {stroke-width: 25}
   .turns img {left: 14px; top: 14px; width: 48px; height: 48px; padding: 9px}

@@ -717,6 +717,73 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
+  // The build fixture above deliberately has a different date and count. A
+  // historical example must stay on its own public receipt through refreshes.
+  for (const width of [320, 1280]) test(`The overnight evidence fits at ${width}px and keeps its own date`, () => withPage({
+    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: width > 320,
+  }, async page => {
+    const night = page.locator('#change'), proof = night.locator('details')
+    await expect(night.locator('h2')).toHaveText('1,423 verified changes overnight')
+    await expect(night.locator('.lede')).toHaveText(/7 PM on December 22 to 7 AM on December 23, 2026 \(EST\).*1,495/)
+    await expect(night.locator('[data-latest-total], [data-latest-label], [data-latest-at]')).toHaveCount(0)
+    assert.doesNotMatch(await page.locator('main').textContent(), /nobody was (awake|looking)/i)
+    const earlier = page.locator('#night tbody')
+    for (const [state, count] of Object.entries({ landed:19, nothing:8, broke:6, refused:2 }))
+      await expect(earlier.locator(`[data-state="${state}"]`)).toHaveCount(count)
+    await expect(earlier.locator('a[href$="/5644ec0"]')).toHaveCount(1)
+
+    const picture = night.locator('figure img')
+    await picture.scrollIntoViewIfNeeded()
+    await expect.poll(() => picture.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
+    const hours = [118, 122, 47, 106, 73, 94, 282, 103, 50, 95, 283, 50]
+    const marked = [113, 115, 28, 78, 0, 0, 172, 0, 0, 0, 172, 0]
+    const alt = await picture.getAttribute('alt')
+    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')))
+    // Count the actual marks, including partial rows, independently of the labels.
+    assert.deepEqual(await picture.evaluate(async img => {
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = 720; canvas.height = 304
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img, 0, 0, 720, 304)
+      const pixels = ctx.getImageData(0, 0, 720, 304).data
+      return Array.from({ length: 12 }, (_, i) => {
+        let dots = 0, white = 0
+        for (let y = 250; y >= 40; y -= 6) {
+          const before = dots
+          for (let x = i * 60 + 9; x <= i * 60 + 51; x += 6) {
+            const at = 4 * (720 * y + x)
+            if (pixels[at + 3] < 220) continue
+            dots++
+            if (pixels[at] > 220) white++
+          }
+          if (before === dots) break // Clear space before the printed number.
+        }
+        return [dots, white]
+      })
+    }), hours.map((count, i) => [count, marked[i]]))
+
+    await proof.locator('summary').press('Enter')
+    await expect(proof).toHaveAttribute('open', '')
+    const receipt = 'https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f'
+    await expect(proof.locator('a[href*="numbers.json"]')).toHaveAttribute('href', receipt + '/numbers.json#L353-L430')
+    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L349')
+    await expect(night.locator('figcaption')).toContainText('678')
+    await expect(proof).toContainText('300 pull requests')
+    await expect(proof).toContainText('72 commits')
+    await expect(proof).toContainText('71 name no known agent')
+    // One visible mark should not bring the entire sheet into a tall phone’s first load.
+    await expect(night.locator('.turns img[src^="/marks/"]')).toHaveCount(5)
+    const examples = await night.locator('.turns li').evaluateAll(items => items.map(item =>
+      [item.querySelector('time').dateTime, item.querySelector('a').pathname.split('/').pop().slice(0, 8)]))
+    assert.deepEqual(examples, [
+      ['2026-12-22T19:00:06-05:00', '26dfc387'], ['2026-12-22T22:25:16-05:00', 'fb0372db'],
+      ['2026-12-23T01:08:33-05:00', '5583703b'], ['2026-12-23T05:24:54-05:00', '6ed92d6a'],
+      ['2026-12-23T06:15:59-05:00', '58cf9f32'],
+    ])
+    assert.ok(await night.evaluate(el => el.scrollWidth <= innerWidth))
+  }))
+
   test('Further down the page winds the thread', () => withPage(phone, async page => {
     const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
     const to = (name, edge) => page.evaluate(([name, edge]) => {
