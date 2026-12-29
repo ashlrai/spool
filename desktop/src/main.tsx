@@ -116,7 +116,7 @@ function Welcome({app}:{app:App}){
 }
 function Content({app,state,left,customize}:{app:App;state:LayoutState;left:number;customize:()=>void}){
   if(app.page==='community')return <Community app={app}/>
-  if(!app.snapshot)return app.readError?<div className="view"><h2>Open a working pool</h2><p>{app.readError}</p><button className="btn" onClick={app.choose}>Open pool</button></div>:<Spin text="Reading fleet…"/>
+  if(!app.snapshot)return app.readError?<div className="view"><h2>Open a working pool</h2><p>{app.readError}</p><button className="btn" onClick={app.choose}>Open pool</button></div>:app.readSlow?<div className="view"><h2>Still reading fleet</h2><p role="status">The fleet read has not returned. Current status is unknown; the original read is still pending.</p></div>:<Spin text="Reading fleet…"/>
   switch(app.page){
     case 'live':return <Live key={app.session!.token} app={app}/>
     case 'agents':return <Resources key={app.session!.token} app={app} state={state}/>

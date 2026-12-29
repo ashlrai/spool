@@ -113,6 +113,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [carried,setCarried]=useState(()=>last&&carriedOf(last.session.token))
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
+  const [readSlow,setReadSlow]=useState(false)
   const now=useSeconds(10_000)
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
@@ -165,7 +166,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     epoch.current++
     active.current=ws.token
     setSession(ws);setBarred(null);observeFactsWorkspace(ws,true)
-    setError('');setReadError('');setNotice('')
+    setError('');setReadError('');setReadSlow(false);setNotice('')
     setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token));setCarried(carriedOf(ws.token))
     lastLive.current=0
     if(reset){forget();navigate('overview')}
@@ -260,6 +261,11 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       refreshingRef.current=true;setRefreshing(true)
       lastLive.current=seconds()
     }
+    // Tell the person when the first reading is unusually slow without
+    // timing out the underlying invocation or starting another read.
+    const slow=!refresh&&!latest.current?setTimeout(()=>{
+      if(generation===epoch.current&&!latest.current)setReadSlow(true)
+    },30_000):undefined
     try{
       // Only what changed since the last answer, and a minute more for a receipt that was just being written.
       const had=latest.current,since=had&&total(had.queue)===had.queue.jobs.length+(had.queue.older??0)?Math.max(0,had.as_of-60):0
@@ -282,6 +288,8 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     }catch(e){
       if(generation!==epoch.current)return
       if(refresh){if(asked)report(e);return}
+      // A failed read is already known even when recovery cannot answer yet.
+      setReadError(errorText(e))
       // Its pool file may have changed. Then the factory stays open with the new version.
       const now=await dispatch<Opened>('',{op:'bootstrap'}).catch(errorText)
       if(generation!==epoch.current)return
@@ -292,6 +300,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
         setReadError(typeof now==='string'?now:errorText(e))
       }
     }finally{
+      if(slow!==undefined){clearTimeout(slow);if(generation===epoch.current)setReadSlow(false)}
       if(refresh){refreshingRef.current=false;setRefreshing(false)}
     }
   },[call,session,token,open,report,select,show,observeFactsWorkspace])
@@ -460,7 +469,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
   const reportedFactsBound=!!token&&confirmedToken===token&&readBinding!==null&&readBinding.token===token&&readBinding.pool===snapshot?.pool_sha256
-  return {outside,cloudReports,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,reportedFactsBound,now,
+  return {outside,cloudReports,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,readSlow,reportedFactsBound,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,
     /** Only its own factory shows it, also after the pool file of that one changed. */
     pending:pending?.file===session?.file?pending:null,sending,query,setQuery,navigate,
