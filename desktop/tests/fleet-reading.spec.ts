@@ -91,3 +91,61 @@ test('a pending old factory read cannot label or replace a newly selected factor
     expect(reads.filter(t=>t===one.token)).toHaveLength(1)
   }finally{oldDone();newDone()}
 })
+
+for(const outcome of ['read','rejected','pending','becomes-hidden'] as const)test('a hidden startup makes one offline reading, not hidden retries or live probes: '+outcome,async({page})=>{
+  const calls:Operation[]=[]
+  let complete!:()=>void
+  const gate=new Promise<void>(resolve=>{complete=resolve})
+  const waits=outcome==='pending'||outcome==='becomes-hidden'
+  const workspace={name:'Hidden synthetic factory',file:'/fixture/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:false,autoRefresh:true}}
+  await page.clock.install()
+  await page.exposeFunction('fleetFixture',async({request:r}:{request:Operation})=>{
+    calls.push(r)
+    if(r.op==='bootstrap')return workspace
+    if(r.op==='snapshot'){
+      if(calls.filter(c=>c.op==='snapshot').length===1){
+        if(outcome==='rejected')throw Error('Synthetic hidden read failed')
+        if(waits)await gate
+      }
+      return {...calm.snapshot,live:false,as_of:Math.floor(Date.now()/1000)}
+    }
+    if(r.op==='outside')return {on:false,sessions:[]}
+    if(r.op==='history')return {turns:[],unreadable:0}
+    if(r.op==='compute')return {version:1,as_of:Math.floor(Date.now()/1000),pool_sha256:calm.snapshot.pool_sha256,machines:{}}
+    return null
+  })
+  await page.addInitScript(hidden=>{
+    const shell=window as unknown as {fleetFixture:(frame:unknown)=>Promise<unknown>;fixtureHidden:boolean}
+    shell.fixtureHidden=hidden
+    Object.defineProperty(document,'hidden',{get:()=>shell.fixtureHidden})
+    Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(_:string,frame:unknown)=>shell.fleetFixture(frame)}})
+  },outcome!=='becomes-hidden')
+  await page.goto('/')
+  await expect.poll(()=>calls.filter(c=>c.op==='snapshot').length,{timeout:2000}).toBe(1)
+  try{
+    if(outcome==='becomes-hidden')await page.evaluate(()=>{
+      (window as unknown as {fixtureHidden:boolean}).fixtureHidden=true
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    if(outcome==='read')await expect(home(page)).toBeVisible()
+    else if(outcome==='rejected')await expect(page.getByText('Synthetic hidden read failed',{exact:true})).toBeVisible()
+    await page.clock.fastForward(65_000)
+    if(waits){
+      await expect(page.getByText('Still reading fleet')).toBeVisible()
+      expect(calls.filter(c=>c.op==='snapshot')).toHaveLength(1)
+      complete()
+      await expect(home(page)).toBeVisible()
+      await page.clock.fastForward(5000)
+    }
+    const hidden=calls.filter(c=>c.op==='snapshot')
+    expect(hidden).toHaveLength(1)
+    expect(hidden[0]).toMatchObject({op:'snapshot',refresh:false,since:0})
+  }finally{complete()}
+  await page.evaluate(()=>{
+    (window as unknown as {fixtureHidden:boolean}).fixtureHidden=false
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(()=>calls.filter(c=>c.op==='snapshot'&&!c.refresh).length).toBeGreaterThan(1)
+  await expect.poll(()=>calls.filter(c=>c.op==='snapshot'&&c.refresh).length).toBe(1)
+  await expect(home(page)).toBeVisible()
+})
