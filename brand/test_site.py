@@ -259,6 +259,13 @@ class Site(unittest.TestCase):
         self.assertRegex(page.source, r'/contact\.\w+\.js')
         self.assertTrue(all("form-action 'none'" in h["value"] for r in json.loads((SITE / "vercel.json").read_text())["headers"] for h in r["headers"] if h["key"] == "Content-Security-Policy"))
 
+    def test_home_links_to_pairing_for_a_running_factory(self):
+        self.assertIn('<a href="/docs/phone">Pair your phone</a>', HOME.source)
+        self.assertIn("Its host must stay online and reachable.", HOME.source)
+        guide = " ".join("".join(PAGES["/docs/phone"].text).split())
+        self.assertIn("not a hosted factory", guide)
+        self.assertIn("remote server running and reachable", guide)
+
     def test_game_development_is_a_guide_not_an_engine_integration(self):
         address = "/docs/game-development"
         guide = LISTED[address]
