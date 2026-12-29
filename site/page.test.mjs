@@ -1320,3 +1320,58 @@ describe('site speed', () => {
     assert.ok(longest <= 50, `the longest task takes ${longest} ms`)
   })
 })
+
+test('the downloads section reuses the existing public count poll, retaining dated evidence',async()=>{
+  const extra=mkdtempSync(join(tmpdir(),'spool-downloads-page-'))
+  const started_at='2026-01-01T00:00:00Z', base=Date.parse(started_at)
+  const receipt=(minute,download)=>{
+    const read_at=new Date(base+minute*60000).toISOString().replace('.000Z','Z')
+    return {version:1,repository:'ashlrai/spool',branch:'main',commit:'c'.repeat(40),started_at,read_at,changes:2,verified:1,
+      history:{step:'hour',rows:[[read_at,2,1,null]]},pace:{bucket_seconds:900,rows:[[base/1000,2,1]]},...(download&&{downloads:download})}
+  }
+  const date=minute=>receipt(minute).read_at
+  const count=(minute,app)=>({kind:'github_release_assets',observed_at:date(minute),total:app+3,
+    platforms:{macOS:{app,cli:1},Linux:{app:0,cli:1},Windows:{app:0,cli:1}}})
+  const initial={...receipt(1,count(1,7)),verified_since:started_at,written_by_loop:1,last_7_days:{changes:2,verified:1},minutes_to_land:5,releases:1,stars:1,
+    projects_with_topic:0,people:[],people_without_account:0,agents:[{id:'claude',name:'Claude Code',changes:2}],lent:[]}
+  writeFileSync(join(extra,'counted.json'),JSON.stringify(initial))
+  execFileSync('node',[at('build.mjs'),extra,join(extra,'counted.json')])
+  const c=await browser.newContext({baseURL:'https://spoolsf.com',viewport:{width:390,height:844}})
+  let response=receipt(1,count(1,7)),calls=0,clock=1
+  try{
+    const numbersPolicy=siteConfig.headers.find(row=>row.source==='/numbers'&&row.missing?.length===1).headers[0]
+    await c.route('**',route=>{
+      const {pathname}=new URL(route.request().url())
+      if(pathname==='/api/latest-numbers'){calls++;return route.fulfill({json:response})}
+      assert.notEqual(pathname,'/api/latest-stars')
+      return route.fulfill({path:join(extra,pathname==='/numbers'?'numbers.html':pathname.slice(1)),headers:{[numbersPolicy.key]:numbersPolicy.value}})
+    })
+    const page=await c.newPage()
+    await page.clock.install({time:new Date(date(clock))})
+    await page.goto('/numbers')
+    const section=page.locator('[data-downloads]')
+    await expect(section.locator('[data-download-total]')).toHaveText('10 file requests')
+    await expect(section.locator('[data-download-note]')).toHaveText('Dated build download receipt:')
+    await expect.poll(()=>calls).toBe(1)
+    const updates=[
+      [2,count(2,5),8,2], // lower, because a package can be removed
+      [3,{...count(3,90),total:0},8,2], // malformed
+      [4,count(2,99),8,2], // delayed
+      [5,count(7,99),8,2], // future
+      [6,null,8,2], // absent
+      [7,count(7,0),3,7],
+    ]
+    for(const [minute,download,expected,observed] of updates){
+      response=receipt(minute,download)
+      await page.clock.fastForward(60_000)
+      await expect.poll(()=>calls).toBe(minute)
+      await expect(page.locator('[data-pace-at]')).toHaveAttribute('datetime',date(minute).replace('Z','.000Z'))
+      await expect(section.locator('[data-download-total]')).toHaveText(expected+' file requests')
+      await expect(section.locator('[data-download-at]')).toHaveAttribute('datetime',date(observed))
+    }
+    await expect(section.locator('[data-download-note]')).toHaveText('Latest accepted download receipt:')
+    await expect(section.locator('[data-download-cell]')).toHaveText(['0','1','0','1','0','1','0','3'])
+    await expect(page.locator('h1')).toHaveText('1 verified changes')
+    assert.equal(calls,7)
+  }finally{await c.close();rmSync(extra,{recursive:true})}
+})

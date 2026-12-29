@@ -198,3 +198,16 @@ test('star evidence is optional, dated and independent of the verified count', a
   }
   assert.equal(calls,5)
 })
+
+test('download projection carries only reconciled bounded counters, not asset metadata',async()=>{
+  const {project}=await import('./latest-numbers.mjs')
+  const started_at='2026-01-01T00:00:00Z',read_at='2026-01-01T00:01:00Z'
+  const raw={version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),started_at,read_at,changes:2,verified:1,
+    history:{step:'hour',rows:[[read_at,2,1,null]]},pace:{bucket_seconds:900,rows:[[Date.parse(started_at)/1000,2,1]]}}
+  const d={kind:'github_release_assets',observed_at:read_at,total:10,platforms:{macOS:{app:4,cli:1},Linux:{app:0,cli:2},Windows:{app:1,cli:2}}}
+  const now=Date.parse(read_at)
+  assert.deepEqual(project({...raw,downloads:{...d,assets:[{private:'never sent'}]}},{now}).downloads,d)
+  for(const downloads of [null,{...d,total:11},{...d,total:'10'},{...d,observed_at:'2026-01-01T00:00:00Z'},
+    {...d,observed_at:'2026-01-01T00:03:00Z'},{...d,platforms:{...d.platforms,Windows:{app:-1,cli:4}}},{...d,platforms:{...d.platforms,Other:{app:0,cli:0}}},
+    {...d,platforms:{...d.platforms,Linux:{app:Number.MAX_SAFE_INTEGER,cli:2}}}])assert.equal(project({...raw,downloads},{now}).downloads,undefined)
+})
