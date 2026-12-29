@@ -3,6 +3,25 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.48 (2026-12-29)
+
+Spool makes agent activity and update readiness more precise.
+
+### Repaired
+
+- Mark inferred step ends as estimates, separate them from recorded time by kind, and distinguish worker reports from verified outcomes.
+- Explain whether exclusive software access, pending reservations, or queue readiness blocked an update, without changing the idle barrier.
+- Distinguish configured persistent teammates from confirmed provider sessions and add explicit official provider guide links.
+
+### Documentation
+
+- Explore the improved interactive phone, cloud and chat guides, engineering flywheel, and concrete software factory use cases.
+- Compare models on matched held-out tasks, separating known, bounded and open-ended work from the consequences of an action.
+
+### Development
+
+- Stabilize synthetic UI fixture clocks while retaining the real stale-queue transition and existing required assertions.
+
 ## v0.1.47 (2026-12-29)
 
 Spool adds opt-in text gateways and makes slow fleet readings clearer.
