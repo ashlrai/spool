@@ -2,25 +2,25 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "b5591431777b0ddf97cba134b754fd5f14c1d6aa",
- "read_at": "2026-12-29T18:08:37Z",
+ "commit": "d0da64b95f83df2bd89697f25f5b39a4e2fd13fd",
+ "read_at": "2026-12-29T23:45:44Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 8,
- "changes": 5671,
- "verified": 5521,
+ "changes": 5682,
+ "verified": 5532,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 3792,
  "last_7_days": {
-  "changes": 5119,
-  "verified": 5017
+  "changes": 4790,
+  "verified": 4689
  },
- "merges": 851,
- "verified_merges": 836,
+ "merges": 858,
+ "verified_merges": 843,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 66,
- "releases": 41,
+ "releases": 43,
  "stars": 22,
  "agents": [
   {
@@ -153,16 +153,16 @@
     null
    ],
    [
-    "2026-12-29T18:08:37Z",
-    5671,
-    5521,
+    "2026-12-29T23:45:44Z",
+    5682,
+    5532,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-29T18:08:38Z",
+  "observed_at": "2026-12-29T23:45:46Z",
   "count": 22,
   "rows": [
    [
@@ -190,7 +190,7 @@
     17
    ],
    [
-    "2026-12-29T18:08:38Z",
+    "2026-12-29T23:45:46Z",
     22
    ]
   ]
@@ -2167,25 +2167,60 @@
     1798565400,
     1,
     1
+   ],
+   [
+    1798568100,
+    1,
+    1
+   ],
+   [
+    1798572600,
+    2,
+    2
+   ],
+   [
+    1798574400,
+    2,
+    2
+   ],
+   [
+    1798577100,
+    2,
+    2
+   ],
+   [
+    1798579800,
+    1,
+    1
+   ],
+   [
+    1798581600,
+    2,
+    2
+   ],
+   [
+    1798582500,
+    1,
+    1
    ]
   ]
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2026-12-29T18:08:42Z",
-  "total": 12499,
+  "observed_at": "2026-12-29T23:45:50Z",
+  "total": 12733,
   "platforms": {
    "macOS": {
-    "app": 410,
-    "cli": 3929
+    "app": 439,
+    "cli": 3976
    },
    "Linux": {
-    "app": 430,
-    "cli": 4946
+    "app": 454,
+    "cli": 5024
    },
    "Windows": {
-    "app": 345,
-    "cli": 2439
+    "app": 367,
+    "cli": 2473
    }
   }
  },
