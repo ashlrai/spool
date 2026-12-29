@@ -180,3 +180,29 @@ real('the engine answers both questions of the app',async({page:_,native})=>{
   expect(await native.invoke({token,request:{op:'outside'}})).toMatchObject({on:false,sessions:[]})
   await expect(native.invoke({token,request:{op:'outsideBrief',id:'chat-1'}})).rejects.toThrow()
 })
+
+
+test('Live distinguishes fresh outside and reported cloud activity from observed Spool calls',async({page})=>{
+  const [first,second]=beside.sessions, now=beside.as_of
+  const cloud={id:'devin:'+'a'.repeat(64),tool:'Devin',mark:'devin',source:'owner_local',observed_at:now-10,until:now+110,working:true}
+  await demo(page,{activity:{as_of:now,since:0,unreadable:0,truncated:false,hands_stopped:false,runs:[]},outside:{...beside,sessions:[first,first,{...second,working:true},{...second,id:'future',seen:now+30,working:true}],reported_cloud:[cloud,cloud,{...cloud,id:'codex:'+'b'.repeat(64),tool:'Codex',mark:'codex',observed_at:now-120,until:now},{...cloud,id:'devin:'+'c'.repeat(64),observed_at:now+1,until:now+121}]}})
+  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Live',exact:true}).click()
+  await expect(page.getByRole('status').filter({hasText:'No Spool calls at work'})).toBeVisible()
+  const reports=page.getByRole('region',{name:'Outside Spool activity'})
+  await expect(reports.getByRole('listitem')).toHaveCount(2)
+  await expect(reports).toContainText('Claude Code, activity observed outside Spool on this computer; provider session unverified')
+  await expect(reports).toContainText('Devin, owner-local external cloud activity report; provider session unverified')
+  await expect(reports).not.toContainText('Codex')
+  await expect(reports).toContainText('Separate activity reports, not observed jobs')
+  await expect(page.getByText('The queue is open. No call in the last hour.',{exact:true})).toBeVisible()
+  await expect(reports.getByRole('button',{name:/stop/i})).toHaveCount(0)
+})
+
+
+test('Live keeps expired and future outside reports out of current activity',async({page})=>{
+  const [first,second]=beside.sessions, now=beside.as_of
+  await demo(page,{activity:{as_of:now,since:0,unreadable:0,truncated:false,hands_stopped:false,runs:[]},outside:{...beside,sessions:[{...first,seen:now-900},{...second,seen:now+1,working:true}]}})
+  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Live',exact:true}).click()
+  await expect(page.getByRole('status').filter({hasText:'All at rest'})).toBeVisible()
+  await expect(page.getByRole('region',{name:'Outside Spool activity'})).toHaveCount(0)
+})
