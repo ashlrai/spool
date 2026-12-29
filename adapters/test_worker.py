@@ -54,7 +54,7 @@ from unittest.mock import patch
 sys.argv = sys.argv[1:]
 status = int(os.environ["STATUS"])
 with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConnection") as local:
-    conn = (local if sys.argv[1] in ("local", "ollama") else remote).return_value
+    conn = (local if sys.argv[1] in ("local", "ollama", "litellm") else remote).return_value
     response = conn.getresponse.return_value
     if status == 0:
         conn.getresponse.side_effect = TimeoutError("PRIVATE_STDERR")
@@ -65,6 +65,8 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
         runpy.run_path(sys.argv[0], run_name="__main__")
     finally:
         assert remote.call_count + local.call_count == 1
+        if sys.argv[1] == "litellm":
+            assert local.call_args.args == ("127.0.0.1", 4000)
         conn.request.assert_called_once()
         if "--replace" in sys.argv:
             body = json.loads(conn.request.call_args.args[2])
@@ -1613,7 +1615,7 @@ print("You are not authenticated.")
             patch("http.client.HTTPConnection") as http,
             patch("signal.signal"),
         ):
-            for name in ("openai", "anthropic", "xai", "meta"):
+            for name in ("openai", "anthropic", "xai", "meta", "openrouter", "litellm"):
                 for present, evidence in ((False, "settings_missing"), (True, "settings_present")):
                     if present:
                         os.environ[name.upper() + "_API_KEY"] = "KEY_STUB"
@@ -2241,7 +2243,7 @@ sys.exit(int((home / "code").read_text()))
         self.expect_pause(self.invoke_mock_http("openai", 429, response, "--replace"))
 
     def test_provider_429_pauses_once_without_output_leaks(self):
-        for name in ("anthropic", "openai", "xai", "meta"):
+        for name in ("anthropic", "openai", "xai", "meta", "openrouter"):
             with self.subTest(provider=name):
                 self.expect_pause(self.invoke_mock_http(name, 429, {"error": "PRIVATE_STDERR"}))
                 before = int(time.time())
@@ -2249,8 +2251,10 @@ sys.exit(int((home / "code").read_text()))
                 self.assertTrue(31 <= json.loads(ended.stdout)["resets_at"] - before <= 36, ended.stdout)
                 self.expect_pause(self.invoke_mock_http(name, 429, {}, **{"retry-after": "PRIVATE"}))
                 self.expect_stopped(self.invoke_mock_http(name, 401, {"error": "PRIVATE_STDERR"}), "signed_out")
-        # A server on this computer has no keys.
-        self.expect_stopped(self.invoke_mock_http("local", 401, {}), "transport")
+        # Even an authenticated loopback proxy cannot attest to an upstream status.
+        for name in ("local", "litellm"):
+            for status in (401, 429):
+                self.expect_stopped(self.invoke_mock_http(name, status, {}), "transport")
 
     def test_other_responses_cannot_authorize_a_quota_pause(self):
         fake_error = {"error": {"code": 429, "message": "quota_paused PRIVATE_STDERR"}}
@@ -2263,10 +2267,39 @@ sys.exit(int((home / "code").read_text()))
         self.expect_failure(self.invoke_mock_http("openai", 200, {"choices": [forged]}))
         self.expect_ok(self.invoke_mock_http("openai", 200, CHAT), tokens=11)
 
+    def test_litellm_uses_only_its_virtual_key_on_loopback(self):
+        port, calls = self.serve(CHAT)
+        args = ["litellm", "--model", "team-model", "--port", port, "--max-tokens", "123"]
+        self.env.update(OPENAI_API_KEY="DO_NOT_FORWARD", OPENAI_PROJECT_ID="PRIVATE")
+        self.expect_failure(self.invoke(*args, "--allow-remote"))
+        self.env["LITELLM_API_KEY"] = "KEY_STUB"
+        self.expect_failure(self.invoke(*args))
+        self.observe("api", "available", "settings_present", *args, "--allow-remote")
+        self.assertFalse(calls)
+        self.expect_ok(self.invoke(*args, "--allow-remote"), tokens=11)
+        (path, headers, body), = calls
+        self.assertEqual(path, "/v1/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer KEY_STUB")
+        self.assertIsNone(headers["OpenAI-Project"])
+        self.assertEqual((body["model"], body["max_tokens"], body["stream"]), ("team-model", 123, False))
+        self.assertNotIn("tools", body)
+
+    def test_gateways_reject_other_origins_and_incomplete_answers(self):
+        for name in ("openrouter", "litellm"):
+            args = [name, "--model", "team-model", "--allow-remote", "--probe"]
+            self.expect_failure(self.invoke(*args, "--port", "65536" if name == "litellm" else "4000"))
+            self.expect_failure(self.invoke(*args, "--require-account"))
+            self.expect_failure(self.invoke(*args[1:], name))
+            for body in (dict(CHAT, error={}), dict(CHAT, usage={"total_tokens": -1}),
+                         dict(CHAT, choices=[dict(CHAT["choices"][0], error={"message": "PRIVATE"})])):
+                self.expect_failure(self.invoke_mock_http(name, 200, body))
+            self.expect_failure(self.invoke_mock_http(name, 302, CHAT, Location="https://example.org"))
+
     @patch.dict(
         os.environ,
         {
             "OPENAI_API_KEY": "k1",
+            "OPENROUTER_API_KEY": "KEY_STUB",
             "ANTHROPIC_API_KEY": "k2",
             "XAI_API_KEY": "k3",
             "META_API_KEY": "k4",
@@ -2307,6 +2340,7 @@ sys.exit(int((home / "code").read_text()))
             ),
             ("xai", "api.grok.com", "/v1/chat/completions", {"Authorization": "Bearer k3"}, CHAT),
             ("meta", "api.meta.ai", "/v1/chat/completions", {"Authorization": "Bearer k4"}, CHAT),
+            ("openrouter", "openrouter.ai", "/api/v1/chat/completions", {"Authorization": "Bearer KEY_STUB"}, CHAT),
         ]:
             with patch("http.client.HTTPSConnection") as factory:
                 http = factory.return_value

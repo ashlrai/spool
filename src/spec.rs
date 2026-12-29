@@ -631,6 +631,13 @@ impl Pool {
             if let Some(target) = &r.target {
                 target.validate(r, &self.groups[&r.group])?;
             }
+            // A gateway can charge for a call even on loopback, with no balance to read.
+            if matches!(r.tool(), Some("openrouter" | "litellm")) {
+                ensure!(
+                    self.groups[&r.group].billing == "api",
+                    "{name} uses a model gateway and needs api billing"
+                );
+            }
             for key in &r.env {
                 identifier(key)?;
             }

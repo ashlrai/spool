@@ -178,10 +178,9 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
     // What precedes the adapter belongs to its launcher.
     let args = script.map_or(&[][..], |at| &r.command[at + 1..]);
     match args.first().map(String::as_str) {
-        Some("openai") => ("api", Some("openai")),
-        Some("anthropic") => ("api", Some("anthropic")),
-        Some("xai") => ("api", Some("xai")),
-        Some("meta") => ("api", Some("meta")),
+        Some(id @ ("openai" | "anthropic" | "xai" | "meta" | "openrouter" | "litellm")) => {
+            ("api", Some(id))
+        }
         Some("codex") => ("cli", Some("codex")),
         Some("grok") => ("cli", Some("grok")),
         Some("glm") => ("cli", Some("glm")),
