@@ -662,6 +662,7 @@ test('the thread has the dye of the name by day, and at night it is darker than 
 })
 
 test('jobs that can be told apart are a bead each, and more are one bead for each mark with their number',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const jobs=(n:number,of=['claude','grok','codex'])=>Array.from({length:n},(_,i)=>job('job-'+i,of[i%of.length]))
   const {snapshot:s}=await boot(page,s=>{s.queue.jobs=jobs(11)})
   const next=async(all:Job[])=>{s.queue.jobs=all;await page.getByRole('button',{name:'Refresh usage and probes'}).click()}
@@ -704,6 +705,7 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
 })
 
 test('the headline says what goes on, and gives its place to what needs a person',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   expect([headline(0,2),headline(9,12),headline(9,0)]).toEqual(['No agents yet','12 at work','All at rest'])
   const {snapshot:s}=await boot(page), title=page.getByRole('heading',{level:1})
   await expect(title).toHaveText('3 work entries')
@@ -734,6 +736,7 @@ test('a wait for an update is waiting, and not something for a person',async({pa
 })
 
 test('a job of the loop reads as its kind and its area, and its ID stays in reach',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const id='improve-main-results-recovery-1944'
   expect([jobName(id),jobNumber(id),jobTitle(id)]).toEqual(['Improve results recovery','1944','Improve results recovery 1944'])
   expect(jobTitle('judge-main-newcomer-1952')).toBe('Judge newcomer 1952')
@@ -954,6 +957,7 @@ test('only jobs that changed come again, and all of them when some are missing',
 })
 
 test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   await boot(page)
   const drawn=await page.evaluate(async()=>{
     await document.fonts.ready
@@ -978,6 +982,7 @@ test('the app is drawn with the letters it brings, and figures stand in columns'
 })
 
 test('a number shows which way it changed, and a press gives way',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const {snapshot:s}=await boot(page)
   await page.emulateMedia({reducedMotion:'no-preference'})
   const work=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true})

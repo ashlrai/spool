@@ -20,7 +20,7 @@ use crate::{
     spec::{Pool, digest, hash, read},
     store::{Ledger, lock, now, save, share},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
 pub(crate) use keep::{asks, begin, go_on, off, pause, program, text};
@@ -496,13 +496,20 @@ fn works(state: &Path) -> bool {
 }
 
 pub(crate) fn idle(state: &Path) -> Result<File> {
-    if let Ok(guard) = lock(&state.join("software.lock"))
-        && Ledger::load(state)?.pending.is_empty()
-        && at_rest(state)?
-    {
-        return Ok(guard);
-    }
-    bail!("updates wait until the queue has stopped and every agent call has ended")
+    let guard = lock(&state.join("software.lock"))
+        .context("updates wait until exclusive software access is confirmed")?;
+    ensure!(
+        Ledger::load(state)
+            .context("updates could not confirm the call reservations")?
+            .pending
+            .is_empty(),
+        "updates wait until pending call reservations have ended"
+    );
+    ensure!(
+        at_rest(state).context("updates could not confirm the queue is at rest")?,
+        "updates wait until the queue has stopped or holds new work"
+    );
+    Ok(guard)
 }
 
 fn at_rest(state: &Path) -> Result<bool> {
@@ -565,23 +572,29 @@ fn rest_for_update(state: &Path) -> Result<Rest> {
 }
 
 fn rest_until(state: &Path, deadline: u64) -> Result<Rest> {
-    if let Ok(lock) = idle(state) {
-        return Ok(Rest::held(lock, state, false));
-    }
+    let refusal = match idle(state) {
+        Ok(lock) => return Ok(Rest::held(lock, state, false)),
+        Err(refusal) => refusal,
+    };
     if !Queue::new(state).consumer_active()? {
-        bail!("updates wait until the queue has stopped and every agent call has ended");
+        return Err(refusal);
     }
     loop {
         let until = now().saturating_add(HOLD_AHEAD).min(deadline);
         ask_hold(state, until)?;
-        if let Ok(lock) = idle(state) {
-            // The update itself can take minutes. Keep the hold until it ends.
-            ask_hold(state, deadline)?;
-            return Ok(Rest::held(lock, state, true));
-        }
+        let refusal = match idle(state) {
+            Ok(lock) => {
+                // The update itself can take minutes. Keep the hold until it ends.
+                ask_hold(state, deadline)?;
+                return Ok(Rest::held(lock, state, true));
+            }
+            Err(refusal) => refusal,
+        };
         if now() >= deadline {
             clear_hold(state)?;
-            bail!("a call was still going after 15 minutes");
+            let message =
+                format!("updates could not confirm readiness within 15 minutes: {refusal}");
+            return Err(refusal.context(message));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -948,6 +961,70 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn update_refusals_name_the_observed_barrier() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let refusal = || idle(state).expect_err("update refused").to_string();
+        assert!(idle(state).is_ok());
+        let software = state.join("software.lock");
+        let tool = File::open(&software)?;
+        tool.lock_shared()?;
+        assert_eq!(
+            refusal(),
+            "updates wait until exclusive software access is confirmed"
+        );
+        assert_eq!(
+            rest_until(state, now()).err().unwrap().to_string(),
+            refusal()
+        );
+        drop(tool);
+        assert!(idle(state).is_ok());
+        fs::remove_file(&software)?;
+        fs::create_dir(&software)?;
+        assert_eq!(
+            refusal(),
+            "updates wait until exclusive software access is confirmed"
+        );
+        fs::remove_dir(&software)?;
+
+        let capacity = state.join("capacity.json");
+        let mut ledger = Ledger::default();
+        ledger.pending.insert(
+            "synthetic".into(),
+            serde_json::from_value(json!({"groups":[],"step":0,"role":"writer","total_units":1}))?,
+        );
+        save(&capacity, &ledger)?;
+        assert_eq!(
+            refusal(),
+            "updates wait until pending call reservations have ended"
+        );
+        assert_eq!(
+            rest_until(state, now()).err().unwrap().to_string(),
+            refusal()
+        );
+        ledger.pending.clear();
+        save(&capacity, &ledger)?;
+        assert!(idle(state).is_ok());
+        save(&capacity, &json!("not a ledger"))?;
+        assert_eq!(refusal(), "updates could not confirm the call reservations");
+        save(&capacity, &ledger)?;
+        fs::create_dir_all(state.join("queue"))?;
+        let worker = File::create(state.join("queue/worker.lock"))?;
+        worker.lock()?;
+        assert_eq!(
+            refusal(),
+            "updates wait until the queue has stopped or holds new work"
+        );
+        ask_hold(state, now() + 60)?;
+        assert!(idle(state).is_ok());
+        clear_hold(state)?;
+        drop(worker);
+        assert!(idle(state).is_ok());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_slow_call_does_not_keep_the_factory_waiting_past_the_limit() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path();
@@ -964,7 +1041,12 @@ mod tests {
             Ok(_) => panic!("the wait ended while a call was still going"),
             Err(err) => err,
         };
-        assert!(err.to_string().contains("still going"), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "updates could not confirm readiness within 15 minutes: updates wait until exclusive software access is confirmed"
+        );
+        assert!(err.chain().any(|cause| cause.to_string()
+            == "updates wait until exclusive software access is confirmed"));
         assert!(now() > began);
         assert!(now() < began + 8);
         assert!(Queue::new(state).hold().unwrap().is_none());
