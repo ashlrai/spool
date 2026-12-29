@@ -2,26 +2,26 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "d27084b48ee9c7b005e29f1de1fdd81a7ea6be2d",
- "read_at": "2026-12-29T02:30:47Z",
+ "commit": "b4591b337dbd4cebbf1cf5f04d5cc2644d610962",
+ "read_at": "2026-12-29T04:31:22Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 7,
- "changes": 5615,
- "verified": 5465,
+ "changes": 5628,
+ "verified": 5478,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 3792,
  "last_7_days": {
-  "changes": 5567,
-  "verified": 5465
+  "changes": 5580,
+  "verified": 5478
  },
- "merges": 802,
- "verified_merges": 787,
+ "merges": 814,
+ "verified_merges": 799,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 67,
+ "minutes_to_land": 66,
  "releases": 33,
- "stars": 19,
+ "stars": 21,
  "agents": [
   {
    "id": "claude",
@@ -1233,17 +1233,29 @@
     null
    ],
    [
-    "2026-12-29T02:30:47Z",
-    5615,
-    5465,
+    "2026-12-29T03:00:00Z",
+    5617,
+    5467,
+    null
+   ],
+   [
+    "2026-12-29T04:00:00Z",
+    5625,
+    5475,
+    null
+   ],
+   [
+    "2026-12-29T04:31:22Z",
+    5628,
+    5478,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-29T02:30:48Z",
-  "count": 19,
+  "observed_at": "2026-12-29T04:31:24Z",
+  "count": 21,
   "rows": [
    [
     "2026-12-23T21:22:51Z",
@@ -1270,8 +1282,8 @@
     17
    ],
    [
-    "2026-12-29T02:30:48Z",
-    19
+    "2026-12-29T04:31:24Z",
+    21
    ]
   ]
  },
@@ -3072,6 +3084,36 @@
     1798510500,
     1,
     1
+   ],
+   [
+    1798512300,
+    2,
+    2
+   ],
+   [
+    1798513200,
+    2,
+    2
+   ],
+   [
+    1798514100,
+    1,
+    1
+   ],
+   [
+    1798515000,
+    4,
+    4
+   ],
+   [
+    1798515900,
+    1,
+    1
+   ],
+   [
+    1798516800,
+    3,
+    3
    ]
   ]
  },
