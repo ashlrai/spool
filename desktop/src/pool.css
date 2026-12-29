@@ -102,7 +102,10 @@
 .pool .ring{display:grid;place-items:center}
 .pool .ring .left{transition:stroke-dasharray var(--slow) var(--ease)}
 .pool .ring g:not(:only-child) circle{stroke-width:2}
-.pool .ring em{position:absolute;right:-2px;top:-2px;width:16px;height:16px;border-radius:50%;background:var(--warn);color:var(--bg);font-size:12px;font-style:normal;font-weight:630;line-height:16px;text-align:center}
+.messagesCheckMark{position:relative;display:grid;place-items:center}
+.pool .ring em,.messagesCheckMark em{position:absolute;right:-2px;top:-2px;width:16px;height:16px;border-radius:50%;background:var(--warn);color:var(--bg);font-size:12px;font-style:normal;font-weight:630;line-height:16px;text-align:center}
+
+.messagesCheckMark em{right:-6px;top:-5px;width:12px;height:12px;font-size:10px;line-height:12px}
 
 /* What the tooltip of an account says. */
 .accountTip{display:flex;flex-direction:column;gap:12px}

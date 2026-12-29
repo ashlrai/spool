@@ -195,6 +195,27 @@ test('reported persistent work stays in evidence, not the live work loop',async(
   await expect(evidence).toContainText('Claude Duet')
 })
 
+test('persistent agent evidence uses known marks and a generic fallback without claiming live work',async({page})=>{
+  await boot(page,s=>{
+    const report=(id:string,name:string,mark?:string):Account=>({id,name,mark,kind:'Persistent agent',state:'no_limit',groups:[],workers:[],limits:[],
+      teammate:{kind:id,state:'working',seen_at:s.as_of-120,open:[{number:1,title:'Reported change',url:'https://github.com/example/repo/pull/1'}]}})
+    s.workers={};s.windows={};s.queue.jobs=[];s.queue.consumer_active=false
+    s.accounts=[report('dot','OpenAI Dot','chatgpt-dot'),report('duet','Claude Duet','claude-duet'),report('unknown','Other agent','unrecognized-mark')]
+  })
+  const evidence=page.getByRole('region',{name:'Persistent agent evidence'})
+  for(const [name,mark] of [['OpenAI Dot','chatgpt-dot'],['Claude Duet','claude-duet']]){
+    const row=evidence.getByRole('listitem').filter({hasText:name})
+    await expect(row.locator('img')).toHaveAttribute('data-brand',mark)
+    await expect(row.locator('img')).toHaveAttribute('alt','')
+    await expect(row).toContainText('Recent reported work')
+  }
+  const other=evidence.getByRole('listitem').filter({hasText:'Other agent'})
+  await expect(other.locator('svg.spoolBrand')).toHaveAttribute('aria-hidden','true')
+  await expect(other.locator('img')).toHaveCount(0)
+  await expect(evidence).toContainText('Live session, model and entitlement are unconfirmed.')
+  await expect(beads(page)).toHaveCount(0)
+})
+
 test('Home uses the same fresh persistent evidence for its headline, loop and waiting state',async({page})=>{
   await page.clock.install({time:now*1000})
   const mate=(id:string,seen_at:number,more:Partial<NonNullable<Account['teammate']>>={}):Account=>({

@@ -135,6 +135,8 @@ export type Snapshot = {
 /** An agent with a computer of its own. Its state comes only from what it left, and `seen` says what that was. */
 export type Teammate = {kind:string;state:'working'|'waits'|'idle'|'unseen';seen_at?:number;seen?:string;url?:string
   asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string
+  /** Last reported shared Messages read was blocked; absent is not proof of access. */
+  closed?:boolean|null
   /** Owner-local, display-only status; never evidence of a provider session or a queue job. */
   activity?:{source:'owner_local';at:number;until:number}}
 export type PhonePolicy = {start:boolean;leaders:string[]}
