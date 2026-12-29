@@ -17,7 +17,10 @@ canvas{display:block;width:100vw;height:100vh;cursor:default;-webkit-user-select
   .companionStatus,body:has(.companionStatus) .tip{--paper:#fff;--float:#fafbff;--text:#33375c;--soft:#575c7c;--edge:#cfd4ea;--ink:#171a3d;--thread-left:#575c7c;--thread-used:#e5e8f5}
 }
 /* The canvas fills this window. A tip outside it would be invisible. */
-body:has(.companionStatus) .tip{inset:0 0 44px;margin:auto;transform:none!important;pointer-events:none}
+/* Center above the caption when there is room. At the smallest size a tall
+   summary may cover the repeated caption, but must not start outside the window. */
+body:has(.companionStatus) .tip{inset:calc((100vh - 44px)/2) 0 auto;margin:0 auto;
+  transform:translateY(max(-50%,calc(-50vh + 22px)))!important;pointer-events:none}
 body:has(.companionStatus) .tipThread{display:none}
 body:has(.companionStatus) .tipBody{max-width:min(320px,100vw - 10px);padding:4px 6px}
 body:has(.companionStatus) .tipBody p{line-height:1.25}

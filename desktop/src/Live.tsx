@@ -8,10 +8,10 @@ import { short, spent } from './Spend'
 import { openTrace, traceSays } from './Trace'
 import { AgentLabel, Empty, JobName, useWidth, WorkerLabel } from './ui'
 import './live.css'
-import { outsideKey, outsideWorkLabel } from './Outside'
+import { outsideKey, outsideWorkLabel, outsideWorking } from './Outside'
 import { Brand } from './brands'
 import { mateWork } from './accounts'
-import { cloudReportLabel } from './reportedCloud'
+import { cloudReportLabel, reportedCloudWorking } from './reportedCloud'
 import { useSeconds, type App } from './useSpool'
 import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud } from './types'
 
@@ -157,8 +157,13 @@ export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:Ap
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
       {!places&&<p className="caption">No work entries observed in this snapshot.</p>}
       {(all.length>FEW||expanded)&&<button className="btn" aria-expanded={expanded} onClick={()=>{if(expanded&&all.length<=FEW)viewAll.current?.focus();setExpanded(!expanded)}}>{expanded?'Show fewer work entries':'Show all '+all.length+' work entries'}</button>}
-      {!!(local.length||outside.length||cloudReports.length)&&<><p className="caption">Separate activity reports, not observed jobs</p><ul className="nowList nowReports">{local.map(a=><li key={'mate:'+a.id}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/> {a.name}</button> — {mateWork(a,app.now)}</li>)}{outside.map(a=><li key={'outside:'+outsideKey(a)}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark} size={16}/> {outsideWorkLabel(a)}</button></li>)}{cloudReports.map(a=><li key={'cloud-report:'+a.id}><Brand id={a.mark} size={16}/> {cloudReportLabel(a)}</li>)}</ul></>}
+      <ActivityReports app={app} local={local} outside={outside} cloudReports={cloudReports}/>
       {data&&<Hands app={app} data={data}/>}</section>
+}
+
+/** Activity outside Spool is never a queue call or a provider-confirmed session. */
+function ActivityReports({app,local=[],outside=[],cloudReports=[]}:{app:App;local?:Account[];outside?:Outside[];cloudReports?:ReportedCloud[]}){
+  return (local.length||outside.length||cloudReports.length)?<><p className="caption">Separate activity reports, not observed jobs</p><ul className="nowList nowReports">{local.map(a=><li key={'mate:'+a.id}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/> {a.name}</button> — {mateWork(a,app.now)}</li>)}{outside.map(a=><li key={'outside:'+outsideKey(a)}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark} size={16}/> {outsideWorkLabel(a)}</button></li>)}{cloudReports.map(a=><li key={'cloud-report:'+a.id}><Brand id={a.mark} size={16}/> {cloudReportLabel(a)}</li>)}</ul></>:null
 }
 
 function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
@@ -273,13 +278,15 @@ export function Live({app}:{app:App}){
   const cost=data?spent(data.runs.flatMap(run=>run.calls)):''
   const working=of('working'), results=[of('passed')&&of('passed')+' passed the checks',of('failed')&&of('failed')+' failed'].filter(Boolean).join(', ')
   const awake=app.snapshot?.queue.awake
+  const outside=outsideWorking(app.outside,app.now),cloudReports=reportedCloudWorking(app.cloudReports,app.now),reports=outside.length>0||cloudReports.length>0
   return <div className="view liveView">
     <h1>Live</h1>
     <div className="intro"><div>
-      <p className="lead" role="status">{!data?failure?'No reading yet':'Reading recent work…':working?count(working,'agent')+' at work':'All at rest'}</p>
+      <p className="lead" role="status">{!data?failure?'No reading yet':'Reading recent work…':working?count(working,'agent')+' at work':reports?'No Spool calls at work':'All at rest'}</p>
       {data&&<p>{!working&&app.snapshot?.queue.consumer_active&&'The queue is open. '}{calls.length?count(calls.length,'call')+' in '+inLast(minutes)+'.'+(results&&' '+results+'.'):'No call in '+inLast(minutes)+'.'}{cost&&' They took '+cost+'.'}</p>}</div>
       <AwakeChip awake={awake}/></div>
     {failure&&<div className="errorBox" role="alert">{failure} Spool keeps trying.{data&&' Below is the last reading.'}</div>}
+    {reports&&<section aria-label="Outside Spool activity"><div className="sectionHead"><h2>Outside Spool activity</h2></div><ActivityReports app={app} outside={outside} cloudReports={cloudReports}/></section>}
     {data&&<>
       <Hands app={app} data={data}/>
       <section aria-label="Calls"><div className="filterRow">

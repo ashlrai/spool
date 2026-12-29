@@ -196,3 +196,28 @@ test('it is off until a person turns it on, and shows the jobs of the factory',a
   expect(await read()).toMatchObject([{id:'fix-login',passed:true}])
   expect((await scene()).status?.running).toBe(0)
 })
+
+
+test('a long truthful summary stays legible in the smallest companion',async({page})=>{
+  const asOf=1_800_000_000
+  await page.clock.setFixedTime(asOf*1000)
+  await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'})
+  await open(page,{...work,tip:'Spool: Paused. 10000 running, 10000 waiting. Needs you',
+    status:{asOf,running:10000,limits:2,lowest:9999,until:asOf+30}})
+  await page.setViewportSize({width:140,height:140})
+  const caption=page.locator('.companionStatus'),picture=page.getByRole('img')
+  await expect(caption).toBeInViewport({ratio:1})
+  await picture.hover()
+  const tip=page.getByRole('tooltip')
+  await expect(tip).toHaveText(/10000 running.*10000 waiting.*Needs you.*Lowest 99.99% left.*1 passed, 1 failed/)
+  await expect(tip).toBeInViewport({ratio:1})
+  for(const width of [240,480]){
+    await page.setViewportSize({width,height:width})
+    await expect(tip).toBeInViewport({ratio:1})
+    const [t,c]=await Promise.all([tip.boundingBox(),caption.boundingBox()])
+    expect(t!.y+t!.height).toBeLessThanOrEqual(c!.y)
+  }
+  await page.keyboard.press('Escape')
+  await expect(tip).toHaveCount(0)
+  expect(await wishes(page)).toEqual([])
+})
