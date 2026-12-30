@@ -99,6 +99,18 @@ test('who works is a bead on the loop, who could stands beside it, and both lead
   await expect(page.getByRole('dialog',{name:'Codex'})).toBeVisible()
 })
 
+test('a bead whose job is done shrinks before it leaves',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const {snapshot}=await boot(page)
+  await expect(beads(page)).toHaveCount(3)
+  snapshot.queue.jobs=[]
+  snapshot.queue.consumer_active=false
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.locator('.loopTrack .bead.leaving')).toHaveCount(3)
+  await expect(page.locator('.loopTrack .bead.leaving')).toHaveCount(0)
+  await expect(beads(page)).toHaveCount(0)
+})
+
 test('the loop keeps the tool marks when agents start, even when their models differ',async({page})=>{
   const {snapshot:s}=await boot(page,s=>{
     s.workers.claude=agent('claude',{provider:'claude',model:'Opus 5.6',uses:{words:'Opus 5.6 high',name:'Opus 5.6',effort:'high',mark:'claude',exact:true,fast:false,from:{model:'tool'}}})

@@ -123,6 +123,9 @@ If the worker there is older than this version of Spool, nobody can tell whether
 ended, so the account stays taken as long as the call may last. Tests that run just then
 finish first, and if they pass, the job is done after all.
 
+A job that was too large for every worker can have been split into smaller ones, such as
+`ID-s1`. They are cancelled and put back together with it.
+
 ### Take over a local queue
 
 Start one `spool queue work --coordinator primary` and one
@@ -355,7 +358,8 @@ next idea, at most once a day for each kind. With `--json`, each entry of `still
 `id` that stays while this one lasts, how many agents wait (`places`), the cause (`why`),
 what a check or GitHub said (`said`), what Spool does about it (`does`), what else can
 help (`helps`) and whether that is needed now (`turn`). When it has ended, it goes into
-`stills.jsonl` in the state folder.
+`stills.jsonl` in the state folder. `stills` in `spool analytics --json` counts those of one
+kind in one day together: how many, how long they lasted and what Spool did about the last.
 
 ## Keep computers awake
 

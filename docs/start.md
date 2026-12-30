@@ -232,6 +232,9 @@ until you update.
   [switches between them](../desktop/README.md#switch-factory).
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect
   an account that costs money.
+- **Link this factory to Spool Cloud.** `spool cloud login` prints a short code.
+  Then `spool cloud link` and `spool cloud status`. The token stays in the Spool
+  home and is not printed again.
 
 To undo everything, run `spool service stop` in `spool-home` if you keep something
 running. Then delete the three folders, `~/.local/bin/spool`, `~/.local/share/spool`,

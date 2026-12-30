@@ -709,7 +709,7 @@ fn copy(state: &Path, to: &Path) -> Result<()> {
         Ok(())
     };
     let all = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
-    for from in all(state).filter(|from| !from.path().extension().is_some_and(|e| e == "lock")) {
+    for from in all(state).filter(|from| from.path().extension().is_none_or(|e| e != "lock")) {
         file(&from.path(), &to.join(from.file_name()))?;
     }
     let mut open_runs = BTreeSet::new();
