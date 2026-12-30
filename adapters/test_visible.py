@@ -958,7 +958,8 @@ if (project(button(astral)) !== JSON.stringify([astral])) process.exit(4);
         harness = r"""
 function project() {
     let checks = 0;
-    const button = (value, area) => ({value, reads:0, querySelector:() => null,
+    const button = (value, area, child) => ({value, reads:0,
+        querySelector:s => child && s.includes(child) ? {} : null,
         getAttribute(name) {
             if (name === "aria-label") this.reads++;
             return null;
@@ -966,7 +967,9 @@ function project() {
         closest:s => area && s.includes(area) ? {} : null});
     const visible = () => { checks++; return true; };
     const text = b => b.value, accounts = [];
-    const buttons = [button("Selected Org")];
+    const buttons = [button("Selected Org", '[aria-busy="false"]'),
+                     button("Previous Org", '[aria-busy="true"]'),
+                     button("Loading Org", null, '[aria-busy="true"]')];
     for (let i = 0; i < 10; i++) {
         buttons.push(button("Action " + i, "table"));
         buttons.push(button("Submit " + i, "form"));
