@@ -26,15 +26,20 @@ const SWEEP: Duration = Duration::from_secs(300);
 /// Wait for the first disk readings before starting jobs.
 const FIRST: Duration = Duration::from_secs(15);
 
-/// Tests cannot wait that long.
-fn look() -> Duration {
+/// Check a held disk six times a minute so jobs can resume sooner.
+fn look(held: bool) -> Duration {
     let test = std::env::var("SPOOL_TEST_DISK_LOOK").ok();
     let test = test.filter(|_| cfg!(debug_assertions));
     let ms = test.and_then(|ms| ms.parse().ok());
-    ms.map_or(LOOK, Duration::from_millis)
+    let interval = ms.map_or(LOOK, Duration::from_millis);
+    if held {
+        (interval / 6).max(Duration::from_millis(1))
+    } else {
+        interval
+    }
 }
 
-#[derive(Clone, PartialEq, Serialize)]
+#[derive(PartialEq, Serialize)]
 struct Hold {
     status: &'static str,
     words: String,
@@ -140,7 +145,7 @@ impl Watch {
         loop {
             let first = first.take();
             let disk = first.map_or_else(read, |disk| measure().or(Some(disk)));
-            let full = self.judge(disk.as_ref(), found.as_ref());
+            let mut full = self.judge(disk.as_ref(), found.as_ref());
             if !full {
                 found = None;
                 busy = false;
@@ -159,13 +164,14 @@ impl Watch {
                     }
                     let fresh = read();
                     let last = first.filter(Disk::full).and(disk).filter(Disk::full);
-                    if !self.judge(fresh.as_ref().or(last.as_ref()), found.as_ref()) {
+                    full = self.judge(fresh.as_ref().or(last.as_ref()), found.as_ref());
+                    if !full {
                         found = None;
                         busy = false;
                     }
                 }
             }
-            if stopped.recv_timeout(look()) != Err(RecvTimeoutError::Timeout) {
+            if stopped.recv_timeout(look(full)) != Err(RecvTimeoutError::Timeout) {
                 return;
             }
         }
@@ -175,15 +181,14 @@ impl Watch {
     /// Without a reading everything stays as it is.
     fn judge(&self, disk: Option<&Disk>, takes: Option<&Result<String>>) -> bool {
         let mut holds = self.holds.lock().expect("disk holds");
-        let old = holds.get(&self.host).cloned();
+        let old = holds.get(&self.host);
         let Some(disk) = disk else {
             return old.is_some();
         };
         let full = disk.full() || old.is_some() && !disk.roomy();
         let new = full.then(|| hold(&self.host, disk, takes));
-        // On a full disk even this small file may only fit at a later try. It is
-        // what people read. The shift asks `full`.
-        if full || new != old {
+        // A full disk may have had no room for the file on the first try.
+        if new.as_ref() != old || full && !self.file.exists() {
             match new {
                 Some(hold) => holds.insert(self.host.clone(), hold),
                 None => holds.remove(&self.host),

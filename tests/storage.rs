@@ -924,7 +924,7 @@ fn a_full_disk_keeps_to_the_next_sweep_while_another_is_at_work() {
         text.lines().filter(|l| l.starts_with("local")).count()
     };
     until("sweep", || count("sweeps") == 1);
-    // The disk is read each time, here every 50 ms, but the next sweep is due in five minutes.
+    // The disk is read more often while held, but the next sweep is due in five minutes.
     let reads = count("reads");
     until("more looks", || count("reads") > reads + 4);
     assert_eq!(count("sweeps"), 1, "{:?}", place.sweeps());
