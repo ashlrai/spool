@@ -113,8 +113,9 @@ jobs:
             ~/.npm
             ${{ runner.temp }}/checks/built
           key: built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}-${{ github.sha }}
-      # After a failure too, so the next try runs only what failed.
-      - if: always() && github.event_name != 'merge_group' && github.event_name != 'schedule'
+      # After a failure too, so the next try runs only what failed. A fork starts from what
+      # this repository saved, each time.
+      - if: always() && github.event_name != 'merge_group' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

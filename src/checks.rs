@@ -2360,6 +2360,15 @@ fn found(program: &str) -> bool {
         })
 }
 
+/// Whether a command of this group names the program, also inside of a longer word such as
+/// in `sh -c "go test"`.
+fn starts(plan: &Plan, group: &Group, program: &str) -> bool {
+    let first = plan.builder(group).into_iter().flat_map(|b| &b.first);
+    let apart = |c: char| !c.is_alphanumeric() && !"._+-/".contains(c);
+    let mut words = group.run.iter().chain(first).flat_map(|w| w.split(apart));
+    words.any(|word| word == program)
+}
+
 /// What to say about a command that does not work here.
 fn lacks(tool: &[String]) -> String {
     let there = found(&tool[0]);
@@ -2522,6 +2531,13 @@ fn run_on(
             Some(said) => said,
             // The other computer knows that, and wants what works without it.
             None if hear.is_some() => String::new(),
+            // Only checks that do not run now start it, such as those of another system.
+            None if !found(&tool[0])
+                && !chosen.iter().any(|g| starts(&plan, g, &tool[0]))
+                && plan.groups.iter().any(|g| starts(&plan, g, &tool[0])) =>
+            {
+                String::new()
+            }
             None => {
                 missing.insert(lacks(tool));
                 continue;
@@ -3243,10 +3259,27 @@ pub fn run(opts: Options, pool: &Path, person: bool) -> Result<Value> {
     Ok(out)
 }
 
+/// Why Git shows no project here. It also says so of one that belongs to another user or
+/// whose settings it cannot read, and names the way out.
+fn no_repository(repo: &Path) -> Result<String> {
+    let mut log = tempfile::tempfile()?;
+    let ask = transport::project_command(repo, &["rev-parse", "--show-toplevel"])?;
+    transport::run_logged(ask, 10_000, log.try_clone()?)?;
+    log.rewind()?;
+    let mut said = vec![];
+    log.take(1 << 12).read_to_end(&mut said)?;
+    let said = String::from_utf8_lossy(&said);
+    let said = said.trim().trim_start_matches("fatal: ");
+    if said.is_empty() || said.starts_with("not a git repository") {
+        return Ok("not inside a Git repository".into());
+    }
+    Ok(format!("Git cannot read this project: {said}"))
+}
+
 fn run_now(opts: Options, pool: &Path) -> Result<Value> {
     let top = transport::project_command(&opts.repo, &["rev-parse", "--show-toplevel"])?;
     let top = transport::run(top, &[], 10_000, 1 << 16)?;
-    ensure!(top.success, "not inside a Git repository");
+    ensure!(top.success, "{}", no_repository(&opts.repo)?);
     let repo = PathBuf::from(String::from_utf8(top.stdout)?.trim());
     let memory = match opts.memory {
         Some(dir) => dir,

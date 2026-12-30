@@ -1,14 +1,16 @@
 """The action helper: checksums, inputs, cache keys, summaries. No network."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import run
 
@@ -154,22 +156,44 @@ class InstallTests(unittest.TestCase):
 
 
 class CacheTests(unittest.TestCase):
-    def keys(self, fork):
-        return run.cache_keys(
-            fork, "Linux", "X64", "1/2", "hello", "", "v0.1.10", "abc", "1"
-        )
+    def planned(self, room, **told):
+        """What the step `plan` tells the steps after it."""
+        out = Path(room) / "out"
+        out.write_text("")
+        told = dict(dict(RUNNER_TEMP=room, GITHUB_OUTPUT=str(out), INSTALLED_TAG="v0.1.10", REPOSITORY="me/site", SHA="abc",
+                         EVENT_NAME="pull_request", HEAD_REPO="me/site", JOB="test", MATRIX="null"), **told)
+        with patch.dict(os.environ, told):
+            run.cmd_plan()
+        text = out.read_text()
+        said = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+        return said["cache-key"], text.split("restore-keys<<EOF\n")[1].split("\nEOF")[0].splitlines(), said["fork"]
 
-    def test_trusted_restore_keys_never_include_the_fork_prefix(self):
-        key, restore = self.keys(False)
-        self.assertTrue(key.startswith("spool-passed-trusted-"))
-        self.assertTrue(all(item.startswith("spool-passed-trusted-") for item in restore))
-        self.assertFalse(any("fork" in item for item in restore))
+    def test_a_fork_reads_what_this_repository_saved_and_nothing_of_its_own(self):
+        with tempfile.TemporaryDirectory() as room:
+            own, fork = self.planned(room), self.planned(room, HEAD_REPO="other/site")
+        self.assertEqual((own[2], fork[2]), ("false", "true"))
+        # Forks once saved under names with their own word in it. Nobody reads those any more.
+        for name in [own[0], *own[1], *fork[1]]:
+            self.assertTrue(name.startswith("spool-passed-trusted-"), name)
+        text = Path(__file__).resolve().parents[1].joinpath("action.yml").read_text(encoding="utf-8")
+        save = text[:text.index("actions/cache/save@")].splitlines()[-2]
+        self.assertIn("steps.plan.outputs.fork != 'true'", save)
+        # The workflow of this project does the same by hand.
+        text = Path(__file__).resolve().parents[1].joinpath(".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for before in text[:text.index("\n  interface:")].split("actions/cache/save@")[:-1]:
+            save = before.splitlines()[-2]
+            self.assertTrue("github.event_name == 'push'" in save or "head.repo.full_name == github.repository)" in save, save)
 
-    def test_fork_saves_under_its_own_prefix_and_may_restore_trusted(self):
-        key, restore = self.keys(True)
-        self.assertTrue(key.startswith("spool-passed-fork-"))
-        self.assertTrue(any(item.startswith("spool-passed-fork-") for item in restore))
-        self.assertTrue(any(item.startswith("spool-passed-trusted-") for item in restore))
+    def test_jobs_of_a_matrix_and_other_images_share_no_memory(self):
+        with tempfile.TemporaryDirectory() as room:
+            keys = [self.planned(room, **told) for told in (
+                {}, dict(JOB="other"), dict(MATRIX='{\n  "python": "3.11"\n}'), dict(MATRIX='{\n  "python": "3.13"\n}'), dict(ImageOS="ubuntu24"))]
+            again = self.planned(room, MATRIX='{\n  "python": "3.11"\n}', SHA="def", ATTEMPT="2")
+        self.assertEqual(len({key for key, _, _ in keys}), 5)
+        for key, restore, _ in keys:
+            self.assertEqual([other for other, _, _ in keys if any(other.startswith(name) for name in restore)], [key])
+        # The next commit of the same job goes on from it.
+        self.assertTrue(any(keys[2][0].startswith(name) for name in again[1]))
 
     def test_fork_pull_request_is_detected_from_the_head_repository(self):
         self.assertTrue(run.fork_pr("pull_request", "other/spool", "ashlrai/spool"))
@@ -179,10 +203,10 @@ class CacheTests(unittest.TestCase):
         self.assertFalse(run.fork_pr("pull_request", "", "ashlrai/spool"))
 
     def test_part_only_and_except_change_the_key(self):
-        a, _ = run.cache_keys(False, "Linux", "X64", "", "", "", "v0.1.10", "abc", "1")
-        b, _ = run.cache_keys(False, "Linux", "X64", "1/2", "", "", "v0.1.10", "abc", "1")
-        c, _ = run.cache_keys(False, "Linux", "X64", "", "hello", "", "v0.1.10", "abc", "1")
-        d, _ = run.cache_keys(False, "Linux", "X64", "", "", "other", "v0.1.10", "abc", "1")
+        a, _ = run.cache_keys("Linux", "X64", "", "", "", "v0.1.10", "abc", "1")
+        b, _ = run.cache_keys("Linux", "X64", "1/2", "", "", "v0.1.10", "abc", "1")
+        c, _ = run.cache_keys("Linux", "X64", "", "hello", "", "v0.1.10", "abc", "1")
+        d, _ = run.cache_keys("Linux", "X64", "", "", "other", "v0.1.10", "abc", "1")
         self.assertEqual(len({a, b, c, d}), 4)
 
 
@@ -218,6 +242,20 @@ class SummaryTests(unittest.TestCase):
         )
         self.assertIn("last line", text)
 
+    def test_summary_names_what_passed_only_on_the_second_try(self):
+        text = run.summary_of({"ran": 1, "known": 0, "failed": [], "unsteady": [{"id": "race", "end": "FAIL: test_race"}]}, 1)
+        self.assertIn("passed on the second try:\n\n### race\n\n    FAIL: test_race", text)
+
+    def test_summary_stays_below_what_github_takes(self):
+        long = {"id": "bundle", "end": "error: " + "x" * 3_000_000}
+        text = run.summary_of({"ran": 1, "known": 0, "failed": [long]}, 1)
+        self.assertIn("error: xxx", text)
+        self.assertLess(len(text), 3000)
+        many = [{"id": f"c{n}", "end": "\n".join(["é" * 900] * 40)} for n in range(100)]
+        text = run.summary_of({"ran": 100, "known": 0, "failed": many}, 1)
+        self.assertLess(len(text.encode()), 1 << 20)
+        self.assertIn("### c99", text)
+
     def test_summary_does_not_invent_seconds(self):
         text = run.summary_of({"ran": 0, "known": 2, "failed": []}, None)
         self.assertIn("Already known: 2.", text)
@@ -240,7 +278,7 @@ class ActionFileTests(unittest.TestCase):
     def setUp(self):
         self.text = Path(__file__).resolve().parents[1].joinpath("action.yml").read_text(encoding="utf-8")
 
-    def test_only_the_four_inputs(self):
+    def test_only_these_inputs(self):
         found = []
         in_inputs = False
         for line in self.text.splitlines():
@@ -252,7 +290,7 @@ class ActionFileTests(unittest.TestCase):
                     break
                 if line.startswith("  ") and not line.startswith("    ") and line.endswith(":"):
                     found.append(line.strip()[:-1])
-        self.assertEqual(found, ["part", "only", "except", "version"])
+        self.assertEqual(found, ["part", "only", "except", "since", "version"])
 
     def test_cache_is_saved_after_a_failure_too(self):
         self.assertIn("actions/cache/save@", self.text)
@@ -282,13 +320,80 @@ class CheckTests(unittest.TestCase):
 
             def start(argv, **options):
                 begun.append((argv, options.get("env"), os.environ["PATH"]))
-                return subprocess.CompletedProcess(argv, 0, json.dumps({"passed": True}) + "\n", "")
+                return Mock(stdout=io.StringIO(json.dumps({"passed": True}) + "\n"), stderr=io.StringIO(), wait=lambda: 0)
 
-            with patch.object(run, "os", OnWindows()), patch.object(run.subprocess, "run", start), \
+            with patch.object(run, "os", OnWindows()), patch.object(run.subprocess, "Popen", start), \
                     patch.dict(os.environ, RUNNER_TEMP=room):
                 code, report, _, _ = run.run_check("spool.exe", "", "", "")
         self.assertEqual((code, report), (0, {"passed": True}))
         self.assertEqual([(argv[:2], env, seen) for argv, env, seen in begun], [(["spool.exe", "check"], None, path)])
+
+
+    def said(self, script, **told):
+        """What the step `check` prints, with a stand-in for Spool."""
+        with tempfile.TemporaryDirectory() as room:
+            program = Path(room, "spool")
+            program.write_text(f"#!{sys.executable}\n{script}")
+            program.chmod(0o755)
+            return subprocess.run(
+                [sys.executable, run.__file__, "check"], capture_output=True, text=True,
+                env={**{k: v for k, v in os.environ.items() if not k.startswith("INPUT_")}, "SPOOL": str(program), "RUNNER_TEMP": room, **told})
+
+    @unittest.skipIf(os.name == "nt", "the stand-in is a script")
+    def test_the_log_ends_with_the_reason_of_each_failure(self):
+        report = {"failed": [{"id": "quick", "end": "::set-env name=A::b\nerror: the reason"}]}
+        done = self.said(f"import sys; print('✗ quick', file=sys.stderr); print({json.dumps(report)!r}); sys.exit(1)")
+        self.assertEqual((done.returncode, done.stderr), (1, "✗ quick\n"))
+        first, *lines, last = done.stdout.strip().splitlines()
+        self.assertIn("  error: the reason", lines)
+        # No line of a check is a command to GitHub.
+        self.assertEqual(first.replace("::stop-commands::", "::") + "::", last)
+        self.assertGreater(len(last), 30)
+
+    @unittest.skipIf(os.name == "nt", "the stand-in is a script")
+    def test_the_log_shows_each_check_as_it_ends(self):
+        with tempfile.TemporaryDirectory() as room:
+            script = f"""
+import os, sys, time
+print("✓ first", file=sys.stderr, flush=True)
+until = time.monotonic() + 20
+while not os.path.exists({room!r} + "/seen") and time.monotonic() < until:
+    time.sleep(0.01)
+print('{{"failed": []}}' if os.path.exists({room!r} + "/seen") else "nobody saw it")
+"""
+            program = Path(room, "spool")
+            program.write_text(f"#!{sys.executable}\n{script}")
+            program.chmod(0o755)
+            step = subprocess.Popen([sys.executable, run.__file__, "check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    env={**os.environ, "SPOOL": str(program), "RUNNER_TEMP": room})
+            self.assertEqual(step.stderr.readline(), "✓ first\n")
+            Path(room, "seen").touch()
+            out, _ = step.communicate(timeout=30)
+        self.assertEqual((step.returncode, out), (0, ""))
+
+    @unittest.skipIf(os.name == "nt", "the stand-in is a script")
+    def test_since_goes_on_to_spool_and_is_one_name(self):
+        done = self.said("import sys; print(sys.argv[1:])", INPUT_SINCE="HEAD^1")
+        self.assertIn("'--since', 'HEAD^1'", done.stdout)
+        for bad in ("--write", "HEAD^1 --write"):
+            done = self.said("print('it ran')", INPUT_SINCE=bad)
+            self.assertEqual((done.returncode, done.stdout), (1, ""))
+            self.assertIn("Write since as", done.stderr)
+
+    @unittest.skipIf(os.name == "nt", "folders there have no such owner")
+    def test_git_trusts_the_checkout_of_another_user_for_this_step(self):
+        with tempfile.TemporaryDirectory() as room:
+            place = Path(room, 'a "b" c')
+            place.mkdir()
+            Path(room, ".gitconfig").write_text("[user]\n\tname = Op\n")
+            told = dict(HOME=room, XDG_CONFIG_HOME="", GIT_CONFIG_GLOBAL="")
+            with patch.dict(os.environ, told):
+                self.assertIsNone(run.trusting(str(place), room))
+                with patch.object(run.os, "geteuid", return_value=os.geteuid() + 1):
+                    env = run.trusting(str(place), room)
+            env.pop("XDG_CONFIG_HOME")
+            asked = lambda name: subprocess.run(["git", "config", "--global", "--includes", "--get-all", name], env=env, cwd=room, capture_output=True, text=True).stdout
+            self.assertEqual((asked("safe.directory"), asked("user.name")), (f"{place}\n", "Op\n"))
 
 
 class ExampleWorkflowTests(unittest.TestCase):

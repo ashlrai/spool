@@ -306,17 +306,21 @@ jobs:
 
 `part` gives each computer its share, such as `2/3`. `only` and `except` name
 groups. `version` pins a release, such as `v0.1.10`. The newest is the default.
-The run writes a short summary: what ran, what was already known, what failed
-with the end of its log, and the seconds it measured.
+`since` is [below](#what-a-pull-request-cannot-change). The log shows each check as it
+ends, and the reason of each failure at its own end. The run also writes a short summary:
+what ran, what was already known, what failed or passed only on the second try with the end
+of its log, and the seconds it measured.
 
-A pull request from a fork can restore what `main` saved. It saves under a key
-of its own, and GitHub keeps that cache on the pull request, so another run
-cannot take it for a pass.
+Each job remembers for itself, and so does each row of a `matrix` and each image, because
+their tools can be different. A pull request from a fork begins with what `main` saved, and
+its own runs save nothing.
 
 The same action runs on [a small example](../examples/checks) in
 [this workflow](../.github/workflows/example.yml), on Linux, macOS and Windows.
 [This project's own workflow](../.github/workflows/ci.yml) still does the same
 by hand.
+
+### What a pull request cannot change
 
 A pull request does not have to run what it cannot change. With `--since` and the commit
 that it begins at, `spool check` leaves out each check that finds all of its files as they
@@ -330,7 +334,17 @@ spool check --since origin/main
 ```
 
 That commit has to be there. A checkout in CI often has only the newest one, so set
-`fetch-depth: 0` for `actions/checkout`, or fetch the one that you name.
+`fetch-depth: 0` for `actions/checkout`, or fetch the one that you name. GitHub checks a pull
+request out as a merge, and what it is merged into is the first commit before that:
+
+```yaml
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: ashlrai/spool@main
+        with:
+          since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+```
 
 CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no
