@@ -301,3 +301,158 @@ fn it_says_what_is_missing_and_makes_nothing() {
         "codex is connected when you make a factory",
     );
 }
+
+/// Cloud session routes the factory can list. Jules is left out.
+const ROUTES: [&str; 6] = ["codex", "claude", "devin", "grok", "antigravity", "gemini"];
+
+fn local_command(route: &str) -> Value {
+    match route {
+        "antigravity" => json!(["python3", "worker.py", "agy", "--allow-remote"]),
+        "gemini" => json!([
+            "python3",
+            "worker.py",
+            "acp",
+            "--allow-remote",
+            "--",
+            "gemini",
+            "--acp"
+        ]),
+        other => json!(["python3", "worker.py", other, "--allow-remote"]),
+    }
+}
+
+fn hosted_provider(route: &str) -> &str {
+    if route == "antigravity" { "agy" } else { route }
+}
+
+/// A pool that starts a marker if any worker command runs.
+fn session_pool(route: Option<&str>, state: Option<&str>) -> Value {
+    let mut groups = json!({"here": {"billing": "local", "slots": 1}});
+    let mut resources = json!({
+        "here": {
+            "group": "here",
+            "units": 1,
+            "context_bytes": 9,
+            "command": ["python3", "worker.py", "ollama", "--model", "none"]
+        }
+    });
+    if let (Some(route), Some(state)) = (route, state) {
+        let billing = if state == "hosted_session" {
+            "subscription"
+        } else {
+            "local"
+        };
+        groups[route] = json!({"billing": billing, "slots": 1});
+        let mut worker = json!({
+            "group": route,
+            "units": 1,
+            "context_bytes": 9,
+            "command": if state == "hosted_session" {
+                json!(["python3", "hosted.py", hosted_provider(route)])
+            } else {
+                local_command(route)
+            }
+        });
+        if state == "hosted_session" {
+            worker["probe"] = json!(true);
+            worker["target"] = json!({
+                "kind": "hosted_session",
+                "provider": hosted_provider(route)
+            });
+        }
+        resources[route] = worker;
+    }
+    json!({
+        "version": 1,
+        "default": "work",
+        "actions": {"work": {"writer": "here"}},
+        "groups": groups,
+        "resources": resources
+    })
+}
+
+fn write_starters(desk: &Desk) {
+    for name in ["worker.py", "hosted.py"] {
+        fs::write(
+            desk.0.path().join(name),
+            "from pathlib import Path\nPath('started').write_text('ran')\n",
+        )
+        .unwrap();
+    }
+}
+
+fn listed(desk: &Desk) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["providers"])
+        .current_dir(desk.0.path())
+        .env_clear()
+        .env("HOME", desk.0.path().join("home"))
+        .env(
+            "PATH",
+            format!("{}/bin:/usr/bin:/bin", desk.0.path().display()),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn every_cloud_session_route_says_whether_it_is_set_up() {
+    for route in ROUTES {
+        for state in ["hosted_session", "local", "none"] {
+            let desk = Desk::new(&[], &[]);
+            write_starters(&desk);
+            let pool = if state == "none" {
+                session_pool(None, None)
+            } else {
+                session_pool(Some(route), Some(state))
+            };
+            fs::write(desk.0.path().join("pool.json"), pool.to_string()).unwrap();
+            let report = listed(&desk);
+            let sessions = report["sessions"].as_object().expect("sessions");
+            assert_eq!(sessions.len(), ROUTES.len(), "{report}");
+            assert!(sessions.get("jules").is_none(), "{report}");
+            for name in ROUTES {
+                let want = if name == route { state } else { "none" };
+                assert_eq!(sessions[name], want, "{route} {state}: {report}");
+            }
+            assert!(
+                !desk.0.path().join("started").exists(),
+                "{route} {state} started a command"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hosted_session_worker_outranks_a_local_one_and_jules_is_left_out() {
+    let desk = Desk::new(&[], &[]);
+    write_starters(&desk);
+    let mut pool = session_pool(Some("claude"), Some("hosted_session"));
+    pool["groups"]["claude-cli"] = json!({"billing": "local", "slots": 1});
+    pool["resources"]["claude-cli"] = json!({
+        "group": "claude-cli",
+        "units": 1,
+        "context_bytes": 9,
+        "command": local_command("claude")
+    });
+    pool["groups"]["jules"] = json!({"billing": "subscription", "slots": 1});
+    pool["resources"]["jules"] = json!({
+        "group": "jules",
+        "units": 1,
+        "context_bytes": 9,
+        "probe": true,
+        "target": {"kind": "hosted_session", "provider": "jules"},
+        "command": ["python3", "hosted.py", "jules"]
+    });
+    fs::write(desk.0.path().join("pool.json"), pool.to_string()).unwrap();
+    let report = listed(&desk);
+    assert_eq!(report["sessions"]["claude"], "hosted_session", "{report}");
+    assert!(report["sessions"].get("jules").is_none(), "{report}");
+    assert!(!desk.0.path().join("started").exists());
+}
