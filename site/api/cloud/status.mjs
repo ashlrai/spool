@@ -6,6 +6,13 @@ const stallSeconds = 300
 const finished = new Set(['done', 'verified'])
 const seconds = value => Number.isSafeInteger(value) && value >= 0
 const validId = value => Number.isSafeInteger(value) || (typeof value === 'string' && value.trim())
+const leadStages = ['opened_at', 'merged_at', 'released_at', 'installed_at']
+const leadSpans = [
+  ['open_to_merge', 'opened_at', 'merged_at'],
+  ['merge_to_release', 'merged_at', 'released_at'],
+  ['release_to_install', 'released_at', 'installed_at'],
+  ['open_to_install', 'opened_at', 'installed_at'],
+]
 
 function byId(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return a - b
@@ -37,6 +44,60 @@ function outcomes(receipts) {
     else counts.verified++
   }
   return counts
+}
+
+function measure(durations) {
+  durations.sort((a, b) => a - b)
+  const middle = durations.length >> 1
+  return {
+    count: durations.length,
+    median_seconds: durations.length
+      ? durations.length % 2 ? durations[middle] : Math.ceil((durations[middle - 1] + durations[middle]) / 2)
+      : null,
+    max_seconds: durations.length ? durations[durations.length - 1] : null,
+  }
+}
+
+function leadTime(receipts) {
+  const durations = Object.fromEntries(leadSpans.map(([name]) => [name, []]))
+  const report = {ignored: 0, reverted: 0}
+  if (Array.isArray(receipts)) {
+    const now = Math.floor(Date.now() / 1000)
+    const seen = new Set()
+    for (const receipt of receipts) {
+      const {type, id, checks_passed, reverted_at = null} = receipt ?? {}
+      const times = {}
+      for (const stage of leadStages) times[stage] = receipt?.[stage] ?? null
+      // A stage may be absent; each present stage answers to the nearest earlier one present.
+      let previous = null, ordered = true
+      for (const stage of leadStages) {
+        const at = times[stage]
+        if (at === null) continue
+        if (previous !== null && at < previous) ordered = false
+        previous = at
+      }
+      const merged_at = times.merged_at
+      if (type !== 'pull_request' || !validId(id) || typeof checks_passed !== 'boolean' ||
+          leadStages.some(stage => times[stage] !== null && !seconds(times[stage])) ||
+          (reverted_at !== null && !seconds(reverted_at)) ||
+          merged_at === null || merged_at > now || !ordered ||
+          (reverted_at !== null && reverted_at < merged_at)) {
+        report.ignored++
+        continue
+      }
+      if (!checks_passed || seen.has(id)) continue
+      seen.add(id)
+      if (reverted_at !== null && reverted_at <= now) {
+        report.reverted++
+        continue
+      }
+      for (const [name, start, end] of leadSpans) {
+        if (times[start] !== null && times[end] !== null) durations[name].push(times[end] - times[start])
+      }
+    }
+  }
+  for (const [name] of leadSpans) report[name] = measure(durations[name])
+  return report
 }
 
 // Finishing order on a job graph without recursion: a chain can be longer than a call stack.
@@ -132,7 +193,7 @@ export const GET = route('GET', async ({user: {user_id, login, name}, store, que
   const checkpoint = factory && await store.checkpointOf(user_id, factory.factory_id)
   const body = checkpoint ? JSON.parse(checkpoint.body) : null
   const entitlement = await store.entitlement(user_id)
-  return json({
+  const report = {
     user: {id: user_id, login, name},
     entitlement: {
       plan: entitlement?.plan ?? '', status: entitlement?.status ?? 'none',
@@ -142,5 +203,7 @@ export const GET = route('GET', async ({user: {user_id, login, name}, store, que
     lease: lease ? {holder: lease.holder, epoch: Number(lease.epoch)} : null,
     outcomes: outcomes(body?.receipts),
     progress: progress(body?.jobs),
-  })
+  }
+  if (query.get('lead_time') !== null) report.lead_time = leadTime(body?.receipts)
+  return json(report)
 })
