@@ -1756,13 +1756,20 @@ struct Shared<'a, 'b> {
     group: &'a Group,
     gets: Files,
     own: Vec<&'b Check<'a>>,
-    kept: Mutex<Kept>,
+    /// The group whose checks were here last.
+    kept: Mutex<(Kept, Option<&'a str>)>,
 }
 
-impl Shared<'_, '_> {
-    /// Without what the checks before this one left or changed here.
-    fn restore(&self, room: &Room) -> Result<()> {
-        let mut kept = self.kept.lock().expect("folder");
+impl<'a> Shared<'a, '_> {
+    /// Ready for a check: without what one of another group left or changed here, or for a
+    /// second try whatever was here before. Checks of one group are here side by side.
+    fn ready(&self, room: &Room, group: &'a Group, again: bool) -> Result<()> {
+        let mut now = self.kept.lock().expect("folder");
+        let (kept, last) = &mut *now;
+        let same = last.replace(&group.id).is_none_or(|last| last == group.id);
+        if same && !again {
+            return Ok(());
+        }
         let keep = &self.group.keep;
         if !kept.restore(&room.source, &self.gets, keep)? {
             let works = room.first(self.group, &self.gets, &self.dir, &self.own)?;
@@ -1877,7 +1884,16 @@ enum Task<'a, 'b> {
     Again(&'b Check<'a>, Option<Arc<Shared<'a, 'b>>>, Outcome),
 }
 
-impl Task<'_, '_> {
+impl<'a> Task<'a, '_> {
+    /// The folder that it shares with other groups, and its own group.
+    fn place(&self) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::Check(check, Some(kept)) if check.group.built() => {
+                Some((&kept.group.id, &check.group.id))
+            }
+            _ => None,
+        }
+    }
     /// A build uses every core it can get, so nothing should start beside it
     /// that measures time. It still leaves some for the shorter checks.
     fn cores(&self, all: usize) -> usize {
@@ -1958,6 +1974,8 @@ struct Board<'a, 'b> {
     open: Vec<Task<'a, 'b>>,
     running: usize,
     busy: usize,
+    /// Which group works in a folder that several share, and how many of its checks do.
+    places: HashMap<&'a str, (&'a str, usize)>,
     /// How many failed their first try.
     failed: usize,
     done: Vec<Outcome>,
@@ -1967,7 +1985,25 @@ struct Board<'a, 'b> {
     away: away::Away<'a, 'b>,
 }
 
-impl Board<'_, '_> {
+impl<'a> Board<'a, '_> {
+    /// Whether no other group works in its folder. It could pass on what that one leaves.
+    fn free(&self, task: &Task) -> bool {
+        let Some((at, group)) = task.place() else {
+            return true;
+        };
+        self.places.get(at).is_none_or(|(now, _)| *now == group)
+    }
+    fn enter(&mut self, (at, group): (&'a str, &'a str)) {
+        self.places.entry(at).or_insert((group, 0)).1 += 1;
+    }
+    fn leave(&mut self, at: &str) {
+        if let Some((_, checks)) = self.places.get_mut(at) {
+            *checks -= 1;
+            if *checks == 0 {
+                self.places.remove(at);
+            }
+        }
+    }
     fn finished(&self) -> bool {
         let still = self.running > 0 || !self.open.is_empty() || self.away.works();
         self.error.is_some() || !still
@@ -2275,7 +2311,7 @@ fn run_on(
                         // Where one failure is enough, its second try is next.
                         let hold = quick && b.open.iter().any(again);
                         let fits = |t: &Task| t.cores(jobs) <= free && (!hold || again(t));
-                        let here = |t: &Task| fits(t) && !b.away.leaves(t);
+                        let here = |t: &Task| fits(t) && b.free(t) && !b.away.leaves(t);
                         // The last that fits. Alone, anything fits.
                         if let Some(n) = b.open.iter().rposition(here) {
                             break b.open.remove(n);
@@ -2292,6 +2328,10 @@ fn run_on(
                     let cores = task.cores(jobs);
                     b.running += 1;
                     b.busy += cores;
+                    let place = task.place();
+                    if let Some(place) = place {
+                        b.enter(place);
+                    }
                     // So many are no coincidence.
                     let many = b.failed > 8 && matches!(&task, Task::Again(_, _, o) if !o.late);
                     // A look has no time to wait for the work of others.
@@ -2304,18 +2344,24 @@ fn run_on(
                         continue;
                     };
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
-                        Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
-                            if o.passed || hear.is_some() || choice.confirm {
-                                if !o.passed {
-                                    room.forget(check, kept.as_deref());
+                        Task::Check(check, kept) => {
+                            let ready = match kept.as_deref().filter(|_| check.group.built()) {
+                                Some(kept) => kept.ready(&room, check.group, false),
+                                None => Ok(()),
+                            };
+                            ready.and_then(|()| one(check, kept.as_deref())).map(|o| {
+                                if o.passed || hear.is_some() || choice.confirm {
+                                    if !o.passed {
+                                        room.forget(check, kept.as_deref());
+                                    }
+                                    (vec![o], vec![])
+                                } else if light && o.late {
+                                    (vec![], vec![])
+                                } else {
+                                    (vec![], vec![Task::Again(check, kept, o)])
                                 }
-                                (vec![o], vec![])
-                            } else if light && o.late {
-                                (vec![], vec![])
-                            } else {
-                                (vec![], vec![Task::Again(check, kept, o)])
-                            }
-                        }),
+                            })
+                        }
                         Task::Again(check, kept, outcome) if many => {
                             room.forget(check, kept.as_deref());
                             Ok((vec![outcome], vec![]))
@@ -2330,7 +2376,7 @@ fn run_on(
                             };
                             // The first try can have repaired what it found, as a formatter does.
                             if let Some(kept) = kept.as_deref().filter(|_| check.group.built()) {
-                                kept.restore(&room)?;
+                                kept.ready(&room, check.group, true)?;
                             }
                             (outcome.passed, outcome.late) =
                                 run(check, all, kept.as_deref(), limit)?;
@@ -2363,7 +2409,7 @@ fn run_on(
                                     group,
                                     gets,
                                     own: own.clone(),
-                                    kept: Mutex::new(kept),
+                                    kept: Mutex::new((kept, None)),
                                 });
                                 let own = own.iter().filter(|c| wanted(c));
                                 let next = own.map(|c| Task::Check(c, Some(kept.clone())));
@@ -2389,6 +2435,9 @@ fn run_on(
                     let mut b = board.lock().expect("checks");
                     b.running -= 1;
                     b.busy -= cores;
+                    if let Some((at, _)) = place {
+                        b.leave(at);
+                    }
                     match done {
                         Ok((outcomes, next)) => {
                             for o in &outcomes {

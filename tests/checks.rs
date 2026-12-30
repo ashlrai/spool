@@ -1107,6 +1107,55 @@ fn a_second_try_finds_what_the_build_made_beside_what_is_kept() {
 }
 
 #[test]
+fn a_group_never_passes_on_what_another_one_left_in_the_folder_they_share() {
+    let with = |group: Value, build: &str| {
+        let mut group = group;
+        group["needs"] = json!(["*.txt", "*.test"]);
+        group["first"] = json!(["sh", "-c", build]);
+        group["keep"] = json!(["out"]);
+        group
+    };
+    let builds = "mkdir -p out && echo x >> out/built && echo made > beside";
+    let uses = "test $(wc -l < out/built) = 1 && test -f beside";
+    // Each needs what the other one makes, so whoever comes second would pass.
+    let one = |id: &str, makes: &str, wants: &str| {
+        let run =
+            format!("{uses} && echo 2 > a.txt && touch {makes} && sleep 0.3 && test -e {wants}");
+        with(json!({"id":id,"run":["sh","-c",run]}), builds)
+    };
+    let repo = Repo::new(
+        json!([one("a", "a.out", "b.out"), one("b", "b.out", "a.out")]),
+        &[("a.txt", "1\n")],
+    );
+    for jobs in ["1", "4"] {
+        let (ok, said) = repo.check(&["--jobs", jobs]);
+        assert!(
+            !ok && said["failed"].as_array().unwrap().len() == 2,
+            "{said}"
+        );
+        assert_eq!(said["builds"].as_array().unwrap().len(), 1, "{said}");
+        fs::remove_dir_all(repo.0.path().join("cache")).unwrap();
+    }
+
+    // Checks of one group are there at the same time, and wait for each other here.
+    let both = "touch $0; for n in $(seq 100); do test -e x && test -e y && exit 0; sleep 0.1; done; exit 1";
+    let side = with(
+        json!({"id":"side","each":"{name}.test","run":["sh","-c",both,"{name}"]}),
+        builds,
+    );
+    let plan = json!({"version":1,"groups":[side, one("c", "c.out", "c.out")]});
+    repo.write("checks.json", &plan.to_string());
+    for name in ["x.test", "y.test"] {
+        repo.write(name, "");
+    }
+    let (ok, said) = repo.check(&["--jobs", "4"]);
+    assert!(
+        ok && said["ran"] == 3 && said["unsteady"] == json!([]),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_failure_says_which_file_the_check_does_not_get() {
     let build = json!([
         "sh",

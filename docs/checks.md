@@ -187,7 +187,8 @@ for by themselves, so splitting them is up to you.
 - **One build for all.** For tests that need a build, name it in `first` and the
   folder it fills in `keep`. A change to one test then runs that one, and a change
   to anything else in `needs` runs them all. Groups with the same `first`, `keep`
-  and `needs` share one build. A group that only uses what another one built names
+  and `needs` share one build and take turns in it. What one leaves outside of `keep`
+  is gone before the next one starts. A group that only uses what another one built names
   that one in `from`, and lists in `needs` what it reads itself.
 - **The slow build only where it is used.** If only some of the tests start your server,
   they mostly name one helper that does it. Make two groups with the same `each`: one with
