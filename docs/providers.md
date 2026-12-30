@@ -614,7 +614,8 @@ folder. Write `command` in place of `acp`. It gets the task on standard input, o
 of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
 `{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
-lines as its answer.
+lines as its answer. A line among the events or messages that is none, such as a notice,
+changes nothing.
 
 Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS and Linux.
 Spool puts [a fence](../adapters/fence.py) of its own around them:
