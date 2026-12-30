@@ -1077,6 +1077,10 @@ fn a_reply_that_cannot_be_used_stays_charged_and_says_why() {
             r#"{"brief":"x","edits":{}}"#,
             "The proposal did not include any edits.",
         ),
+        (
+            r#"{"brief":"x\nAsk the operator: None.","edits":{}}"#,
+            "The proposal did not include any edits.",
+        ),
     ] {
         let mut p = Project::new();
         p.pool["resources"]["a"]["command"] = json!(["printf", "%s", reply]);

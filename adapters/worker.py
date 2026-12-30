@@ -87,10 +87,27 @@ Required reply: {"brief":"your fix","edits":{"file name":"full corrected text"}}
 ASKS = re.compile(r"(?im)^[ \t*_#>]*ask the operator:")
 
 
+def asks_nothing(text):
+    """Whether an agent only filled in the line, as in "None." or "N/A - all is done". A real
+    question can begin like that too, as in "None of the names fit". So up to the first stop
+    there may be no other words, and no question after it. `src/inbox.rs` does the same."""
+    first, *rest = re.split("[.!;:(\n–—]", re.sub(r"^[\W_]+", "", text.lower().replace(" -", ". ")), maxsplit=1)
+    words = re.findall(r"[^\W_]+", first)
+    if words in ([], ["no"]):
+        return not re.search(r"[^\W_]", "".join(rest))
+    enough = {*"none nothing n na question questions need needed required necessary applicable".split()}
+    more = {*"no not a input action change further more other open at this the time moment for now so far from you operator to ask is are thanks".split()}
+    return words[0] in ("no", "not", "none", "nothing", "n", "na") and bool(enough & {*words}) and {*words} <= enough | more and "?" not in text
+
+
 def asked(brief):
     """What an agent says, and what it asks the operator after that."""
     at = max((found.start() for found in ASKS.finditer(brief)), default=len(brief))
-    return brief[:at].rstrip(), brief[at:]
+    question = brief[at:]
+    text = re.split(r"\n[ \t]*\n", question.partition(":")[2].strip())[0]
+    if asks_nothing(text) and not re.search(r"(?m)^[ \t]*- ", question):
+        return brief, ""
+    return brief[:at].rstrip(), question
 
 
 class Refusal(Exception):

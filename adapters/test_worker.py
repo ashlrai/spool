@@ -663,6 +663,37 @@ print(json.dumps(dict(event="result", result=dict(
             self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
             self.assertLessEqual(len(result["brief"].encode()), 4096)
 
+    def test_an_agent_that_needs_nothing_asks_nothing(self):
+        def asks(text):
+            reply = dict(brief="Done.\n\n**Ask the operator:** " + text, edits={})
+            return worker.proposal(REQUEST, json.dumps(reply), None)["brief"]
+
+        # The same lines are in `src/inbox.rs`.
+        for text in (
+            "None", "none.", "N/A", "n/a.", "Nothing", "no", "No.", "-", "...", "None at this time.", "None at the moment",
+            "None needed.", "No questions", "No questions at this time.", "No further input needed from the operator.",
+            "No need to ask.", "Not applicable.", "**None.**", '"None."', "(none)", "`N/A`", "None, thanks!",
+            "**None.** The change is complete.", "None. I would merge it as it is.", "N/A - the fix is complete",
+            "Nothing — all tests pass.", "No questions: the names are clear.",
+        ):
+            with self.subTest(text), self.assertRaises(worker.Refusal):  # It changed nothing and asks nothing.
+                asks(text)
+            brief = "Done.\n\n**Ask the operator:** " + text
+            self.assertEqual(worker.proposal(REQUEST, json.dumps(dict(ANSWER, brief=brief)), None)["brief"], brief)
+        for text in (
+            "None of the names fit. I would take quiet.", "None. Or should I drop the old name?",
+            "Nothing says which name to use. I would take quiet.", "No test covers this. I would add one.",
+            "No. 5 is broken. I would leave it out.", "No input for this task. I would skip it.",
+            "No key is set, so I need one.", "No? I would keep it.", "No further action needed, but I need a key.",
+            "Not sure which name. I would take quiet.", "N of the names is free. I would take it.",
+        ):
+            with self.subTest(text):
+                self.assertTrue(asks(text).endswith(text))
+        self.assertTrue(asks("None of them?\n- yes\n- no"))
+        self.assertTrue(asks("Nothing\n- one\n- two"))
+        with self.assertRaises(worker.Refusal):
+            asks("None.\n\nWhich file did you mean by it?")
+
     def test_replacements_are_simultaneous_literal_splices_of_original_files(self):
         files = {"x.py": "🧰 αβ+\r\nEND", "a b.py": 'cost = "$1.00"\n', "guide": "read-only"}
         request = dict(REQUEST, files=files.copy(), writable=["x.py", "a b.py"])
