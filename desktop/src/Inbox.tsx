@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
 import { helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
@@ -136,17 +136,24 @@ function Own({app,offer=false}:{app:App;offer?:boolean}){
 export function Tell({app}:{app:App}){
   const {call,report}=app,[told,setTold]=useState<Told>()
   const waits=told?.app&&told.mac==='ask'
+  const saves=useRef({begun:0,open:0,last:Promise.resolve() as Promise<unknown>}).current
+  const read=useCallback(()=>{
+    const begun=saves.begun
+    void call<Told>({op:'tell'}).then(now=>{if(begun===saves.begun&&!saves.open)setTold(now)},()=>undefined)
+  },[call,saves])
   useEffect(()=>{
-    const read=()=>void call<Told>({op:'tell'}).then(setTold,()=>undefined)
     read()
     // macOS asks in a window of its own and tells nobody how that went.
     if(!waits)return
     const timer=setInterval(read,2000);return()=>clearInterval(timer)
-  },[call,waits])
+  },[read,waits])
   if(!told||told.mac==='none')return null
   const set=(change:Partial<Pick<Told,'about'|'app'>>&{quiet?:string})=>{
     setTold({...told,...change,quiet:change.quiet===undefined?told.quiet:change.quiet==='none'?null:change.quiet})
-    void call<Told>({op:'tell',...change}).then(setTold,e=>{report(e);void call<Told>({op:'tell'}).then(setTold,()=>undefined)})
+    saves.begun++;saves.open++
+    // One after the other, or a quick second change can be saved before the first and is lost.
+    saves.last=saves.last.then(()=>call<Told>({op:'tell',...change}))
+      .then(now=>{if(!--saves.open)setTold(now)},e=>{saves.open--;report(e);read()})
   }
   const [from,to]=(told.quiet??'22:00-07:00').split('-'),hours=(from:string,to:string)=>{if(from&&to)set({quiet:from+'-'+to})}
   const unsigned=told.mac==='unsigned'

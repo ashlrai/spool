@@ -358,7 +358,10 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
     for(const known of Object.values<number[]>(app.known))known[0]-=seconds
     writeFileSync(book,JSON.stringify(data))
   }
-  await native.load(page)
+  // The answer to the first hours stays on its way while the person already types others.
+  let first=()=>{}
+  const typed=new Promise<void>(done=>first=done)
+  await native.load(page,async(request,said)=>{if(request.op==='tell'&&request.quiet==='22:00-07:00')await typed;return said})
   await expect(home(page)).toBeVisible()
   await page.keyboard.press('ControlOrMeta+,')
   const box=(name:RegExp)=>page.getByRole('checkbox',{name})
@@ -377,8 +380,13 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
   await expect(tell).toBeChecked()
   await expect.poll(()=>readFileSync(join(mac,'state'),'utf8')).toBe('allowed')
   await box(/^Quiet hours/).click()
-  await page.getByLabel('to',{exact:true}).fill('08:30')
+  const to=page.getByLabel('to',{exact:true})
+  await to.fill('08:30')
+  first()
   await expect.poll(()=>native.cli('inbox','tell')).toMatchObject({about:'everything',quiet:'22:00-08:30',app:true})
+  // By now the first answer is there, too.
+  await page.waitForTimeout(100)
+  expect(await to.inputValue()).toBe('08:30')
   await shots(page,'tell')
   await box(/^Quiet hours/).click()
   await expect.poll(()=>native.cli('inbox','tell').quiet).toBeNull()

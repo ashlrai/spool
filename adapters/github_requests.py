@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Start draft jobs when a maintainer mentions Spool or opens a pull request.
 
-  gh api repos/OWNER/REPO/events --paginate | python3 -B adapters/github_requests.py requests.json
   python3 -B adapters/github_requests.py requests.json --fetch
+  python3 -B adapters/github_requests.py requests.json < events.json
 
-Saved pages of repository events come from standard input, or `--fetch` asks
-`gh` for them; no public webhook is needed. Each event the owner chose becomes
-a draft mission from the owner's own template, and a cursor remembers how far
-the run read. The first run only records where it started unless --since is
-given. Nothing is queued here: the owner submits the drafts.
+`--fetch` asks `gh` for the repository's events; no public webhook is needed.
+GitHub's list does not say who may write in the repository, so `gh` then reads
+each comment that names Spool and each opened pull request once more. Saved
+pages of events come from standard input, and what they do not tell is
+reported as "unread". Each event the owner chose becomes a draft mission from
+the owner's own template, and a cursor remembers how far the run read. Who asked
+for what is in a file of the same name in the folder "from" beside it. The
+first run only records where it started unless --since is given. Nothing is
+queued here: `spool requests github` asks the owner about each draft.
 
 requests.json, beside which every relative path in it is read:
 
@@ -123,9 +127,14 @@ def listed(raw):
     return [entry for _, entry in sorted(found.values(), key=lambda item: item[0])]
 
 
-def wants(event, repo, name):
-    """What an event asks for: a draft kind, a report, or nothing."""
+def wants(event, cfg, ask=None):
+    """What an event asks for: a draft kind, a report, or nothing.
+
+    GitHub's list of events leaves out who may write in the repository and most of a pull
+    request. `ask` reads the comment or the pull request itself, or gives None if it is gone.
+    """
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    repo = cfg["repo"]
     if event.get("type") == "IssueCommentEvent" and payload.get("action") == "created":
         comment = payload.get("comment") if isinstance(payload.get("comment"), dict) else {}
         issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else {}
@@ -133,23 +142,35 @@ def wants(event, repo, name):
         body, number = comment.get("body"), issue.get("number")
         if user.get("type") == "Bot" or str(user.get("login") or "").endswith("[bot]"):
             return None
-        if comment.get("author_association") not in RIGHTS:
+        if "mention" not in cfg["templates"] or not isinstance(body, str) or type(number) is not int \
+                or not mentioned(body, cfg["name"]):
             return None
-        if not isinstance(body, str) or type(number) is not int or not mentioned(body, name):
+        if comment.get("author_association") is None:
+            if ask is None or type(comment.get("id")) is not int:
+                return "unread", dict(kind="mention", number=number, by=login(user))
+            comment = ask(f"repos/{repo}/issues/comments/{comment['id']}") or {}
+        if comment.get("author_association") not in RIGHTS:
             return None
         return "mention", dict(number=number, by=login(user), body=body,
                                url=link(comment.get("html_url"), repo, "issues", number))
     if event.get("type") == "PullRequestEvent" and payload.get("action") == "opened":
         request = payload.get("pull_request") if isinstance(payload.get("pull_request"), dict) else {}
+        number = request.get("number")
+        if "pull_request" not in cfg["templates"] or type(number) is not int:
+            return None
+        if not isinstance(request.get("user"), dict):
+            if ask is None:
+                return "unread", dict(kind="pull_request", number=number, by=login(event.get("actor")))
+            request = ask(f"repos/{repo}/pulls/{number}")
+            if request is None:
+                return None
         head = request.get("head") if isinstance(request.get("head"), dict) else {}
         other = head.get("repo") if isinstance(head.get("repo"), dict) else {}
-        number = request.get("number")
-        if type(number) is not int:
-            return None
         by = login(request.get("user"))
         same = isinstance(other.get("full_name"), str) and other["full_name"].casefold() == repo.casefold()
-        if other.get("fork") is not False or not same:
-            return "fork", dict(number=number, by=by)
+        # A repository that is a fork itself has pull requests of its own too, so its flag says nothing.
+        if not same:
+            return "fork", dict(kind="pull_request", number=number, by=by)
         title = request.get("title") if isinstance(request.get("title"), str) else ""
         return "pull_request", dict(number=number, by=by, title=title,
                                     url=link(request.get("html_url"), repo, "pull", number))
@@ -171,6 +192,13 @@ def draft(template, kind, info, repo, name, at):
     goal = template["goal"].rstrip()
     text = f"{goal}\n\n{request_text(kind, info, repo, name, at)}".strip()
     return dict(template, goal=text[:LONGEST].rstrip())
+
+
+def origin(kind, info, repo):
+    """Who asked for what, and where, for whoever decides about the draft."""
+    text = info["body"] if kind == "mention" else plain(info["title"], 300)
+    return {"version": 1, "kind": "github_request", "by": "@" + info["by"],
+            "place": f"{repo}#{info['number']}", "link": info["url"], "request": text}
 
 
 def write(drafts, name, document):
@@ -211,6 +239,18 @@ def under(base, value):
     return path if path.is_absolute() else base / path
 
 
+def root_from(template, here, drafts):
+    """The template's project as its drafts name it, because a root begins at its own file."""
+    root = template.get("root", ".")
+    if not isinstance(root, str) or Path(root).is_absolute():
+        return root
+    project = (here / root).resolve()
+    try:
+        return Path(os.path.relpath(project, drafts.resolve())).as_posix()
+    except ValueError:  # Another drive on Windows.
+        return project.as_posix()
+
+
 def configure(path):
     """The owner's choices; a wrong word stops the run before anything is read."""
     file = Path(path)
@@ -236,7 +276,7 @@ def configure(path):
         template = read_json(under(base, where), f"template mission for {kind}")
         if not isinstance(template.get("goal"), str):
             raise Failed(f'The template mission for {kind} needs a "goal".')
-        templates[kind] = template
+        templates[kind] = dict(template, root=root_from(template, under(base, where).resolve().parent, under(base, drafts)))
     keep = under(base, drafts)
     if keep.exists() and not keep.is_dir():
         raise Failed('The "drafts" path is not a directory.')
@@ -270,22 +310,42 @@ def write_cursor(path, where):
     os.replace(staging, path)
 
 
-def fetch(repo):
-    """All pages of the repository's events, through `gh` as the owner."""
+def gh(*argv):
+    """What `gh` reads for the owner, or None if GitHub has it no more."""
     try:
-        done = subprocess.run(
-            ["gh", "api", f"repos/{repo}/events", "-f", "per_page=100", "--paginate"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=FETCH_SECONDS, check=False)
+        done = subprocess.run(["gh", "api", *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=FETCH_SECONDS, check=False)
     except FileNotFoundError:
         raise Failed("`gh` is missing. Get it from https://cli.github.com and run `gh auth login`.") from None
     except (OSError, subprocess.TimeoutExpired):
-        raise Failed("`gh` could not list the repository's events.") from None
-    if done.returncode != 0:
-        raise Failed("`gh` could not list the repository's events. See what `gh auth status` says.")
+        raise Failed("`gh` could not read the repository.") from None
+    if done.returncode and b"(HTTP 404)" in done.stderr:
+        return None
+    if done.returncode:
+        raise Failed("`gh` could not read the repository. See what `gh auth status` says.")
     return done.stdout
 
 
-def process(cfg, raw, since=None):
+def fetch(repo):
+    """All pages of the repository's events."""
+    # A parameter after -f would make this a request that writes.
+    events = gh("--paginate", f"repos/{repo}/events?per_page=100")
+    if events is None:
+        raise Failed(f"GitHub shows you no repository {repo}. See what `gh auth status` says.")
+    return events
+
+
+def one(path):
+    """A comment or a pull request as GitHub has it now, or None if it is gone."""
+    raw = gh(path)
+    try:
+        found = {} if raw is None else json.loads(raw)
+    except ValueError:
+        raise Failed("`gh` gave no JSON for a comment or a pull request.") from None
+    return found if isinstance(found, dict) and found else None
+
+
+def process(cfg, raw, since=None, ask=None):
     """One run over the events: drafts from the owner's templates, then the cursor."""
     try:
         events = listed(raw)
@@ -311,18 +371,19 @@ def process(cfg, raw, since=None):
             break  # The rest waits for the next run; the cursor stays behind it.
         seen += 1
         last = where
-        found = wants(event, cfg["repo"], cfg["name"])
+        found = wants(event, cfg, ask)
         if found is None:
             continue
         kind, info = found
-        if kind == "fork":
-            if "pull_request" in cfg["templates"]:
-                reported.append(dict(kind="pull_request", why="fork", **info))
-            continue
-        if kind not in cfg["templates"]:
+        if kind in ("fork", "unread"):
+            reported.append(dict(info, why=kind))
             continue
         name = f"{kind}-{info['number']}-{event['id']}.json"
-        cfg["drafts"].mkdir(parents=True, exist_ok=True)
+        if (cfg["drafts"] / name).exists():
+            continue
+        (cfg["drafts"] / "from").mkdir(parents=True, exist_ok=True)
+        # The draft comes last, so none is ever there without its origin.
+        write(cfg["drafts"] / "from", name, origin(kind, info, cfg["repo"]))
         made = write(cfg["drafts"], name,
                      draft(cfg["templates"][kind], kind, info, cfg["repo"], cfg["name"], where[0]))
         if made is not None:
@@ -350,8 +411,10 @@ def main(argv=None, raw=None):
             raw = sys.stdin.buffer.read(INPUT + 1)
             if len(raw) > INPUT:
                 raise Failed(f"The events were longer than {INPUT} bytes.")
-        result = process(cfg, raw, args.since)
+        result = process(cfg, raw, args.since, one if args.fetch else None)
     except Failed as why:
+        # Spool reads the first, and a person the second.
+        print(json.dumps({"error": str(why)}))
         sys.exit(str(why))
     print(json.dumps(result))
     return 0

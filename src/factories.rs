@@ -18,6 +18,7 @@ use std::{
     cmp::Reverse,
     env, fs,
     path::{Path, PathBuf},
+    thread,
 };
 
 #[derive(clap::Args)]
@@ -29,7 +30,16 @@ pub struct Options {
     /// their folders, and macOS can hold up who does until a person answers.
     #[arg(long, conflicts_with = "name")]
     names: bool,
+    /// Ask the other computers of this pool too, over SSH, which ones they have.
+    #[arg(long, conflicts_with_all = ["name", "names"])]
+    everywhere: bool,
 }
+
+/// What a computer is asked. `ssh` starts no login shell, so the places where Spool can be are
+/// not on its path.
+const ASK: &str =
+    r#"PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" spool factories --json"#;
+const SILENT: &str = "It gave no answer over SSH, or has no Spool that knows `spool factories`.";
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Factory {
@@ -67,11 +77,73 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
         false => one.row(&all),
     };
     let mut rows: Vec<_> = all.iter().map(row).collect();
+    if options.everywhere {
+        let pool: Pool = read(pool)?;
+        pool.validate()?;
+        for row in &mut rows {
+            row["host"] = json!(fleet::LOCAL);
+        }
+        rows.extend(elsewhere(&pool));
+    }
     rows.sort_by_key(|row| {
         let finished = Reverse(row["finished_at"].as_u64());
         (row["state"] != "working", finished)
     });
     Ok(json!({"version":1,"factories":rows}))
+}
+
+/// What each other computer of this pool says of its own factories. One that has none or does
+/// not answer gets a row as well, so that nobody takes the one for the other.
+fn elsewhere(pool: &Pool) -> Vec<Value> {
+    let hosts = fleet::hosts(pool);
+    let empty = |host: &str, state: &str| {
+        json!({"host":host,"name":null,"state":state,"pool":null,"running":null,"waiting":null,
+            "finished_at":null})
+    };
+    thread::scope(|scope| {
+        let asked = hosts
+            .iter()
+            .map(|host| (host, scope.spawn(move || ask(host))));
+        // All at once, and not the next one only when this one has answered.
+        let asked: Vec<_> = asked.collect();
+        let said = asked.into_iter().flat_map(|(host, said)| {
+            let Ok(Ok(rows)) = said.join() else {
+                let mut row = empty(host, "unknown");
+                row["why"] = json!(SILENT);
+                return vec![row];
+            };
+            match rows.is_empty() {
+                true => vec![empty(host, "none")],
+                false => rows,
+            }
+        });
+        said.collect()
+    })
+}
+
+fn ask(host: &str) -> Result<Vec<Value>> {
+    let mut argv = transport::ssh(host);
+    argv.push(ASK.into());
+    let env = transport::SSH_ENV.map(String::from);
+    let out = transport::invoke(&argv, &env::temp_dir(), &[], 30_000, 1 << 20, &env)?;
+    ensure!(out.success, SILENT);
+    let said: Value = serde_json::from_slice(&out.stdout)?;
+    let rows = said["factories"].as_array().context(SILENT)?;
+    Ok(rows.iter().filter_map(|row| there(host, row)).collect())
+}
+
+/// A row as another computer gave it. It can have another version, so only what is known here
+/// and has the right kind is taken.
+fn there(host: &str, row: &Value) -> Option<Value> {
+    let word = |key: &str| row[key].as_str();
+    let name = word("name").filter(|name| fits(name))?;
+    let state = word("state").filter(|s| ["working", "resting", "unreadable"].contains(s))?;
+    let pool = word("pool").filter(|pool| pool.len() <= 4096 && !pool.contains(hides));
+    let count = |key: &str| row[key].as_u64();
+    Some(
+        json!({"host":host,"name":name,"state":state,"pool":pool,"running":count("running"),
+        "waiting":count("waiting"),"finished_at":count("finished_at")}),
+    )
 }
 
 /// Writes a factory down, and which version of Spool works here. Work never

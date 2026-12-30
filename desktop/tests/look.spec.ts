@@ -30,7 +30,10 @@ async function countDates(page:Page){
 /** Starts the app on this fleet. What it returns is what the page asked so far. */
 async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',outside:Outside[]=[],cloudFeed:{on:boolean;reported_cloud?:unknown;respond?:(on:boolean|undefined)=>unknown}={on:true}){
   const asked:Operation[]=[]
-  const snapshot={pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
+  // What the engine says counts for half a minute, and `now` can be older than that when the turn of a
+  // test comes. So it is as new as the clock of this page.
+  const as_of=await page.evaluate(()=>Math.floor(Date.now()/1000))
+  const snapshot={pool_sha256:'b'.repeat(64),as_of,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':reading(5400),'codex-primary':reading(0)},
     workers:{claude:agent('claude',{windows:['claude-week']}),grok:agent('grok'),codex:agent('codex',{windows:['codex-primary']}),sonnet:agent('claude',{windows:['claude-week']})},
@@ -97,6 +100,18 @@ test('who works is a bead on the loop, who could stands beside it, and both lead
   await page.keyboard.press('Escape')
   await beside(page).and(page.getByLabel(/^Codex/)).click()
   await expect(page.getByRole('dialog',{name:'Codex'})).toBeVisible()
+})
+
+test('a bead whose job is done shrinks before it leaves',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const {snapshot}=await boot(page)
+  await expect(beads(page)).toHaveCount(3)
+  snapshot.queue.jobs=[]
+  snapshot.queue.consumer_active=false
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.locator('.loopTrack .bead.leaving')).toHaveCount(3)
+  await expect(page.locator('.loopTrack .bead.leaving')).toHaveCount(0)
+  await expect(beads(page)).toHaveCount(0)
 })
 
 test('the loop keeps the tool marks when agents start, even when their models differ',async({page})=>{
@@ -955,7 +970,7 @@ test('only jobs that changed come again, and all of them when some are missing',
   Object.assign(s.queue.jobs[1],{status:'failed',updated_at:now})
   s.queue.all_counts={running:2,failed:1,verified:1}
   await next()
-  expect(since()).toBe(now-60)
+  expect(since()).toBe(s.as_of-60)
   await expect(work).toContainText('Failed')
   // At once, as the next reading would bring back what this one had lost.
   expect(await work.innerText()).toContain('old')
@@ -974,7 +989,7 @@ test('only jobs that changed come again, and all of them when some are missing',
   await next()
   await expect(page.getByText('4,000 older jobs are not in this list.')).toBeVisible()
   await next()
-  expect(since()).toBe(now-60)
+  expect(since()).toBe(s.as_of-60)
 })
 
 test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{

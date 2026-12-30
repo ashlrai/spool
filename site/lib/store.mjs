@@ -1,0 +1,299 @@
+/** Account store: any Postgres, and Neon over HTTPS. Tests use memory. */
+import { readFileSync } from 'node:fs'
+import { postgres } from './postgres.mjs'
+
+// Vercel gives a function only the files whose names it can read here. With a name that
+// a loop puts together, no function would start.
+const schema = [new URL('../cloud/schema.sql', import.meta.url), new URL('../cloud/auth.sql', import.meta.url)]
+
+/** Each statement with the table that it is about, in order. */
+function statements() {
+  return schema.flatMap(file => readFileSync(file, 'utf8').split(/;\s*(?:\n|$)/))
+    .map(part => part.replace(/--.*$/gm, '').trim()).filter(Boolean)
+    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1] }))
+}
+
+function memory() {
+  const users = new Map(), byGithub = new Map(), sessions = new Map()
+  const oauth = new Map(), codes = new Map(), byUserCode = new Map()
+  const entitlements = new Map(), billing = new Map(), factories = new Map(), events = new Set(), limits = new Map()
+  const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map()
+  const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
+  return {
+    async ready() {},
+    async userByGithub(githubId) { return byGithub.get(String(githubId)) ?? null },
+    async userById(id) { return users.get(id) ?? null },
+    async upsertUser(user) {
+      const found = byGithub.get(String(user.github_id))
+      const row = found
+        ? { ...found, login: user.login, name: user.name }
+        : { user_id: user.user_id, github_id: String(user.github_id), login: user.login, name: user.name }
+      users.set(row.user_id, row); byGithub.set(row.github_id, row)
+      return row
+    },
+    async createSession(row) { sessions.set(row.session_hash, row) },
+    async sessionByHash(hash, now) {
+      const row = sessions.get(hash)
+      if (!alive(row, now)) { sessions.delete(hash); return null }
+      return row
+    },
+    async deleteSession(hash) { sessions.delete(hash) },
+    async saveOauth(row) { oauth.set(row.state, row) },
+    async takeOauth(state, now) {
+      const row = oauth.get(state)
+      oauth.delete(state)
+      return alive(row, now) ? row : null
+    },
+    async createDevice(row) { codes.set(row.device_hash, row); byUserCode.set(row.user_code, row.device_hash) },
+    async deviceByHash(hash, now) {
+      const row = codes.get(hash)
+      return alive(row, now) ? row : null
+    },
+    async deviceByUserCode(code, now) {
+      const hash = byUserCode.get(code)
+      return hash ? this.deviceByHash(hash, now) : null
+    },
+    async approveDevice(hash, userId) {
+      const row = codes.get(hash)
+      if (!row || row.status !== 'pending') return false
+      row.status = 'approved'; row.user_id = userId
+      return true
+    },
+    async consumeDevice(hash) {
+      const row = codes.get(hash)
+      if (!row || row.status !== 'approved') return null
+      row.status = 'consumed'
+      return row
+    },
+    async hitLimit(bucket, windowStart) {
+      const key = bucket + ':' + windowStart
+      const count = (limits.get(key) ?? 0) + 1
+      limits.set(key, count)
+      return count
+    },
+    async entitlement(userId) {
+      const row = entitlements.get(userId)
+      const pay = billing.get(userId) ?? {}
+      return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'inactive', ...pay } : null)
+    },
+    async saveEntitlement(row) {
+      entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '' })
+      billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
+    },
+    async entitlementByCustomer(customerId) {
+      const userId = [...billing.entries()].find(([, row]) => row.stripe_customer_id === customerId)?.[0]
+      return userId ? this.entitlement(userId) : null
+    },
+    async factories(userId) { return [...factories.values()].filter(row => row.user_id === userId) },
+    async addFactory(row) { factories.set(row.user_id + ':' + row.factory_id, row) },
+    async usage(userId, name) {
+      if (name === 'factories') return (await this.factories(userId)).length
+      return 0
+    },
+    async hasEvent(id) { return events.has(id) },
+    async takeEvent(id) {
+      if (events.has(id)) return false
+      events.add(id)
+      return true
+    },
+    async saveInstallation(row) { installations.set(row.token_hash, row) },
+    async installationByToken(hash) { return installations.get(hash) ?? null },
+    async lease(userId, factoryId) { return leases.get(userId + ':' + factoryId) ?? null },
+    async takeLease(row) {
+      const key = row.user_id + ':' + row.factory_id
+      if (leases.has(key) && row.epoch <= leases.get(key).epoch) return false
+      leases.set(key, row)
+      return true
+    },
+    async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
+    async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
+  }
+}
+
+function neonUrl(databaseUrl) {
+  const host = new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname
+  const api = host.startsWith('api.') ? host : host.replace(/^[^.]+/, 'api.')
+  return `https://${api}/sql`
+}
+
+function neon(databaseUrl, fetcher) {
+  const endpoint = neonUrl(databaseUrl)
+  return async (text, params = []) => {
+    const response = await fetcher(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': databaseUrl },
+      body: JSON.stringify({ query: text, params }),
+    })
+    if (!response.ok) throw new Error('store')
+    const body = await response.json()
+    return body.rows ?? []
+  }
+}
+
+/** Only Neon answers over HTTPS. All others, such as the pooled URL of Supabase, speak Postgres. */
+const isNeon = databaseUrl => new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname.endsWith('.neon.tech')
+
+function tables(query) {
+  let ready
+  const one = async (text, params) => (await query(text, params))[0] ?? null
+  const seconds = now => Math.floor(now / 1000)
+  return {
+    /** Make the tables that are missing. A new process asks once, and most find them all. */
+    async ready() {
+      ready ??= (async () => {
+        const rows = await query('SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()')
+        const there = new Set(rows.map(row => row.table_name))
+        for (const { text, table } of statements()) if (!there.has(table)) await query(text)
+      })()
+      // The next request tries again.
+      try { await ready } catch (error) { ready = undefined; throw error }
+    },
+    userByGithub: githubId => one('SELECT * FROM users WHERE github_id = $1', [githubId]),
+    userById: id => one('SELECT * FROM users WHERE user_id = $1', [id]),
+    async upsertUser(user) {
+      await query(
+        `INSERT INTO users (user_id, github_id, login, name) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (github_id) DO UPDATE SET login = EXCLUDED.login, name = EXCLUDED.name`,
+        [user.user_id, user.github_id, user.login, user.name],
+      )
+      return this.userByGithub(user.github_id)
+    },
+    createSession: row => query(
+      'INSERT INTO sessions (user_id, session_hash, expires_at) VALUES ($1, $2, $3)',
+      [row.user_id, row.session_hash, row.expires_at],
+    ),
+    sessionByHash: (hash, now) => one(
+      'SELECT * FROM sessions WHERE session_hash = $1 AND expires_at > $2',
+      [hash, seconds(now)],
+    ),
+    deleteSession: hash => query('DELETE FROM sessions WHERE session_hash = $1', [hash]),
+    saveOauth: row => query(
+      'INSERT INTO oauth_states (state, verifier, next, expires_at) VALUES ($1, $2, $3, $4)',
+      [row.state, row.verifier, row.next, row.expires_at],
+    ),
+    takeOauth: (state, now) => one(
+      'DELETE FROM oauth_states WHERE state = $1 AND expires_at > $2 RETURNING *',
+      [state, seconds(now)],
+    ),
+    createDevice: row => query(
+      'INSERT INTO login_codes (device_hash, user_code, status, expires_at) VALUES ($1, $2, $3, $4)',
+      [row.device_hash, row.user_code, row.status, row.expires_at],
+    ),
+    deviceByHash: (hash, now) => one(
+      'SELECT * FROM login_codes WHERE device_hash = $1 AND expires_at > $2',
+      [hash, seconds(now)],
+    ),
+    deviceByUserCode: (code, now) => one(
+      'SELECT * FROM login_codes WHERE user_code = $1 AND expires_at > $2',
+      [code, seconds(now)],
+    ),
+    async approveDevice(hash, userId) {
+      const rows = await query(
+        `UPDATE login_codes SET status = 'approved', user_id = $2
+         WHERE device_hash = $1 AND status = 'pending' RETURNING device_hash`,
+        [hash, userId],
+      )
+      return rows.length === 1
+    },
+    consumeDevice: hash => one(
+      `UPDATE login_codes SET status = 'consumed' WHERE device_hash = $1 AND status = 'approved' RETURNING *`,
+      [hash],
+    ),
+    async hitLimit(bucket, windowStart) {
+      const row = await one(
+        `INSERT INTO rate_limits (bucket, window_start, count) VALUES ($1, $2, 1)
+         ON CONFLICT (bucket, window_start) DO UPDATE SET count = rate_limits.count + 1
+         RETURNING count`,
+        [bucket, windowStart],
+      )
+      return row.count
+    },
+    async entitlement(userId) {
+      const row = await one('SELECT * FROM entitlements WHERE user_id = $1', [userId])
+      const pay = await one('SELECT * FROM billing_customers WHERE user_id = $1', [userId])
+      return row || pay ? { user_id: userId, plan: '', status: 'inactive', ...row, ...pay } : null
+    },
+    async saveEntitlement(row) {
+      await query(
+        `INSERT INTO entitlements (user_id, plan, status, until_at, interval)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id) DO UPDATE SET plan = EXCLUDED.plan, status = EXCLUDED.status,
+           until_at = EXCLUDED.until_at, interval = EXCLUDED.interval`,
+        [row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? ''],
+      )
+      await query(
+        `INSERT INTO billing_customers (user_id, stripe_customer_id, stripe_subscription_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id,
+           stripe_subscription_id = EXCLUDED.stripe_subscription_id`,
+        [row.user_id, row.stripe_customer_id, row.stripe_subscription_id],
+      )
+    },
+    async entitlementByCustomer(customerId) {
+      const pay = await one('SELECT * FROM billing_customers WHERE stripe_customer_id = $1', [customerId])
+      return pay ? this.entitlement(pay.user_id) : null
+    },
+    factories: userId => query('SELECT factory_id, pool_sha256 FROM factories WHERE user_id = $1', [userId]),
+    addFactory: row => query(
+      `INSERT INTO factories (user_id, factory_id, pool_sha256) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, factory_id) DO UPDATE SET pool_sha256 = EXCLUDED.pool_sha256`,
+      [row.user_id, row.factory_id, row.pool_sha256 ?? ''],
+    ),
+    async usage(userId, name) {
+      if (name !== 'factories') return 0
+      const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
+      return row?.n ?? 0
+    },
+    hasEvent: async id => Boolean(await one('SELECT id FROM webhook_events WHERE id = $1', [id])),
+    async takeEvent(id) {
+      const rows = await query(
+        'INSERT INTO webhook_events (id, received_at) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id',
+        [id, Math.floor(Date.now() / 1000)],
+      )
+      return rows.length === 1
+    },
+    saveInstallation: row => query(
+      `INSERT INTO devices (user_id, installation_id, token_hash) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, installation_id) DO UPDATE SET token_hash = EXCLUDED.token_hash`,
+      [row.user_id, row.installation_id, row.token_hash],
+    ),
+    installationByToken: hash => one('SELECT * FROM devices WHERE token_hash = $1', [hash]),
+    lease: (userId, factoryId) => one('SELECT * FROM leases WHERE user_id = $1 AND factory_id = $2', [userId, factoryId]),
+    /** Whether this epoch is new. One statement, so of two that ask at once only one gets it. */
+    async takeLease(row) {
+      const rows = await query(
+        `INSERT INTO leases (user_id, factory_id, holder, epoch) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id, factory_id) DO UPDATE SET holder = EXCLUDED.holder, epoch = EXCLUDED.epoch
+         WHERE leases.epoch < EXCLUDED.epoch RETURNING epoch`,
+        [row.user_id, row.factory_id, row.holder, row.epoch],
+      )
+      return rows.length === 1
+    },
+    beat: (userId, factoryId) => query(
+      `INSERT INTO heartbeats (user_id, factory_id, beat_at) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, factory_id) DO UPDATE SET beat_at = EXCLUDED.beat_at`,
+      [userId, factoryId, Math.floor(Date.now() / 1000)],
+    ),
+    saveCheckpoint: row => query(
+      `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body`,
+      [row.user_id, row.factory_id, row.body],
+    ),
+  }
+}
+
+/** Each request opens the store. All of one process get the same, so it looks for its tables once. */
+const opened = new WeakMap()
+
+export function openStore({ env = process.env, fetcher = fetch, store } = {}) {
+  if (store) return store
+  if (env.SPOOL_TEST_STORE === 'memory') return memory()
+  const url = env.DATABASE_URL
+  if (typeof url !== 'string' || !/^postgres(ql)?:\/\//.test(url)) return null
+  const known = opened.get(fetcher) ?? new Map()
+  opened.set(fetcher, known)
+  if (!known.has(url)) known.set(url, tables(isNeon(url) ? neon(url, fetcher) : postgres(url, { ca: env.DATABASE_CA })))
+  return known.get(url)
+}
+
+export { memory as memoryStore }

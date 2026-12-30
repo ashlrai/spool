@@ -25,7 +25,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where to read about the commands that have no page of their name.
 const ELSEWHERE: [(&str, &str); 18] = [
-    ("start", "up init access factories"),
+    ("start", "up init access factories cloud"),
     ("releases", "changelog"),
     ("three-macs", "compute peer lease"),
     ("providers", "pool models"),

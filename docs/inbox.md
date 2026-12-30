@@ -45,8 +45,9 @@ In the app, the same looks like this:
   <img src="images/inbox.svg" alt="A question in large letters: Should the export keep the old column names? Below it stands what the agent would do, that its job waits, and who asks. The buttons say Keep both, Only the new ones, You decide and Say something else. Below each stands what follows from it, and below all of them that the job waits if you do nothing. Below them, From now on can leave such questions to Spool.">
 </picture>
 
-What is too late within an hour comes first, then what most jobs wait for. A thing that
-is settled in another way goes from the list by itself.
+What is too late within an hour comes first, then what stops the whole factory, such as a
+red `main` or a full disk, and then what most jobs wait for. A thing that is settled in
+another way goes from the list by itself.
 
 | Where | How |
 | --- | --- |
@@ -70,6 +71,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | It is about | Your answers |
 | --- | --- |
 | A question of an agent | One of its choices, **You decide**, or your own words |
+| Work that somebody [asked for](requests.md) on GitHub, or in Linear, Jira or Slack | Give it to an agent, no, or read it there |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
 | A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |

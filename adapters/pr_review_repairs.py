@@ -143,11 +143,11 @@ def read_threads(args):
         if args.repo:
             owner, _, name = args.repo.partition("/")
             require(owner and name and "/" not in name, "repo_as_owner_name")
+            where = ["-f", f"owner={owner}", "-f", f"name={name}"]
         else:
-            # `gh` fills the braces with the repository of this folder.
-            owner, name = "{owner}", "{name}"
-        raw = call(["gh", "api", "graphql", "-f", f"query={QUERY}",
-                    "-f", f"owner={owner}", "-f", f"name={name}",
+            # `gh` fills these with the repository of this folder, and only after -F.
+            where = ["-F", "owner={owner}", "-F", "name={repo}"]
+        raw = call(["gh", "api", "graphql", "-f", f"query={QUERY}", *where,
                     "-F", f"number={args.pr}"])
     else:
         try:
