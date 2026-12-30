@@ -846,6 +846,27 @@ class Readiness(unittest.TestCase):
         self.assertLessEqual(len(selects), 5)
 
     @unittest.skipIf(access.WINDOWS, "POSIX pipe")
+    def test_posix_probe_rejects_partial_output_at_the_deadline(self):
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(read_fd, "rb")
+        self.addCleanup(stream.close)
+        os.write(write_fd, b"Not logged in\nError: keychain locked\n")
+        os.close(write_fd)
+        fake = Mock(returncode=1, stdout=stream)
+        fake.wait.return_value = 1
+
+        def read(size):
+            clock.return_value = 2.0
+            return stream.readline(size)
+
+        with patch.object(access.time, "monotonic", return_value=0.0) as clock, \
+                patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(stream, "read1", side_effect=read) as read1:
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "codex", ("login", "status"), self.root, 2.0)
+            read1.assert_called_once()
+
+    @unittest.skipIf(access.WINDOWS, "POSIX pipe")
     def test_posix_probe_drains_output_written_just_before_exit(self):
         read_fd, write_fd = os.pipe()
         stream = os.fdopen(read_fd, "rb")
