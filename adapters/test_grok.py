@@ -179,6 +179,20 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "missing")
         self.assertEqual(which.call_count, 1)
 
+    def test_trailing_slash_path_entries_are_searched(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        os.environ["PATH"] = str(self.root) + os.sep
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)) as which,
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "ok")
+        which.assert_called_once_with(str(self.root / name))
+        self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
+
     def test_a_working_directory_match_never_shadows_absolute_path_entries(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         exe = self.root / name
