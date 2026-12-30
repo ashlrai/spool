@@ -412,7 +412,9 @@ fn proposal(
             .as_str()
             .with_context(|| format!("missing {name} repair {key}"))
     };
-    let (package, version, fixed) = (field("package")?, field("version")?, field("fixed")?);
+    let (package, version) = (field("package")?, field("version")?);
+    // An update of the packages that ask for it can leave it out.
+    let fixed = repair["fixed"].as_str();
     let patch = field("patch")?;
     // The same package can be in two projects of one repository.
     let package_here = match folder {
@@ -436,7 +438,10 @@ fn proposal(
         "" => String::new(),
         folder => format!(" in {folder}"),
     };
-    let title = format!("Repair {name} {package} from {version} to {fixed}{place}");
+    let title = match fixed {
+        Some(fixed) => format!("Repair {name} {package} from {version} to {fixed}{place}"),
+        None => format!("Update what brings {name} {package} {version}{place}"),
+    };
     let change = (patch.as_bytes().to_vec(), title.clone());
     let commit = tree
         .stack(base, &[change], false)?
@@ -513,13 +518,17 @@ fn proposal(
             )
         };
         let others = others(&repair["also_changed"]);
+        let fix = match fixed {
+            Some(fixed) => format!("Fixed version: `{fixed}` (was `{version}`)."),
+            None => format!("Nothing needs `{package}` any more (was `{version}`)."),
+        };
         let newer = repair["go_version_upgrade"]["to"]
             .as_str()
             .map_or(String::new(), |go| {
                 format!("\n\nThe fixed version needs Go {go}, so `go.mod` asks for that now.")
             });
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).{brought}{others}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
+            "OSV advisories: {}\n\n{fix}{brought}{others}{newer}\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
@@ -817,11 +826,20 @@ esac
         let mixed = prepare(&program, |repo| {
             let mut report = against_other(repo)?;
             report["repairs"][0]["patch"] = json!("not a Git patch");
+            // The newest version of what brought this one does without it.
+            report["repairs"][1]["fixed"] = Value::Null;
             Ok(report)
         })?;
         assert_eq!(mixed["proposals"][0]["status"], "failed");
         assert_eq!(mixed["proposals"][0]["package"], "a");
         assert_eq!(mixed["opened"], 1);
+        let branch = &mixed["proposals"][1]["delivery"]["branch"];
+        let (_, id) = branch.as_str().unwrap().rsplit_once('/').unwrap();
+        let body = fs::read_to_string(root.join(format!("mixed.{id}.body")))?;
+        assert!(
+            body.contains("Nothing needs `b` any more (was `1.0.0`)."),
+            "{body}"
+        );
         assert_eq!(mixed["status"], "error");
         assert_eq!(branch_count()?, 5);
 
