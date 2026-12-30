@@ -2255,6 +2255,32 @@ fn listed_tests_follow_the_command_when_the_listed_file_is_the_wrong_one() {
 }
 
 #[test]
+fn listed_tests_stay_when_the_command_names_only_what_runs_them() {
+    // A script among the tests, and a test with the name of an argument.
+    for (command, other) in [
+        (json!([PYTHON, "-B", "tests/run.py"]), "tests/run.py"),
+        (json!([PYTHON, "-B", "run.py", "mean"]), "tests/mean.rs"),
+        (json!([PYTHON, "-B", "check_all.sh"]), "check_all.sh"),
+    ] {
+        let f = Factory::new();
+        fs::create_dir(f.root().join("app/tests")).unwrap();
+        let run = "import runpy, sys\nsys.path.insert(0, '.')\nrunpy.run_path('check.py')\n";
+        for name in ["tests/run.py", "run.py", "check_all.sh", "tests/mean.rs"] {
+            fs::write(f.root().join("app").join(name), run).unwrap();
+        }
+        f.commit("Run the tests from a script");
+        f.program(json!({"areas":[{
+            "id":"mean","files":["code_.py"],"tests":["check.py"],"test":command
+        }]}));
+        f.pass();
+        f.json(&["queue", "work", "--live"]);
+        let asked = f.asked(false);
+        let writable = &asked.last().unwrap()["writable"];
+        assert_eq!(*writable, json!(["code_.py", "check.py"]), "{other}");
+    }
+}
+
+#[test]
 fn a_deleted_test_file_is_replaced_by_the_one_the_command_runs() {
     let f = Factory::new();
     fs::write(f.root().join("app/old_check.py"), TEST).unwrap();
@@ -3917,6 +3943,25 @@ fn an_issue_edited_while_its_change_is_out_is_not_closed_by_it() {
 
     f.json(&["queue", "work", "--live"]);
     assert_eq!(f.asked_for("It should give one."), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
+    let mut asked = issue(12, "An empty list fails", &["mean"]);
+    let f = with_issues(&[asked.clone()]);
+    f.round();
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+
+    // The request already says it closes the issue. A later edit and a new
+    // label mean that merge must not close the new text.
+    asked["bodyText"] = json!("It should give one.");
+    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
+    f.issues(&[asked]);
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
+    assert!(!f.request()["body"].to_string().contains("Closes"));
 }
 
 #[cfg(unix)]
