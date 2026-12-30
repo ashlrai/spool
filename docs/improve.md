@@ -168,6 +168,21 @@ This does not skip or replace the landing checks.
 
 ## Propose tested npm repairs
 
+One line lets Spool repair vulnerable packages in every project of the repository, in
+npm, Go, Cargo, Python and Bundler projects alike:
+
+```json
+"repair_prs": "main"
+```
+
+Spool finds the projects by their committed lockfiles and opens one pull request against
+`main` for each repair that passes the tests of its project. It leaves out folders named
+`node_modules`, `vendor`, `fixtures` and `testdata`. A project that cannot be tested is
+listed as `skipped` with the reason. Nothing is merged by itself.
+
+To choose the projects, or to have the repairs only as local branches, use the keys below.
+An ecosystem with a key of its own keeps to it.
+
 For an npm project, name the area allowed to change both its
 `package.json` and its `package-lock.json`. The project may be in a folder, such as
 `desktop/package.json` and `desktop/package-lock.json`. With more than one in the
@@ -180,14 +195,14 @@ area, each gets its own repairs. If the project has workspaces, add the
 
 Run `spool improve repairs improve.json` to use
 [`spool news repair --all`](news.md#test-npm-repairs). The command does nothing
-without `npm_repairs`. Run it only if you trust the project's `npm test` script.
+without `npm_repairs` or one of the other keys here. Run it only if you trust the project's `npm test` script.
 It creates one local `spool/npm-repairs/…` branch per tested vulnerable version.
 Most of them change only `package-lock.json`.
 Every branch starts from the same tested commit and contains only its own
 repair. A repeat does not overwrite an existing proposal. Versions without a
 tested repair still appear in the report, including mitigation when available.
 
-When any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
+When `repair_prs` or any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
 also runs a repair pass. It checks immediately and then at
 `--interval-seconds` (15 seconds by default) while the loop is running. Use
 `--for-seconds` to keep checking for new advisories; without it, the command

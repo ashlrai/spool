@@ -118,7 +118,39 @@ impl Ecosystem {
     }
 }
 
+/// Where packages are kept that belong to somebody else or are old on purpose.
+const NOT_OURS: &[&str] = &["node_modules", "vendor", "fixtures", "testdata"];
+
+/// An area with the manifests and lockfiles of every project that the repository holds.
+fn every_project(repo: &Path) -> Result<Area> {
+    let args = ["ls-tree", "-r", "-z", "--name-only", "HEAD"];
+    let tree = transport::project_git(repo, &args, &[], None)?;
+    ensure!(tree.success, "cannot list the files of the project");
+    let known = ECOSYSTEMS
+        .iter()
+        .flat_map(|eco| eco.files())
+        .chain(UV_FILES);
+    let known: Vec<&str> = known.copied().chain([PIP_FILE]).collect();
+    let ours = |file: &&str| {
+        let (folder, name) = file.rsplit_once('/').unwrap_or(("", file));
+        known.contains(&name) && !folder.split('/').any(|part| NOT_OURS.contains(&part))
+    };
+    let files = String::from_utf8_lossy(&tree.stdout);
+    let files: Vec<&str> = files.split('\0').filter(ours).collect();
+    Ok(serde_json::from_value(
+        json!({"id":"every project","files":files,"tests":[],"test":[]}),
+    )?)
+}
+
+fn branch_ok(repo: &Path, name: &str) -> Result<bool> {
+    let name_ok = ["check-ref-format", &format!("refs/heads/{name}")];
+    Ok(!name.starts_with('-') && transport::project_git(repo, &name_ok, &[], None)?.success)
+}
+
 pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
+    if let Some(into) = &program.repair_prs {
+        ensure!(branch_ok(repo, into)?, "`repair_prs` must name a branch");
+    }
     for ecosystem in ECOSYSTEMS {
         let name = ecosystem.name();
         let (area, target) = ecosystem.settings(program);
@@ -141,14 +173,7 @@ pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
         if let Some(into) = target {
             ensure!(area.is_some(), "`{name}_repair_prs` needs `{name}_repairs`");
             ensure!(
-                !into.starts_with('-')
-                    && transport::project_git(
-                        repo,
-                        &["check-ref-format", &format!("refs/heads/{into}")],
-                        &[],
-                        None
-                    )?
-                    .success,
+                branch_ok(repo, into)?,
                 "`{name}_repair_prs` must name a branch"
             );
         }
@@ -193,9 +218,8 @@ fn prepare(path: &Path, scan: impl Fn(&Path, Ecosystem) -> Result<Value>) -> Res
 }
 
 pub(super) fn enabled(program: &Program) -> bool {
-    ECOSYSTEMS
-        .iter()
-        .any(|eco| eco.settings(program).0.is_some())
+    let own = |eco: &Ecosystem| eco.settings(program).0.is_some();
+    program.repair_prs.is_some() || ECOSYSTEMS.iter().any(own)
 }
 
 pub(super) fn pass(
@@ -207,15 +231,27 @@ pub(super) fn pass(
 ) -> Result<Value> {
     let mut reports = Vec::new();
     let mut projects = Vec::new();
+    let every = program.repair_prs.as_deref();
+    let every = every.map(|into| anyhow::Ok((every_project(repo)?, into)));
+    let every = every.transpose()?;
     for ecosystem in ECOSYSTEMS {
-        if let (Some(id), into) = ecosystem.settings(program) {
-            let area = program.area(id).context("unknown repair area")?;
-            let folders = ecosystem.projects(area);
-            projects.extend(folders.into_iter().map(|at| (ecosystem, area, into, at)));
-        }
+        let (area, into, named) = match (ecosystem.settings(program), &every) {
+            ((Some(id), into), _) => {
+                let area = program.area(id).context("unknown repair area")?;
+                (area, into, true)
+            }
+            (_, Some((area, into))) => (area, Some(*into), false),
+            _ => continue,
+        };
+        let folders = ecosystem.projects(area);
+        projects.extend(
+            folders
+                .into_iter()
+                .map(|at| (ecosystem, area, into, named, at)),
+        );
     }
     let single = projects.len() == 1;
-    for (ecosystem, area, into, folder) in projects {
+    for (ecosystem, area, into, named, folder) in projects {
         if stopped()? {
             break;
         }
@@ -223,7 +259,13 @@ pub(super) fn pass(
             if stopped()? {
                 Ok(json!({"status":"stopped","repairs":[]}))
             } else {
-                scan(&dir.join(&folder), ecosystem)
+                // Not every project in a repository has tests, or a lockfile that can be read.
+                scan(&dir.join(&folder), ecosystem).or_else(|error| match named {
+                    true => Err(error),
+                    false => {
+                        Ok(json!({"status":"skipped","reason":format!("{error:#}"),"repairs":[]}))
+                    }
+                })
             }
         };
         let report = match checkout.zip(into) {
@@ -257,7 +299,10 @@ pub(super) fn pass(
         return Ok(report);
     }
     match reports.len() {
-        0 => Ok(json!({"version": 1, "status": "disabled", "proposed": 0, "proposals": []})),
+        0 => {
+            let status = every.map_or("disabled", |_| "no project with a lockfile");
+            Ok(json!({"version": 1, "status": status, "proposed": 0, "proposals": []}))
+        }
         1 => reports.pop().unwrap().1,
         _ => Ok(combine(reports)),
     }
@@ -1380,6 +1425,57 @@ esac
         }
         assert_eq!(super::prepare(&program, scan)?["opened"], 0);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&base));
+
+        // One line asks for all projects of the repository, wherever they are.
+        for project in ["web", "web/node_modules/theirs", "tests/fixtures/old"] {
+            fs::create_dir_all(root.join(project))?;
+            for file in NPM_FILES {
+                fs::write(root.join(project).join(file), "a 1.0.0\n")?;
+            }
+        }
+        fs::create_dir(root.join("svc"))?;
+        for file in GO_FILES {
+            fs::write(root.join("svc").join(file), "a 1.0.0\n")?;
+        }
+        git(&["add", "-f", "--", "web", "svc", "tests"])?;
+        git(&["commit", "-qm", "More projects"])?;
+        git(&["push", "-q", "origin", "main"])?;
+        let base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        fs::write(root.join("web/package-lock.json"), "a 1.0.1\n")?;
+        let patch = git(&["diff", "--binary", "--no-color", "HEAD", "--", "web"])?;
+        let alone = json!({"version":1,"repo":".","budget":1,"repair_prs":"main","areas":[{
+            "id":"code","files":["main.rs"],"tests":["test.rs"],"test":["true"]
+        }]});
+        save(&program, &alone)?;
+        let every = super::prepare(&program, |path, eco| {
+            let web = path.ends_with("web") && matches!(eco, Ecosystem::Npm);
+            ensure!(!path.ends_with("svc"), "this one has no tests");
+            Ok(
+                json!({"base":base,"repairs":if web { json!([{"status":"tested","package":"a","version":"1.0.0",
+                "fixed":"1.0.1","patch":patch,"advisories":["OSV-web"],"test_exit":0,"reached":"unknown",
+                "reachability_method":"A scan"}]) } else { json!([]) }}),
+            )
+        })?;
+        assert_eq!(every["opened"], 1, "{every}");
+        assert_ne!(every["status"], "error", "{every}");
+        let reports = &every["ecosystems"];
+        let names: Vec<_> = reports.as_object().unwrap().keys().collect();
+        let roots = [
+            "cargo",
+            "go",
+            "go in svc",
+            "npm",
+            "npm in web",
+            "pypi",
+            "rubygems",
+        ];
+        assert_eq!(names, roots);
+        assert_eq!(
+            reports["npm in web"]["proposals"][0]["delivery"]["status"],
+            "opened"
+        );
+        assert_eq!(reports["go in svc"]["status"], "skipped");
+        assert_eq!(reports["go in svc"]["reason"], "this one has no tests");
         Ok(())
     }
 
