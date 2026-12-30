@@ -1,5 +1,7 @@
 //! Provision one fixed, public adapter over an existing trusted SSH route.
 //! The peer never receives pool data, provider settings or sign-in material.
+mod checkpoint;
+
 use crate::{
     fleet,
     spec::{Pool, digest, hash, ssh_alias},
@@ -8,7 +10,11 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fmt::Write, fs, path::Path};
+use std::{
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
 
 const SETUP: &str = include_str!("../adapters/peer_setup.py");
 const WORKER: &[u8] = include_bytes!("../adapters/worker.py");
@@ -100,7 +106,7 @@ const PREVIOUS_FENCES: &[&str] = &[
 #[derive(clap::Args, Default)]
 pub struct Options {
     /// One enabled SSH alias. By default only list local route metadata.
-    #[arg(long)]
+    #[arg(long, default_value = "", required_unless_present = "checkpoint")]
     host: String,
     /// Inspect the standard worker on the peer without running it.
     #[arg(long, conflicts_with = "install")]
@@ -114,6 +120,15 @@ pub struct Options {
     /// Refuse a changed pool before connecting.
     #[arg(long)]
     expect_pool: Option<String>,
+    /// Write the allowlisted queue checkpoint for a standby. Offline.
+    #[arg(
+        long,
+        conflicts_with_all = ["host", "check", "install", "expect", "expect_pool"]
+    )]
+    checkpoint: bool,
+    /// Parse a checkpoint file and reject unknown versions or fields.
+    #[arg(long, requires = "checkpoint")]
+    read_checkpoint: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -411,6 +426,12 @@ fn process(
 }
 
 pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Value> {
+    if opts.checkpoint {
+        if let Some(file) = opts.read_checkpoint.as_deref() {
+            return checkpoint::read_file(file);
+        }
+        return checkpoint::export(state);
+    }
     process(pool, path, state, &opts, |report, install| {
         remote(pool, report, install)
     })

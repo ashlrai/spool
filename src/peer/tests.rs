@@ -17,6 +17,7 @@ fn fixture() -> Result<(TempDir, Pool, Options)> {
         install: false,
         expect: None,
         expect_pool: Some(hash(&pool)?),
+        ..Default::default()
     };
     Ok((temp, pool, options))
 }
