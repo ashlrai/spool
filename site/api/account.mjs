@@ -44,6 +44,46 @@ function includedOf(plan) {
   return Number.isInteger(plan.quotas?.factories) ? { linked_repos: plan.quotas.factories } : {}
 }
 
+// Match adapters/cloud_onboarding_state.py. The API stores no repository installation, so that step is left out.
+const STARTED = new Set(['running', 'done', 'verified'])
+
+// A stored checkpoint that cannot be read counts as no started job.
+function jobStarted(body) {
+  try {
+    const checkpoint = JSON.parse(body)
+    if (!checkpoint || typeof checkpoint !== 'object') return false
+    if (Array.isArray(checkpoint.runs) && checkpoint.runs.length) return true
+    return Array.isArray(checkpoint.jobs) && checkpoint.jobs.some(job => STARTED.has(job?.status))
+  } catch { return false }
+}
+
+async function onboardingState(store, userId, entitlement, factories, hosted) {
+  const completed = ['sign_in']
+  if (entitlement.status !== 'active' && entitlement.status !== 'trialing' || !hosted) {
+    const waiting = entitlement.status === 'incomplete'
+    return {
+      completed,
+      next: waiting ? 'waiting_for_payment' : 'choose_plan',
+      explanation: waiting
+        ? 'Your payment is not confirmed yet. This usually takes a minute, and you need not pay again.'
+        : 'Choose a plan with a hosted factory. It keeps working when your computer is off.',
+    }
+  }
+  completed.push('choose_plan')
+  if (!factories.length) return {
+    completed, next: 'create_factory',
+    explanation: 'Create a hosted factory, or link the one on your computer. You need no computer for a hosted one.',
+  }
+  completed.push('create_factory')
+  const rows = await Promise.all(factories.map(({ factory_id }) => store.checkpointOf(userId, factory_id)))
+  if (!rows.some(row => row && jobStarted(row.body))) return {
+    completed, next: 'start_job',
+    explanation: 'Start your first job. It runs in the cloud, so you need no computer of your own.',
+  }
+  completed.push('start_job')
+  return { completed, next: 'complete', explanation: 'Your first job is on its way.' }
+}
+
 export function handler(options = {}) {
   return async function GET(request) {
     const ctx = runtime(options)
@@ -63,6 +103,9 @@ export function handler(options = {}) {
     const config = options.pricing ?? rawConfig({ env: ctx.env, read: options.read })
     const byId = new Map((config?.plans ?? []).map(item => [item.id, item]))
     const billed = Boolean(config?.byo_compute_billed)
+    // The catalog flag wins; without a catalog the adapter rule holds: every plan but local hosts one.
+    const hosted = byId.get(entitlement.planId)?.hosted_factory ?? plan?.hosted_factory
+      ?? (entitlement.planId != null && entitlement.planId !== 'local')
     return json({
       user: { login: current.user.login, name: current.user.name },
       csrf: current.session.csrf,
@@ -91,6 +134,7 @@ export function handler(options = {}) {
       byo_compute_billed: billed,
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
+      onboarding: await onboardingState(ctx.store, current.user.user_id, entitlement, factories, hosted),
     })
   }
 }
