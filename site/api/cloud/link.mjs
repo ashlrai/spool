@@ -16,6 +16,19 @@ async function factoryLimit(store, userId) {
   return Number.isSafeInteger(plan?.factory_limit) && plan.factory_limit >= 0 ? plan.factory_limit : null
 }
 
+export const GET = route('GET', async ({user, store}) => {
+  const [rows, limit] = await Promise.all([store.factories(user.user_id), factoryLimit(store, user.user_id)])
+  const factories = rows
+    .map(({factory_id, pool_sha256}) => ({factory_id, pool_sha256}))
+    .sort((a, b) => a.factory_id < b.factory_id ? -1 : a.factory_id > b.factory_id ? 1 : 0)
+  return json({
+    factories,
+    linked_factories: factories.length,
+    factory_limit: limit,
+    remaining_factories: limit === null ? null : Math.max(0, limit - factories.length),
+  })
+})
+
 export const POST = route('POST', async ({user, store, body}) => {
   if (!body.factory_id || !body.pool_sha256) return json({error: 'missing'}, 400)
   if (typeof body.factory_id !== 'string' || !plain.test(body.factory_id)) return json({error: 'factory_id'}, 400)
