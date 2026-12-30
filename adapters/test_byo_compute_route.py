@@ -77,7 +77,8 @@ class ComputeRouteTests(unittest.TestCase):
         resources = [resource("z", "subscription", remaining_units=0.3, free_slots=3),
                      resource("a", "subscription")]
         jobs = [job("large", estimated_units=6), job("first", estimated_units=0.1),
-                job("second", estimated_units=0.2), job("third"), job("fourth")]
+                job("second", estimated_units=0.2), job("third", estimated_units=0.1),
+                job("fourth", estimated_units=0.1)]
         self.assertEqual(self.route(resources, jobs), {
             "assignments": [
                 {"job": "first", "resource": "z", "billable": False},
