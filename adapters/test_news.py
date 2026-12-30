@@ -1957,6 +1957,10 @@ class NewsTests(unittest.TestCase):
                     self.assertNotIn(entry["title"], entry["text"])
                     self.assertNotIn("://", entry["text"])
 
+    def test_antigravity_reads_the_same_cli_entries_with_crlf(self):
+        page = LAYOUTS["antigravity"][2]
+        self.assertEqual(self.read("antigravity", page.replace("\n", "\r\n")), self.read("antigravity", page))
+
     def test_a_label_that_moves_to_the_next_version_does_not_make_an_entry_new(self):
         page = LAYOUTS["antigravity"][2]
         before, after = self.read("antigravity", page), self.read("antigravity", page.replace("Latest\n\n", ""))
