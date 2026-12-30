@@ -1471,6 +1471,26 @@ class Dashboard(unittest.TestCase):
                 os.dup2(saved, fd)
                 os.close(saved)
 
+    def test_discard_output_preserves_text_buffered_before_entering(self):
+        for fd, current, original in ((1, "stdout", "__stdout__"), (2, "stderr", "__stderr__")):
+            saved = os.dup(fd)
+            try:
+                with self.subTest(stream=current), tempfile.TemporaryFile() as target:
+                    os.dup2(target.fileno(), fd)
+                    with open(fd, "w", closefd=False) as stream, \
+                            mock.patch.object(D["sys"], current, stream), \
+                            mock.patch.object(D["sys"], original, stream):
+                        getattr(D["sys"], current).write("before ")
+                        with D["discard_output"]():
+                            getattr(D["sys"], current).write("during ")
+                            getattr(D["sys"], original).write("secret ")
+                        getattr(D["sys"], current).write("after")
+                    target.seek(0)
+                    self.assertEqual(target.read(), b"before after")
+            finally:
+                os.dup2(saved, fd)
+                os.close(saved)
+
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:
