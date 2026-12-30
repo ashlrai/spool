@@ -222,6 +222,9 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
         self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
         self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
+        self.assertIn(
+            "For person_at_work, retry after 5 minutes without keyboard or pointer input.", text
+        )
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
@@ -461,6 +464,13 @@ class UpkeepTests(unittest.TestCase):
         with patch.object(u, "signed"), patch.object(u, "probed", return_value="1.0.116"):
             found = u.discover("grok", self.root)
         self.assertEqual((found.current, found.manager), ("1.0.116", "native"))
+        with (
+            patch.object(u, "process_images", return_value=[binary.name]),
+            self.assertRaisesRegex(u.Refusal, "process_running"),
+        ):
+            u.ensure_stopped(found, self.root)
+        with patch.object(u, "process_images", return_value=[str(self.root / binary.name)]):
+            u.ensure_stopped(found, self.root)
 
     @unittest.skipIf(os.name == "nt", "POSIX native binaries")
     def test_lms_commit_only_version_says_how_to_update(self):
@@ -1020,6 +1030,12 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
             u.feed_version("devin-desktop", b'<rss version="2.0"><channel/></rss>')
 
+    def test_unreadable_xml_feed_encodings_are_invalid_metadata(self):
+        for encoding in ("PRIVATE", "utf-32"):
+            raw = f'<?xml version="1.0" encoding="{encoding}"?><rss><item version="1.2.0"/></rss>'
+            with self.subTest(encoding=encoding), self.assertRaisesRegex(u.Refusal, "invalid_metadata"):
+                u.feed_version("devin-desktop", raw.encode())
+
     def test_feed_version_accepts_a_utf8_byte_order_mark(self):
         for raw in (
             b'<rss><item version="1.2.0"/></rss>',
@@ -1276,7 +1292,11 @@ class UpkeepTests(unittest.TestCase):
             return stat(path, *args, **kwargs)
 
         with patch.object(Path, "glob", return_value=apps), patch.object(Path, "stat", counted):
-            self.assertEqual(u.downloaded(install), ("1.261221", 1040))
+            with patch.object(u, "number", wraps=u.number) as convert:
+                self.assertEqual(u.downloaded(install), ("1.261221", 1040))
+            self.assertCountEqual(
+                [call.args[0] for call in convert.call_args_list], [f"1.{261200 + i}" for i in range(22)]
+            )
             self.assertEqual(calls, [marks[-1]])
             calls.clear()
             missing = marks[-1]
@@ -1830,22 +1850,98 @@ class UpkeepTests(unittest.TestCase):
             "removed": 0,
             "remove": [],
         }
-        for rev in ("11.19.1", "10.1.0"):
+        for rev in ("11.19.1", "12.2.3", "10.1.0"):
             (npm / "package.json").write_text(
                 json.dumps({"name": "npm", "version": rev, "bin": {"npm": "bin/npm-cli.js"}})
             )
             preview = b"change @openai/codex 0.172.0 => 0.179.0\n"
             with patch.object(u, "command", return_value=preview + json.dumps(plan).encode()) as cli:
-                if rev == "11.19.1":
+                if rev != "10.1.0":
                     argv, _ = u.prepare(install, "0.179.0", self.root)
                     self.assertEqual(argv[:2], [self.brew / "bin/node", npm / "bin/npm-cli.js"])
                     self.assertIn("--ignore-scripts", argv)
                     self.assertIn("@openai/codex@0.179.0", argv)
                     self.assertEqual(cli.call_args.args[0], [*argv, "--dry-run"])
                 else:
-                    with self.assertRaises(u.Refusal):
+                    with self.assertRaisesRegex(u.Refusal, "npm_too_old"):
                         u.prepare(install, "0.179.0", self.root)
                     cli.assert_not_called()
+
+    def npm_folder(self, prefix, package, tool, script, rev):
+        """As npm leaves a program: its files below lib, and a link to it in bin."""
+        base = prefix / "lib/node_modules" / package
+        (base / script).parent.mkdir(parents=True)
+        (base / script).touch(mode=0o755)
+        (base / "package.json").write_text(json.dumps({"name": package, "version": rev, "bin": {tool: script}}))
+        (prefix / "bin").mkdir(exist_ok=True)
+        (prefix / "bin" / tool).symlink_to(base / script)
+        return base
+
+    @unittest.skipIf(os.name == "nt", "POSIX npm layout")
+    def test_what_npm_put_in_a_folder_of_ones_own_is_updated_there(self):
+        nvm, chosen = self.home / ".nvm/versions/node/v26.15.1", self.home / ".npm-global"
+        for prefix in (nvm, chosen):
+            self.npm_folder(prefix, "@openai/codex", "codex", "bin/codex.js", "0.172.0")
+        npm = self.npm_folder(nvm, "npm", "npm", "bin/npm-cli.js", "11.21.3")
+        (nvm / "bin/node").touch()
+        # fnm puts a link to the folder in PATH, another one for each terminal.
+        shell = self.root / "run/123"
+        shell.parent.mkdir()
+        shell.symlink_to(nvm)
+        for first, prefix in ((nvm, nvm), (chosen, chosen), (shell, nvm)):
+            path = os.pathsep.join(map(str, (first / "bin", nvm / "bin")))
+            package = {"name": "@openai/codex", "path": str(prefix / "lib/node_modules/@openai/codex")}
+            change = {"from": dict(package, version="0.172.0"), "to": dict(package, version="0.179.0")}
+            plan = {"change": [change], "changed": 1, "add": [], "added": 0, "remove": [], "removed": 0}
+            with (
+                self.subTest(first.name),
+                patch.dict(os.environ, {"PATH": path}),
+                patch.object(u, "command", return_value=json.dumps(plan).encode()) as cli,
+            ):
+                install = u.discover("codex", self.root)
+                self.assertEqual((install.manager, install.current), ("npm", "0.172.0"))
+                self.assertEqual((install.prefix, install.path), (prefix, prefix / "bin/codex"))
+                cli.assert_not_called()
+                argv, _ = u.prepare(install, "0.179.0", self.root)
+                # A prefix that somebody chose has no npm. So the one that they use fills it.
+                self.assertEqual(argv[:2], [nvm / "bin/node", npm / "bin/npm-cli.js"])
+                self.assertEqual(argv[argv.index("--prefix") + 1], prefix)
+                cli.return_value = b"codex-cli 0.172.0"
+                u.verify(install, self.root)
+                asked = cli.call_args.args[0]
+                script = prefix / "lib/node_modules/@openai/codex/bin/codex.js"
+                own = [nvm / "bin/codex"]
+                self.assertEqual(asked[:-1], own if prefix == nvm else [nvm / "bin/node", script])
+
+    @unittest.skipIf(os.name == "nt", "POSIX npm layout")
+    def test_only_npm_makes_a_program_at_home_one_that_spool_updates(self):
+        apart = self.root / "apart"
+        self.npm_folder(apart, "@openai/codex", "codex", "bin/codex.js", "0.172.0")
+        project = self.home / "project"
+        base = self.npm_folder(project, "@openai/codex", "codex", "bin/codex.js", "0.172.0")
+        (project / "node_modules/.bin").mkdir(parents=True)
+        (project / "node_modules/.bin/codex").symlink_to(base / "bin/codex.js")
+        scripts, other = self.home / "bin", self.home / "other"
+        scripts.mkdir()
+        (scripts / "codex").write_text("#!/bin/sh\n")
+        self.npm_folder(other, "codex", "codex", "bin/codex.js", "0.172.0")
+        version = self.home / ".local/share/mise/installs/npm-openai-codex/0.172.0"
+        self.npm_folder(version, "@openai/codex", "codex", "bin/codex.js", "0.172.0")
+        for exe, why in (
+            (apart / "bin", "unrecognized_path"),
+            (project / "node_modules/.bin", "unrecognized_path"),
+            (scripts, "unrecognized_path"),
+            (other / "bin", "unrecognized_path"),
+            (version / "bin", "managed_installation"),
+        ):
+            with (
+                self.subTest(exe),
+                patch("shutil.which", return_value=str(exe / "codex")),
+                patch.object(u, "command") as execute,
+                self.assertRaisesRegex(u.Refusal, why),
+            ):
+                u.discover("codex", self.root)
+            execute.assert_not_called()
 
     @unittest.skipIf(os.name == "nt", "POSIX npm layout")
     @patch.object(u, "PLATFORM", "linux")

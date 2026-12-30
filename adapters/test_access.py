@@ -133,6 +133,16 @@ class Readiness(unittest.TestCase):
         for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
             self.assertEqual(access.classify("claude", 0, said % unknown), IN)
 
+    def test_claude_checks_the_login_method_when_present(self):
+        def classify(method):
+            text = json.dumps({"loggedIn": True, "authMethod": method})
+            return access.classify("claude", 0, text)
+
+        self.assertEqual(classify("PRIVATE"), IN)
+        for method in (None, False, 1, [], {}, "", " \t", ".", " NONE ", "PRIVATE\nPRIVATE"):
+            with self.assertRaises(access.Unavailable):
+                classify(method)
+
     def test_sign_in_details_cannot_be_blank(self):
         for tool, text in [
             ("codex", "Logged in using  "),
@@ -326,6 +336,11 @@ class Readiness(unittest.TestCase):
         with patch.object(access.re, "match", side_effect=match):
             self.assertTrue(access.advertised("\n".join(lines), "codex", "login"))
         self.assertEqual(len(matches), 0)
+
+    def test_an_indented_heading_ends_the_command_list(self):
+        for line, expected in (("help  Show help for:", True), ("Examples:", False), ("More examples:", False)):
+            text = f"Usage: grok\nCommands:\n  {line}\n    models  List models"
+            self.assertEqual(access.advertised(text, "grok", "models"), expected)
 
     def test_advertised_matches_command_names_literally(self):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
@@ -701,6 +716,24 @@ class Readiness(unittest.TestCase):
             entries = access.path_listings(["codex", "claude"])
             self.assertEqual(entries(self.root), {"codex", "claude"})
         self.assertEqual(len(seen), 2)
+
+    def test_empty_path_listings_skip_program_and_shim_lookups(self):
+        checked = []
+
+        class Listing(set):
+            def __contains__(self, name):
+                checked.append(name)
+                return super().__contains__(name)
+
+        def entries(parent):
+            return None if parent == self.root else Listing()
+
+        folders = [self.root / f"folder{i}" for i in range(10)]
+        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", [*folders, self.root]), \
+                patch.object(access.PATH_LISTINGS, "current", entries, create=True):
+            exe = self.stub("codex")
+            self.assertEqual(access.executable("codex"), exe)
+        self.assertEqual(len(checked), 0)
 
     def test_unlisted_programs_need_no_candidate_paths(self):
         entries = access.path_listings()
@@ -1147,6 +1180,19 @@ class Readiness(unittest.TestCase):
                 (0, "Logged in using ChatGPT"),
             )
 
+    def test_missing_stdout_stops_before_checking_programs(self):
+        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
+        for args, kind in (([], "report"), (["--help"], "usage")):
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", [access.__file__, *args]), \
+                    patch.object(sys, "stdout", None), patch.object(sys, "stderr", stderr), \
+                    patch.dict(os.environ, PATH=str(self.root)), patch.object(os, "scandir") as scan:
+                with self.assertRaises(SystemExit) as ended:
+                    exec(source, {"__name__": "__main__"})
+            self.assertEqual(ended.exception.code, 1)
+            self.assertIn(f"could not write its {kind}: standard output is closed.", stderr.getvalue())
+            scan.assert_not_called()
+
     def test_a_closed_report_pipe_says_the_report_could_not_be_written(self):
         class Closed(io.StringIO):
             def flush(self):
@@ -1235,6 +1281,17 @@ class Readiness(unittest.TestCase):
             self.assertIn(name.encode("ascii"), proc.stderr)
         self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
+
+    def test_program_paths_explain_how_to_check_a_program_by_name(self):
+        for path in ("/PRIVATE/bin/codex", r"C:\PRIVATE\codex.exe"):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "claude", path],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"argument 2 looks like a path", proc.stderr)
+            self.assertIn(b"Add the program's folder to PATH using an absolute path", proc.stderr)
+            self.assertIn(b"Pass only the program name, such as codex", proc.stderr)
+            self.assertNotIn(b"PRIVATE", proc.stderr)
 
     def test_help_with_a_program_name_explains_how_to_run_them_separately(self):
         for args in (("-h", "codex"), ("codex", "--help")):

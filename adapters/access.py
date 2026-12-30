@@ -124,6 +124,8 @@ def executable(name):
     shims = (name + ".cmd", name + ".bat") if WINDOWS else ()
     for parent in SEARCH:
         listed = entries(parent) if entries else None
+        if listed is not None and not listed:
+            continue
         if listed is None or program in listed:
             candidate = parent / program
             # Path.is_file can raise on an unreadable PATH entry and end the search.
@@ -286,7 +288,10 @@ def classify(tool, code, text):
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and data.get("loggedIn") is signed_in)
-        require(not signed_in or data.get("authMethod") != "none")
+        if signed_in and "authMethod" in data:
+            method = data["authMethod"]
+            require(isinstance(method, str) and re.fullmatch(detail, method))
+            require(method.strip().casefold() != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
         warnings = rf"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
@@ -351,8 +356,11 @@ def advertised(text, usage, name):
         heading += "|setup:"
     if agy_root:
         heading += "|available subcommands:"
+    # Two spaces introduce a command description, which can also end in a colon.
+    next_heading = r"[ \t]+\S+(?: \S+)*:[ \t]*$"
     return bool(re.search(
-        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        rf"(?im)^(?:{heading})(?:\n(?!{next_heading})(?:[^\S\n].*)?)*\n"
+        rf"[ \t]{{1,6}}(?-i:{re.escape(name)})(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
     ))
 
@@ -422,13 +430,17 @@ if __name__ == "__main__":
         with suppress(OSError):
             print(f"access.py could not write its {kind}: standard output is closed. "
                   "Retry without the pipe or redirect output to a file.", file=sys.stderr)
-        with suppress(OSError):
-            sys.stdout.close()
+        if sys.stdout is not None:
+            with suppress(OSError):
+                sys.stdout.close()
         raise SystemExit(1)
 
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    # With stdout closed at startup, print silently discards its output.
+    if sys.stdout is None and (helping or invalid is None):
+        closed_pipe("usage" if helping else "report")
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
@@ -443,6 +455,10 @@ if __name__ == "__main__":
             if sys.argv[invalid] in help_flags:
                 print(f"No programs were checked because argument {invalid} is a help flag. "
                       "Use -h or --help alone, or remove the flag to check programs.", file=sys.stderr)
+            elif re.search(r"[\\/]", sys.argv[invalid]):
+                print(f"No programs were checked because argument {invalid} looks like a path. "
+                      "Add the program's folder to PATH using an absolute path. "
+                      "Pass only the program name, such as codex.", file=sys.stderr)
             else:
                 print(f"No programs were checked because argument {invalid} is not a valid program name. "
                       "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.",

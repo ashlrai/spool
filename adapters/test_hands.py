@@ -13,7 +13,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, Steps
+from worker import COUNTS, Steps, filled
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -352,6 +352,21 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(spent.scans, 1)
         self.assertEqual(steps.used(), [dict(model="m[1m]", input=100, fast=True)])
 
+    def test_the_trace_stops_sizing_usage_at_the_first_row_that_does_not_fit(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        for n in range(200):
+            steps.record(n, dict(model=f"m{n:03d}", input=n % 10, cached=3, written=1, output=2, thinking=1, fast=True))
+        rows = steps.used()
+        with patch("worker.json.dumps", wraps=json.dumps) as dumps:
+            steps.flush()
+        self.assertEqual(dumps.call_count, 11)
+        self.assertEqual(lines, [dict(used=rows[:10])])
+        self.assertEqual(len(json.dumps(lines[0]["used"])), 1000)
+        self.assertEqual(steps.said, rows)
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
@@ -369,6 +384,23 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(used.call_count, 2)
         self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
         self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
+
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_acp_counts_tokens_with_and_without_a_trace(self):
+        agent = """
+import json, pathlib
+for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="end_turn")):
+    request = json.loads(input())
+    if request["method"] == "session/prompt":
+        pathlib.Path("new.py").write_text("x")
+        update = dict(sessionUpdate="usage_update", usage=dict(inputTokens=5, outputTokens=2))
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"""
+        for trace in ("0", "1"):
+            with self.subTest(trace):
+                code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
+                self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
 
     def test_the_trace_counts_tokens_without_a_final_newline(self):
         done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
@@ -706,6 +738,10 @@ pathlib.Path('new.py').write_text('x')
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, "--shell needs --project with Claude Code or Codex\n"))
 
+    def test_an_empty_argument_keeps_the_option_before_it(self):
+        program = ["agent", "--prefix", "", "--model", "{model}", "--effort", "{effort}"]
+        self.assertEqual(filled(program, model="m"), ["agent", "--prefix", "", "--model", "m"])
+
     def test_project_subagents_are_disabled_only_when_requested(self):
         flags = {
             "claude": ["--disallowedTools", "Agent", "Task"],
@@ -739,6 +775,12 @@ pathlib.Path('new.py').write_text('x')
         done = self.start("pass", options=("--at=--all",))
         why = "--at needs a commit or branch without a leading dash\n"
         self.assertEqual((done.returncode, done.stderr), (1, why))
+        self.assertIsNone(self.seen)
+
+    def test_at_reports_a_missing_commit_before_the_agent_starts(self):
+        done = self.start("pass", options=("--at", "HEAD~1"))
+        self.assertEqual((done.returncode, done.stderr), (68, "Git could not resolve --at to a commit in --project\n"))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
         self.assertIsNone(self.seen)
 
     def test_a_project_probe_rejects_a_range_of_commits(self):

@@ -89,9 +89,11 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["cloud"])
 
     def test_flagless_codex_exec_help_still_proves_local_execution(self):
-        row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
-            ("exec", "--help"): "Usage: codex exec <prompt>\n",
-        })
+        with patch.object(cloud.re, "findall", wraps=cloud.re.findall) as findall:
+            row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
+                ("exec", "--help"): "Usage: codex exec <prompt>\n",
+            })
+        findall.assert_not_called()
         self.assertTrue(row["local"])
         self.assertEqual(row["evidence"], ["codex_exec"])
         self.assertIn(("exec", "--help"), self.calls)
@@ -249,6 +251,8 @@ class InventoryTests(unittest.TestCase):
         top = "Commands:\n  sessions  List sessions\nOptions:\n  -p, --single [prompt]\n"
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
                               ("grok 2.0.0", top + "          cloud send is available elsewhere"),
+                              ("grok 2.0.0", top + "Unsupported Commands:\n  cloud  Not available"),
+                              ("grok 2.0.0", top + "Removed Subcommands:\n  cloud  No longer supported"),
                               ("grok 2.0.0", "Commands:\n  cloud-beta  Other\nOptions:\n  -p, --single")]:
             row = self.inspect("grok", text, version=version)
             self.assertTrue(row["local"])
@@ -342,6 +346,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],"1")
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
+
+    def test_run_skips_claude_if_the_profile_disappears(self):
+        profile = self.root / ".claude"
+        profile.rmdir()
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(FileNotFoundError):
+                cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5, profile=profile)
 
     def test_run_rejects_profiles_that_resolve_to_network_paths(self):
         with patch.object(Path, "resolve", return_value=Path("//evil/share/.claude")), \
@@ -600,6 +611,15 @@ class InventoryTests(unittest.TestCase):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_unavailable_stdout_skips_cli_probes(self):
+        background = Mock()
+        runtime = {"READY": True, "WINDOWS": cloud.WINDOWS, "background": background}
+        for stdout in (None, Mock(closed=True)):
+            with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout):
+                with self.assertRaisesRegex(SystemExit, "open stdout"):
+                    runpy.run_path(cloud.__file__, init_globals=runtime, run_name="__main__")
+        background.assert_not_called()
+
     def test_missing_stdout_reports_the_interrupted_write(self):
         with patch.object(sys, "stdout", None):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
@@ -771,6 +791,15 @@ class InventoryTests(unittest.TestCase):
                     patch.object(Path, "is_file", lambda file: file == app):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
+
+    def test_nested_usage_accepts_spaces_and_tabs_between_commands(self):
+        _, commands = cloud.help_fields(
+            "Usage: devin  cloud\tdrs [OPTIONS]\nCommands:\n  blueprint-list  List blueprints",
+            "devin cloud drs",
+        )
+        self.assertEqual(commands, {"blueprint-list"})
+        with self.assertRaises(cloud.Invalid):
+            cloud.help_fields("Usage: devin cloud\ndrs [OPTIONS]", "devin cloud drs")
 
     def test_windows_usage_line_with_extension_is_parsed(self):
         with patch.object(cloud, "WINDOWS", True):
