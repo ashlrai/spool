@@ -167,6 +167,8 @@ places of an account are its `slots`. A place that stands idle has one reason:
 | `paused`, `other` | The queue was paused, or Spool knows no reason |
 
 One waiting job is missing at one place only, however many could have taken it.
+`spool status` says how much of the last day the places stood idle, and the reason that
+took most of it.
 
 Both begin with the version that writes them down, in `queue/arrived.jsonl` and
 `queue/places.json`. Nothing of it leaves this computer.

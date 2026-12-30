@@ -148,7 +148,7 @@ export function exampleFactory(){
   queue.all_counts={...queue.counts}
   queue.last_verified_at=Math.max(...jobs.filter(j=>j.status==='verified').map(j=>j.updated_at))
   queue.units=jobs.reduce((total,j)=>total+j.units,0)
-  return {snapshot,activity,patch:{patch},keys:{keys:[],accounts:[]},history:{unreadable:0,turns:[]},outside:{on:false,sessions:[]}}
+  return {snapshot,activity,patch:{patch},keys:{keys:[],accounts:[]},history:{unreadable:0,turns:[]},outside:{on:false,sessions:[]},improve:null}
 }
 
 // Wait until the production UI and its logos are present. No scripts change

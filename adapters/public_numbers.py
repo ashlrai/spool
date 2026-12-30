@@ -194,7 +194,7 @@ def steps(ref, agents):
             if len(parents) < 2:
                 who = {agents.signed(one) for one in [author, *thanked.split("\1")]} | {
                     agents.worker(one) for one in workers.split("\1") if one}
-                brought.append({"written": int(written), "loop": name in loop, "agents": who - {None}})
+                brought.append({"commit": name, "written": int(written), "loop": name in loop, "agents": who - {None}})
         yield {"commit": step, "landed": landed, "merge": len(commits[step][0]) > 1, "changes": brought}
 
 
@@ -434,6 +434,35 @@ def red_main(issues, start, now):
     return {"kind": "repair_main_issues", "issues": kept, "days": days}
 
 
+def first_released(releases):
+    """When each commit first came out in a published release that is no prerelease."""
+    out = sorted((seconds(one["published_at"]), one["tag_name"]) for one in releases if not one["draft"] and not one["prerelease"])
+    if not out:
+        return {}
+    tags = git("rev-parse", *(f"refs/tags/{tag}^{{commit}}" for _, tag in out)).split()
+    parents = {name: more for name, *more in map(str.split, git("rev-list", "--parents", *tags).splitlines())}
+    first = {}
+    for (at, _), tag in zip(out, tags):
+        todo = [tag]
+        while todo:
+            name = todo.pop()
+            if name not in first:
+                first[name] = at
+                todo += parents[name]
+    return first
+
+
+def release_wait(releases, changes):
+    """How long half of the released changes waited for it at most, and how many still wait."""
+    try:
+        first = first_released(releases)
+    except Stop:  # A tag is not in this clone, so nobody can tell what that release had.
+        return {"minutes_to_release": None, "changes_not_released": None}
+    # A release can be made from a branch that lands later.
+    waited = [max(0, first[change["commit"]] - change["landed"]) for change in changes if change["commit"] in first]
+    return {"minutes_to_release": round(median(waited) / 60) if waited else None, "changes_not_released": len(changes) - len(waited)}
+
+
 def count(repo, options, agents, now):
     if git("rev-parse", "--is-shallow-repository") == "true":
         raise Stop("this clone has only the newest commits. Run git fetch --unshallow first")
@@ -473,6 +502,7 @@ def count(repo, options, agents, now):
         "last_7_days": {"changes": len(landed) - bisect_right(landed, now - 7 * DAY), "verified": len(sound) - bisect_right(sound, now - 7 * DAY)},
         "merges": sum(step["merge"] for step in line), "verified_merges": sum(step["commit"] in rows for step in line),
         "required_checks": sorted(required), "minutes_to_land": round(median(waited) / 60) if waited else None,
+        **release_wait(releases, changes),
         "releases": sum(not one["draft"] for one in releases), "stars": stars,
         "agents": [agents.told(*row) for row in makers.most_common()],
         "people": people, "people_without_account": others, "lent": lenders(rows, line, agents),
