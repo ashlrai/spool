@@ -1796,10 +1796,11 @@ def common(event):
         elif method == "turn/completed":
             yield ended(told["terminal"] == "completed", told.get("error"))
     elif kind == "message_end" and event["message"]["role"] == "assistant":
-        message, now = event["message"], event["message"]["usage"]
+        message, now = event["message"], event["message"].get("usage")
         yield said(model=message.get("model"), type="text", text="".join(b["text"] for b in message["content"] if b["type"] == "text"))
-        yield used(message["timestamp"], message.get("model"), input_tokens=now["input"], cache_read_input_tokens=now["cacheRead"],
-                   cache_creation_input_tokens=now["cacheWrite"], output_tokens=now["output"], thinking_tokens=now.get("reasoning"))
+        if isinstance(now, dict):
+            yield used(message["timestamp"], message.get("model"), input_tokens=now.get("input"), cache_read_input_tokens=now.get("cacheRead"),
+                       cache_creation_input_tokens=now.get("cacheWrite"), output_tokens=now.get("output"), thinking_tokens=now.get("reasoning"))
         yield ended(message["stopReason"] == "stop")
     elif kind == "tool_execution_start":
         yield called(event["toolCallId"], event["toolName"], event["args"])

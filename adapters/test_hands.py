@@ -523,6 +523,18 @@ sys.exit(1)
         self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
         self.assertEqual(self.work(do + "; 'FAIL'", "codex")[0], 68)
 
+    def test_pi_can_finish_without_all_its_token_counts(self):
+        def finish(**more):
+            message = dict(role="assistant", timestamp=1, content=[dict(type="text", text="Done")], **more)
+            line = json.dumps(dict(type="message_end", message=message))
+            return self.work(f"pathlib.Path('new.py').write_text('x'); print({line!r}); sys.exit()")
+
+        reply = dict(brief="Done", edits={"new.py": "x"})
+        self.assertEqual(finish(stopReason="stop"), (0, reply))
+        self.assertEqual(finish(stopReason="stop", usage="unknown"), (0, reply))
+        self.assertEqual(finish(stopReason="stop", usage=dict(input=5, output=2)), (0, dict(reply, tokens=7)))
+        self.assertEqual(finish(stopReason="error")[0], 68)
+
     def test_a_list_of_messages_can_start_with_whitespace(self):
         do = """
 messages = [dict(role="assistant", content="First"), dict(role="user", content=said), dict(role="assistant", content="Last")]
