@@ -1,5 +1,6 @@
 """Exercise the standby command with a simulated clock and no running coordinators."""
 
+from decimal import Decimal
 import json
 from pathlib import Path
 import subprocess
@@ -57,6 +58,16 @@ class StandbyHeartbeatTests(unittest.TestCase):
                 self.assertEqual(result["last_heartbeat_at"], at)
                 if status == "suspect":
                     self.assertIsNone(result["recommendation"])
+
+    def test_report_keeps_the_timestamp_used_for_the_decision(self):
+        raw = (b'{"now":2000000020,"primary":"a","standby":"b","epoch":7,'
+               b'"heartbeats":[{"host":"a","epoch":7,"seq":1,"at":2000000000.000000001}]}')
+        result = self.invoke(raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout, parse_float=Decimal)
+        self.assertEqual(report["last_heartbeat_at"], Decimal("2000000000.000000001"))
+        self.assertEqual(report["status"], "suspect")
+        self.assertIsNone(report["recommendation"])
 
     def test_replays_and_other_coordinators_cannot_hide_an_outage(self):
         result = self.report(beat(4, 80), beat(4, 99), beat(3, 100),

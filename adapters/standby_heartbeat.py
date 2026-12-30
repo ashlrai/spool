@@ -7,10 +7,9 @@ Read one JSON object from standard input, with heartbeats in arrival order.
      "heartbeats": [{"host": "a", "epoch": 7, "seq": 4, "at": 80}]}
 
 Host names are nonempty strings without surrounding spaces. The primary
-and standby must differ.
-Times are nonnegative seconds on the same clock. Epochs and sequence
-numbers are nonnegative integers. Sequence numbers must increase and
-times may stay the same or increase.
+and standby must differ. Times are nonnegative seconds on the same clock.
+Epochs and sequence numbers are nonnegative integers. Sequence numbers
+must increase and times may stay the same or increase.
 
 Only the primary's current epoch counts. The JSON report lists future
 heartbeats by zero-based input index in `invalid`. Without an accepted
@@ -41,7 +40,8 @@ def finite_number(text):
 
 
 def host(value, field):
-    if not isinstance(value, str) or not value or not value.isprintable() or value != value.strip():
+    if (not isinstance(value, str) or not value or not value.isprintable()
+            or value != value.strip()):
         raise ValueError(f"{field} must be a nonempty host name without surrounding spaces")
     return value
 
@@ -105,12 +105,22 @@ def report(data):
                 recommendation=recommendation, advisory=True)
 
 
+def encode(result):
+    encoder = json.JSONEncoder(sort_keys=True, allow_nan=False, separators=(",", ":"))
+    fields = []
+    for key, value in sorted(result.items()):
+        # A finite Decimal is a JSON number. Converting it to float loses
+        # nanoseconds from the timestamp used to decide whether to take over.
+        encoded = str(value) if isinstance(value, Decimal) else encoder.encode(value)
+        fields.append(f"{encoder.encode(key)}:{encoded}")
+    return "{" + ",".join(fields) + "}"
+
+
 def main():
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8"), object_pairs_hook=unique,
                           parse_float=finite_number, parse_constant=finite_number)
-        output = json.dumps(report(data), sort_keys=True, allow_nan=False,
-                            default=float, separators=(",", ":"))
+        output = encode(report(data))
     except (ValueError, ArithmeticError, RecursionError) as error:
         print(f"invalid input: {error}", file=sys.stderr)
         return 2
