@@ -1451,6 +1451,18 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual(report["decoy"]["reached"], "unknown")
         self.assertNotIn("reachability_location", report["decoy"])
 
+    def test_npm_scan_stops_when_each_package_has_a_value_import(self):
+        sources = ["import type T from 'a';\nimport 'b';", "import 'b';", "import 'a';"]
+        for n, source in enumerate(sources + ["require(name);"] * 57):
+            (self.root / f"{n:02d}.ts").write_text(source, encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", "."])
+        with patch.object(news, "js_imports", wraps=news.js_imports) as scan:
+            evidence = news.npm_import_evidence(self.root, ["a", "b"])
+        self.assertEqual(scan.call_count, 3)
+        self.assertEqual(evidence["a"]["reachability_location"], {"file": "02.ts", "line": 1})
+        self.assertNotIn("reachability_type_reference", evidence["a"])
+        self.assertEqual(evidence["b"]["reachability_location"], {"file": "00.ts", "line": 2})
+
     def test_package_reexports_are_import_evidence(self):
         source = ("export { local };\n"
                   "export { value as named } from 'first/subpath';\n"

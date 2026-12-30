@@ -930,7 +930,9 @@ def npm_import_evidence(root, names):
         complete = True
     except (OSError, ValueError):
         tracked, complete = b"", False
-    for raw in tracked.split(b"\0"):
+    # Keep looking after a type reference until we find a value import.
+    pending = len(names)
+    for raw in tracked.split(b"\0"): 
         rel = Path(os.fsdecode(raw))
         if "node_modules" in rel.parts:
             continue
@@ -961,6 +963,10 @@ def npm_import_evidence(root, names):
             line, type_reference = imports[name]
             if name not in found or (found[name]["type_reference"] and not type_reference):
                 found[name] = {"file": filename, "line": line, "type_reference": type_reference}
+                if not type_reference:
+                    pending -= 1
+        if not pending:
+            break
     return {
         name: {"reached": "imported" if name in found else "not imported" if complete else "unknown",
                "reachability_method": NPM_IMPORT_METHOD,
