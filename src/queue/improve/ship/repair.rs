@@ -485,6 +485,7 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let snapshot = Snapshot::frozen(mission, &p.dir, p.pool)?;
     let submission = Submission {

@@ -421,7 +421,7 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
             },
         );
         let staged = tempfile::tempdir_in(&dir)?;
-        materialize(staged.path(), &after)?;
+        snapshot.mission.place(staged.path(), &after)?;
         let dest = dir.join("candidate");
         if dest.try_exists()? {
             ensure!(tree_hash(&dest)? == sha, "candidate drift");
