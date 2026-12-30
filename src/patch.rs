@@ -1,14 +1,14 @@
 //! Export a verified result for review. All Git operations use disposable files.
 use crate::{
-    spec::{MAX, Map, Mission, hash, materialize, read, source_path},
-    store::{Record, past_run, share, tree_hash},
+    spec::{MAX, Map, Mission, digest, hash, materialize, read, source_path},
+    store::{Record, holds, past_run, share, tree_hash},
     transport::{Output, invoke_git},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     io::{IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
@@ -30,7 +30,7 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
     invoke_git(&argv, cwd, input, 15_000, 8 * MAX)
 }
 
-fn room(files: &Map<String>) -> bool {
+pub(crate) fn room(files: &Map<String>) -> bool {
     files.values().map(String::len).sum::<usize>() <= MAX
 }
 
@@ -123,11 +123,25 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
             .is_dir(),
         changed
     );
-    for file in &mission.verify_files {
+    let before = mission.snapshot(base).context(changed)?;
+    // A job that was found pins its own files in the project too, so that nobody works on
+    // old ones. The frozen copy says what they were. Without this, taking one result
+    // would lock away the next one that reads the same file.
+    let live: Option<PathBuf> = read(&base.join("root.json")).ok();
+    let own = |file: &Path| before.get(file.strip_prefix(live.as_ref()?).ok()?.to_str()?);
+    let mut others = mission.clone();
+    let mut verifier = Map::new();
+    others.verify_files.retain(|file| {
+        let Some((path, text)) = file.to_str().zip(own(file)) else {
+            return true;
+        };
+        verifier.insert(path.to_owned(), digest(text.as_bytes()));
+        false
+    });
+    for file in &others.verify_files {
         regular(&base.join(file)).context(changed)?;
     }
-    let before = mission.snapshot(base).context(changed)?;
-    let verifier = mission.verifier(base).context(changed)?;
+    verifier.extend(others.verifier(base).context(changed)?);
     ensure!(hash(&(&mission, &before, &verifier))? == expected, changed);
     Ok((mission, before))
 }
@@ -200,10 +214,7 @@ fn with_verified<T>(
     let result = build(&before, &after)?;
     let changed =
         "verified candidate changed; restore the run's candidate/ or run again with a new --id";
-    ensure!(
-        tree_hash(&dir.join("candidate")).context(changed)? == hash(&after)?,
-        changed
-    );
+    holds(&dir.join("candidate"), &after).context(changed)?;
     inputs(mission_path, &rec.input_sha256)?;
     Ok(result)
 }
@@ -240,18 +251,13 @@ fn candidate(rec: &Record, mission: &Mission, before: &Map<String>) -> Result<Ma
 
     // Use the saved writer reply to reconstruct the checked bytes. Never pass
     // the checkout or a mutable candidate directory to Git.
-    let step = check["detail"]["step"]
-        .as_u64()
-        .context("missing attempt")?;
-    let prefix = format!("{step}-writer-");
-    let mut writers = rec.replies.iter().filter(|(k, _)| k.starts_with(&prefix));
-    let (_, writer) = writers.next().context("missing writer reply")?;
+    let edits = rec.checked()?;
     ensure!(
-        writers.next().is_none() && writer.edits.keys().all(|p| mission.writable.contains(p)),
-        "ambiguous or out-of-scope writer reply"
+        edits.keys().all(|p| mission.writable.contains(p)),
+        "out-of-scope writer reply"
     );
     let mut after = before.clone();
-    after.extend(writer.edits.clone());
+    after.extend(edits.clone());
     ensure!(
         after != *before && hash(&after)? == expected,
         "writer output changed"
