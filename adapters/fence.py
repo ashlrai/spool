@@ -204,8 +204,12 @@ def on_linux(folders, program, local=False):
     # An earlier command could have left a bwrap of its own where PATH looks.
     path = [os.path.realpath(place) for place in os.environ.get("PATH", os.defpath).split(os.pathsep) if place]
     path = [(Path(place), Path(os.path.realpath(os.path.join(place, "bwrap")))) for place in path]
-    path = [str(place) for place, target in path if not any(
-        place.is_relative_to(folder) or target.is_relative_to(folder) for folder in folders)]
+    writable = set(map(Path, folders))
+
+    def outside(place):
+        return place not in writable and writable.isdisjoint(place.parents)
+
+    path = [str(place) for place, target in path if not writable or (outside(place) and outside(target))]
     bwrap = path and shutil.which("bwrap", path=os.pathsep.join(path))
     if not bwrap:
         raise OSError("no bwrap on PATH outside the folders to write in")

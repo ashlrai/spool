@@ -279,6 +279,27 @@ class CommandTests(unittest.TestCase):
             os.close(ours)
             self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
 
+    def test_bubblewrap_reads_the_writable_folders_once_for_a_long_path(self):
+        class Folders(dict):
+            visits = 0
+
+            def __iter__(self):
+                for folder in super().__iter__():
+                    self.visits += 1
+                    yield folder
+
+        folders = Folders({f"/writable/{number}": number for number in range(100)})
+        path = os.pathsep.join(f"/tools/{number}" for number in range(99))
+        with patch.dict(os.environ, PATH="/writable/99/bin" + os.pathsep + path), patch("os.path.realpath", side_effect=str), \
+                patch("shutil.which", return_value="/tools/0/bwrap") as which, patch("os.set_inheritable"), \
+                patch("fence.aside") as aside:
+            fence.on_linux(folders, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        which.assert_called_once_with("bwrap", path=path)
+        self.assertEqual(folders.visits, 100)
+
     def test_bubblewrap_target_is_resolved_once_for_many_folders(self):
         folders = {f"/writable/{number}": number for number in range(100)}
         realpath = os.path.realpath
