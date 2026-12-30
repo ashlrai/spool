@@ -29,8 +29,7 @@ async function loadAccount() {
   const upgrades = $('account-upgrade')
   upgrades.replaceChildren()
   // Whoever has a plan changes it where they pay for it. A second one would bill for both.
-  const has = body.plan.status !== 'canceled' && body.plans.some(plan => plan.paid && plan.id === body.plan.id)
-  for (const plan of body.plans.filter(plan => plan.paid && !has)) {
+  for (const plan of body.plans.filter(plan => plan.paid && !body.plan.subscribed)) {
     const button = document.createElement('button')
     button.className = 'button'
     button.type = 'button'
@@ -38,7 +37,7 @@ async function loadAccount() {
     button.addEventListener('click', () => checkout(body.csrf, plan.id))
     upgrades.append(button)
   }
-  if (has) {
+  if (body.plan.subscribed) {
     const manage = document.createElement('button')
     manage.className = 'button'
     manage.type = 'button'

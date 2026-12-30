@@ -1,10 +1,8 @@
 import { fail, json, origin, readJson } from '../../lib/cloud.mjs'
-import { currentSession, pricingOf, readEntitlement, requireCsrf } from '../../lib/account.mjs'
+import { currentSession, pricingOf, readEntitlement, requireCsrf, subscribed } from '../../lib/account.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import { stripeForm } from '../../lib/stripe.mjs'
 
-/** What Stripe calls a subscription that is over. All others still bill, or will again. */
-const over = new Set(['canceled', 'incomplete_expired', 'inactive'])
 const mostSeats = 1000
 
 export function handler(options = {}) {
@@ -30,7 +28,7 @@ export function handler(options = {}) {
     if (!price || !ctx.env.STRIPE_SECRET_KEY) return fail('Checkout is unavailable', 503)
     const entitlement = await readEntitlement(ctx.store, current.user.user_id, pricing)
     // A second subscription would bill for both.
-    if (entitlement.stripeSubscriptionId && !over.has(entitlement.status)) {
+    if (subscribed(entitlement.stripeSubscriptionId, entitlement.status)) {
       return json({ error: 'You have a plan already. Change it under Manage billing.', manage: true }, 409)
     }
     try {

@@ -190,7 +190,7 @@ async function member(settings = {}) {
   const { csrf } = await (await app.account(req('/api/account', { headers }))).json()
   const stamp = Math.floor(app.options.now() / 1000)
   return {
-    app, calls, user: await app.store.userByGithub('42'),
+    app, calls, me: async () => (await app.account(req('/api/account', { headers }))).json(), user: await app.store.userByGithub('42'),
     buy: body => app.checkout(req('/api/billing/checkout', { method: 'POST', headers: { ...headers, 'x-csrf-token': csrf }, body })),
     stripe: event => {
       const body = JSON.stringify(event)
@@ -226,7 +226,8 @@ test('checkout asks for the price, the interval and the seats that the pricing f
 })
 
 test('whoever has a subscription cannot buy a second one', async () => {
-  const { buy, stripe, user, calls } = await member()
+  const { buy, stripe, user, me, calls } = await member()
+  assert.equal((await me()).plan.subscribed, false)
   await stripe(bought(user, 'sub_1'))
   const refused = await buy({ plan: 'cloud' })
   assert.equal(refused.status, 409)
@@ -236,7 +237,9 @@ test('whoever has a subscription cannot buy a second one', async () => {
   const object = { id: 'sub_1', customer: 'cus_1', status: 'past_due' }
   await stripe({ id: 'evt_late', type: 'customer.subscription.updated', data: { object } })
   assert.equal((await buy({ plan: 'cloud' })).status, 409)
+  assert.equal((await me()).plan.subscribed, true)
   await stripe({ id: 'evt_over', type: 'customer.subscription.deleted', data: { object } })
+  assert.equal((await me()).plan.subscribed, false)
   assert.equal((await buy({ plan: 'cloud' })).status, 200)
 })
 

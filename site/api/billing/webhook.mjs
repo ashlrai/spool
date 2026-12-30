@@ -1,5 +1,5 @@
 import { fail, hostOk, json, readRaw } from '../../lib/cloud.mjs'
-import { pricingOf } from '../../lib/account.mjs'
+import { pricingOf, subscribed } from '../../lib/account.mjs'
 import { runtime } from '../../lib/runtime.mjs'
 import { planByPrice } from '../../lib/pricing.mjs'
 import { verifyStripe } from '../../lib/stripe.mjs'
@@ -45,7 +45,7 @@ export function handler(options = {}) {
         const row = customer ? await ctx.store.entitlementByCustomer(customer) : null
         const userId = row?.user_id || object.metadata?.user_id
         // The end of an earlier subscription says nothing about the one that came after it.
-        const other = row?.stripe_subscription_id && row.stripe_subscription_id !== object.id && row.status !== 'canceled'
+        const other = subscribed(row?.stripe_subscription_id, row?.status) && row.stripe_subscription_id !== object.id
         if (!other && typeof userId === 'string' && await ctx.store.userById(userId)) {
           const priceId = object.items?.data?.[0]?.price?.id
           const planId = event.type === 'customer.subscription.deleted'
