@@ -1115,6 +1115,20 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
+    def test_an_upload_write_that_fails_still_checks_for_an_answer(self):
+        class Unplugged(http.client.HTTPConnection):
+            def send(self, data):
+                super().send(data)
+                if data == b"work":
+                    raise OSError("Network is down")
+
+        with patch.object(vault, "connect", lambda host: Unplugged(host, timeout=10)):
+            reply = self.ask(method="POST", body=b"work", Authorization=TICKET)
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(json.loads(reply.read())["body"], "work")
+            reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
     def test_a_network_lost_while_waiting_is_not_called_unreachable(self):
         class Unplugged(http.client.HTTPConnection):
             def getresponse(self):

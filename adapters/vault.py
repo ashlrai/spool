@@ -442,7 +442,9 @@ class Door(BaseHTTPRequestHandler):
                 if not gone:
                     try:
                         upstream.send(data)
-                    except (ConnectionError, ssl.SSLEOFError):
+                    except socket.timeout:
+                        raise
+                    except OSError:
                         gone = True
 
             # The whole upload is still read, so the program can hear that answer.
