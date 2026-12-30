@@ -354,6 +354,7 @@ pub(crate) struct Queue<'a> {
     // Parents split in this process, so a drain can wait for their children
     // without opening every waiting job again.
     splits: std::sync::Mutex<BTreeSet<String>>,
+    unrouted: std::sync::Mutex<BTreeSet<String>>,
 }
 
 /// What tells a file from every one that was there before it. A save makes a new file.
@@ -395,6 +396,7 @@ impl<'a> Queue<'a> {
             closed: Default::default(),
             open: Default::default(),
             splits: Default::default(),
+            unrouted: Default::default(),
         }
     }
 
