@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, Clock3, MessageSquareText, X } from 'lucide-react'
+import type { useDraft } from './lasting'
 import { absolute, elapsed, formatNum, jobTitle, revisionId } from './model'
 import { Empty, IconButton, Spin, WorkerLabel } from './ui'
 import { placeName, type Place } from './Diff'
@@ -58,14 +59,14 @@ export function NoteList({app,job:j,notes,failure}:{app:App;job:Job;notes?:Notes
 
 /** `send` says what to tell once the engine took the text, or nothing if it stays
     here. `more` is what goes along, so the text can be empty. `about` takes the focus, and
-    `heard` gets what stands in it so far. */
-function Composer({app,label,placeholder,action,caption,full=false,more=false,about,heard,send}:{app:App;label:string;placeholder:string;action:string;caption:string;full?:boolean;more?:boolean;about?:string;heard?:(text:string)=>void;send:(text:string)=>Promise<string>}){
-  const [text,setText]=useState('')
+    `heard` gets what stands in it so far. A `draft` is kept by whoever gives it. */
+export function Composer({app,label,placeholder,action,caption,most=MAX,draft,full=false,more=false,about,heard,send}:{app:App;label:string;placeholder:string;action:string;caption:string;most?:number;draft?:ReturnType<typeof useDraft>;full?:boolean;more?:boolean;about?:string;heard?:(text:string)=>void;send:(text:string)=>Promise<string>}){
+  const own=useState(''),text=draft?draft[0]:own[0],setText=draft?draft[1]:own[1]
   const box=useRef<HTMLTextAreaElement>(null)
   const bytes=new TextEncoder().encode(text.trim()).length
   useEffect(()=>{if(about)box.current?.focus()},[about])
   useEffect(()=>heard?.(text),[heard,text])
-  const ready=(!!text.trim()||more)&&bytes<=MAX&&!full&&!app.pendingOp
+  const ready=(!!text.trim()||more)&&bytes<=most&&!full&&!app.pendingOp
   const submit=()=>{if(ready)void app.perform(async()=>{
     const told=await send(text)
     // Keep the draft when the engine refuses it, and what was typed meanwhile.
@@ -78,12 +79,12 @@ function Composer({app,label,placeholder,action,caption,full=false,more=false,ab
     <div className="composer">
       {/* Older system web views lack field-sizing, so rows follow typed lines there. */}
       <textarea ref={box} rows={Math.min(6,text.split('\n').length)} aria-label={label} placeholder={placeholder} value={text}
-        disabled={full} onChange={e=>setText(e.target.value)} onKeyDown={e=>{
+        disabled={full} onChange={e=>{const {value}=e.target;setText(()=>value)}} onKeyDown={e=>{
           if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit()}
         }}/>
       <button className="send" aria-label={action} onClick={submit} disabled={!ready}><ArrowUp size={17}/></button>
     </div>
-    <p className={'caption'+(bytes>MAX?' bad':'')}>{bytes>MAX?formatNum(bytes)+' of '+formatNum(MAX)+' bytes. Shorten it.':caption}</p>
+    <p className={'caption'+(bytes>most?' bad':'')}>{bytes>most?formatNum(bytes)+' of '+formatNum(most)+' bytes. Shorten it.':caption}</p>
   </div>
 }
 
