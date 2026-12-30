@@ -158,6 +158,10 @@ fn serve(seen: Arc<Mutex<Vec<Value>>>) -> String {
                 )
             } else if text.starts_with("POST /api/cloud/link") {
                 (200, json!({"linked": true}))
+            } else if text.starts_with("POST /api/cloud/unlink") {
+                let nobody = body.contains(r#""factory_id":"""#);
+                let error = if nobody { "missing" } else { "unlinked" };
+                (400, json!({"error": error}))
             } else if text.starts_with("POST /api/cloud/writer") {
                 if text.contains(&format!("Bearer {TOKEN}")) {
                     (
@@ -668,14 +672,14 @@ fn a_factory_is_unlinked_and_the_next_link_begins_anew() {
     assert_eq!(all, ["POST /api/cloud/writer", "POST /api/cloud/unlink"]);
     assert_eq!(kept(&factory), json!({"token":TOKEN,"factory_id":""}));
 
-    // Somebody was quicker on the page of the account. The lease knows nobody then.
-    let factory = signed_in();
-    let no = || Some((400, json!({"error":"unlinked"})));
-    let (url, _) = answers(vec![no(), no()]);
-    let out = factory.spool(&url, &["unlink"]);
-    assert!(out.status.success());
-    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(said["summary"], "This factory is not linked.");
+    // Said once more, or after somebody was quicker on the page of the account.
+    for factory in [factory, signed_in()] {
+        let out = factory.spool(&serve(Arc::default()), &["unlink"]);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{error}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["summary"], "This factory is not linked.");
+    }
 }
 
 #[test]

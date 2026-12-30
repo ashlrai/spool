@@ -323,6 +323,7 @@ fn link(pool: &Pool) -> Result<Value> {
 
 /// Without the site this computer works on its own. While the other one works on the same
 /// queue, both would do the same jobs.
+/// It gives a factory without an ID one, so what is kept is read after it.
 fn alone(state: &Path) -> Result<()> {
     let lease = Lease::load(state)?.filter(|lease| lease.site);
     let Some(book) = lease.and_then(|lease| lease.ask(&json!({"op": "status"})).ok()) else {
@@ -339,8 +340,8 @@ fn alone(state: &Path) -> Result<()> {
 }
 
 fn unlink(state: &Path) -> Result<Value> {
-    let mut saved = load()?;
     alone(state)?;
+    let mut saved = load()?;
     let body = json!({"factory_id": saved.factory_id});
     let answer = call("POST", "/api/cloud/unlink", Some(&saved.token), Some(&body))?;
     let linked = answer["error"] != "unlinked";
@@ -358,8 +359,8 @@ fn unlink(state: &Path) -> Result<Value> {
 }
 
 fn logout(state: &Path) -> Result<Value> {
-    let mut saved = load()?;
     alone(state)?;
+    let mut saved = load()?;
     let answer = call(
         "POST",
         "/api/cloud/logout",
