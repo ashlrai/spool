@@ -183,6 +183,7 @@ edits = {
     "new-outside": {"../added": "new\n"},
     "new-folder": {"lib/added": "new\n"},
     "new-hook": {"conftest.py": "new\n"},
+    "new-named-like-a-folder": {"docs": "new\n"},
     "oversized": {"added": "x" * (2 * 1024 * 1024 + 1)},
 }.get(mode, {"code" if asked == 1 else "other": "new\n"})
 print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_TOKEN",
@@ -396,8 +397,14 @@ impl Lab {
     }
 
     fn rules(&self, text: &str) {
+        fs::write(self.dir().join("source/AGENTS.md"), text).unwrap();
+        self.commit("Rules");
+    }
+
+    /// The project has what is in its folder now.
+    fn commit(&self, title: &str) {
         let source = self.dir().join("source");
-        fs::write(source.join("AGENTS.md"), text).unwrap();
+        git(&source, &["add", "--all"]);
         git(
             &source,
             &[
@@ -406,8 +413,8 @@ impl Lab {
                 "-c",
                 "user.name=Spool",
                 "commit",
-                "-am",
-                "Rules",
+                "-m",
+                title,
             ],
         );
         git(&source, &["push", "../remote.git", "main"]);
@@ -1252,24 +1259,30 @@ fn a_contribution_may_add_a_safe_new_file() {
 }
 
 #[test]
+fn a_new_file_that_the_project_ignores_or_has_as_a_folder_is_tried_once() {
+    for mode in ["new-file", "new-named-like-a-folder"] {
+        let lab = Lab::new();
+        let source = lab.dir().join("source");
+        fs::write(source.join(".gitignore"), "added\n").unwrap();
+        fs::create_dir(source.join("docs")).unwrap();
+        fs::write(source.join("docs/AGENTS.md"), "Be brief.\n").unwrap();
+        lab.commit("Ignore a file");
+        let scenario = json!({"mode":mode,"issues":[1]});
+        let result = report(&lab.run(scenario.clone(), &["--yes"], ""));
+        assert_eq!(result["failed"][0]["reason"], "no_valid_edits", "{result}");
+        let result = report(&lab.run(scenario, &["--yes"], ""));
+        assert_eq!(reasons(&result["skipped"]), ["tried_before"], "{mode}");
+        assert_eq!(lab.records("workers").len(), 1, "{mode}");
+        lab.off();
+    }
+}
+
+#[test]
 fn a_project_with_a_symlink_is_left_alone() {
     let lab = Lab::new();
     let source = lab.dir().join("source");
     std::os::unix::fs::symlink("code", source.join("link")).unwrap();
-    git(&source, &["add", "link"]);
-    git(
-        &source,
-        &[
-            "-c",
-            "user.email=spool@example.invalid",
-            "-c",
-            "user.name=Spool",
-            "commit",
-            "-m",
-            "Link",
-        ],
-    );
-    git(&source, &["push", "../remote.git", "main"]);
+    lab.commit("Link");
     let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
     assert!(!out.status.success());
     assert!(
