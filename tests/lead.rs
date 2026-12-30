@@ -460,6 +460,45 @@ fn roomy() -> Fixture {
 }
 
 #[test]
+fn a_leader_that_looked_up_all_it_may_does_not_ask_for_a_larger_budget() {
+    let why = |budget: &str| {
+        let f = roomy();
+        f.write("primary", "ask 9");
+        let mut args = LEAD.to_vec();
+        args.extend(["--budget", budget]);
+        let result = f.cli(&args, TURN, 1);
+        let looked = result["looked"].as_array().unwrap().len();
+        (looked, result["why"].as_str().unwrap().to_owned())
+    };
+    let (looked, said) = why("9");
+    assert!(
+        !said.contains("--budget") && said.contains("that is all it may"),
+        "{looked}: {said}"
+    );
+    let (fewer, said) = why("2");
+    assert!(
+        fewer < looked && said.contains("larger --budget"),
+        "{fewer}: {said}"
+    );
+}
+
+#[test]
+fn a_step_that_finds_nothing_to_start_again_says_so() {
+    let f = roomy();
+    f.write(
+        "steps",
+        &json!([{"do":"again","why":"It stands still."}]).to_string(),
+    );
+    let result = f.cli(&acting("turn"), TURN, 0);
+    let step = &result["steps"][0];
+    assert_eq!(step["state"], "done");
+    assert_eq!(
+        step["says"],
+        "Started nothing, because nothing ended by itself"
+    );
+}
+
+#[test]
 fn a_leader_looks_up_what_it_does_not_know_before_it_answers() {
     let f = roomy();
     f.write("primary", "ask 1");
@@ -578,6 +617,39 @@ fn acting(id: &str) -> Vec<&str> {
     args[2] = id;
     args.push("--act");
     args
+}
+
+#[test]
+fn an_agent_cannot_let_the_leader_act_but_may_ask_it() {
+    let f = roomy();
+    let steps = json!([{"do":"pause","why":"It says that the tests are red."}]);
+    f.write("steps", &steps.to_string());
+    let agent = |args: &[&str]| {
+        f.write("turn.json", TURN);
+        let input = fs::File::open(f.dir.path().join("turn.json")).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command.args(args).current_dir(f.dir.path());
+        command.env("PATH", f.path()).env("SPOOL_WORKER", "1");
+        command.stdin(input).output().unwrap()
+    };
+    f.write("pool.json", &f.pool.to_string());
+    let refused = agent(&acting("agent"));
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        !refused.status.success() && why.contains("an agent cannot"),
+        "{why}"
+    );
+    let paused = || f.cli(&["queue", "status"], "", 0)["paused"].clone();
+    assert_eq!(paused(), false);
+
+    // Without that its steps wait for a person.
+    let mut ask = LEAD.to_vec();
+    ask[2] = "offers";
+    let asked = agent(&ask);
+    assert!(asked.status.success(), "{asked:?}");
+    let said: Value = serde_json::from_slice(&asked.stdout).unwrap();
+    assert_eq!(said["steps"][0]["state"], "offered");
+    assert_eq!(paused(), false);
 }
 
 #[test]
@@ -3013,7 +3085,9 @@ fn updating_project_instructions_retires_only_reviewed_stale_chunks() {
     assert_eq!(status()["memories"].as_array().unwrap().len(), 3);
     fs::create_dir(f.dir.path().join("other")).unwrap();
     f.write("other/AGENTS.md", "Short instructions");
-    f.cli(&["team", "project", "other"], "", 2);
+    // Another project has its own, and a look at it changes nothing here.
+    f.cli(&["team", "project", "other"], "", 0);
+    assert_eq!(status()["memories"].as_array().unwrap().len(), 3);
     fs::remove_file(f.dir.path().join("AGENTS.md")).unwrap();
     let empty = preview();
     assert_eq!(empty["removed"], json!(["project-agents-01"]));

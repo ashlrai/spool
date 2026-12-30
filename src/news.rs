@@ -966,6 +966,15 @@ pub(crate) fn brief(state: &Path) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// Whether any page was read here, and how many entries no agent has read so far.
+/// Without that, no findings do not mean that nothing is new.
+pub(crate) fn known_here(state: &Path) -> Result<(bool, usize)> {
+    let news = News::load(state)?;
+    let read = news.sources.values().any(|feed| feed.read_at > 0);
+    let unread = news.entries.values().filter(|e| e.text.is_some()).count();
+    Ok((read, unread))
+}
+
 /// One idle pass: look, read if a reader is approved, then queue at most one
 /// improvement at a time so a busy week of releases can't fill the queue.
 pub(crate) fn maintain(

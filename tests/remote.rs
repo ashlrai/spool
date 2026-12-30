@@ -1566,6 +1566,50 @@ fn a_chat_hears_when_its_message_could_not_be_recorded() {
 }
 
 #[test]
+fn a_chat_says_who_may_not_work_and_that_no_news_was_read() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let path = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["here"]["billing"] = json!("subscription");
+    fs::write(&path, pool.to_string()).unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    let flags = ["--start", "--leader", "solo", "--chat-adapter", "chat.py"];
+    factory.serve(&flags);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+
+    // Before, both answers were those of a factory in which everybody works.
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    for what in ["Which jobs need attention?", "run"] {
+        let said = chat.ask(what);
+        assert!(
+            said.contains("Without solo") && said.contains("--all-in --live"),
+            "{said}"
+        );
+    }
+
+    let said = chat.ask("news");
+    assert!(said.contains("no page was read"), "{said}");
+    let news = |unread: Option<&str>| {
+        let entry = json!({"source":"codex","title":"1.2","at":null,"url":"https://example.test",
+            "text":unread,"found_at":1});
+        let feed = json!({"url":"https://example.test","read_at":1,"failing":false});
+        let news = json!({"version":1,"checked_at":1,"sources":{"codex":feed},
+            "entries":{"codex-1":entry},"findings":[]});
+        fs::write(factory.root().join(".spool/news.json"), news.to_string()).unwrap();
+        chat.ask("news")
+    };
+    assert!(news(Some("Fixes.")).contains("no agent read them yet"));
+    assert_eq!(news(None), "Nothing upstream needs you.");
+}
+
+#[test]
 fn a_chat_command_that_goes_on_below_is_a_question_and_does_not_act() {
     let mut factory = Factory::new(&[]);
     let mut server = factory.server.take().unwrap();
