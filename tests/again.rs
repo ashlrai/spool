@@ -183,6 +183,7 @@ fn a_shift_outlives_its_starter_and_a_killed_one_is_named_and_started_again() {
         .unwrap();
     soon("it starts again", || f.working());
     assert_eq!(f.says(), "");
+    assert_eq!(f.json(&["status"])["again"], 1);
     let shift = &f.processes("queue work")[0];
     assert!(shift.contains("--jobs 3"), "{shift}");
     let left = shift.rsplit(' ').next().unwrap().parse::<u64>().unwrap();
@@ -195,6 +196,8 @@ fn a_shift_outlives_its_starter_and_a_killed_one_is_named_and_started_again() {
     assert_eq!(f.says(), "");
     assert_eq!(f.json(&["queue", "again"])["started"], json!([]));
     assert!(!f.working());
+    // A stop that was asked for is not a restart.
+    assert_eq!(f.json(&["status"])["again"], 1);
 }
 
 #[test]
@@ -249,4 +252,32 @@ fn a_loop_that_ends_with_an_error_says_why_and_is_tried_again() {
     );
     assert!(f.improving());
     assert_eq!(f.says(), "");
+}
+
+#[test]
+fn a_made_up_record_with_two_restarts_shows_two_and_a_stop_is_not_counted() {
+    let f = Factory::new();
+    let dir = f.root().join(".spool/again");
+    fs::create_dir_all(&dir).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let yesterday = now.saturating_sub(86_400);
+    let record = format!(
+        "{{\"at\":{now},\"which\":\"shift\"}}\n\
+         {{\"at\":{now},\"which\":\"loop\"}}\n\
+         {{\"at\":{yesterday},\"which\":\"shift\"}}\n"
+    );
+    fs::write(dir.join("restarts.jsonl"), record).unwrap();
+    assert_eq!(f.json(&["status"])["again"], 2);
+
+    // A stop that was asked for is not counted.
+    assert!(f.cli(&SHIFT).status.success());
+    soon("the shift works", || f.working());
+    assert!(f.cli(&["queue", "stop"]).status.success());
+    soon("the shift ends", || !f.working());
+    assert_eq!(f.json(&["status"])["again"], 2);
+    let kept = fs::read_to_string(dir.join("restarts.jsonl")).unwrap();
+    assert_eq!(kept.lines().count(), 3);
 }

@@ -1,7 +1,7 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, health, holdings, inbox, integrations, meter,
+    Permissions, again, health, holdings, inbox, integrations, meter,
     models::{name, pick},
     pace, queue, report, show, sign_ins,
     spec::{Map, Pool, left_of_limit},
@@ -328,6 +328,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
         "updates":upkeep::tools::waiting(state, pool),"teammates":team,
+        "again":again::today(state),
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
@@ -404,6 +405,9 @@ pub fn table(data: &Value) -> String {
     if data["newer"] == true {
         out +=
             "\nRecords      written by a newer Spool. What this one does not know stays as it is";
+    }
+    if let Some(n) = data["again"].as_u64().filter(|n| *n > 0) {
+        out += &format!("\nStarted again  {n} today");
     }
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];
