@@ -70,8 +70,6 @@ ALIASES.update(
         "openai-developer-docs": "openai-docs",
         "openaideveloperdocs": "openai-docs",
         "post-hog": "posthog",
-        "microsoftsharepoint": "microsoft-sharepoint",
-        "microsoftteams": "microsoft-teams",
         "chrome-dev-tools": "chrome-devtools",
         "teams": "microsoft-teams",
         "sharepoint": "microsoft-sharepoint",
@@ -84,8 +82,9 @@ ALIASES.update(
     }
 )
 ALIASES.update(
-    ("google" + name, "google-" + name)
-    for name in "calendar contacts docs drive maps sheets slides workspace".split()
+    (name.replace("-", ""), name)
+    for name in LABELS
+    if name.startswith(("google-", "microsoft-"))
 )
 NORMALIZE = str.maketrans(" _", "--")
 PYTHON = {
