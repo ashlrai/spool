@@ -1149,6 +1149,86 @@ class UpkeepTests(unittest.TestCase):
             u.QUIT.index("app.terminate()"),
             u.QUIT.index("return String(app.processIdentifier)"),
         )
+        for script in (u.QUIT, u.LOOK):
+            self.assertNotIn("forceTerminate", script)
+            self.assertNotIn("kill", script)
+            self.assertNotIn("AXIsProcessTrusted", script)
+            self.assertNotIn("CGRequestScreenCaptureAccess", script)
+
+    @unittest.skipIf(os.name == "nt", "macOS app layouts")
+    def test_over_ssh_an_idle_app_restarts_and_a_busy_or_unknown_one_stays(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        order.write_text(json.dumps({"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}))
+        main = str(bot / "Contents/MacOS/Grok Bot")
+        table = f"10 1 02-01:00:00 {main}"
+        idle = {"ns": 400 * 1_000_000_000}
+        look, quit_said, calls = "ready", "10", []
+
+        def version(number):
+            info = {"CFBundleIdentifier": "com.anysphere.sand", "CFBundleShortVersionString": number}
+            (bot / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+
+        def command(argv, cwd, **rest):
+            name = Path(argv[0]).name
+            calls.append(name if name != "osascript" else (name, argv[4], *argv[5:]))
+            if name == "ioreg":
+                if idle["ns"] is None:
+                    u.require(False, "command_failed")
+                return f'    "HIDIdleTime" = {idle["ns"]}\n'.encode()
+            if name == "ps":
+                return table.encode()
+            if name == "osascript":
+                if "return 'ready'" in argv[4]:
+                    if look == "desktop_unseen":
+                        u.require(False, "command_failed")
+                    return look.encode()
+                if quit_said == "10":
+                    version("1.15.0")
+                return quit_said.encode()
+            if name in {"codesign", "open"}:
+                return b""
+            raise AssertionError(argv)
+
+        def go():
+            calls.clear()
+            version("1.14.0")
+            pins = "--expect-current", "1.14.0", "--expect-available", "1.15.0"
+            row = self.cli("--apply", "--tool", "grok-bot", *pins)["grok-bot"]
+            return row["state"], row["detail"]
+
+        ssh = {"SSH_CONNECTION": "127.0.0.1 1 127.0.0.1 22"}
+        with (
+            patch.dict(os.environ, ssh),
+            patch.object(u, "process_images", return_value=[main]),
+            patch.object(u, "command", side_effect=command),
+            patch.object(u, "PATIENCE", 0),
+            patch.object(u, "alive", return_value=False),
+        ):
+            self.assertEqual(go(), ("updated", "verified"))
+            self.assertEqual([call[0] if isinstance(call, tuple) else call for call in calls],
+                             ["ioreg", "ps", "osascript", "osascript", "codesign", "open"])
+            self.assertIn("app.terminate()", calls[3][1])
+            self.assertEqual(calls[3][-1], "now")
+            idle["ns"] = 10 * 1_000_000_000
+            self.assertEqual(go(), ("available", "person_at_work"))
+            self.assertEqual(calls, ["ioreg"])
+            idle["ns"] = None
+            self.assertEqual(go(), ("available", "idle_unknown"))
+            self.assertEqual(calls, ["ioreg"])
+            idle["ns"] = 400 * 1_000_000_000
+            look = "app_in_front"
+            self.assertEqual(go(), ("available", "app_in_front"))
+            self.assertFalse(any(isinstance(call, tuple) and "app.terminate()" in call[1] for call in calls))
+            look = "desktop_unseen"
+            self.assertEqual(go(), ("available", "desktop_unseen"))
+            self.assertNotIn("open", calls)
+            self.assertFalse(any(isinstance(call, tuple) and "app.terminate()" in call[1] for call in calls))
+            look = "ready"
+            table = "\n".join((table, f"13 10 00:01 {bot}/Contents/Frameworks/Helper"))
+            self.assertEqual(go(), ("available", "busy_inside"))
+            self.assertFalse(any(isinstance(call, tuple) and "app.terminate()" in call[1] for call in calls))
 
     def test_quiet_checks_process_table_without_building_paths(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
