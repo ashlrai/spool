@@ -40,6 +40,10 @@ pub struct Options {
 const ASK: &str =
     r#"PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" spool factories --json"#;
 const SILENT: &str = "It gave no answer over SSH, or has no Spool that knows `spool factories`.";
+const STRANGE: &str =
+    "It has factories, but this version of Spool cannot read what it says about them.";
+/// So many letters of a name are shown.
+const LETTERS: usize = 60;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Factory {
@@ -93,7 +97,8 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
 }
 
 /// What each other computer of this pool says of its own factories. One that has none or does
-/// not answer gets a row as well, so that nobody takes the one for the other.
+/// not answer gets a row as well, so that nobody takes the one for the other. What cannot be
+/// read is no answer either.
 fn elsewhere(pool: &Pool) -> Vec<Value> {
     let hosts = fleet::hosts(pool);
     let empty = |host: &str, state: &str| {
@@ -107,36 +112,42 @@ fn elsewhere(pool: &Pool) -> Vec<Value> {
         // All at once, and not the next one only when this one has answered.
         let asked: Vec<_> = asked.collect();
         let said = asked.into_iter().flat_map(|(host, said)| {
-            let Ok(Ok(rows)) = said.join() else {
-                let mut row = empty(host, "unknown");
-                row["why"] = json!(SILENT);
-                return vec![row];
+            let why = match said.join().unwrap_or(Err(SILENT)) {
+                Ok(rows) if rows.is_empty() => return vec![empty(host, "none")],
+                Ok(rows) => return rows,
+                Err(why) => why,
             };
-            match rows.is_empty() {
-                true => vec![empty(host, "none")],
-                false => rows,
-            }
+            let mut row = empty(host, "unknown");
+            row["why"] = json!(why);
+            vec![row]
         });
         said.collect()
     })
 }
 
-fn ask(host: &str) -> Result<Vec<Value>> {
+/// Its rows, or why there are none to show.
+fn ask(host: &str) -> Result<Vec<Value>, &'static str> {
     let mut argv = transport::ssh(host);
     argv.push(ASK.into());
     let env = transport::SSH_ENV.map(String::from);
-    let out = transport::invoke(&argv, &env::temp_dir(), &[], 30_000, 1 << 20, &env)?;
-    ensure!(out.success, SILENT);
-    let said: Value = serde_json::from_slice(&out.stdout)?;
-    let rows = said["factories"].as_array().context(SILENT)?;
-    Ok(rows.iter().filter_map(|row| there(host, row)).collect())
+    let out = transport::invoke(&argv, &env::temp_dir(), &[], 30_000, 1 << 20, &env);
+    let out = out.ok().filter(|out| out.success).ok_or(SILENT)?;
+    let said: Value = serde_json::from_slice(&out.stdout).map_err(|_| SILENT)?;
+    let all = said["factories"].as_array().ok_or(SILENT)?;
+    let rows: Vec<_> = all.iter().filter_map(|row| there(host, row)).collect();
+    match rows.is_empty() && !all.is_empty() {
+        true => Err(STRANGE),
+        false => Ok(rows),
+    }
 }
 
 /// A row as another computer gave it. It can have another version, so only what is known here
 /// and has the right kind is taken.
 fn there(host: &str, row: &Value) -> Option<Value> {
     let word = |key: &str| row[key].as_str();
-    let name = word("name").filter(|name| fits(name))?;
+    // Without a name of its own it is called by its folder, which can be longer.
+    let name: String = word("name")?.chars().take(LETTERS).collect();
+    let name = Some(name).filter(|name| fits(name))?;
     let state = word("state").filter(|s| ["working", "resting", "unreadable"].contains(s))?;
     let pool = word("pool").filter(|pool| pool.len() <= 4096 && !pool.contains(hides));
     let count = |key: &str| row[key].as_u64();
@@ -164,7 +175,7 @@ fn write(file: &Path, pool: &Path, name: Option<String>) -> Result<()> {
 }
 
 fn fits(name: &str) -> bool {
-    name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c))
+    name.chars().count() <= LETTERS && !name.contains(|c: char| c.is_control() || hides(c))
 }
 
 /// The file about this factory. Demos and practice pools come and go, so there
