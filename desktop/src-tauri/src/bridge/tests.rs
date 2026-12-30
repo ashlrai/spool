@@ -1626,6 +1626,68 @@ esac"#,
 
 #[cfg(unix)]
 #[test]
+fn phone_access_comes_back_after_its_server_has_ended() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let (_, other) = neighbour(&app, "other")?;
+    wrap(
+        root.path(),
+        &mut app,
+        r#"case "$*" in *"remote serve"*)
+    echo $$ >> servers
+    [ ! -e taken ] || exit 1
+    set -- "$@" --port 0;;
+esac"#,
+    )?;
+    let servers = || -> Vec<String> {
+        let all = fs::read_to_string(root.path().join("servers")).unwrap();
+        all.lines().map(str::to_owned).collect()
+    };
+    let serves = || {
+        let args = ["remote", "devices"];
+        app.engine.json(Some(&ws.file), &args, None).unwrap()["serving"] == true
+    };
+    // It takes a moment to end, and the app looks once a minute.
+    let end = |server: &str| {
+        let done = std::process::Command::new("kill").arg(server).status();
+        assert!(done.unwrap().success());
+        until(|| !serves());
+    };
+    let policy = json!({"start":false,"leaders":[]});
+    let on = request(json!({"op":"phoneAccess","policy":policy}));
+    app.handle(&ws.token, on)?;
+    app.phone_again();
+    assert_eq!(servers().len(), 1);
+    end(&servers()[0]);
+    app.phone_again();
+    assert!(serves());
+    assert_eq!(servers().len(), 2);
+
+    // Another program can have its port for a while.
+    fs::write(root.path().join("taken"), "")?;
+    end(&servers()[1]);
+    app.phone_again();
+    assert!(!serves());
+    fs::remove_file(root.path().join("taken"))?;
+    // Nobody starts one while a person changes the factory or its access.
+    let changing = app.session.write().unwrap();
+    app.phone_again();
+    drop(changing);
+    assert_eq!(servers().len(), 3);
+    app.phone_again();
+    assert!(serves());
+    assert_eq!(servers().len(), 4);
+
+    app.handle("", Request::OpenFactory { id: other })?;
+    app.phone_again();
+    assert!(!serves());
+    assert_eq!(servers().len(), 4);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn the_window_and_the_menu_bar_answer_while_a_job_is_added() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut app = setup(root.path())?;
