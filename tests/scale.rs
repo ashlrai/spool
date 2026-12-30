@@ -305,13 +305,15 @@ fn dispatch_with_results_and_pool_at_scale() {
             let files = counts["files_read"].as_u64().unwrap();
             let (small_size, small_bytes, small_files) =
                 *baseline.get_or_insert((size, bytes, files));
-            // Two jobs that end at once save a round, and each round reads nine files.
-            // What grew here is hundreds of entries.
-            assert!(files.abs_diff(small_files) <= 30, "{source}: {counts}");
+            // Two jobs that end at once save a round, one that takes long to start gets a few
+            // more, and each round reads nine files of less than a kilobyte. What grew here
+            // is hundreds of entries.
+            assert!(files.abs_diff(small_files) <= 90, "{source}: {counts}");
             if size > small_size {
                 let added = (size - small_size) as u64;
+                let rounds = 1024 * files.saturating_sub(small_files);
                 assert!(
-                    bytes.saturating_sub(small_bytes) < max_copies * added,
+                    bytes.saturating_sub(small_bytes) < max_copies * added + rounds,
                     "{source}: {counts}; input grew by {added} bytes"
                 );
             }
