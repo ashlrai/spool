@@ -431,12 +431,12 @@ if (split.reads !== 2) process.exit(4);
     def test_excluded_container_text_is_not_measured(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
-function capture(items) {
+function capture(items, selector = "button") {
     let reads = 0, next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
-    const excluded = {parentElement:root, closest:()=>({})};
+    const excluded = {parentElement:root, closest:s => s.split(",").includes(selector) ? {} : null};
     const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
     const nodes = items.map(([data, skip]) => ({data, length:data.length, parentElement:skip ? excluded : root}));
     const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
@@ -456,6 +456,10 @@ if (plain.reads !== 2) process.exit(2);
 const split = capture([["Promotional credits", false], ["Button 0", true], ["$5", false]]);
 if (split.result !== "[]") process.exit(3);
 if (split.reads !== 2) process.exit(4);
+const usage = [["Usage: 0% used", true]];
+const busy = capture(usage, '[aria-busy="true"]');
+if (busy.result !== "[]" || busy.reads !== 0) process.exit(5);
+if (capture(usage, '[aria-busy="false"]').result !== '[["Usage","0% used"]]') process.exit(6);
 """
         self.node(harness, body)
 
