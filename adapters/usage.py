@@ -495,7 +495,7 @@ def read_codex(child, *, want_models=True):
                 seen = set(skip)
                 for item in row.get("supportedReasoningEfforts") or ():
                     level = item["reasoningEffort"]
-                    require(isinstance(level, str))
+                    require(isinstance(level, str) and "error" not in item)
                     if level not in seen:
                         seen.add(level)
                         efforts.append(level)

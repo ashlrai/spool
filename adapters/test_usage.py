@@ -1998,7 +1998,13 @@ print(json.dumps(%r))
             "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
         }
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
-        for listing in ({"data": [valid], "error": PRIVATE}, {"data": [valid, failed]}):
+        bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
+        for listing in (
+            {"data": [valid], "error": PRIVATE},
+            {"data": [valid, failed]},
+            {"data": [bad]},
+            {"data": [dict(bad, defaultReasoningEffort="ultra")]},
+        ):
             ask = Mock(side_effect=[{}, limits, listing])
             with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
                 usage, "rpc_client", return_value=(Mock(), ask)
