@@ -100,10 +100,10 @@ much, unless it is for an idea of yours. `spool improve status` says why it wait
 `too_large` in a plan says so before.
 
 To keep a large pool busy, set `"at_once": 8`, or `"at_once": "auto"` to follow free
-slots. Each of those jobs gets a worktree of its own, and areas that share a file
-never run together. Accepted changes then land one after another: each is put on
-what landed before it and checked again. A patch that no longer fits goes back
-for another try. Without `at_once` the loop keeps the pace above.
+slots. Areas that share a file never run together. What is accepted while the checks of a
+landing run lands together after it, with one more run of them. One that breaks a check is
+found and left out, and a patch that no longer fits goes back for another try. Without
+`at_once` the loop keeps the pace above.
 
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
