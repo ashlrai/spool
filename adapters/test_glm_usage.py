@@ -198,6 +198,20 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *MAPS, reason="--summary")
         self.https.assert_not_called()
 
+    def test_summary_checks_elapsed_reset_age_to_the_millisecond(self):
+        glm_usage.time.time.return_value = NOW + 0.5
+        oldest = (NOW - 5 * 3600) * 1000 + 500
+        for reset, state in ((oldest, "reset_elapsed"), (oldest - 1, "reset_invalid")):
+            with self.subTest(reset=reset):
+                self.invoke(
+                    envelope(dict(SHORT, nextResetTime=reset)),
+                    "--summary",
+                    expected={
+                        "5h": {"state": state, "remaining_bps": 8765, "reset_at": None},
+                        "weekly": {"state": "missing"},
+                    },
+                )
+
     def test_summary_refuses_ambiguity_malformed_input_and_mixing_modes(self):
         self.invoke(
             envelope(SHORT, dict(SHORT, type="CREDIT_LIMIT")), "--summary", reason="Duplicate"

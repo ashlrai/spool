@@ -216,7 +216,11 @@ def summary_state(row, used, reset, now, period):
     milliseconds = row.get("nextResetTime")
     if milliseconds is None:
         return "reported" if used == 0 else "reset_missing"
-    if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
+    if (
+        type(milliseconds) is int
+        and (now - DURATIONS[period]) * 1000 <= milliseconds
+        and milliseconds // 1000 <= now
+    ):
         return "reset_elapsed"
     return "reset_invalid"
 
@@ -262,7 +266,7 @@ def readings(rows, now, *, summary=False, mapped=False):
             reset = int(now) + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, used, reset, int(now), period)
+            windows[period]["state"] = summary_state(row, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
