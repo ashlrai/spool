@@ -248,6 +248,16 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_unsupported_zip_version_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        member = zipfile.ZipInfo("summary.md")
+        member.extract_version = 99
+        bundle.write_bytes(archive([(member, ANS)]))
+        args = self.args("claude-memory", bundle, "--member", member.filename)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_archive_with_undecodable_member_name_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])
@@ -318,6 +328,13 @@ class Import(unittest.TestCase):
         self.note.write_text(chosen + "\n#\nPRIVATE_OTHER\n", encoding="utf-8")
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
+
+    def test_plain_headings_skip_the_closing_mark_scan(self):
+        lines = [f"# Topic {i}" for i in range(200)] + ["# Summary ##  ", ANS]
+        with mock.patch.object(converter.re, "sub", wraps=converter.re.sub) as sub:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[-2:])
+        self.assertEqual(sub.call_count, 1)
 
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
@@ -627,6 +644,13 @@ class Import(unittest.TestCase):
         chosen = self.convert(*self.args("instinct", self.note, "--lines", "2-2"))
         self.assertEqual(chosen["memories"][0]["source"], "instinct")
         self.assertNotIn("PRIVATE", str(chosen))
+
+    def test_bold_speaker_headings_require_a_single_selected_answer(self):
+        self.note.write_text("### **User**\nPRIVATE_QUESTION\n### **Assistant**\n" + ANS, encoding="utf-8")
+        args = self.args("markdown", self.note)
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        self.assertEqual(self.write([*args, "--lines", "4-4"])["text"], ANS)
 
     def test_underscored_transcript_requires_a_single_selected_answer(self):
         self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)
@@ -1100,6 +1124,8 @@ class Import(unittest.TestCase):
             (lambda row: row["mapping"][MESSAGE].pop("parent"), "unsupported_format"),
             (lambda row: row["mapping"][MESSAGE]["message"].pop("author"), "visible_text_only"),
             (lambda row: row["mapping"][MESSAGE]["message"].update(content=None), "visible_text_only"),
+            (lambda row: row["mapping"][MESSAGE]["message"].update(attachments=[{}]), "visible_text_only"),
+            (lambda row: row["mapping"][MESSAGE]["message"].update(tool_calls=[{}]), "visible_text_only"),
         ):
             row = conversation()
             mutate(row)

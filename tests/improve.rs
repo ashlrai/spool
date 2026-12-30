@@ -2015,10 +2015,11 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
 fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
     let theirs = "def value():\n    return 0 * 7\n";
     for (whole, lost, runs, tidied) in [
-        ("import a, b, c, d", "a", 1, 3),
-        // Together they fail. One is found, and the others pass without it.
-        // Only the change after it is put in order again, not the one before.
-        ("import a, b, c, d\nassert c.value() == 0", "ac", 2, 4),
+        // Only what clashes is made again, so all of it is put in order once.
+        ("import a, b, c, d", "a", 1, 1),
+        // Together they fail. Then each is made again. One is found, and the others pass
+        // without it. Only the change after it is put in order again, not the one before.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 2, 5),
     ] {
         let f = four_meet(theirs, whole);
         assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
@@ -2140,6 +2141,14 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let noted = f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
     assert_eq!(noted, json!({"version":1,"noted":"mean","waiting":1}));
+    // The plan shows the request that comes, and leaves the idea for it.
+    f.json(&["improve", "idea", "mean", "Skip rows that are empty."]);
+    for _ in 0..2 {
+        let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+        let goal = plan["next"][0]["goal"].as_str().unwrap();
+        assert!(goal.contains("Skip rows that are None."), "{goal}");
+        assert_eq!(f.json(&["improve", "status"])["waiting"], 2);
+    }
     f.pass();
     f.json(&["queue", "work", "--live"]);
     let asked = f.asked(false);
@@ -4266,6 +4275,41 @@ fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
     f.until("merged", json!(1));
     assert_eq!(f.still_open(), [12]);
     assert!(!f.request()["body"].to_string().contains("Closes"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_stays_open_when_its_change_is_taken_back_before_the_merge() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.lands_first();
+    f.ci("");
+    f.turns(1);
+    f.reads(
+        "",
+        json!([[
+            "if rows else 0",
+            "A generator.",
+            "It has no length, so this fails."
+        ]]),
+    );
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.json(&["queue", "work", "--live"]);
+    f.reads("", json!([]));
+
+    // Two workers try to repair it, and neither passes its own test.
+    f.changes(FIXED, "assert mean(iter([1, 3])) == 2\n", "Count the rows.");
+    f.turns(2);
+    f.pass();
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let left = "No change for it landed. Edit it, then set the label again.";
+    assert_eq!(f.waits(12), left);
+
+    // GitHub closes what the text names, and the change is on its way there still.
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.ci("SUCCESS");
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
 }
 
 #[cfg(unix)]

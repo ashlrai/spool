@@ -70,7 +70,8 @@ impl Job {
             );
         }
         let (before, after, brief) = queue.verified(&entry)?;
-        let Snapshot { mission, root, .. } = queue.frozen(&entry)?;
+        // They have just been compared with what was checked.
+        let Snapshot { mission, root, .. } = queue.stored_snapshot(&entry)?;
         let root = find(&root)?;
         let prefix = transport::project_git(&root, &["rev-parse", "--show-prefix"], &[], None)?;
         ensure!(
@@ -80,6 +81,18 @@ impl Job {
         );
         let prefix = String::from_utf8(prefix.stdout)?;
         let prefix = prefix.trim_end_matches('\n').to_owned();
+        // Git makes only an empty folder of it in a worktree.
+        let other = |name: &&String| {
+            let above = Path::new(name).ancestors().skip(1);
+            let mut above = above.filter(|dir| *dir != Path::new(""));
+            above.any(|dir| root.join(dir).join(".git").exists())
+        };
+        if let Some(name) = after.keys().find(other) {
+            bail!(
+                "{name} is in a submodule or another Git repository, so it cannot land here. `spool queue patch {}` gives you the change",
+                entry.id
+            );
+        }
         let changed = |files: &Map<String>| {
             let new = files
                 .iter()

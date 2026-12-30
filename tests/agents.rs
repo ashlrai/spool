@@ -10,9 +10,11 @@ impl Desk {
     /// A computer with these programs and these settings folders.
     fn new(programs: &[&str], folders: &[&str]) -> Self {
         let desk = Self(tempfile::tempdir().unwrap());
-        for folder in ["bin", "home", "repo/.git"] {
+        for folder in ["bin", "home", "repo"] {
             fs::create_dir_all(desk.0.path().join(folder)).unwrap();
         }
+        desk.git("init -q");
+        desk.git("commit -q --allow-empty -m Start");
         for name in programs {
             let path = desk.0.path().join("bin").join(name);
             fs::write(&path, "").unwrap();
@@ -22,6 +24,17 @@ impl Desk {
             fs::create_dir_all(desk.0.path().join("home").join(name)).unwrap();
         }
         desk
+    }
+
+    /// In the project.
+    fn git(&self, words: &str) {
+        let git = Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(words.split(' '))
+            .current_dir(self.0.path().join("repo"))
+            .status();
+        assert!(git.unwrap().success(), "{words}");
     }
 
     /// What Spool said, and whether it did it.
@@ -56,6 +69,41 @@ fn table() -> Vec<Value> {
 }
 
 const CONSOLE: &str = "--connect claude-console --anthropic-model claude-sonnet-5-6";
+
+#[test]
+fn a_project_is_a_repository_that_a_job_can_copy() {
+    let desk = Desk::new(&["opencode"], &[".config/opencode"]);
+    fs::create_dir_all(desk.0.path().join("repo/web/app")).unwrap();
+    fs::create_dir(desk.0.path().join("plain")).unwrap();
+    let connect =
+        |project: &str| format!("init new --connect opencode --project {project} --may-cost-money");
+    desk.refuses(&connect("plain"), "is in no Git repository");
+    // Git copies a repository only from its top folder.
+    let (done, said) = desk.spool(&connect("repo/web/app"));
+    assert!(done, "{said}");
+    let pool = desk.pool();
+    let command = pool["resources"]["opencode"]["command"].as_array().unwrap();
+    let at = command.iter().position(|word| word == "--project").unwrap();
+    let repo = desk.0.path().join("repo").canonicalize().unwrap();
+    assert_eq!(command[at + 1], repo.to_str().unwrap());
+
+    // It can also break later.
+    fs::remove_dir_all(repo.join(".git")).unwrap();
+    let doctor = "--pool new/pool.json doctor --live --allow subscription";
+    let (_, said) = desk.spool(doctor);
+    let said: Value = serde_json::from_str(&said).expect(&said);
+    let seen = &said["resources"]["opencode"]["observation"];
+    assert_eq!(
+        (&seen["state"], &seen["evidence"]),
+        (&json!("unavailable"), &json!("project_invalid")),
+        "{said}"
+    );
+
+    let desk = Desk::new(&["opencode"], &[".config/opencode"]);
+    fs::remove_dir_all(desk.0.path().join("repo/.git")).unwrap();
+    desk.git("init -q");
+    desk.refuses(&connect("repo"), "has no commit yet");
+}
 
 #[test]
 fn a_new_or_existing_factory_can_prepare_its_own_console_sign_in() {
@@ -119,6 +167,33 @@ fn a_new_or_existing_factory_can_prepare_its_own_console_sign_in() {
             "already in the pool",
         );
     }
+}
+
+#[test]
+fn a_console_that_joins_an_all_in_factory_goes_as_far_as_its_credit() {
+    let limits = |all_in: &str, own: Option<u64>| {
+        let desk = Desk::new(&[], &[]);
+        assert!(desk.spool(&format!("init new{all_in}")).0);
+        if let Some(own) = own {
+            let mut pool = desk.pool();
+            pool["groups"]["anthropic"]["limit"] = json!(own);
+            fs::write(desk.0.path().join("new/pool.json"), pool.to_string()).unwrap();
+        }
+        let (done, said) = desk.spool(&format!("--pool new/pool.json pool {CONSOLE}"));
+        assert!(done, "{said}");
+        let mut pool = desk.pool();
+        let calls = pool["groups"]["anthropic"].get("limit").cloned();
+        // Whoever has a limit of calls hears of it.
+        match &calls {
+            Some(calls) => assert!(said.contains(&format!("It stops after {calls} calls."))),
+            None => assert!(!said.contains("It stops after"), "{said}"),
+        }
+        (calls, pool["windows"]["anthropic-grant"]["limit"].take())
+    };
+    let all_in = " --all-in --connect claude --track claude-cli";
+    assert_eq!(limits(all_in, None), (None, json!(10_000)));
+    assert_eq!(limits(all_in, Some(3)).0, Some(json!(3)));
+    assert_eq!(limits("", None).0, Some(json!(5)));
 }
 
 #[test]

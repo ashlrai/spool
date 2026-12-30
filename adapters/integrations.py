@@ -82,7 +82,7 @@ ALIASES.update(
 )
 ALIASES.update(
     ("google" + name, "google-" + name)
-    for name in "calendar contacts docs drive sheets slides workspace".split()
+    for name in "calendar contacts docs drive maps sheets slides workspace".split()
 )
 NORMALIZE = str.maketrans(" _", "--")
 PYTHON = {
@@ -270,7 +270,6 @@ def real_file(path):
 def python_sdks():
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
-    seps = os.sep + (os.altsep or "")
     roots = set()
     for root in (
         sysconfig.get_path("purelib"),
@@ -279,10 +278,8 @@ def python_sdks():
         *(site.getsitepackages() or ()), 
     ):
         if root and os.path.isabs(root):
-            stripped = root.rstrip(seps)
-            while os.path.basename(stripped) == ".":
-                stripped = os.path.dirname(stripped)
-            roots.add(stripped if os.path.isabs(stripped) else root)
+            # Keep ".." intact in case it follows a symlink.
+            roots.add(str(Path(root)))
 
     def scan(root):
         try:
@@ -338,7 +335,7 @@ def node_sdks(path=None):
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
         appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata) and real_directory(appdata):
+        if appdata and os.path.isabs(appdata) and real_directory(Path(appdata)):
             roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
@@ -364,6 +361,7 @@ def server(child, found):
     budget, index = LIMIT, 0
 
     def send(method, **extra):
+        require(budget > 0)
         child.stdin.write(json.dumps(dict(method=method, **extra)).encode() + b"\n")
         child.stdin.flush()
 
@@ -386,7 +384,8 @@ def server(child, found):
                 if frame["error"].get("code") == -32601:
                     raise Unsupported()
                 raise MethodFailed()
-            require(isinstance(frame["result"], dict))
+            if not isinstance(frame["result"], dict):
+                raise MethodFailed()
             return frame["result"]
         raise ValueError()
 
@@ -513,7 +512,7 @@ def scan(cli, binary, keys, deadline, path=None):
                 cmd = [binary, "plugin", "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                except (FileNotFoundError, FutureTimeout):
+                except (OSError, FutureTimeout):
                     raise
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without

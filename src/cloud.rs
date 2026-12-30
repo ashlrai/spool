@@ -83,12 +83,11 @@ fn saved_path() -> Result<PathBuf> {
 
 fn load() -> Result<Saved> {
     let path = saved_path()?;
-    let raw = fs::read(&path).context("sign in with spool cloud login first")?;
+    let first = "sign in with `spool cloud login` first";
+    ensure!(path.try_exists()?, first);
+    let raw = fs::read(&path).context("cloud login is unreadable")?;
     let saved: Saved = serde_json::from_slice(&raw).context("cloud login is unreadable")?;
-    ensure!(
-        !saved.token.is_empty(),
-        "sign in with spool cloud login first"
-    );
+    ensure!(!saved.token.is_empty(), first);
     Ok(saved)
 }
 
@@ -277,9 +276,8 @@ fn login() -> Result<Value> {
     }
 }
 
-/// What a signed-in computer asks for. The service says no with a word.
-fn ask(method: &str, path: &str, saved: &Saved, body: Option<&Value>) -> Result<Value> {
-    let answer = call(method, path, Some(&saved.token), body)?;
+/// What a signed-in computer asked for. The service says no with a word.
+fn granted(answer: Value) -> Result<Value> {
     match answer["error"].as_str() {
         None => Ok(answer),
         Some("signed_out") => bail!(
@@ -291,17 +289,39 @@ fn ask(method: &str, path: &str, saved: &Saved, body: Option<&Value>) -> Result<
 
 fn link(pool: &Pool) -> Result<Value> {
     let mut saved = load()?;
-    let id = factory_id(&mut saved)?;
-    keep(&saved)?;
-    let body = json!({"factory_id": id, "pool_sha256": hash(pool)?});
-    let answer = ask("POST", "/api/cloud/link", &saved, Some(&body))?;
-    Ok(without_token(answer))
+    let pool = hash(pool)?;
+    let mut ask = || {
+        let id = factory_id(&mut saved)?;
+        keep(&saved)?;
+        let body = json!({"factory_id": id, "pool_sha256": pool});
+        let answer = call("POST", "/api/cloud/link", Some(&saved.token), Some(&body))?;
+        if answer["error"] == "taken" {
+            // Somebody linked it on this computer with another account, which keeps it.
+            saved.factory_id.clear();
+        }
+        Ok::<_, anyhow::Error>(answer)
+    };
+    let mut answer = ask()?;
+    if answer["error"] == "taken" {
+        answer = ask()?;
+    }
+    Ok(without_token(granted(answer)?))
 }
 
 fn status() -> Result<Value> {
     let saved = load()?;
-    let answer = ask("GET", "/api/cloud/status", &saved, None)?;
-    let clean = without_token(answer);
+    let ask = |path: &str| call("GET", path, Some(&saved.token), None);
+    // Without a name the service answers about any factory of this person.
+    let mut answer = ask(&format!(
+        "/api/cloud/status?factory_id={}",
+        saved.factory_id
+    ))?;
+    if answer["error"] == "unlinked" {
+        let any = granted(ask("/api/cloud/status")?)?;
+        // The rest is about another computer.
+        answer = json!({"user": any["user"], "entitlement": any["entitlement"], "link": null, "lease": null});
+    }
+    let clean = without_token(granted(answer)?);
     let text = clean.to_string();
     ensure!(
         !text.contains(&saved.token),

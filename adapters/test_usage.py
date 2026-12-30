@@ -32,10 +32,8 @@ NO_READING = ("The CLI stopped or sent no usable reading. Check that it is signe
               "to date.")
 NO_GROUP = ("The configured agy group is not in the usage report. List the exact group "
             "names with --inventory.")
-TWO_LIMITS = ("Your plan has a second limit. Start over in a new folder with codex-dual in "
-              "place of codex.")
-ONE_LIMIT = ("Your plan has only one limit. Start over in a new folder with codex in place "
-             "of codex-dual.")
+TWO_LIMITS = ("Your plan has a second limit, which this pool does not know. Start over in a new "
+              "folder with spool init.")
 # usage.py prints this and exits when main() raises. Kept here so a direct call
 # still produces the same stderr the process would.
 OBSERVATION = "No observation. Check the snapshot, mappings and reset times with --help."
@@ -191,7 +189,7 @@ assert sys.stdin.read() == ""
         self.check(PRIVATE, *CODEX, "--limit-id", "codex", "--fetch", short=4500)
         self.assertEqual(
             self.codex_inventory(PRIVATE, "--fetch"),
-            {"recommended_track": "codex", "primary": {"remaining_bps": 4500, "reset_at": RESET}},
+            {"primary": {"remaining_bps": 4500, "reset_at": RESET}},
         )
         self.assertTrue((home / "finished").is_file())
         self.assertFalse(Path((home / "called").read_text()).exists())
@@ -227,9 +225,10 @@ if asked:
         self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
-        # Unsafe model or effort names are dropped without leaking earlier rows.
+        # Unsafe names or duplicate models invalidate the list without losing the limits.
         valid = row("gpt-6.3-astra", True)
         for bad in (
+            dict(valid, isDefault=False, defaultServiceTier=None),
             dict(valid, model="--config=" + PRIVATE),
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
@@ -277,12 +276,22 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         expired = {"usedPercent": 37, "resetsAtMs": 1_700_000_060_000}
         for bad in (
             {"observedAtMs": 1_700_000_000_000, "window": expired},
-            {"observedAtMs": (int(time.time()) + 10) * 1000, "window": fresh},
+            {"observedAtMs": (int(time.time()) + 60) * 1000, "window": fresh},
             {"observedAtMs": 0, "window": fresh},
             {"observedAtMs": 999, "window": fresh},
             {"observedAtMs": -1000, "window": {"usedPercent": 37, "resetsAtMs": 0}},
         ):
             self.reject({"usage": bad}, *args)
+
+    def test_a_clock_that_is_a_few_seconds_off_costs_muse_no_reading(self):
+        for off in (-20, 20):
+            used = {"observedAtMs": (int(time.time()) + off) * 1000,
+                    "window": {"usedPercent": 37, "resetsAtMs": RESET * 1000}}
+            began = int(time.time())
+            said = json.loads(self.invoke({"usage": used}, "muse", "--map", "window=short").stdout)
+            # Whoever asked takes no reading from before that.
+            self.assertGreaterEqual(said["observed_at"], began)
+            self.assertLessEqual(said["observed_at"], int(time.time()))
 
     def test_error_snapshots_never_authorize_work(self):
         self.reject(
@@ -634,6 +643,17 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
             child.stdout.close.assert_called_once_with()
             child.wait.assert_called_once_with(timeout=0.5)
 
+    def test_stop_on_posix_bounds_the_wait_after_sigkill(self):
+        child = Mock(pid=1234)
+        child.wait.side_effect = subprocess.TimeoutExpired("cli", 1)
+        killpg = Mock()
+        # Both grace periods pass with the group still present.
+        clock = Mock(monotonic=Mock(side_effect=range(4)))
+        with _DIRECT, patch.multiple(usage, WINDOWS=False, os=Mock(killpg=killpg), time=clock):
+            usage.stop(child)
+        killpg.assert_any_call(child.pid, usage.signal.SIGKILL)
+        child.wait.assert_called_with(timeout=1)
+
     def test_stop_on_windows_tolerates_exited_kill_and_stuck_wait(self):
         child = Mock(pid=1234)
         child.wait.side_effect = [subprocess.TimeoutExpired("cli", 0.5), 0]
@@ -845,10 +865,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             data = {"rateLimits": row, "accountId": PRIVATE}
             self.check(data, *strict, short=8500)
             self.assertEqual(self.codex_inventory(data), {
-                "recommended_track": "codex",
                 "primary": {"remaining_bps": 8500, "reset_at": RESET, "duration_minutes": 10080},
             })
-            self.reject(data, *strict, "--map", "secondary=week", why=ONE_LIMIT)
 
         for secondary in ({"usedPercent": 100, "resetsAt": RESET}, primary, False, {}, PRIVATE):
             dual = dict(single, secondary=secondary)
@@ -860,7 +878,34 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         # A different bucket can neither add a constraint nor supply a missing one.
         data = {"rateLimits": dict(dual, limitId="other"), "rateLimitsByLimitId": {"codex": single}}
         self.check(data, *strict, short=8500)
-        self.assertEqual(self.codex_inventory(data)["recommended_track"], "codex")
+        self.assertEqual(list(self.codex_inventory(data)), ["primary"])
+
+    def test_a_pool_that_knows_both_codex_limits_takes_a_plan_with_only_one(self):
+        both = (*CODEX, "--map", "secondary=week", "--limit-id", "codex", "--require-complete")
+        for minutes, there, absent in ((10080, "week", "short"), (None, "week", "short"), (300, "short", "week")):
+            primary = {"usedPercent": 15, "resetsAt": RESET, "windowDurationMins": minutes}
+            with self.subTest(minutes=minutes):
+                result = self.invoke({"rateLimits": {"limitId": "codex", "primary": primary}}, *both)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reading = json.loads(result.stdout)
+                self.assertEqual(reading["windows"], {there: {"remaining_bps": 8500, "reset_at": RESET}})
+                self.assertEqual(reading["absent_windows"], [absent])
+
+    def test_codex_reads_a_single_limit_once_for_two_mappings(self):
+        primary = {"usedPercent": 15, "resetsAt": RESET, "windowDurationMins": 300}
+        named = {"primary": {"usedPercent": 25, "resetsAt": RESET + 1}}
+        data = {
+            "rateLimits": {"limitId": "codex", "primary": primary},
+            "rateLimitsByLimitId": {"codex": named},
+        }
+        mappings = {"primary": "short", "secondary": "week"}
+        with _DIRECT, patch.object(usage, "codex_reading", wraps=usage.codex_reading) as reading:
+            result = usage.normalize(
+                data, "codex", mappings, "codex", None, RESET - 60, require_complete=True
+            )
+        self.assertEqual(reading.call_count, 1)
+        self.assertEqual(result["windows"], {"short": {"remaining_bps": 7500, "reset_at": RESET}})
+        self.assertEqual(result["absent_windows"], ["week"])
 
     def test_codex_inventory_and_admission_agree_on_dual_limits(self):
         primary = {"usedPercent": 50, "resetsAt": RESET}
@@ -875,13 +920,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         dual = (*CODEX, "--limit-id", "codex", "--require-complete", "--map", "secondary=week")
         self.check(data, *dual, short=5000, week=0)
         self.assertEqual(self.codex_inventory(data), {
-            "recommended_track": "codex-dual",
             "primary": {"remaining_bps": 5000, "reset_at": RESET, "duration_minutes": 300},
             "secondary": {"remaining_bps": 0, "reset_at": RESET, "duration_minutes": 10080},
         })
         for bad in (
             {"primary": primary}, dict(named, secondary=None),
             dict(named, secondary=dict(week, disabled=True)),
+            dict(named, secondary=dict(week, ordinaryUsageAllowed="no")),
             dict(named, secondary=dict(week, resetsAt=1)),
             dict(named, secondary=dict(week, windowDurationMins=60)),
             dict(named, spendControlReached=True),
@@ -913,7 +958,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         for default, named in ((empty, single), (single, empty)):
             data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}}
             self.check(data, *strict, short=8500)
-            self.assertEqual(self.codex_inventory(data)["recommended_track"], "codex")
+            self.assertEqual(list(self.codex_inventory(data)), ["primary"])
 
         # Explicit legacy mappings still use a window omitted or null in the other view.
         for default in (single, empty):
@@ -1242,7 +1287,7 @@ assert sys.stdin.read() == ""
         self.env["SPOOL_MODELS"] = "1"
         self.assertEqual(
             self.codex_inventory(PRIVATE, "--fetch"),
-            {"recommended_track": "codex", "primary": {"remaining_bps": 4500, "reset_at": RESET}},
+            {"primary": {"remaining_bps": 4500, "reset_at": RESET}},
         )
         self.assertTrue((home / "finished").is_file())
 
@@ -1742,7 +1787,28 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models, {})
 
-    def test_read_codex_rejects_unsupported_default_reasoning_effort(self):
+    def test_a_new_codex_model_that_works_with_helpers_leaves_the_others(self):
+        row = lambda model, effort, *levels, default=False: dict(
+            model=model, isDefault=default, defaultReasoningEffort=effort,
+            supportedReasoningEfforts=[dict(reasoningEffort=level) for level in levels])
+        rows = [
+            # Ultra is max with helpers, and Spool starts none.
+            row("gpt-7-sol", "ultra", "high", "max", "ultra", default=True),
+            row("gpt-6-sol", "medium", "medium", "high"),
+            row("gpt-7-terra", "persistent", "persistent"),
+        ]
+        ask = lambda method, request_id, params: {"data": rows} if method == "model/list" else {}
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual({name: (uses["effort"], uses["efforts"], uses["place"]) for name, uses in models.items()}, {
+            "gpt-7-sol": ("max", ["high", "max"], 0),
+            "default": ("max", ["high", "max"], 0),
+            "gpt-6-sol": ("medium", ["medium", "high"], 1),
+        })
+
+    def test_read_codex_leaves_out_a_model_without_an_effort_for_it(self):
         valid = {
             "model": "gpt-6.3-astra",
             "isDefault": True,
@@ -1762,7 +1828,7 @@ print(json.dumps(%r))
                 usage.os.environ, {"SPOOL_MODELS": "1"}
             ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
                 _, models = usage.read_codex(Mock())
-            self.assertEqual(models, {})
+            self.assertEqual(list(models), ["gpt-6.3-astra", "default"])
 
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}

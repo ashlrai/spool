@@ -210,6 +210,42 @@ class Wire(unittest.TestCase):
         text = submit["result"]["content"][0]["text"]
         self.assertEqual(text, "Proposal unconfirmed. Submit exactly the same edits again.")
 
+    def test_killed_proposal_submission_stays_unconfirmed(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True, proposal="repair",
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b""
+            child.returncode = child.wait.return_value = child.poll.return_value = -9
+            [submit] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits={"a": "b"}))
+        run.assert_called_once()
+        self.assertTrue(submit["result"]["isError"])
+        self.assertEqual(submit["result"]["content"][0]["text"],
+                         "Proposal unconfirmed. Submit exactly the same edits again.")
+
+    def test_a_proposal_that_spool_refuses_is_not_sent_again(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True, proposal="repair",
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        # Python takes none of these arguments for its own, so it ends by itself like a refusal.
+        [submit] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits={"a": "b"}))
+        text = submit["result"]["content"][0]["text"]
+        self.assertIn("the same edits will be again", text)
+        self.assertNotIn("again.\n", text)
+
+    def test_a_repeated_proposal_is_received_after_its_check_began(self):
+        fields = dict(request_sha256=SCOPE, edits={"a": "b"})
+        row = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE, submission_sha256=SCOPE)
+        for status, replayed, ok in (("submitted", False, True), ("submitted", True, True), ("checking", True, True),
+                                     ("verified", True, True), ("failed", True, True), ("checking", False, False),
+                                     ("closed", True, False), ("offered", True, False)):
+            with self.subTest(status=status, replayed=replayed):
+                said = dict(row, status=status, replayed=replayed)
+                if ok:
+                    self.assertEqual(m.proposal_view(said, "alice", "repair", fields), said)
+                else:
+                    with self.assertRaises(ValueError):
+                        m.proposal_view(said, "alice", "repair", fields)
+
     def test_proposal_projection_rejects_malformed_or_unrelated_native_evidence(self):
         base = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE)
         source = dict(base, role="writer", goal="Fix the bug.", files={"src/a":"initial", "b":""},
@@ -312,7 +348,9 @@ print(json.dumps(packet))
     def test_embedded_python_fits_a_windows_command_line(self):
         # With its quotes. Windows takes 32,767 letters, so this leaves 3,000 for the paths
         # of Python, Spool and the pool, and for the options.
-        script = Path(m.__file__).read_text(encoding="utf-8")
+        lines = Path(m.__file__).read_text(encoding="utf-8").splitlines()
+        # As src/mcp.rs passes it on.
+        script = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
         self.assertLess(len(subprocess.list2cmdline([script]).encode("utf-16-le")) // 2, 29500)
         argv = ["python.exe", "-B", "-I", "-S", "-c", script, "--spool", "spool.exe", "--pool", "pool.json",
                 "--expect-pool", SCOPE, "--actor", "alice", "--proposal", "repair", "--contribute", "--structured"]
@@ -482,9 +520,30 @@ print(json.dumps(packet))
         [send] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_send"]
         self.assertIn("reserved", send["description"])
         self.assertIn("send operator 'Ask the operator:'", send["description"])
+        for i, name in enumerate((relay, "reply-1", "inbound-note")):
+            [refused] = self.exchange(call(i, "send", id=name, to="bob", text="hi"))
+            self.assertIn("Choose another one", refused["result"]["content"][0]["text"])
+        self.native.call.assert_not_called()
         allowed = self.exchange(call(3, "ack", id=relay),
                                 call(4, "send", id="answer", to="bob", reply_to=relay, text="hi"))
         self.assertEqual([p["result"]["isError"] for p in allowed], [False] * 2)
+
+    def test_a_mark_for_the_direction_of_a_text_does_not_close_its_page(self):
+        # Marks as Hebrew and Arabic text has them, and an override from before Spool refused those.
+        text = "\u200fshalom\u200e \u061c \u202eolleh"
+        row = {"id": "one", "from": "bob", "to": "alice", "at": 1, "text": text}
+        self.assertEqual(m.message(row, "alice")["text"], text)
+        note = dict(id="n", author="bob", source="local", revision=1, updated_at=1, text=text,
+                    sha256=hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(m.note(note, 1)["text"], text)
+        for bad in ("a\x00", "a\x1b[0m", "a\x85"):
+            with self.assertRaises(ValueError):
+                m.message(dict(row, text=bad), "alice")
+        self.native.contribute = True
+        [written] = self.exchange(call(1, "send", id="x", to="bob", text="\u200fshalom"))
+        [refused] = self.exchange(call(2, "send", id="y", to="bob", text="\u202eolleh"))
+        self.assertFalse(written["result"]["isError"])
+        self.assertTrue(refused["result"]["isError"])
 
     def test_refused_self_send_points_to_the_published_rule(self):
         self.native.contribute = True
@@ -622,6 +681,11 @@ print(json.dumps(packet))
                    agents=[agent], memories=[entry, dict(entry)], next_offset=None)
         with self.assertRaises(ValueError):
             m.project(row, "brief", "alice", SCOPE, 0)
+
+    def test_project_rejects_non_object_native_response(self):
+        for bad in ([], None, "ok", 1):
+            with self.assertRaises(ValueError):
+                m.project(bad, "inbox", "alice", SCOPE, 0)
 
     def test_note_projection_omits_null_expires_at_and_checks_values(self):
         text = "shared note"

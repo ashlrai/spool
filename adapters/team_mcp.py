@@ -31,6 +31,8 @@ TIMEOUT = 6
 KEY = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 DIGEST = r"^[0-9a-f]{64}$"
 RELAY = r"^relay-[0-9a-f]{48}$"
+CONTROL = r"\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+TURNS = r"\u202a-\u202e\u2066-\u2069"
 ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 RESERVED = frozenset({"aux", "con", "git~1", "nul", "prn", "conin$", "conout$"}
                      | {prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³"})
@@ -62,7 +64,7 @@ TOOLS = {
                          "Continue with next_offset and the same revision.",
                          (), ("offset", "revision")),
     "spool_team_send": ("send", "Leave a local team handoff. Reuse an ID only for an identical retry. "
-                        "IDs like relay-<digest> are reserved. "
+                        "IDs like reply-…, inbound-… and relay-<digest> are reserved. "
                         "For what you cannot decide or do, send operator 'Ask the operator:', your need and plan.",
                         ("id", "to", "text"), ("reply_to",)),
     "spool_team_remember": ("remember", "Add a shared project note or revise your own note with its prior digest.",
@@ -93,6 +95,10 @@ class Slow(ValueError):
     pass
 
 
+class Told(ValueError):
+    pass
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf8")
 
@@ -117,8 +123,10 @@ def number(n, low=0, high=2**63 - 1):
     return type(n) is int and low <= n <= high
 
 
-def plain(text):
-    return visible(text) and 0 < len(text.encode("utf8")) <= 4096 and bool(text.strip())
+def plain(text, new=True):
+    # Hebrew has marks for its direction. One in a saved note must not close the whole page.
+    return (isinstance(text, str) and 0 < len(text.encode("utf8")) <= 4096 and bool(text.strip())
+            and not re.search(f"[{CONTROL}{TURNS}]|\r(?!\n)" if new else f"[{CONTROL}]", text))
 
 
 def tools(contribute, proposal=None):
@@ -141,7 +149,7 @@ def tools(contribute, proposal=None):
 def visible(text):
     # Mirror the native text review. Tabs, LF and CRLF are ordinary source whitespace.
     return isinstance(text, str) and not re.search(
-        r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|\r(?!\n)", text)
+        f"[{CONTROL}{TURNS}\u061c\u200e\u200f]|\r(?!\n)", text)
 
 
 def source_map(files):
@@ -192,7 +200,8 @@ def arguments(name, fields, actor, proposal=None):
     # Without its revision, a later inbox page could silently skip a handoff.
     require(op != "inbox" or not fields.get("offset") or "revision" in fields)
     # A forged relay ID would make the recipient reject its whole inbox page.
-    require(op != "send" or not matches(fields["id"], RELAY))
+    if op == "send" and re.match("reply-|inbound-|" + RELAY, fields["id"]):
+        raise Told("That ID is reserved. Choose another one.")
     argv = [op, "--from" if op == "send" else "--agent", actor]
     require(fields.get("to") != actor and ("reply_to" not in fields or fields["reply_to"] != fields["id"]))
     for key in ("id", "to", "reply_to", "expect", "offset", "query", "revision"):
@@ -219,7 +228,7 @@ def profile(row):
 def note(row, revision):
     require(all(matches(row[key], KEY) for key in ("id", "author", "source"))
             and number(row["revision"], 1, revision) and number(row["updated_at"], 1)
-            and plain(row["text"]) and row["sha256"] == hashlib.sha256(row["text"].encode()).hexdigest())
+            and plain(row["text"], False) and row["sha256"] == hashlib.sha256(row["text"].encode()).hexdigest())
     require(row.get("expires_at") is None or number(row["expires_at"], row["updated_at"] + 1))
     return pick(row, ("id", "author", "source", "revision", "updated_at", "text", "sha256", "expires_at"))
 
@@ -227,7 +236,7 @@ def note(row, revision):
 def message(row, actor):
     require(matches(row["id"], KEY) and matches(row["from"], KEY)
             and row["to"] == actor and row["from"] != actor
-            and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"]))
+            and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"], False))
     require(row.get("reply_to") is None or matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
     value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
     # Relay bodies are external content; keep the warning on partial responses.
@@ -245,7 +254,7 @@ def message(row, actor):
 
 def project(result, op, actor, scope, offset):
     # Project known fields only and fail the whole page on a binding mismatch.
-    require(number(result["version"], 1, 1) and result["pool_sha256"] == scope)
+    require(isinstance(result, dict) and number(result.get("version"), 1, 1) and result.get("pool_sha256") == scope)
     revision = result["revision"]
     require(number(revision, 1))
     if op not in READS:
@@ -291,7 +300,9 @@ def proposal_view(row, actor, proposal, fields):
     if fields:
         require(row.keys() == common | {"status", "submission_sha256", "replayed"}
                 and row["request_sha256"] == fields["request_sha256"]
-                and row["status"] == "submitted" and type(row["replayed"]) is bool
+                and type(row["replayed"]) is bool
+                # The check of a first try can have begun.
+                and row["status"] in ("submitted", *("checking", "verified", "failed") * row["replayed"])
                 and matches(row["submission_sha256"], DIGEST))
     else:
         require(row.keys() == common | {"role", "goal", "files", "writable"} and row["role"] == "writer"
@@ -342,8 +353,8 @@ class Native:
                     with child.stdin:
                         child.stdin.write(body)
                     raw = child.stdout.read(OUTPUT_LIMIT + 1)
-                    if len(raw) <= OUTPUT_LIMIT and child.wait(timeout=1) == 0:
-                        output.append(raw)
+                    if len(raw) <= OUTPUT_LIMIT:
+                        output.append(raw if child.wait(timeout=1) == 0 else None)
             except (OSError, subprocess.TimeoutExpired):
                 pass
 
@@ -356,6 +367,9 @@ class Native:
                     raise Slow()
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
+            if output == [None] and self.proposal and fields and child.returncode > 0:
+                raise Told("Refused, and the same edits will be again. The first answer counts. Read the request.")
+            require(output[0])
             if public:
                 return output[0].decode("utf8")
             row = decode(output[0])
@@ -442,6 +456,8 @@ class Server:
                     message = "There is no such page. Leave out `page` to list them all."
                 if "version" in fields and not isinstance(problem, (Slow, OSError)):
                     message = "There is no such version. Leave out `version` to read the changelog."
+                if isinstance(problem, Told):
+                    message = str(problem)
                 if "revision" in fields:
                     # Only the inbox pins a revision. A stale one cannot succeed.
                     message += " If the inbox moved on, start again without offset or revision."
@@ -521,8 +537,9 @@ class Server:
             return invalid
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
-        except (ValueError, UnicodeError):
-            return self.result(idx, tool_error("Invalid arguments. Follow the tool schema and its descriptions."), modern)
+        except (ValueError, UnicodeError) as why:
+            return self.result(idx, tool_error(str(why) if isinstance(why, Told) else
+                                               "Invalid arguments. Follow the tool schema and its descriptions."), modern)
         flag = threading.Event()
         try:
             self.jobs.put_nowait((idx, modern, name, fields, flag, checked))
