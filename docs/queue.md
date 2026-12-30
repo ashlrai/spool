@@ -364,6 +364,10 @@ skips what is there. `--onto` names another branch or commit to start from. A jo
 that an older Spool added does not know its folder, so run the command there and
 name the pool with `--pool`.
 
+A change in a submodule cannot land, but `spool queue patch` gives it to you. If you have a
+branch named `spool`, choose another one than `spool/ready` with `--branch`. Git has no room
+for both.
+
 ## When a job does not get done
 
 What only you can change is also in [your inbox](inbox.md), with a button for each answer.

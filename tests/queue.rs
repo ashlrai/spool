@@ -1187,6 +1187,41 @@ fn a_job_of_an_older_version_whose_program_cannot_be_started_goes_on() {
 }
 
 #[test]
+fn what_leaves_no_room_for_a_landing_is_named() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    for (branch, other) in [("spool/ready", "spool"), ("spool", "spool/ready/mine")] {
+        p.git(&["branch", other]);
+        let said = p.land_from(".", &["empty", "--branch", branch], 2);
+        let why = format!("Git cannot have `{branch}` beside your branch `{other}`.");
+        assert!(said.contains(&why), "{said}");
+        p.git(&["branch", "-D", other]);
+    }
+    let done = p.land(&["empty"]);
+    assert_eq!(done["landed"][0]["id"], "empty", "{done}");
+}
+
+#[test]
+fn a_change_in_a_submodule_is_left_out_and_says_so() {
+    let p = Project::new();
+    let lib = p.0.root().join("lib");
+    p.git(&["clone", "-q", ".", lib.to_str().unwrap()]);
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    p.git(&[&add[..], &[lib.to_str().unwrap(), "lib"]].concat());
+    p.commit("Use another project");
+    let edits = [("lib/sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from lib.sums import top; assert top([]) is None";
+    p.job("top", "app", &edits, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["top"]);
+    let why = done["left_out"][0]["reason"].as_str().unwrap();
+    assert!(why.starts_with("lib/sums.py is in a submodule"), "{why}");
+    assert!(why.contains("`spool queue patch top`"), "{why}");
+    assert!(p.0.invoke(&["patch", "top"], 0).contains("default=None"));
+}
+
+#[test]
 fn a_change_lands_with_the_line_ends_of_the_repository() {
     // Git gives them to a checkout for a rule of the project, or for a setting of the
     // person that Spool's own Git does not read.
