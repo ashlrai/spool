@@ -518,6 +518,24 @@ test("a Claude redirect during the last ownership check invalidates matching rea
   }
 });
 
+test("a poll checks a closed tab only when Chrome has not confirmed removal", async () => {
+  const w = worker();
+  let checks = 0;
+  const get = w.chrome.tabs.get;
+  w.chrome.tabs.get = id => {
+    if (w.closed.includes(id)) checks++;
+    return get(id);
+  };
+  await w.click();
+  assert.equal(checks, 0);
+  w.chrome.tabs.onRemoved.fire = () => {};
+  await w.tick();
+  assert.equal(checks, 1);
+  assert.deepEqual(w.closed, [1, 2]);
+  assert.deepEqual(w.sent.map(s => s.payload.rows), [rows, rows]);
+  assert.deepEqual(w.session, {});
+});
+
 test("activation while the owned tab closes invalidates matching readings", async () => {
   const w = worker();
   const close = w.chrome.tabs.remove;

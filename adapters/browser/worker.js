@@ -62,7 +62,10 @@ function waitForTab(id, ms) {
 
 chrome.tabs.onActivated.addListener(({ tabId }) => release(tabId));
 chrome.tabs.onRemoved.addListener(id => {
-  if (!owned.get(id)?.closing) release(id);
+  const state = owned.get(id);
+  // Chrome has confirmed the tab is gone. No need to ask again after capture.
+  if (state) state.lease.id = undefined;
+  if (!state?.closing) release(id);
 });
 chrome.tabs.onMoved.addListener(id => release(id));
 chrome.tabs.onDetached.addListener(id => release(id));
@@ -111,7 +114,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     return null;
   }
   lease.id = tab.id;
-  const state = { id: tab.id, windowId: tab.windowId, source, url };
+  const state = { id: tab.id, windowId: tab.windowId, source, url, lease };
   owned.set(tab.id, state);
   try {
     // Name the tab at once. If Chrome kills this worker during the read, the
