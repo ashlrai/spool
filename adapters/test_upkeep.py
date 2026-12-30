@@ -2270,6 +2270,11 @@ time.sleep(60)"""
         for flag in ("--loader", "--experimental-loader"):
             self.assertEqual(u.node_script([flag, loader, script]), [script], flag)
 
+    def test_node_conditions_do_not_hide_the_script(self):
+        script = str(self.bin / "gemini")
+        for flag in ("--conditions", "-C"):
+            self.assertEqual(u.node_script([flag, "development", script]), [script], flag)
+
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):
             self.assertEqual(u.node_script([flag, "/PRIVATE/"]), [], flag)
