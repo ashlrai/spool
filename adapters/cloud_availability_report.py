@@ -34,8 +34,9 @@ Malformed input writes an error to stderr, leaves stdout empty and exits 2.
 """
 
 from collections import Counter
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import json
+import math
 from operator import itemgetter
 import sys
 
@@ -49,9 +50,10 @@ def unique_fields(pairs):
 
 def finite_number(text):
     value = Decimal(text)
-    if not value.is_finite():
-        raise ValueError("expected a finite JSON number")
-    return value
+    # Bound exponents before using the number of decimal places as precision.
+    if not math.isfinite(value) or (value and not float(value)):
+        raise ValueError("JSON number out of range")
+    return value or 0
 
 
 def rows(obj, field):
@@ -146,10 +148,18 @@ def report(data):
         if key not in events:
             raise ValueError("unknown factory for writer")
         add_interval(events[key], writer, window, name(writer, "host"))
-    return {"factories": [
-        dict(user_id=user, factory_id=factory, **measure(history))
-        for (user, factory), history in sorted(events.items())
-    ]}
+
+    factories = []
+    whole_digits = Decimal(window[1]).adjusted() + 1
+    for (user, factory), history in sorted(events.items()):
+        # Keep this factory's fractional seconds even for a gap as long as the window.
+        places = max((-at.as_tuple().exponent for at, _, _ in history
+                      if isinstance(at, Decimal)), default=0)
+        with localcontext() as context:
+            context.prec = max(context.prec, whole_digits + max(0, places))
+            totals = measure(history)
+        factories.append(dict(user_id=user, factory_id=factory, **totals))
+    return {"factories": factories}
 
 
 def encode(value):

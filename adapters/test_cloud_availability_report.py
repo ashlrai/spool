@@ -105,6 +105,28 @@ class CloudAvailabilityReportTests(unittest.TestCase):
                  duration_seconds=Decimal("30.000000001"), over_30_seconds=True),
         ])
 
+    def test_fractional_gap_is_not_rounded_down_to_the_limit(self):
+        result = self.invoke(
+            b'{"start":0,"end":60,"writers":[],"factories":['
+            b'{"user_id":"u1","factory_id":"f1","entitled":['
+            b'{"start":1,"end":31.00000000000000000000000000001}]}]}'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row, = json.loads(result.stdout, parse_float=Decimal)["factories"]
+        self.assertTrue(row["outages"][0]["over_30_seconds"])
+        self.assertEqual(row["unavailable_seconds"], Decimal("30.00000000000000000000000000001"))
+
+    def test_other_users_timestamps_do_not_change_a_percentage(self):
+        def first_row(factories):
+            result = self.invoke(dict(start=0, end=60, factories=factories,
+                                      writers=[writer("a", 0.25, 1.25)]))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout, parse_float=Decimal)["factories"][0]
+
+        first = factory((0.25, 3.25))
+        second = factory((1e-37, 1), user="u2")
+        self.assertEqual(first_row([first]), first_row([first, second]))
+
     def test_no_entitled_time_has_null_availability(self):
         rows = self.report(10, 20, [factory(), factory((0, 10), (20, 30), user="u2")],
                            [writer("a", 0, 30), writer("b", 0, 30)])
