@@ -232,6 +232,8 @@ class Mission:
         self.root_keys = {root}
         if (inode := directory(self.root)) is None:
             raise Refused("missing", "source_root")
+        if root in pins.roots and pins.roots[root] != (self.root, inode):
+            raise Refused("trusted_input_changed", "source_root")
         pins.roots[root] = self.root, inode
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
