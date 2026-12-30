@@ -1987,6 +1987,7 @@ class UpkeepTests(unittest.TestCase):
             {"changed": 0},
             {"change": []},
             {"remove": [dict(nested, path=str(root.parent / "other"))], "removed": 1},
+            {"remove": [dict(nested, path=str(root / "node_modules"))], "removed": 1},
             {"add": [dict(nested, path=str(root / "node_modules/../../other"))]},
             {"change": [{"from": old, "to": dict(new, version="0.178.0")}]},
             {"change": [{"from": old, "to": dict(new, name="another")}]},

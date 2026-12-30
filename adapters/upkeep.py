@@ -1237,7 +1237,7 @@ def validate_npm_plan(plan, root, package, current, target):
 
     def location(row):
         path = Path(row["path"])
-        require(path == root or path.is_relative_to(modules), "unexpected_package")
+        require(path == root or modules in path.parents, "unexpected_package")
         require(
             path.is_absolute() and ".." not in path.parts and path.resolve() == path, "unexpected_package"
         )
