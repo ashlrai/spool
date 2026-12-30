@@ -80,7 +80,7 @@ fn one_choice_fits_a_plan_whatever_limits_it_has() {
     assert!(done, "{said}");
     let limit =
         |used: u64, minutes: u64| json!({"usedPercent": used, "windowDurationMins": minutes});
-    let (week, hours) = (limit(31, 10_080), limit(100, 300));
+    let week = limit(31, 10_080);
 
     // Codex calls the only limit primary, however long it is.
     let (data, table) = home.read(json!({"primary": week}));
@@ -93,19 +93,37 @@ fn one_choice_fits_a_plan_whatever_limits_it_has() {
         table.contains("codex-week") && !table.contains("codex-short"),
         "{table}"
     );
-    assert!(!table.contains("of 2 limits"), "{table}");
+    assert!(!table.contains("no forecast"), "{table}");
+    // Nor does the app show it, or the map.
+    for (what, parts) in [
+        ("status --all-in", &["windows", "accounts", "workers"][..]),
+        ("topology", &["nodes", "edges"]),
+    ] {
+        let (done, said) = home.spool("kit", what);
+        assert!(done, "{what}: {said}");
+        let said: Value = serde_json::from_str(&said).unwrap();
+        for part in parts {
+            let part = said[part].to_string();
+            assert!(part.contains("codex-week"), "{what}: {part}");
+            assert!(!part.contains("codex-short"), "{what}: {part}");
+        }
+    }
     let (done, said) = home.job("first");
     assert!(done && said.contains(r#""status":"verified""#), "{said}");
 
     // One that comes later counts at once.
-    let both = json!({"primary": hours, "secondary": week});
-    let (data, table) = home.read(both);
-    assert_eq!(data["windows"]["codex-short"]["remaining"], 0);
+    let both = |used| json!({"primary": limit(used, 300), "secondary": week});
+    let (data, table) = home.read(both(40));
+    assert_eq!(
+        data["windows"]["codex-short"]["observed_remaining_bps"],
+        6000
+    );
     assert_eq!(
         data["windows"]["codex-week"]["observed_remaining_bps"],
         6900
     );
     assert!(table.contains("codex-short"), "{table}");
+    home.read(both(100));
     let (done, said) = home.job("second");
     assert!(!done && said.contains("codex-short"), "{said}");
 
