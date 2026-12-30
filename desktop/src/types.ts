@@ -146,8 +146,16 @@ export type Teammate = {kind:string;state:'working'|'waits'|'idle'|'unseen';seen
   asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string
   /** Last reported shared Messages read was blocked; absent is not proof of access. */
   closed?:boolean|null
+  /** Its name for a talk, where the pool has an address of it. The address itself never comes here. */
+  talk?:string
   /** Owner-local, display-only status; never evidence of a provider session or a queue job. */
   activity?:{source:'owner_local';at:number;until:number}}
+/** One line of a talk with it. Who wrote it is "you", "spool" or its own name. */
+export type TalkLine = {at:number;by:string;text:string;issue?:number;project?:string
+  /** Nothing means that nobody knows, unless it wrote the line itself. */
+  sent?:boolean|null;why?:string
+  /** Written down for whoever reads the talk, and never meant to go out. */
+  note?:boolean}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
   devices:{id:string;name:string;login:string|null;chat:boolean;paired_at:number;seen_at:number}[]}
@@ -212,6 +220,7 @@ export type Sheet =
   | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'|'alone'|'leftovers'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string; report?:TopologyReport|null}
+  | {type:'talk'; id:string}
   | {type:'node'; id:string; report:TopologyReport}
   | {type:'job'; id:string; diff?:boolean; call?:string}
   | {type:'trace'; run:string; call?:string}
@@ -323,6 +332,8 @@ export type Operation =
   | {op:'improveHold';paused:boolean}
   | {op:'work';jobs?:number;seconds:number;keep?:boolean}
   | {op:'note';id:string;text:string}
+  | {op:'talk';name:string}
+  | {op:'talkWrite';name:string;text:string}
   | {op:'revise';id:string;newId:string;text:string;notes?:LineNote[]}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}

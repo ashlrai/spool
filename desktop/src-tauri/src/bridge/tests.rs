@@ -1632,6 +1632,80 @@ fn a_person_enters_what_is_left_of_a_credit() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn words_to_an_agent_go_out_once_and_stand_in_no_list_of_programs() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    rewrite(&ws.file, |pool| {
+        pool["teammates"] =
+            json!({"dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"}});
+    })?;
+    // Messages is made up. It keeps what it gets, and nothing leaves this folder.
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin)?;
+    let script = "#!/bin/sh\ncat >> \"$(dirname \"$0\")/../sent\"\necho sent\n";
+    fs::write(bin.join("osascript"), script)?;
+    fs::set_permissions(bin.join("osascript"), fs::Permissions::from_mode(0o700))?;
+    wrap(
+        root.path(),
+        &mut app,
+        "echo \"$*\" >> asked\nexport PATH=\"$PWD/bin:$PATH\"",
+    )?;
+    let read = |name: &str| fs::read_to_string(root.path().join(name)).unwrap_or_default();
+    let mut ws = Workspace::open(&ws.file)?;
+    app.select(ws.clone())?;
+    let ask = |ws: &Workspace, data: Value| app.handle(&ws.token, request(data));
+    let words = "Is it --done, or is \"more\" to come?\nTake your time.";
+    let write = json!({"op":"talkWrite","name":"dot","text":words});
+    let talk = json!({"op":"talk","name":"dot"});
+
+    // Nobody looked at this pool yet, so nothing is read and nothing goes out.
+    for data in [&write, &talk] {
+        let error = ask(&ws, data.clone()).unwrap_err().to_string();
+        assert!(error.contains("Review this pool"), "{error}");
+    }
+    assert_eq!(read("sent"), "");
+
+    ws.configure(Access {
+        trusted: true,
+        ..Access::default()
+    })?;
+    app.select(ws.clone())?;
+    assert_eq!(ask(&ws, write.clone())?["sent"], true);
+    // The same words again are a mistake, or a click too many.
+    let error = ask(&ws, write).unwrap_err().to_string();
+    assert!(error.contains("within the last day"), "{error}");
+    let sent = read("sent");
+    assert_eq!(sent.matches("Take your time.").count(), 1, "{sent}");
+    let lines = ask(&ws, talk)?["lines"].take();
+    assert_eq!(lines.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&lines[0]["by"], &lines[0]["text"], &lines[0]["sent"]),
+        (&json!("you"), &json!(words), &json!(true))
+    );
+
+    let asked = read("asked");
+    assert!(asked.contains("teammates --write dot\n"), "{asked}");
+    assert!(asked.contains("teammates --talk dot\n"), "{asked}");
+    assert!(
+        !asked.contains("time") && !asked.contains("+1555"),
+        "{asked}"
+    );
+    // A name is a name, and no option of the engine.
+    for op in ["talk", "talkWrite"] {
+        let mut data = json!({"op":op,"name":"--go-on"});
+        if op == "talkWrite" {
+            data["text"] = json!("Hello");
+        }
+        assert!(ask(&ws, data).is_err());
+    }
+    assert_eq!(read("asked"), asked);
+    Ok(())
+}
+
 #[test]
 fn a_person_sets_how_many_cores_checks_and_builds_may_use() -> Result<()> {
     let root = tempfile::tempdir()?;
