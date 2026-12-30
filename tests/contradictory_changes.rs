@@ -129,11 +129,15 @@ impl Factory {
         fs::write(app.join("test_finish.py"), TEST_FINISH).unwrap();
         fs::write(app.join("test_other.py"), TEST_OTHER).unwrap();
         fs::write(app.join("whole.py"), WHOLE).unwrap();
+        // Each run of a check leaves its name.
+        let ran = root.join("ran");
+        let check = |id: &str, file: &str| {
+            let run = format!("echo {id} >> '{}'; {PYTHON} -B {file}", ran.display());
+            json!({"id":id,"run":["sh","-c",run],"needs":["*.py"]})
+        };
         let checks = json!({"version":1,"groups":[
-            {"id":"cancel","run":[PYTHON,"-B","test_cancel.py"],"needs":["*.py"]},
-            {"id":"finish","run":[PYTHON,"-B","test_finish.py"],"needs":["*.py"]},
-            {"id":"other","run":[PYTHON,"-B","test_other.py"],"needs":["*.py"]},
-            {"id":"whole","run":[PYTHON,"-B","whole.py"],"needs":["*.py"]}
+            check("cancel", "test_cancel.py"), check("finish", "test_finish.py"),
+            check("other", "test_other.py"), check("whole", "whole.py")
         ]});
         fs::write(app.join("checks.json"), checks.to_string()).unwrap();
         f.git(&["init", "-q", "-b", "main"]);
@@ -293,6 +297,7 @@ fn two_changes_that_contradict_each_other_stay_out_and_the_rest_lands() {
     );
     f.ships();
     f.json(&["improve", "continue"]);
+    let _ = fs::remove_file(f.root().join("ran"));
     let mut done = f.pass();
     for _ in 0..10 {
         let other = f.git(&["show", "spool/improve:other.py"]);
@@ -316,6 +321,14 @@ fn two_changes_that_contradict_each_other_stay_out_and_the_rest_lands() {
         "a contradictory change landed: {right}\n{done}"
     );
     assert_eq!(done["landed"], 1, "{done}");
+    // Only the check that failed says who contradicts whom. All others run for the
+    // landing itself: a look at each stack of changes, and one at their base.
+    let ran = fs::read_to_string(f.root().join("ran")).unwrap();
+    let runs = ran.lines().filter(|id| *id == "other").count();
+    assert!(
+        runs < 4,
+        "a check that never failed ran {runs} times: {ran}"
+    );
     let said = report(&done);
     assert!(
         said.contains("contradict"),
