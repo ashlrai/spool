@@ -128,7 +128,9 @@ fn rolling_releases_per_second_and_survives_restart() -> Result<()> {
     assert_eq!(reloaded.priority(&p, "a", 18_000), Some(18_010));
     reloaded.charge(&p, "b", 18_000)?;
     assert_eq!(reloaded.0["cap"].events.front(), Some(&(10, 2)));
-    assert!(reloaded.charge(&p, "b", 17_999).is_err());
+    // One that reads an earlier clock counts for as long as the last one before it.
+    reloaded.charge(&p, "b", 17_999)?;
+    assert_eq!(reloaded.0["cap"].events.back(), Some(&(18_000, 2)));
     assert_eq!(reloaded.report(&p, 36_000)["cap"]["remaining"], 5);
     assert_eq!(reloaded.priority(&p, "b", 36_000), Some(54_000));
     reloaded.charge(&p, "b", 36_000)?;
@@ -578,5 +580,60 @@ fn a_reading_that_was_on_its_way_at_the_reset_starts_the_next_period() -> Result
     assert!(kept.charge(&p, "a", 1002).is_err());
     kept.observe(&p, "cap", 9000, 19_000, 1060, 1060)?;
     assert_eq!(kept.report(&p, 1060)["cap"]["remaining"], 9);
+    Ok(())
+}
+
+#[test]
+fn a_clock_that_was_ahead_for_a_while_closes_no_limit() -> Result<()> {
+    // Two hours ahead for one call, then right again.
+    let (now, ahead) = (1_000_000, 1_007_200);
+    for (window, open) in [
+        (json!({"kind":"rolling","limit":3,"seconds":18_000}), true),
+        // A day, and an hour that had not begun, so nobody knows what was used in this one.
+        (
+            json!({"kind":"periodic","limit":3,"anchor":990_000,"seconds":86_400}),
+            true,
+        ),
+        (
+            json!({"kind":"periodic","limit":3,"anchor":990_000,"seconds":3600}),
+            false,
+        ),
+        (json!({"kind":"rolling","limit":3,"seconds":3600}), false),
+    ] {
+        let p = pool(window.clone());
+        let mut u = Usage::default();
+        u.charge(&p, "b", now)?;
+        u.charge(&p, "b", ahead)?;
+        assert_eq!(u.charge(&p, "b", now + 60).is_ok(), open, "{window}");
+        if !open {
+            continue;
+        }
+        // All three count, and none of them for less time than it should.
+        assert!(u.charge(&p, "b", now + 61).is_err(), "{window}");
+        assert_eq!(u.remaining(&p, "cap", now + 61)?, 0, "{window}");
+        assert_eq!(u.remaining(&p, "cap", ahead + 1)?, 0, "{window}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reading_with_the_right_clock_follows_one_from_the_future() -> Result<()> {
+    let p = pool(json!({"kind":"observed","limit":10,"max_age_seconds":300}));
+    let (now, ahead, reset) = (1_000_000, 1_007_200, 1_500_000);
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 6000, reset, ahead, ahead)?;
+    u.charge(&p, "b", ahead + 1)?;
+    // Until the next one nobody knows how old this one is.
+    assert!(u.charge(&p, "b", now).is_err());
+    u.observe(&p, "cap", 5000, reset, now + 58, now + 60)?;
+    assert_eq!(u.remaining(&p, "cap", now + 60)?, 5);
+    u.charge(&p, "b", now + 61)?;
+    assert_eq!(u.remaining(&p, "cap", now + 62)?, 4);
+    // An older one still changes nothing.
+    assert!(
+        u.observe(&p, "cap", 9000, reset, now + 40, now + 62)
+            .is_err()
+    );
+    assert_eq!(u.remaining(&p, "cap", now + 62)?, 4);
     Ok(())
 }
