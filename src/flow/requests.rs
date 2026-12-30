@@ -2,9 +2,10 @@
 //! not say when one began to conflict, so the loop looks every two minutes.
 use super::{DAY, spread};
 use crate::{
-    queue::improve::Hub,
-    spec::{Map, read},
-    store::{now, save},
+    queue::{self, improve::Hub},
+    spec::{InputSizes, Map, Mission, Pool, read},
+    store::{Ledger, now, save},
+    topology::Environment,
     trace::long,
 };
 use anyhow::{Context, Result, ensure};
@@ -195,6 +196,97 @@ fn day(record: &Record, at: u64) -> Value {
     report
 }
 
+/// Waiting jobs, and whether a configured cloud session route may take each.
+/// Starts nothing.
+pub(crate) fn cloud(
+    pool: &Pool,
+    state: &Path,
+    mission: &Mission,
+    files: &Map<String>,
+) -> Result<Value> {
+    let mut jobs = waiting(state)?;
+    jobs.push(("plan".into(), mission.clone(), files.clone()));
+    let rows = jobs.into_iter().map(|(id, mission, files)| {
+        let (may, why) = may_take(pool, &mission, &files)?;
+        Ok(json!({"id":id, "may":may, "why":why}))
+    });
+    Ok(Value::Array(rows.collect::<Result<_>>()?))
+}
+
+fn waiting(state: &Path) -> Result<Vec<(String, Mission, Map<String>)>> {
+    let ledger = Ledger::load(state)?;
+    let mut jobs = vec![];
+    for (entry, status) in queue::jobs(state, &ledger, None)? {
+        if !matches!(status.as_str(), "queued" | "blocked" | "paused") {
+            continue;
+        }
+        let dir = state.join("queue/jobs").join(&entry.id);
+        let Ok(mission) = read::<Mission>(&dir.join("mission.json")) else {
+            continue;
+        };
+        let Ok(files) = mission.snapshot(&dir) else {
+            continue;
+        };
+        jobs.push((entry.id, mission, files));
+    }
+    Ok(jobs)
+}
+
+fn may_take(pool: &Pool, mission: &Mission, files: &Map<String>) -> Result<(bool, String)> {
+    let bytes = InputSizes::minimum(mission, files)?.writer;
+    let sessions = crate::providers::sessions(pool);
+    let mut hosted = vec![];
+    for (id, resource) in &pool.resources {
+        let Some(target) = &resource.target else {
+            continue;
+        };
+        if target.kind != Environment::HostedSession {
+            continue;
+        }
+        let Some(route) = crate::providers::session_route(&target.provider) else {
+            continue;
+        };
+        if sessions.get(route) != Some(&"hosted_session") {
+            continue;
+        }
+        hosted.push((route, id.as_str(), resource));
+    }
+    if hosted.is_empty() {
+        return Ok((false, "no cloud session route is set up".into()));
+    }
+    let mut largest = None;
+    let mut refused = None;
+    let mut turned_off = None;
+    for (route, id, resource) in &hosted {
+        if resource.disabled {
+            turned_off = Some(*route);
+            continue;
+        }
+        if !mission.permits(id, resource) {
+            refused = Some(*route);
+            continue;
+        }
+        let limit = resource.input_limit();
+        if bytes <= limit {
+            return Ok((true, format!("{route} may take it")));
+        }
+        if largest.is_none_or(|(_, most)| limit > most) {
+            largest = Some((*route, limit));
+        }
+    }
+    if let Some((route, limit)) = largest {
+        return Ok((
+            false,
+            format!("the job needs {bytes} bytes, {route} allows {limit}"),
+        ));
+    }
+    if let Some(route) = refused {
+        return Ok((false, format!("{route} may not take this job")));
+    }
+    let route = turned_off.unwrap_or(hosted[0].0);
+    Ok((false, format!("{route} is turned off")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +354,92 @@ mod tests {
         record.take(&green, 10 * DAY + 3600);
         record.take(&green, 10 * DAY + 3720);
         assert_eq!(record.requests[&7].took["conflict"], 120);
+    }
+
+    fn cloud_pool(limit: usize) -> Pool {
+        serde_json::from_value(json!({
+            "version":1, "default":"work",
+            "groups":{
+                "here":{"billing":"local","slots":1},
+                "claude":{"billing":"subscription","slots":1}
+            },
+            "resources":{
+                "here":{"group":"here","units":1,"context_bytes":65536,"command":["python3","worker.py"]},
+                "claude":{"group":"claude","units":1,"context_bytes":limit,"probe":true,
+                    "target":{"kind":"hosted_session","provider":"claude"},
+                    "command":["python3","hosted.py","claude"]}
+            },
+            "actions":{"work":{"writer":"here"}}
+        }))
+        .unwrap()
+    }
+
+    fn mission(goal: &str) -> Mission {
+        serde_json::from_value(json!({
+            "version":1,"family":"fix","goal":goal,"root":".",
+            "files":["code"],"writable":["code"],"timeout_ms":20000,"budget":2,
+            "verify":["true"]
+        }))
+        .unwrap()
+    }
+
+    fn job(state: &Path, id: &str, text: &str) -> (Mission, Map<String>) {
+        let dir = state.join("queue/jobs").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("code"), text).unwrap();
+        let mission = mission(id);
+        fs::write(
+            dir.join("mission.json"),
+            serde_json::to_vec(&mission).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("receipt.json"),
+            json!({
+                "version":1,"input_sha256":"a","pool_sha256":"b","definition_sha256":"c",
+                "id":id,"run":format!("q-{id}"),"priority":0,"submitted_ns":1,"updated_at":1,
+                "status":"queued","units":0,"handoffs":0
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let files = mission.snapshot(&dir).unwrap();
+        (mission, files)
+    }
+
+    #[test]
+    fn a_cloud_route_marks_jobs_that_fit_and_says_why_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path();
+        fs::write(
+            state.join("hosted.py"),
+            "from pathlib import Path\nPath('started').write_text('ran')\n",
+        )
+        .unwrap();
+        let (small, small_files) = job(state, "small", "ok");
+        let fit = InputSizes::minimum(&small, &small_files).unwrap().writer;
+        let (_large, _) = job(state, "large", &"x".repeat(fit));
+        let pool = cloud_pool(fit);
+        let report = cloud(&pool, state, &small, &small_files).unwrap();
+        let rows = report.as_array().unwrap();
+        let of = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(of("small")["may"], true, "{report}");
+        assert_eq!(of("small")["why"], "claude may take it", "{report}");
+        assert_eq!(of("large")["may"], false, "{report}");
+        let why = of("large")["why"].as_str().unwrap();
+        assert!(
+            why.contains("bytes") && why.contains("claude allows"),
+            "{why}"
+        );
+        assert_eq!(of("plan")["may"], true, "{report}");
+        assert!(!state.join("started").exists());
+
+        let mut local = cloud_pool(fit);
+        local.resources.get_mut("claude").unwrap().target = None;
+        let report = cloud(&local, state, &small, &small_files).unwrap();
+        for row in report.as_array().unwrap() {
+            assert_eq!(row["may"], false, "{report}");
+            assert_eq!(row["why"], "no cloud session route is set up", "{report}");
+        }
     }
 }

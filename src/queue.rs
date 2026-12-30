@@ -593,7 +593,7 @@ impl Queue<'_> {
         self.stop_says("hand_over")
     }
     /// Tells the running shift to finish what it began. Needs `edit`.
-    fn drain(&self, checkpoint: bool, hand_over: bool) -> Result<(bool, bool)> {
+    pub(crate) fn drain(&self, checkpoint: bool, hand_over: bool) -> Result<(bool, bool)> {
         let active = self.consumer_active()?;
         // A second stop can upgrade a drain but cannot revoke a checkpoint.
         let requested = active && (checkpoint || self.checkpoint_requested()?);
