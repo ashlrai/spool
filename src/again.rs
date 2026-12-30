@@ -483,6 +483,11 @@ fn since_midnight(raw: &[u8], at: u64, wall: fn(u64) -> u64) -> u64 {
 }
 
 /// Start all of it now, because somebody asked for that.
+/// Whether nothing ended without being told to.
+pub(crate) fn none(state: &Path) -> bool {
+    gone(state).is_empty()
+}
+
 pub(crate) fn all(state: &Path) -> Result<Value> {
     let gone = gone(state);
     for (name, run) in &gone {

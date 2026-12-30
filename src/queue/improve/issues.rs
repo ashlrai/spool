@@ -112,6 +112,14 @@ impl Tracker {
         }
     }
 
+    /// That job ended before anybody answered, so its issue is as ready as before.
+    pub fn again(&mut self, issue: Option<u64>, job: &str) {
+        let issue = issue.and_then(|n| self.issues.get_mut(&n));
+        if let Some(issue) = issue.filter(|i| i.change.as_deref() == Some(job)) {
+            (issue.change, issue.state) = (None, None);
+        }
+    }
+
     /// Whether a worker of the loop has one of them now.
     pub fn begun(&self) -> bool {
         let works = |i: &Issue| i.state.is_some_and(|state| state.open());

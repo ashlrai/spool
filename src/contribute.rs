@@ -24,6 +24,8 @@ use std::{
 
 const SPOOL: &str = "ashlrai/spool";
 const CLAIM: &str = "Taking this.";
+/// How each answer on GitHub ends. Whoever looks for requests there leaves out what ends so.
+pub(crate) const AUTOMATIC: &str = "This is an automatic answer from Spool.";
 const MARK: &str = "<!-- spool-contribution -->";
 const PAGE: &str = "https://github.com/ashlrai/spool/blob/main/docs/contribute.md";
 /// What a project says to those who change it. No change may touch these.

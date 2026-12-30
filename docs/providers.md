@@ -536,7 +536,7 @@ command for each.
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.8 |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
@@ -620,16 +620,18 @@ Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS
 Spool puts [a fence](../adapters/fence.py) of its own around them:
 
 - The agent writes only in the copy, in a scratch folder and in what `--keep` names. Name
-  the folders with its sign-in and sessions, and no more. They have to exist. A setting that
-  it changes there also counts when you start it yourself.
+  the folders with its sign-in and sessions, and no more. They have to exist, but for one in
+  `~/.cache`, which Spool makes again when you emptied that. A setting that it changes there
+  also counts when you start it yourself.
 - It can still **read** what your account can read, ask its keychain and use the network.
   That includes servers on this computer, and every computer that lets you in over SSH
   without a question.
 - The fence needs `sandbox-exec`, which every Mac has, or
   [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the agent does
   not start, and [`--probe`](#check-one-worker) says `unavailable`.
-- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop` and `~/.docker/run` are empty for it,
-  because other programs keep their sockets there.
+- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop`, `~/.docker/run` and the folders where
+  LXD, Incus, libvirt and Podman listen are empty for it, because other programs keep their
+  sockets there.
 - macOS starts no sandbox inside another. If the agent uses one, turn it off, such as with
   `cursor-agent --sandbox disabled`.
 - Spool gives it no connectors and says no when it asks to use one. What you set up in the

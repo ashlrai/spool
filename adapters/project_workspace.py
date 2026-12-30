@@ -22,6 +22,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 CONFIG = ".spool-workspace.json"
 CONFIG_LIMIT = 64 * 1024
@@ -150,11 +151,15 @@ def describe(plan, status):
 
 
 def run_setup(plan):
+    """It is done when its command ends. A server that it starts keeps its output open, so a
+    pipe would wait for that server, too."""
     try:
-        done = subprocess.run(plan["setup"], cwd=plan["folder"], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=SETUP_TIMEOUT, check=False)
-        return done.returncode, done.stdout[-OUTPUT_TAIL:].decode("utf-8", "replace")
+        with tempfile.TemporaryFile() as output:
+            done = subprocess.run(plan["setup"], cwd=plan["folder"], stdin=subprocess.DEVNULL,
+                                  stdout=output, stderr=subprocess.STDOUT,
+                                  timeout=SETUP_TIMEOUT, check=False)
+            output.seek(max(0, output.seek(0, os.SEEK_END) - OUTPUT_TAIL))
+            return done.returncode, output.read(OUTPUT_TAIL).decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return None, ""
 

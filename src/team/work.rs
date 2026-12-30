@@ -67,7 +67,10 @@ impl Request<'_> {
             {
                 return Ok(Prior::Receipt);
             }
-            return Ok(Prior::Held("existing_turn"));
+            return Ok(Prior::Held(match respond::failed(&turn) {
+                true => "failed_turn",
+                false => "existing_turn",
+            }));
         }
         if respond::exists(&respond::claimed(dir, &self.run))? {
             return Ok(Prior::Held("claimed"));

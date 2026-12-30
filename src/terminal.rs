@@ -97,16 +97,19 @@ mod system {
         let set = |at: usize| BEFORE.get().map(|before| before.c_cc[at]);
         let (erase, kill, end) = (set(libc::VERASE), set(libc::VKILL), set(libc::VEOF));
         let (mut line, mut input) = (vec![], stdin().lock());
-        let after = 'line: loop {
+        let after = loop {
             let part = match input.fill_buf() {
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 part => part?,
             };
             let long = part.len();
-            for (at, byte) in part.iter().enumerate() {
+            // Up to where it was read, and whether that is the end.
+            let (mut read, mut over) = (0, long == 0);
+            for byte in part {
+                read += 1;
                 match *byte {
-                    b'\n' => break 'line at + 1 < long,
-                    key if Some(key) == end => break 'line false,
+                    b'\n' => over = true,
+                    key if Some(key) == end => over = true,
                     key if Some(key) == kill => line.clear(),
                     key if Some(key) == erase => {
                         // Of a letter with several bytes, all but the first begin like this.
@@ -114,11 +117,14 @@ mod system {
                     }
                     key => line.push(key),
                 }
+                if over {
+                    break;
+                }
             }
-            if long == 0 {
-                break false;
+            input.consume(read);
+            if over {
+                break read < long;
             }
-            input.consume(long);
         };
         let line = String::from_utf8(line)
             .map_err(|_| Error::new(ErrorKind::InvalidData, "expected text"))?;

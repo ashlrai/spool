@@ -451,17 +451,19 @@ pub fn check() -> Result<Value> {
 }
 
 /// How the operator pays for what runs on an account. Nothing works for nothing.
-fn paid(kind: &str) -> &'static str {
+fn paid(kind: &str, billing: &Value) -> &'static str {
     match kind {
         "Subscription" => {
             "a paid plan at a fixed price: a job adds nothing to the bill, and what is left when a limit starts over is lost"
         }
         "Persistent agent" => "a credit or a plan of its maker",
-        "API credit" => "money paid in advance, which each call spends",
-        "API key" => "money for each call",
-        _ => {
+        "Local model" | "Computer" => {
             "a computer of the operator: no bill, but it takes its memory, disk and power, and slows it down"
         }
+        "API key" => "money for each call",
+        _ if billing == "api" => "money for each call",
+        // Whatever comes new costs money, until somebody says here that it does not.
+        _ => "money paid in advance, which each call spends",
     }
 }
 
@@ -485,8 +487,10 @@ fn fleet(data: &Value) -> Value {
         });
         // A computer is called by its address.
         let own = matches!(kind, "Local model" | "Computer");
+        let group = a["groups"][0].as_str().unwrap_or_default();
+        let billing = &data["groups"][group]["billing"];
         accounts.push(json!({
-            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind),
+            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing),
             "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
             "limits":limits.collect::<Vec<_>>(),
         }));
@@ -1019,8 +1023,17 @@ fn unanswered(record: &Record) -> &'static str {
     match reply {
         None => "No agent gave an answer.",
         Some(reply) if asks(reply).is_some() => {
-            "It still wanted to look something up, and may not ask any more. With a larger --budget \
-             it can ask up to three times."
+            let looked = record.events.iter().filter(|e| e["event"] == "looked");
+            match looked.count() >= ROUNDS.into() {
+                true => {
+                    "It still wanted to look something up after three times, and that is all it \
+                     may. A narrower question can help."
+                }
+                false => {
+                    "It still wanted to look something up, and may not ask any more. With a \
+                     larger --budget, and agents with enough room, it can ask up to three times."
+                }
+            }
         }
         Some(_) => "Its answer did not have the form that Spool needs.",
     }
@@ -1176,6 +1189,11 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Valu
         let turn = opts.id.as_deref().context("leader turn ID required")?;
         return acts::press((pool, state, path), turn, n, opts.undo.is_some());
     }
+    // Its steps can answer a question for a person, too.
+    ensure!(
+        !opts.act || std::env::var_os(inbox::WORKER).is_none(),
+        "an agent cannot let the leader act. Without --act it offers its steps to a person"
+    );
     execute((pool, state, path), opts, From::Person)
 }
 

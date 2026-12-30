@@ -20,7 +20,7 @@ type Issues={why?:string|null;open:Issue[]}
 type ContextBlock={job:string;area:string;why:string;guidance:string;observed_at:number}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
-  landed:number;refused:number;nothing:number;broke:number;overtaken:number;granted_units:number;lines:number
+  landed:number;refused:number;nothing:number;broke:number;overtaken:number;taken_back?:number;granted_units:number;lines:number
   unread?:{changes:number};faults?:{found:number;repaired:number;open:number}
   open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null;blocked_context?:ContextBlock[]|null
 }
@@ -45,11 +45,13 @@ function when(at:number){return new Date(at*1000).toISOString()}
 /** A pull request as a link, for `Phrase`. */
 const pullLink=(url:string)=>'[Pull request '+url.split('/').pop()+']('+url+')'
 
+/** What landed, without the commits that take a change back. */
+const own=(row:Loop)=>row.landings.filter(item=>item.angle!=='undo')
 /** What landed today and yesterday where the reader is. The record keeps only the newest changes. */
-function lately({landings,landed}:Loop,now:number):[number,string,string]{
+function lately(row:Loop,now:number):[number,string,string]{
   const day=new Date(now*1000);day.setHours(0,0,0,0)
   const today=day.getTime()/1000;day.setDate(day.getDate()-1)
-  const before=day.getTime()/1000, times=landings.map(row=>row.at), kept=landed>times.length?Math.min(...times):0
+  const before=day.getTime()/1000, {landed}=row, times=own(row).map(item=>item.at), kept=landed>times.length?Math.min(...times):0
   const here=times.filter(at=>at>=today).length, there=kept>=before?0:times.filter(at=>at>=before&&at<today).length
   const says=(there?'Yesterday it was '+formatNum(there)+'. ':'')+(landed>here+there?count(landed,'change')+' landed so far. ':'')
   if(here)return [here,(kept>=today?'At least ':'')+count(here,'change')+' landed today',says]
@@ -61,7 +63,7 @@ function ends(row:Loop){
     [row.broke,'broke another check'],[row.overtaken,(row.overtaken===1?'was':'were')+' overtaken by another change or a new pool']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
   const last=list.pop(), {found,repaired}=row.faults??{found:0,repaired:0}
   return Math.round(row.landed*100/all)+'% of all tries landed: '+formatNum(row.landed)+' of '+formatNum(all)+'.'+(last?' '+(list.length?list.join(', ')+' and ':'')+last+'.':'')
-    +(found?' Reviews found '+count(found,'fault')+' in what landed. Repaired or taken back so far: '+formatNum(repaired)+'.':'')
+    +(found?' Reviews found '+count(found,'fault')+' in what landed. Repaired or taken back so far: '+formatNum(repaired+(row.taken_back??0))+'.':'')
 }
 /** One bar for each hour, or for each day once there are more than two. An empty one shows a pause. */
 function barsOf(rows:Change[]){
@@ -216,7 +218,7 @@ export function Improve({app}:{app:App}){
     void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText(now=>now===text?'':now);if(row.noted)setNote('It goes first for '+row.noted+'.')})
   }
   const url=shown?.delivery.url, link=url&&<Phrase app={app} text={'['+(shown.delivery.number?'pull request '+shown.delivery.number:url)+']('+url+')'}/>
-  const going=!!shown&&started(shown), [today,lead,says]=shown?lately(shown,app.now):[0,'',''], bars=shown?.landings.length?barsOf(shown.landings):[]
+  const going=!!shown&&started(shown), [today,lead,says]=shown?lately(shown,app.now):[0,'',''], bars=shown&&own(shown).length?barsOf(own(shown)):[]
   return <div className="view improve">
     <h1>Improve</h1>
     {going&&<div className="intro"><div><p className="lead">{lead}</p>

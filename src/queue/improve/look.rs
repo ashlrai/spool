@@ -427,10 +427,13 @@ fn mend(p: &mut Round) {
     for index in (0..p.progress.log.len()).rev() {
         let log = &p.progress.log;
         let change = log[index].clone();
+        // One that no longer fits what others landed meanwhile says nothing about the repair.
+        // To take a change back is tried only once.
+        let counts = |c: &&Change| c.state != State::Overtaken || c.angle == UNDO;
         let tries = log
             .iter()
             .filter(|c| c.repairs.as_ref() == Some(&change.job));
-        let tries: Vec<_> = tries.collect();
+        let tries: Vec<_> = tries.filter(counts).collect();
         if !faulty(log, &change) || tries.iter().any(|c| c.state.open()) {
             continue;
         }
@@ -478,31 +481,25 @@ fn mend(p: &mut Round) {
     }
 }
 
-/// The area that a landed change belongs to now.
+/// The area that a landed change belongs to now: the one with all of its files. Its old one
+/// goes first, and also if only some of them are left there and nobody else has all.
 fn home(p: &Round, change: &Change) -> Option<String> {
-    if p.program.area(&change.area).is_some() {
-        return Some(change.area.clone());
-    }
-    let commit = change.commit.as_deref()?;
-    let args = [
-        "diff-tree",
-        "-r",
-        "-z",
-        "--name-only",
-        "--no-commit-id",
-        commit,
-    ];
-    let names = p.tree.text(&args).ok()?;
-    let own = |area: &&super::Area| {
-        let mut names = names.split('\0').filter(|name| !name.is_empty());
-        names.all(|name| {
-            area.files
-                .iter()
-                .chain(&area.tests)
-                .any(|file| file == name)
-        })
+    let args = ["diff-tree", "-r", "-z", "--name-only", "--no-commit-id"];
+    let commit = change.commit.as_deref();
+    let names = commit.and_then(|commit| p.tree.text(&[&args[..], &[commit]].concat()).ok());
+    let names = names.unwrap_or_default();
+    // What was deleted since then can have no area.
+    let there = |name: &&str| !name.is_empty() && p.tree.dir.join(name).is_file();
+    let names: Vec<_> = names.split('\0').filter(there).collect();
+    let has = |area: &super::Area, name: &&str| area.files.iter().any(|file| file == name);
+    let all = |area: &&super::Area| {
+        let own = |name| has(area, name) || area.tests.iter().any(|test| test == name);
+        !names.is_empty() && names.iter().all(own)
     };
-    p.program.areas.iter().find(own).map(|area| area.id.clone())
+    let old = p.program.area(&change.area);
+    let some = |area: &&super::Area| names.is_empty() || names.iter().any(|name| has(area, name));
+    let found = old.into_iter().chain(&p.program.areas).find(all);
+    found.or(old.filter(some)).map(|area| area.id.clone())
 }
 
 /// Jobs that wrote lines still in these files, in the last few days.

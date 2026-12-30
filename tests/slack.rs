@@ -511,6 +511,9 @@ if mode == 'token_label':
 if mode == 'unknown':
     print(json.dumps(dict(state=token, check_local_receipt=True)))
     sys.exit(2)
+if mode.startswith('held:'):
+    print(json.dumps(dict(json.loads(mode[5:]), check_local_receipt=True)))
+    sys.exit(2)
 if mode == 'fabricated':
     print(json.dumps(dict(state='reconcile_required',id=token,check_local_receipt=True)))
     sys.exit(2)
@@ -1297,6 +1300,34 @@ sys.exit(code)
             hold("unavailable")
         );
         f.unclaimed();
+    }
+
+    /// A person then reads what to do about it, instead of "Nobody could confirm it."
+    #[test]
+    fn a_wrong_clock_a_limit_and_a_missing_right_say_what_they_are() {
+        let f = Fixture::simulated();
+        for (state, more) in [
+            (
+                "clock_mismatch",
+                json!({"service_time_skew_seconds":-60,"next":"sync_clock"}),
+            ),
+            (
+                "clock_mismatch",
+                json!({"cause":"missing_service_time","next":"retry"}),
+            ),
+            ("rate_limited", json!({"retry_after_seconds":30})),
+            ("missing_scope", json!({"next":"reconcile"})),
+        ] {
+            let mut said = more;
+            said["state"] = json!(state);
+            assert_eq!(f.call("check", &format!("held:{said}"), 1), hold(state));
+        }
+        // What nobody knows still stays inside.
+        let said = json!({"state":"rate_limited","extra":FAKE});
+        assert_eq!(
+            f.call("check", &format!("held:{said}"), 1),
+            hold("unavailable")
+        );
     }
 
     #[test]

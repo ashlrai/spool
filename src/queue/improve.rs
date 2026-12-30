@@ -29,6 +29,8 @@ use super::{
 use crate::{checks, cores, engine::billing, flow, pace, transport};
 pub(crate) use issues::{ready, ready_issues};
 pub(crate) use issues::{seen, unlinked};
+#[cfg(test)]
+pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(crate) use ship::Hub;
 pub(crate) use ship::verify as check_delivery;
@@ -107,6 +109,11 @@ const CANCELLED: &str = "It was cancelled.";
 const NO_REASON: &str = "Its job ended without a recorded reason.";
 const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
 const GONE: &str = "The job is gone.";
+/// So many errors in a row say nothing about what was asked. One that comes each time
+/// would go on for ever.
+const ERRORS: usize = 2;
+/// Why the ideas for an area that the program does not have any more go nowhere.
+const LOST: &str = "No area of the program has its files now, so its ideas wait. Name them in the program and start the loop again.";
 const LOG: usize = 400;
 /// Changes at once, if the program does not say.
 const FEW: usize = 3;
@@ -385,7 +392,8 @@ impl Program {
                 && (1..=8).contains(&p.attempts)
                 && (1000..=1_800_000).contains(&p.timeout_ms)
                 && p.aim.len() <= 4096,
-            "a program needs 1–256 areas, a backlog of 1–32, an at_once of 1–64 or auto, and 1–8 attempts"
+            "a program needs 1–256 areas, a backlog of 1–32, an at_once of 1–64 or auto, 1–8 attempts, \
+             a timeout_ms of 1000–1800000 and an aim of at most 4096 bytes"
         );
         if let Some(ship) = &p.ship {
             ship.check()?;
@@ -532,6 +540,9 @@ struct Progress {
     /// repaired or taken back.
     #[serde(default)]
     faults: (usize, usize),
+    /// How many changes were taken back, of those that the log no longer has.
+    #[serde(default)]
+    undone: usize,
     /// Accounts whose calls ended before they had read what they were to judge.
     /// Until then, others are asked.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -558,6 +569,22 @@ struct Progress {
     heard: Map<usize>,
 }
 
+impl Progress {
+    /// This change ended without an answer, and nobody is to blame. So what it was made
+    /// for goes out again, before all that is not urgent.
+    fn again(&mut self, index: usize) {
+        let change = &mut self.log[index];
+        change.repairs = None;
+        self.tracker.again(change.issue, &change.job);
+        if let Some(idea) = change.idea.take() {
+            let track = self.areas.entry(change.area.clone()).or_default();
+            let ideas = &mut track.ideas;
+            let at = ideas.iter().position(|idea| !idea.urgent);
+            ideas.insert(at.unwrap_or(ideas.len()), idea);
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Track {
     /// The source the angles below were tried on.
@@ -581,6 +608,19 @@ struct Track {
     /// The commit they last failed on.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     failed_on: String,
+    /// What it could edit when the program last had it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
+    /// The program does not have it any more, and no other area has one of those.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    lost: bool,
+}
+
+impl Track {
+    /// Whether an idea of a person goes nowhere, because the area is gone.
+    fn strands(&self) -> bool {
+        self.lost && self.ideas.iter().any(|idea| !idea.judge)
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -614,6 +654,12 @@ impl Idea {
     fn mends(&self, area: &Area) -> bool {
         let named = |test: &String| tree::mentions(&self.text, test);
         self.urgent || !self.judge && area.tests.iter().any(named)
+    }
+
+    /// Whether nobody says it a second time. An issue, a fault and the longest part of the
+    /// way come back by themselves.
+    fn once(&self) -> bool {
+        !self.judge && self.issue.is_none() && self.part.is_none()
     }
 }
 
@@ -714,6 +760,10 @@ struct Change {
     /// Jobs this change takes back or whose lines it undoes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     undoes: Vec<String>,
+    /// What it was made for, if nobody else would say that again. It is kept until there
+    /// is an answer that counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idea: Option<Idea>,
 }
 
 impl Change {
@@ -721,15 +771,21 @@ impl Change {
         if (self.state, state) == (State::Judging, State::Landing) {
             self.approved_at = Some(now());
         }
+        if matches!(state, State::Refused | State::Nothing | State::Broke) {
+            self.idea = None;
+        }
         self.state = state;
         self.at = now();
     }
 
+    /// Whether this took a change back. It is on the branch then, and nothing new landed.
+    fn undone(&self) -> bool {
+        self.angle == look::UNDO && self.state == State::Landed
+    }
+
     /// Whether this took the change of that job back.
     fn takes_back(&self, job: &str) -> bool {
-        self.angle == look::UNDO
-            && self.state == State::Landed
-            && self.repairs.as_deref() == Some(job)
+        self.undone() && self.repairs.as_deref() == Some(job)
     }
 
     /// Write down how long each part of its way took. `sent` is the request that
@@ -754,6 +810,11 @@ impl Change {
         };
         flow::arrived(state, &way)
     }
+}
+
+/// How long this text is in a request.
+fn wire(text: &str) -> usize {
+    json!(text).to_string().len()
 }
 
 /// Whether at least half of the last changes to it landed and were no mistake.
@@ -913,6 +974,13 @@ impl Round<'_> {
         hash(&files).map(Ok)
     }
 
+    /// How much an agent that changes this area has to read.
+    fn reads(&self, area: &Area) -> usize {
+        let files = area.files.iter().chain(&area.tests).chain(&area.read);
+        let texts = files.filter_map(|name| fs::read_to_string(self.tree.dir.join(name)).ok());
+        texts.map(|text| wire(&text)).sum()
+    }
+
     /// What is known about the area's tests on the base without running them.
     fn known(&self, area: &Area, source: &str) -> Result<Option<bool>> {
         let own = hash(&(source, &area.test))?;
@@ -1024,15 +1092,44 @@ impl Round<'_> {
         Ok((idle.values().sum::<u64>() as usize).saturating_sub(waits.count()))
     }
 
+    /// How many are being written or judged. What only waits to land keeps nobody busy, and
+    /// neither does a request that nobody can take or whose agent waits for an answer. That
+    /// keeps its files and no place, or a few of them would stop the loop for all others.
+    fn out(&self) -> usize {
+        let works = |c: &&Change| match c.state {
+            State::Writing => !self.q.get(&c.job).is_ok_and(|job| {
+                self.stuck(&job)
+                    || job.status == Status::Held && job.reason.as_deref() == Some("asked")
+            }),
+            state => state == State::Judging,
+        };
+        self.progress.log.iter().filter(works).count()
+    }
+
+    /// Whether nobody can take this job now, or any smaller one that it was split into.
+    fn stuck(&self, job: &Entry) -> bool {
+        job.status == Status::Blocked && !super::split::busy(self.q, &job.id).unwrap_or(true)
+    }
+
+    /// What each job that nobody can take requires, and how much its agent has to read.
+    fn stuck_with(&self) -> Vec<(Vec<String>, usize)> {
+        let log = self.progress.log.iter();
+        let jobs = log.filter(|c| c.state == State::Writing);
+        let jobs = jobs.filter_map(|c| self.q.get(&c.job).ok().filter(|job| self.stuck(job)));
+        let asked = jobs.filter_map(|job| self.q.stored_snapshot(&job).ok());
+        asked
+            .map(|asked| {
+                let size = asked.files.values().map(|text| wire(text)).sum();
+                (asked.mission.requires, size)
+            })
+            .collect()
+    }
+
     /// How many may be written or judged at once.
     fn cap(&self) -> Result<usize> {
         match self.program.at_once {
             Some(AtOnce::Count(n)) => Ok(n),
-            Some(AtOnce::Auto(_)) => {
-                let out = |c: &&Change| matches!(c.state, State::Writing | State::Judging);
-                let out = self.progress.log.iter().filter(out).count();
-                Ok((out + self.places()?).max(1))
-            }
+            Some(AtOnce::Auto(_)) => Ok((self.out() + self.places()?).max(1)),
             None => Ok(self.program.backlog.unwrap_or(FEW)),
         }
     }
@@ -1067,9 +1164,7 @@ impl Round<'_> {
 
     fn next(&mut self) -> Result<Option<Next>> {
         self.fit()?;
-        // What only waits to land keeps nobody busy.
-        let out = |c: &&Change| matches!(c.state, State::Writing | State::Judging);
-        let out = self.progress.log.iter().filter(out).count();
+        let out = self.out();
         if self.program.at_once.is_some() {
             if out >= self.cap()? {
                 return Ok(None);
@@ -1127,7 +1222,10 @@ impl Round<'_> {
                     continue;
                 }
             };
-            if self.program.area(&area).is_some() {
+            // Also one whose files are gone. They can come back, and its ideas wait for that.
+            let known = self.progress.areas.contains_key(&area)
+                || self.listed.iter().any(|listed| listed.id == area);
+            if known {
                 let ideas = &mut self.progress.areas.entry(area).or_default().ideas;
                 let idea = Idea {
                     text,
@@ -1146,6 +1244,46 @@ impl Round<'_> {
         Ok(())
     }
 
+    /// Whatever ended without an answer that counts gives its idea back. An area can get
+    /// another name, be split or lose its files. Then its ideas go to the one that has most
+    /// of its files now, and wait while none has any.
+    fn keep_ideas(&mut self) -> Result<()> {
+        for index in (0..self.progress.log.len()).rev() {
+            let change = &self.progress.log[index];
+            if change.state == State::Overtaken && change.idea.is_some() {
+                self.progress.again(index);
+            }
+        }
+        self.fit()?;
+        let mut moved = vec![];
+        for (id, track) in &mut self.progress.areas {
+            if let Some(area) = self.program.area(id) {
+                track.files.clone_from(&area.files);
+                track.lost = false;
+                continue;
+            }
+            let files = &track.files;
+            let has = |area: &&Area| files.iter().filter(|f| area.files.contains(f)).count();
+            // Of several the first.
+            let areas = self.program.areas.iter().rev();
+            let heir = areas.max_by_key(has).filter(|area| has(area) > 0);
+            let had = track.strands();
+            if let Some(heir) = heir.filter(|_| !track.ideas.is_empty()) {
+                moved.push((heir.id.clone(), std::mem::take(&mut track.ideas)));
+            }
+            track.lost = heir.is_none();
+            if track.strands() && !had {
+                eprintln!("area {id} is gone. {LOST}");
+            }
+        }
+        for (heir, ideas) in moved {
+            let own = &mut self.progress.areas.entry(heir).or_default().ideas;
+            own.splice(0..0, ideas);
+            own.sort_by_key(|idea| (!idea.urgent, idea.judge));
+        }
+        Ok(())
+    }
+
     /// The next area to ask about: urgent ideas first, then all others, then
     /// whoever waited longest.
     /// Areas being worked on are left alone, and so are any sharing a file. For
@@ -1154,6 +1292,9 @@ impl Round<'_> {
     fn pick(&mut self, away: Option<BTreeSet<String>>, sure: bool) -> Result<Option<Next>> {
         let others = away.is_some();
         let busy = self.busy(away.unwrap_or_default());
+        // Nobody here could take a job either that needs as much as one that waits for that. So
+        // the loop asks for no more of them, unless a person wants to know.
+        let stuck = if others { vec![] } else { self.stuck_with() };
         let mut open = BTreeMap::new();
         for index in 0..self.program.areas.len() {
             let area = &self.program.areas[index];
@@ -1176,7 +1317,16 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
-            let ok = self.known(&self.program.areas[index], &source)?;
+            if !stuck.is_empty() && !track.ideas.first().is_some_and(Idea::once) {
+                let size = self.reads(area);
+                let same = |(requires, least): &(Vec<String>, usize)| {
+                    size >= *least && requires.iter().all(|need| area.requires.contains(need))
+                };
+                if stuck.iter().any(same) {
+                    continue;
+                }
+            }
+            let ok = self.known(area, &source)?;
             if let Some(turn) = self.turn(index, &source, ok != Some(false), others, sure) {
                 open.insert(turn, (source, ok.is_none()));
             }
@@ -1450,6 +1600,7 @@ impl Round<'_> {
             .entry(area.clone())
             .or_default()
             .asked_at = now();
+        let own = next.idea.clone().filter(Idea::once);
         let idea = next.idea.unwrap_or_default();
         let issue = idea.issue;
         self.progress.tracker.asked(issue, &job);
@@ -1466,6 +1617,7 @@ impl Round<'_> {
             issue,
             repairs: idea.repairs,
             lot,
+            idea: own,
             ..Change::default()
         });
         self.save()?;
@@ -1801,14 +1953,27 @@ impl Round<'_> {
                 (state, ended) => {
                     let job = self.q.get(&change.job);
                     let held = ended.err().flatten();
+                    // The loop itself gave it up, or it is gone. That is no answer.
+                    let unanswered = state == State::Writing && (held.is_some() || job.is_err());
+                    let options = held.as_deref() == Some("requires_original_mode");
+                    let again = unanswered && (options || self.errors(&change.area) < ERRORS);
                     let ended = (state == State::Writing).then(|| self.ended(&change.job, held));
                     if state == State::Writing {
                         self.drop_room(&change.job);
                     }
+                    if again {
+                        self.progress.again(index);
+                    }
                     let change = &mut self.progress.log[index];
-                    if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
-                        // Somebody took it back before an agent had it, so nobody failed.
+                    // Whoever cancels a job for an idea of their own wants it no more.
+                    change.idea = None;
+                    let unbegun = job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0);
+                    if unbegun && again == unanswered {
+                        // It was taken back before an agent had it, so nobody failed.
                         change.repairs = None;
+                        if again {
+                            change.why = ended.and_then(|(_, why)| why);
+                        }
                         change.turn(State::Overtaken);
                     } else if state == State::Writing {
                         if let Some((by, why)) = ended {
@@ -1830,6 +1995,14 @@ impl Round<'_> {
             }
         }
         Ok(moved)
+    }
+
+    /// How many of the last changes to this area an error stopped.
+    fn errors(&self, area: &str) -> usize {
+        let log = self.progress.log.iter().rev();
+        let ended = log.filter(|c| c.area == area && !c.state.open());
+        let stopped = |c: &&Change| c.why.as_deref() == Some(STOPPED);
+        ended.take_while(stopped).count()
     }
 
     /// Who wrote it, and why it failed, in Spool's own words.
@@ -2140,9 +2313,15 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
         .iter()
         .filter_map(|id| known.get(id).cloned())
         .collect();
-    let why = if !told.is_empty() {
+    let why = if let Some(reason) = held {
+        // What its last answer lacked did not end it.
+        match reason.as_str() {
+            "requires_original_mode" => OPTIONS.into(),
+            _ => STOPPED.into(),
+        }
+    } else if !told.is_empty() {
         told.join(" ")
-    } else if let Some(reason) = held.as_deref().or(entry.reason.as_deref()) {
+    } else if let Some(reason) = entry.reason.as_deref() {
         match reason {
             "no_new_change" => "It made no new change.".into(),
             "earlier_patch_did_not_fit" => "The earlier patch did not fit.".into(),
@@ -2284,6 +2463,41 @@ fn blocked_context(q: &Queue, progress: &Progress, pool: &Pool) -> Option<Vec<Va
         .map(context_rows)
 }
 
+/// The log says what a job is for until the loop looks again, which can be hours later.
+/// Nobody works on one that has ended.
+fn tell_ended(report: &mut Value, q: &Queue, progress: &Progress) {
+    let phases = [State::Writing, State::Judging];
+    let open = || progress.log.iter().filter(|c| phases.contains(&c.state));
+    // Like the look at blocked ones, this one reads only so many.
+    let Some(rows) = report["open"]
+        .as_array_mut()
+        .filter(|_| open().count() <= 32)
+    else {
+        return;
+    };
+    for change in open() {
+        let judging = change.state == State::Judging;
+        let job = if judging {
+            change.judge.as_ref()
+        } else {
+            Some(&change.job)
+        };
+        let entry = job.and_then(|job| q.get(job).ok());
+        let Some(entry) = entry.filter(|entry| entry.status.finished()) else {
+            continue;
+        };
+        if let Some(row) = rows.iter_mut().find(|row| row["job"] == *change.job) {
+            row["state"] = json!("ended");
+            row["queue_status"] = json!(entry.status);
+            row["why"] = json!(match entry.status {
+                _ if judging => "Its review is over and waits for the loop.",
+                Status::Verified => "It is written and waits for the loop.",
+                _ => "Its job ended without a change and waits for the loop.",
+            });
+        }
+    }
+}
+
 fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool: &Pool) {
     let rows = blocked_routes(q, progress, pool);
     // The improvement phase is still writing, but it is not an active writer.
@@ -2340,7 +2554,9 @@ fn view(
 ) -> Result<Value> {
     let log = &progress.log;
     let past = |s: State| progress.past.get(&s).map_or(0, |(n, _)| *n);
-    let count = |s: State| past(s) + log.iter().filter(|c| c.state == s).count();
+    let ended = |c: &&Change, s: State| c.state == s && !c.undone();
+    let count = |s: State| past(s) + log.iter().filter(|c| ended(c, s)).count();
+    let undone = progress.undone + log.iter().filter(|c| c.undone()).count();
     let lines = log.iter().filter_map(|c| c.lines);
     let lines = lines.chain(progress.past.values().map(|(_, lines)| *lines));
     let mut recent: Vec<_> = log.iter().filter(|c| !c.state.open()).collect();
@@ -2409,11 +2625,11 @@ fn view(
         "waiting":waiting(dir, progress)?,
         "landed":count(State::Landed), "refused":count(State::Refused),
         "nothing":count(State::Nothing), "broke":count(State::Broke),
-        "overtaken":count(State::Overtaken), "granted_units":progress.granted,
+        "overtaken":count(State::Overtaken), "taken_back":undone, "granted_units":progress.granted,
         "lines":lines.sum::<i64>(),
         "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min(),
             "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
-        "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty.len()},
+        "faults":{"found":progress.faults.0, "repaired":progress.faults.1.saturating_sub(undone), "open":faulty.len()},
         "open_faults":faulty,
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "nothing_because":reasons.iter().map(|(why, changes)| json!({"changes":changes, "why":why})).collect::<Vec<_>>(),
@@ -2431,16 +2647,26 @@ fn view(
             let changes = log.iter().filter(|c| c.state == state);
             report[key] = changes.map(row).collect();
         }
-        report["areas"] = progress.areas.iter().map(|(id, t)| json!({
-            "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
-            "landed":log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
-            "closed":log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
-            "missing":t.missing, "resting":resting(t),
-        })).collect();
+        let own: Vec<_> = log.iter().filter(|c| !c.undone()).collect();
+        report["areas"] = progress
+            .areas
+            .iter()
+            .map(|(id, t)| {
+                json!({
+                    "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
+                    "landed":own.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
+                    "closed":own.iter().filter(|c| c.area == *id && !c.state.open()).count(),
+                    "missing":t.missing, "resting":resting(t),
+                })
+            })
+            .collect();
         if let Some(rows) = report["areas"].as_array_mut() {
             for (row, (_, t)) in rows.iter_mut().zip(&progress.areas) {
                 if let Some(failing) = &t.failing {
                     row["failing"] = json!(failing);
+                }
+                if t.strands() {
+                    row["waits"] = json!(LOST);
                 }
             }
         }
@@ -2449,7 +2675,7 @@ fn view(
         let waiting = progress
             .areas
             .iter()
-            .filter(|(_, t)| t.missing.is_some() || t.failing.is_some());
+            .filter(|(_, t)| t.missing.is_some() || t.failing.is_some() || t.strands());
         report["areas"] = waiting
             .map(|(id, t)| {
                 let mut row = json!({"id":id});
@@ -2458,6 +2684,9 @@ fn view(
                 }
                 if let Some(failing) = &t.failing {
                     row["failing"] = json!(failing);
+                }
+                if t.strands() {
+                    row["waits"] = json!(LOST);
                 }
                 row
             })
@@ -2736,6 +2965,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let mut progress = load(&dir)?;
             keep_reasons(&mut progress, &Queue::new(state));
             let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
+            tell_ended(&mut out, &Queue::new(state), &progress);
             tell_blocked_context(&mut out, &Queue::new(state), &progress, pool);
             if progress.serial == 0 && out["running"] == false && out["paused"] == false {
                 out["summary"] = json!(FIRST);
@@ -2776,7 +3006,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let stamp = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
             save(&inbox.join(format!("{stamp}.json")), &(&area, &text))?;
             let waiting = waiting(&dir, &progress)?;
-            return Ok(json!({"version":1, "noted":area, "waiting":waiting}));
+            let mut noted = json!({"version":1, "noted":area, "waiting":waiting});
+            if known.get(&area).is_some_and(|track| track.lost) {
+                noted["waits"] = json!(LOST);
+            }
+            return Ok(noted);
         }
         Action::Run(opts) => opts,
     };
@@ -2819,10 +3053,18 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             "this repository has no checks.json. Write one with `spool check --write`, then commit it"
         );
         p.take_ideas(true)?;
+        p.keep_ideas()?;
         let mut next = vec![];
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();
-            next.push(json!({"area":id,"angle":one.angle,"goal":p.goal(&one, None).0}));
+            let goal = p.goal(&one, None).0;
+            let mut row = json!({"area":id,"angle":one.angle,"goal":goal});
+            let mission = p.mission(&one, goal).0;
+            let files = mission.snapshot(&p.dir)?;
+            if let Some(why) = InputSizes::too_large(pool, &mission, &files)? {
+                row["too_large"] = json!(why);
+            }
+            next.push(row);
             let shown = match p.program.at_once {
                 Some(_) => p.cap()?,
                 None => p.program.backlog.unwrap_or(FEW),
@@ -2952,6 +3194,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         moved |= look::hear(&mut p)?;
         moved |= p.repeats()?;
+        p.keep_ideas()?;
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
         let repair_active = !stopped && !held && next_repair.is_some() && !queue.paused()?;
@@ -3029,6 +3272,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             }
             merges = Some(head);
         }
+        // So that a report already counts what waits again.
+        p.keep_ideas()?;
         // A change that broke the project or had to be repaired was no good
         // result. A judge's word alone says as much about who judges.
         for index in 0..p.progress.log.len() {
@@ -3048,8 +3293,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             |c: &Change| !c.state.open() && !c.unread() && !look::faulty(log, c) && c.lot.is_none();
         if old.iter().all(ended) {
             for change in p.progress.log.drain(..old.len()) {
+                let undone = usize::from(change.undone());
+                p.progress.undone += undone;
                 let (count, lines) = p.progress.past.entry(change.state).or_default();
-                *count += 1;
+                *count += 1 - undone;
                 *lines += change.lines.unwrap_or(0);
             }
         }
