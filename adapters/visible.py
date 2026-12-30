@@ -58,7 +58,8 @@ _PREAMBLE = r"""
             if (concealed.has(p)) { result = concealed.get(p); break; }
             path.push(p);
             const style = getComputedStyle(p);
-            if (style.visibility !== 'visible') invisible.add(p);
+            const mask = style.webkitTextSecurity;
+            if (style.visibility !== 'visible' || (mask && mask !== 'none')) invisible.add(p);
             if (p === el && invisible.has(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
                 /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }

@@ -185,6 +185,9 @@ if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rg
 if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
 if (capture({color:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
 if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
+for (const webkitTextSecurity of ["circle", "disc", "square"])
+    if (capture({webkitTextSecurity}) !== "[]") process.exit(8);
+if (capture({webkitTextSecurity:"none"}) !== read) process.exit(9);
 """
         self.node(harness, body)
 
@@ -642,6 +645,8 @@ if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
 if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "") process.exit(4);
 if (capture({filter:"grayscale(1) opacity(0%)"}) !== "") process.exit(5);
+if (capture({webkitTextSecurity:"disc"}) !== "") process.exit(6);
+if (capture({webkitTextSecurity:"none"}) !== row) process.exit(7);
 """
         self.node(harness, body)
 
