@@ -430,10 +430,14 @@ impl Capacity {
     fn load(q: &Queue, t: &Campaign, id: &str) -> Result<Self> {
         let mut cap = Self::default();
         let (entries, unreadable) = q.entries()?;
-        ensure!(
-            unreadable.is_empty(),
-            "cannot account for unreadable queue entries"
-        );
+        // Only a find has a grant. Whatever else lies there counts for no campaign.
+        if let Some(id) = unreadable.iter().find(|id| reserved(id)) {
+            anyhow::bail!(
+                "cannot read the job {}, so Spool does not know what it may still use. \
+                 Restore this folder or take it away",
+                q.path(id).display()
+            );
+        }
         for e in entries {
             if [&t.pool_sha256, &t.now_sha256].contains(&&e.identity.pool_sha256)
                 && matches!(e.status, Status::Queued | Status::Running)
