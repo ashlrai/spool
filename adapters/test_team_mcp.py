@@ -585,6 +585,22 @@ print(json.dumps(packet))
         self.assertIn("not both", docs["description"])
         self.native.call.assert_not_called()
 
+    def test_tool_schemas_reject_blank_text_and_searches(self):
+        self.native.contribute = True
+        blank = " \t\r\n"
+        listing, *refused = self.exchange(
+            request(1, "tools/list"), call(2, "send", id="x", to="bob", text=blank),
+            call(3, "remember", id="n", text=blank),
+            request(4, "tools/call", name="spool_docs", arguments={"find": blank}))
+        self.assertTrue(all(p["result"]["isError"] for p in refused))
+        self.native.call.assert_not_called()
+        fields = {t["name"]: t["inputSchema"]["properties"] for t in listing["result"]["tools"]}
+        for name, key in (("spool_team_send", "text"), ("spool_team_remember", "text"), ("spool_docs", "find")):
+            pattern = fields[name][key]["pattern"]
+            for text in ("", blank, "\u2003"):
+                self.assertNotRegex(text, pattern)
+            self.assertRegex("  shared notes\n", pattern)
+
     def test_untrusted_tool_input_stays_outside_native_args(self):
         self.native.contribute = True
         bad = [
