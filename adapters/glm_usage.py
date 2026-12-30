@@ -162,6 +162,7 @@ def constant(_):
     raise QuotaError(INVALID_JSON)
 
 
+@lru_cache(maxsize=32)
 def number(text):
     require(len(text) <= 64)
     value = Decimal(text)
@@ -210,10 +211,9 @@ def reset_time(milliseconds, now, period):
     return None
 
 
-def summary_state(row, used, reset, now, period):
+def summary_state(milliseconds, used, reset, now, period):
     if reset is not None:
         return "exhausted" if used == 100 else "reported"
-    milliseconds = row.get("nextResetTime")
     if milliseconds is None:
         return "reported" if used == 0 else "reset_missing"
     if (
@@ -258,15 +258,16 @@ def readings(rows, now, *, summary=False, mapped=False):
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         numerator, denominator = used.as_integer_ratio()
         remaining = (100 * denominator - numerator) * 100 // denominator
-        reset = reset_time(row.get("nextResetTime"), now, period)
-        if mapped and used == 0 and row.get("nextResetTime") is None:
+        milliseconds = row.get("nextResetTime")
+        reset = reset_time(milliseconds, now, period)
+        if mapped and used == 0 and milliseconds is None:
             # Keep this. Z.ai names a reset only after the first use. Without a reading Spool
             # gives the plan no job, so nothing uses it, and no reading would ever come.
             # It claims no reset. It stands in until the next reading.
             reset = int(now) + 300
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, used, reset, now, period)
+            windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
@@ -302,6 +303,7 @@ def _parser():
 PARSER = _parser()
 
 
+@lru_cache(maxsize=8)
 def parse_arguments(argv):
     args = PARSER.parse_args(argv)
     mappings = {}
@@ -315,20 +317,15 @@ def parse_arguments(argv):
         ):
             raise QuotaError(
                 "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
-                "with each period and window once. Name windows with 1 to 96 letters, digits, "
+                "with each period and window once. Name windows with 1 to 96 ASCII letters, digits, "
                 "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
-    args.mappings = mappings
-    return args
-
-
-parse_arguments = lru_cache(maxsize=8)(parse_arguments)
+    return args, mappings
 
 
 def observe(argv):
-    args = parse_arguments(tuple(argv))
-    mappings = args.mappings
+    args, mappings = parse_arguments(tuple(argv))
 
     if args.fetch and (WINDOWS or alarm_in_use()):
         raw = windows_fetch(10)
@@ -389,16 +386,14 @@ def observe(argv):
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
-def show(line):
+def show(line, out, err):
     try:
-        out = sys.stdout
         require(out is not None)
         line += "\n"
         require(out.write(line) == len(line))
         out.flush()
     except (OSError, ValueError):
         try:
-            err = sys.stderr
             if err is not None:  # print(file=None) would write to stdout.
                 print("Could not write the quota result to standard output.", file=err)
         except (OSError, ValueError):
@@ -408,6 +403,8 @@ def show(line):
 
 
 def main(argv):
+    # Another job may redirect either stream while we wait for a response.
+    out, err = sys.stdout, sys.stderr
     try:
         output = ENCODER.encode(observe(argv))
     except QuotaError as error:
@@ -423,9 +420,9 @@ def main(argv):
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     else:
-        return 0 if show(output) else 1
+        return 0 if show(output, out, err) else 1
     # Spool shows this to the person.
-    show(ENCODER.encode({"version": 1, "reason": reason}))
+    show(ENCODER.encode({"version": 1, "reason": reason}), out, err)
     return 1
 
 

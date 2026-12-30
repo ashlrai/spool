@@ -199,7 +199,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         require(args == ["agents", "--json", "--setting-sources", ""])
         profile = Path(profile)
         require(local_path(profile))
-        profile = profile.resolve()
+        profile = profile.resolve(strict=True)
         require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
@@ -239,7 +239,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=2, check=False,
+                                       stderr=subprocess.DEVNULL, env=environment(cwd),
+                                       timeout=2, check=False,
                                        creationflags=subprocess.CREATE_NO_WINDOW)
                     finally:
                         child.kill()
@@ -272,14 +273,16 @@ def help_fields(text, usage):
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
-        if not line.strip():
+        if not line or line.isspace():
             section = False
-        if line and not line[0].isspace():
-            # Cobra and the like qualify the table, e.g. "Available Commands:".
+        elif not line[0].isspace():
+            # A list of "Unsupported Commands:" must never trigger a probe.
             heading = line.strip().lower()
-            section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
+            section = (heading in ("commands:", "subcommands:",
+                                   "available commands:", "available subcommands:",
+                                   "additional commands:", "additional subcommands:")
                        or (usage == "devin" and heading == "sessions:"))
-        elif section:
+        elif section and not line[:5].isspace():
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
@@ -296,13 +299,12 @@ def active_count(body):
                 and isinstance(row.get("cwd"), str) and row["cwd"]
                 and not any(key in row for key in ("cloud", "remote", "cloudSessionId")))
         if row.get("kind") == "interactive":
-            require(type(row.get("pid")) is int and row["pid"] > 0
-                    and row.get("status") in ("busy", "waiting", "idle"))
-            key = row["pid"]
+            key = row.get("pid")
+            require(type(key) is int and key > 0 and row.get("status") in ("busy", "waiting", "idle"))
         else:
+            key = row.get("id")
             require(row.get("kind") == "background" and row.get("state") in ("working", "blocked")
-                    and isinstance(row.get("id"), str) and row["id"])
-            key = row["id"]
+                    and isinstance(key, str) and key)
         require(key not in seen)
         seen.add(key)
     return len(rows)

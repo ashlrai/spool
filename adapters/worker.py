@@ -299,8 +299,10 @@ WITHIN = "cached_input_tokens cached_tokens cachedReadTokens cache_write_input_t
 def counts(usage, **about):
     """What a tool says it used, in the words of docs/protocol.md. A count that it
     leaves out stays unknown. If one makes no sense, none is taken."""
+    if not usage:
+        return {}
     told = {}
-    for name, value in (usage or {}).items():
+    for name, value in usage.items():
         told.update(value if isinstance(value, dict) else {name: value})
     with suppress(KeyError, TypeError):  # At xAI only the total has the thinking.
         told["completion_tokens"] = told["total_tokens"] - told["prompt_tokens"]
@@ -397,8 +399,12 @@ class Steps:
     def flush(self):
         if self.on and self.recount and (used := self.used()) != self.said:
             self.said = used
-            while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
-                used = used[:-1]
+            size = 0
+            for at, row in enumerate(used):
+                size += len(json.dumps(row)) + 2  # The brackets for the first row, comma and space thereafter.
+                if size > 1000:  # The engine drops a longer line.
+                    used = used[:at]
+                    break
             self.write({"used": used})
         self.recount = False
         changed, self.changed = self.changed, []
@@ -2321,7 +2327,7 @@ def hands_request(args, request, tmp):
     scratch.mkdir()
     # What the operator's pool passed on, except SSH details and keys. A key
     # could turn a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k != "SSLKEYLOGFILE"}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
@@ -2733,7 +2739,8 @@ def options():
     if args.project:
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
-        require(not (args.replace or args.quota_events), "--project returns whole files")
+        require(not args.replace, "--project returns whole files. Omit --replace")
+        require(not args.quota_events, "choose either --project or --quota-events")
         require(args.project.is_absolute(), "--project needs an absolute path")
         require(not args.at.startswith("-"), "--at needs a commit or branch without a leading dash")
     require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
@@ -2845,19 +2852,18 @@ def local_inventory(args):
     return "unavailable", "model_missing"
 
 
+def sign_in_output(argv, env):
+    return subprocess.run(
+        argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    ).stdout[:LIMIT]
+
+
 def grok_signed_out(args):
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
     none. A call would then end without an answer. Listing models asks
     none and says so. Only that exact sentence counts."""
-    result = subprocess.run(
-        cli_argv(["grok", "models"]),
-        env=cli_env("grok"),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    said = result.stdout[:LIMIT].decode("utf-8", "replace")
+    result = sign_in_output(cli_argv(["grok", "models"]), cli_env("grok"))
+    said = result.decode("utf-8", "replace")
     rows = re.findall(r"(?m)^[ \t]*[*-][ \t]+(grok-[a-z0-9.-]{1,80})[ \t]*(\(default\))?[ \t]*$", said)
     args.models = {name: {"model": name, "place": place} for place, (name, _) in enumerate(rows)}
     args.models.update({"default": args.models[name] for name, first in rows if first})
@@ -2866,15 +2872,11 @@ def grok_signed_out(args):
 
 def console_signed_out(args):
     """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
-    result = subprocess.run(
+    result = sign_in_output(
         cli_argv(["claude", "auth", "status"]),
         env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
     )
-    said = json.loads(result.stdout[:LIMIT])
+    said = json.loads(result)
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"
 
 

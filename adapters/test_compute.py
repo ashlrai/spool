@@ -118,6 +118,24 @@ class ComputeTests(unittest.TestCase):
             init.assert_not_called()
             self.assertEqual(disk["disk_available_bytes"], room * m.GIB)
 
+    def test_windows_disk_only_skips_processor_counts(self):
+        kernel = Mock()
+        kernel.GetActiveProcessorCount.return_value = 0
+        with patch.object(m.sys, "platform", "win32"), \
+                patch.object(m.c, "WinDLL", return_value=kernel, create=True), \
+                patch.object(m.os, "cpu_count", return_value=128) as count, \
+                patch.object(m.Windows, "disk", return_value=m.shutil.disk_usage("/")):
+            disk = m.collect(disk_only=True)
+            self.assertEqual(disk["disk_free_bytes"], 500 * m.GIB)
+            kernel.GetActiveProcessorCount.assert_not_called()
+            count.assert_not_called()
+
+            host = m.Windows()
+            self.assertEqual(host.threads, 128)
+            self.assertEqual(host.snapshot(), (None, None, None))
+        kernel.GetActiveProcessorCount.assert_called_once_with(0xFFFF)
+        count.assert_called_once_with()
+
     def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
         with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
             row = sample(Fixture())
@@ -866,6 +884,14 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_memory(raw)["swap_used_bytes"], 3072)
         self.assertEqual(scanned, needed)
 
+    def test_linux_keeps_critical_memory_pressure_when_meminfo_read_fails_before_swap(self):
+        host = m.Linux.__new__(m.Linux)
+        with patch.object(m.Path, "open") as opened:
+            opened.return_value.readline.side_effect = [b"MemTotal: 8388608 kB\n", b"MemAvailable: 0 kB\n", OSError]
+            values = host.memory()
+        self.assertEqual(values, dict(ram_total_bytes=8 * m.GIB, ram_available_bytes=0,
+                                      swap_total_bytes=None, swap_used_bytes=None, memory_pressure="critical"))
+
     def test_a_bad_byte_in_meminfo_leaves_other_counters_readable(self):
         raw = b"MemTotal: 10 kB\nMemAvailable: 1\xff kB\nSwapTotal: 4 kB\nSwapFree: 1 kB\n"
         with patch.object(m.Path, "open", return_value=io.BytesIO(raw)):
@@ -1442,6 +1468,29 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling does not understand its arguments. "
                                          "Run it with no arguments, or with --disk-only for only disk data.\n")
 
+    def test_missing_cpu_thread_count_skips_snapshots_but_still_checks_memory(self):
+        host = m.Linux.__new__(m.Linux)
+        host.threads, host.selected, host.page = None, None, 4096
+        files = {"stat": ["cpu 1 2 3 4\n"],
+                 "vmstat": [f"nr_pages_{n} 0\n" for n in range(100)] + ["pswpin 4\n", "pswpout 12\n"],
+                 "meminfo": ["MemTotal: 100 kB\n", "MemAvailable: 4 kB\n",
+                             "SwapTotal: 0 kB\n", "SwapFree: 0 kB\n"]}
+        read = []
+
+        def lines(name):
+            for line in files[name]:
+                read.append(name)
+                yield line
+
+        with patch.object(m, "proc", side_effect=lines), patch.object(m.time, "sleep") as sleep, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(m.ReportedValueError):
+                m.sample(host)
+        self.assertEqual(read, ["meminfo"] * 4)
+        sleep.assert_not_called()
+        self.assertIn("CPU thread count", err.getvalue())
+        self.assertNotIn("total memory", err.getvalue())
+
     def test_main_reports_a_missing_cpu_thread_count_only_once(self):
         host = Fixture()
         host.threads = 0
@@ -1648,6 +1697,11 @@ class ComputeTests(unittest.TestCase):
             said = host.identity()
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
+
+    def test_label_drops_abbreviated_serial_numbers(self):
+        for text in ("S/N: AB1234", "Model X (s/n AB1234)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Graphics/Network Adapter"), "Graphics/Network Adapter")
 
     def test_label_drops_formatted_mac_addresses(self):
         for address in ("02:AB:cd:12:34:56", "02-AB-cd-12-34-56", "02AB.cd12.3456"):

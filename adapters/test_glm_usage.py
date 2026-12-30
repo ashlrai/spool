@@ -675,6 +675,15 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
 
+    def test_repeated_decimal_percentages_are_converted_once(self):
+        if hasattr(glm_usage.number, "cache_clear"):
+            glm_usage.number.cache_clear()
+        convert = self.mock("glm_usage.Decimal", wraps=glm_usage.Decimal)
+        for _ in range(50):
+            for text in ("12.345", "20.000000000000000000000000000001"):
+                self.assertEqual(str(glm_usage.number(text)), text)
+        self.assertEqual(convert.call_count, 2)
+
     def test_decimal_percentages_do_not_build_fractions(self):
         fraction = self.mock("fractions.Fraction.__new__", wraps=Fraction.__new__)
         for used in range(100):
@@ -703,6 +712,25 @@ class GlmTests(unittest.TestCase):
             windows = glm_usage.readings([row], NOW)
             self.assertEqual(windows["weekly"]["remaining_bps"], 0)
             self.assertEqual(row.reads, 1)
+
+    def test_reset_time_is_read_once_for_mapping_and_summary(self):
+        class CountingRow(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key == "nextResetTime":
+                    self.reads += 1
+                return super().get(key, default)
+
+        unused = CountingRow(SHORT, percentage=0, nextResetTime=None)
+        windows = glm_usage.readings([unused], NOW, mapped=True)
+        self.assertEqual(windows["5h"]["reset_at"], NOW + 300)
+        self.assertEqual(unused.reads, 1)
+
+        elapsed = CountingRow(WEEK, nextResetTime=NOW * 1000)
+        windows = glm_usage.readings([elapsed], NOW, summary=True)
+        self.assertEqual(windows["weekly"]["state"], "reset_elapsed")
+        self.assertEqual(elapsed.reads, 1)
 
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
@@ -762,6 +790,24 @@ class GlmTests(unittest.TestCase):
                 "5h": {"remaining_bps": 8765, "reset_at": None},
             },
         )
+
+    def test_delayed_read_keeps_output_on_the_original_streams(self):
+        other = io.StringIO()
+        read = self.stdin.buffer.read
+
+        def switch_streams(size):
+            sys.stdout = sys.stderr = other
+            return read.return_value
+
+        read.side_effect = switch_streams
+        read.return_value = b"{"
+        with redirect_stdout(None), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(glm_usage.main([]), 1)
+        self.assertIn("standard output", err.getvalue())
+        self.invoke(b"{", reason="not valid JSON")
+        short = {"remaining_bps": 8765, "reset_at": NOW + 600}
+        self.invoke(envelope(SHORT), expected={"5h": short})
+        self.assertEqual(other.getvalue(), "")
 
     def test_closed_stdout_is_reported_on_stderr_without_a_traceback(self):
         class Closed:
@@ -1075,6 +1121,11 @@ class GlmTests(unittest.TestCase):
         for target in ("-", "-short", "--fetch"):
             with self.subTest(target=target):
                 self.invoke(envelope(SHORT), "--map", "5h=" + target, reason="--map 5h=WINDOW")
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
+
+    def test_map_error_explains_that_window_names_must_be_ascii(self):
+        self.invoke(envelope(SHORT), "--map", "5h=café", reason="ASCII letters")
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 

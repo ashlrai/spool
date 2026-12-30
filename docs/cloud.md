@@ -369,6 +369,7 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `POST` | `/api/cloud/device/confirm` | session cookie | bind `user_code` to the signed-in user |
 | `POST` | `/api/cloud/link` | device token | link `factory_id` to the user |
 | `POST` | `/api/cloud/unlink` | device token or session cookie | drop one factory, its lease, beat and checkpoint. Its meters stay for the bill |
+| `POST` | `/api/cloud/logout` | device token | end this token |
 | `GET` | `/api/cloud/status` | device token | user, entitlement, link, lease |
 | `POST` | `/api/cloud/heartbeat` | device token | refresh this host's beat |
 | `POST` | `/api/cloud/lease` | device token | claim or renew the writer lease |

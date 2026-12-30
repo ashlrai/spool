@@ -58,7 +58,8 @@ _PREAMBLE = r"""
             if (concealed.has(p)) { result = concealed.get(p); break; }
             path.push(p);
             const style = getComputedStyle(p);
-            if (style.visibility !== 'visible') invisible.add(p);
+            const mask = style.webkitTextSecurity;
+            if (style.visibility !== 'visible' || (mask && mask !== 'none')) invisible.add(p);
             if (p === el && invisible.has(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
                 /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
@@ -89,9 +90,9 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        const label = match ? null : line.replace(/:$/, '');
-        const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
-                             : namePattern.test(label);
+        let name = match ? match[1] : line.replace(/:$/, '');
+        const usable = (!match || match[2].length <= 40) &&
+            (name === undefined ? !!previous : namePattern.test(name));
         const skip = !usable || line.length > 160 || isExcluded(el);
         // With no label waiting, skipped text changes nothing and needs no layout read.
         if (skip && !previous) continue;
@@ -108,11 +109,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             r.right > innerWidth || r.bottom > innerHeight) continue;
         if (hidden(el)) continue;
         if (!match) {
-            previous = {text:label, el:el, rect:r};
+            previous = {text:name, el:el, rect:r};
             continue;
         }
         if (hit(r) !== el) continue;
-        let name = match[1];
         // On a lower line, an amount outside the label's column belongs to another label.
         if (!name && r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
@@ -134,6 +134,7 @@ _PROFILES = {
     "claude": ("https://claude.ai/new https://claude.ai/new#settings/usage"
                " https://claude.ai/settings/usage", 3),
 }
+_DOLLARS = r"\$(?:[0-9]{1,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.[0-9]{2})?"
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]') || hidden(el)) return false;
@@ -158,8 +159,9 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 _TABLE = r"""
     const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
     const tables = Array.from(document.querySelectorAll('table')).filter(table => {
-        if (!table.tHead || table.tHead.rows.length !== 1) return false;
-        const headers = Array.from(table.tHead.rows[0].cells);
+        const head = table.tHead, headerRows = head && head.rows;
+        if (!headerRows || headerRows.length !== 1) return false;
+        const headers = Array.from(headerRows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
@@ -453,7 +455,9 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             if source == "claude":
                 require(row[0] in _LABELS and row[2].startswith("Resets "))
                 match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
-                require(match and Fraction(match[1] + (match[2] or "")) <= 100)
+                # The page shows a credit in dollars, such as "$3.48 / $15 USD used".
+                money = re.fullmatch(f"{_DOLLARS} / {_DOLLARS} USD used", row[1])
+                require(money or match and Fraction(match[1] + (match[2] or "")) <= 100)
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
@@ -509,7 +513,9 @@ def observe(argv):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
     require_option(_valid_label(args.label))
-    require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
+        raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
+                       "(1 to 100000000000000) and retry.")
     def check_reset(at):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "

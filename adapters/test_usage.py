@@ -372,6 +372,28 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=9876)
 
+    def test_agy_models_at_the_row_limit_skip_encoding(self):
+        models = {
+            f"gemini-{i}": {"model": f"gemini-{i}", "place": i}
+            for i in range(usage._MODEL_ROWS)
+        }
+        data = usage.decode(json.dumps(agy()).encode())
+        encoded = []
+
+        def dumps(report, **options):
+            encoded.append(len(report.get("models", {}).get("agy", {})))
+            return json.dumps(report, **options)
+
+        emit = Mock()
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), *AGY, "--fetch"]), patch.multiple(
+            usage, fetch=Mock(return_value=(data, models)), json=Mock(dumps=dumps), emit=emit
+        ):
+            usage.main()
+        self.assertEqual(encoded, [0])
+        report = json.loads(emit.call_args[0][0])
+        self.assertNotIn("models", report)
+        self.assertEqual(report["windows"], {"short": {"remaining_bps": 9876, "reset_at": RESET}})
+
     def test_oversized_model_list_is_dropped_without_losing_limits(self):
         rows = [f"gemini-model-{i:04d}-{'a' * 40}\tLabel" for i in range(1000)]
         self.fake_cli("agy", """
@@ -1209,6 +1231,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
         )
 
+    def test_a_disabled_agy_group_says_how_to_find_an_enabled_one(self):
+        data = agy()
+        group = data["command"]["data"]["groups"][-1]
+        group["disabled"] = True
+        why = ("The configured agy group is disabled. Use --inventory instead of "
+               "--group and --map to find an enabled group.")
+        self.assertEqual(self.reject(data, *AGY, why=why), 1)
+        for flag in (0, 1):
+            group["disabled"] = flag
+            self.reject(data, *AGY)
+
     def test_agy_group_error_invalidates_only_its_own_balances(self):
         data = agy()
         data["command"]["data"]["groups"][-1]["error"] = PRIVATE
@@ -1769,6 +1802,7 @@ print(json.dumps(%r))
             b"gemini-empty\t\n"
             b"gemini-space\t\xc2\xa0Label\n"
             + "".join(f"  {name}\tLabel\n" for name in names).encode()
+            + b"gemini-trailing\t"
         )
         child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
         pattern = Mock(wraps=usage._AGY_MODEL)
@@ -1805,8 +1839,9 @@ print(json.dumps(%r))
         self.assertEqual(len(models), 2000)
 
     def test_agy_models_decodes_only_rows_up_to_the_wire_limit(self):
+        labels = ("Label", "\u00c9tiquette")
         rows = "".join(
-            f"gemini-4-neon-{i:05d}\tLabel\n" for i in range(20000)
+            f"gemini-4-neon-{i:05d}\t{labels[i % 2]}\n" for i in range(20000)
         ).encode()
         decoded = []
 
@@ -1827,6 +1862,7 @@ print(json.dumps(%r))
         ):
             models = usage.agy_models("agy", ".", {})
         self.assertEqual(len(models), 2000)
+        self.assertEqual(len(decoded), 1000)
         self.assertLess(sum(decoded), len(rows) // 2)
 
     def test_agy_models_joins_timer_before_reaping_child(self):
@@ -1969,7 +2005,14 @@ print(json.dumps(%r))
                 usage.os.environ, {"SPOOL_MODELS": "1"}
             ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
                 _, models = usage.read_codex(Mock())
+                # A skipped row must not hide a duplicate in either order.
+                rows[1]["model"] = valid["model"]
+                _, skipped_last = usage.read_codex(Mock())
+                rows.reverse()
+                _, skipped_first = usage.read_codex(Mock())
             self.assertEqual(list(models), ["gpt-6.3-astra", "default"])
+            self.assertEqual(skipped_last, {})
+            self.assertEqual(skipped_first, {})
 
     def test_missing_stdout_is_an_error_for_a_valid_reading(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}

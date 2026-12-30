@@ -240,7 +240,8 @@ until you update.
   an account that costs money.
 - **Link this factory to Spool Cloud.** `spool cloud login` prints a short code.
   Then `spool cloud link` and `spool cloud status`. The token stays in the Spool
-  home and is not printed again.
+  home and is not printed again. `spool cloud unlink` takes the factory out of your
+  account, and `spool cloud logout` ends the sign-in of this computer.
 - **Go on while the laptop is closed.** A second computer
   [takes over by itself](three-macs.md#let-that-happen-by-itself) and gives the work back.
 

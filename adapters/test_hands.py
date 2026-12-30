@@ -13,7 +13,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import Steps
+from worker import COUNTS, Steps
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -322,6 +322,17 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.feed(dict(type="result", modelUsage=models))
         self.assertEqual(steps.used(), [dict(model="one", input=5, output=2)])
 
+    def test_missing_and_empty_usage_do_not_scan_token_names(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        with patch("worker.COUNTS", wraps=COUNTS) as names:
+            for n in range(100):
+                steps.spend(dict(type="assistant", message=dict(id=n)))
+            self.assertEqual(names.items.call_count, 0)
+            steps.spend(dict(type="result", modelUsage={"m": {}}, usage=dict(input_tokens=5, output_tokens=2)))
+        self.assertEqual(names.items.call_count, 1)
+        self.assertEqual(steps.used(), [dict(input=5, output=2)])
+
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
             scans = 0
@@ -340,6 +351,21 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.spend(dict(type="result", modelUsage={"m[1m]": dict(input_tokens=100)}))
         self.assertEqual(spent.scans, 1)
         self.assertEqual(steps.used(), [dict(model="m[1m]", input=100, fast=True)])
+
+    def test_the_trace_stops_sizing_usage_at_the_first_row_that_does_not_fit(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.write = True, lines.append
+        for n in range(200):
+            steps.record(n, dict(model=f"m{n:03d}", input=n % 10, cached=3, written=1, output=2, thinking=1, fast=True))
+        rows = steps.used()
+        with patch("worker.json.dumps", wraps=json.dumps) as dumps:
+            steps.flush()
+        self.assertEqual(dumps.call_count, 11)
+        self.assertEqual(lines, [dict(used=rows[:10])])
+        self.assertEqual(len(json.dumps(lines[0]["used"])), 1000)
+        self.assertEqual(steps.said, rows)
 
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
@@ -578,6 +604,7 @@ pathlib.Path('new.py').write_text('x')
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
+        given["SPOOL_PROJECT"] = str(self.home / "other")
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
         self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
         env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
@@ -673,6 +700,16 @@ pathlib.Path('new.py').write_text('x')
         (self.repo / ".env").write_text("PORT=1")
         self.refused("the copy already has a carried name", "--carry", ".env", "--carry", ".env")
         self.assertEqual([(p.name, p.read_text()) for p in outside.iterdir()], [("file", "private")])
+
+    def test_a_project_names_the_option_it_cannot_use(self):
+        for option, why in (
+            ("--replace", "--project returns whole files. Omit --replace"),
+            ("--quota-events", "choose either --project or --quota-events"),
+        ):
+            with self.subTest(option):
+                done = self.start("pass", "claude", options=(option,))
+                self.assertEqual((done.returncode, done.stderr), (1, why + "\n"))
+                self.assertIsNone(self.seen)
 
     def test_the_options_need_a_project(self):
         for options in (["--setup", "true"], ["--carry", ".env"]):

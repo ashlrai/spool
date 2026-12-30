@@ -33,8 +33,9 @@ COMMANDS = {
     # The first line of its list of models tells it, and asks no model.
     "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
-# Nested shells often repeat PATH entries. Every provider would search them again.
-SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+# Nested shells often repeat PATH entries. Parse each spelling once.
+SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
+SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
                              if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
 # A link target can contain a separator that adds directories to a probe's PATH.
@@ -285,7 +286,10 @@ def classify(tool, code, text):
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and data.get("loggedIn") is signed_in)
-        require(not signed_in or data.get("authMethod") != "none")
+        if signed_in and "authMethod" in data:
+            method = data["authMethod"]
+            require(isinstance(method, str) and re.fullmatch(detail, method))
+            require(method.strip().casefold() != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
         warnings = rf"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
@@ -363,7 +367,6 @@ def inspect(tool, deadline):
     if tool not in COMMANDS:
         return result(evidence="unsupported")
     args, version = COMMANDS[tool]
-    group = args[0]
     with tempfile.TemporaryDirectory() as temporary:
         # Each command gets its own folder, so no probe sees another's files.
         def identity():
@@ -384,11 +387,11 @@ def inspect(tool, deadline):
         matched = re.fullmatch(version, said)
         require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
-        if not advertised(command("--help")[1], tool, group):
-            return result(evidence="unsupported")
-        if args[1:] and not advertised(
-                command(group, "--help")[1], f"{tool} {group}", *args[1:]):
-            return result(evidence="unsupported")
+        for i, name in enumerate(args):
+            group = args[:i]
+            usage = " ".join((tool, *group))
+            if not advertised(command(*group, "--help")[1], usage, name):
+                return result(evidence="unsupported")
         return {**classify(tool, *command(*args)), "version": matched.group(1)}
 
 
@@ -422,13 +425,17 @@ if __name__ == "__main__":
         with suppress(OSError):
             print(f"access.py could not write its {kind}: standard output is closed. "
                   "Retry without the pipe or redirect output to a file.", file=sys.stderr)
-        with suppress(OSError):
-            sys.stdout.close()
+        if sys.stdout is not None:
+            with suppress(OSError):
+                sys.stdout.close()
         raise SystemExit(1)
 
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    # With stdout closed at startup, print silently discards its output.
+    if sys.stdout is None and (helping or invalid is None):
+        closed_pipe("usage" if helping else "report")
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
         usage = (f"access.py takes names of programs ({names}), or none to check all. "

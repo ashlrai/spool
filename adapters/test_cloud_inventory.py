@@ -249,6 +249,8 @@ class InventoryTests(unittest.TestCase):
         top = "Commands:\n  sessions  List sessions\nOptions:\n  -p, --single [prompt]\n"
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
                               ("grok 2.0.0", top + "          cloud send is available elsewhere"),
+                              ("grok 2.0.0", top + "Unsupported Commands:\n  cloud  Not available"),
+                              ("grok 2.0.0", top + "Removed Subcommands:\n  cloud  No longer supported"),
                               ("grok 2.0.0", "Commands:\n  cloud-beta  Other\nOptions:\n  -p, --single")]:
             row = self.inspect("grok", text, version=version)
             self.assertTrue(row["local"])
@@ -342,6 +344,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],"1")
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
+
+    def test_run_skips_claude_if_the_profile_disappears(self):
+        profile = self.root / ".claude"
+        profile.rmdir()
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(FileNotFoundError):
+                cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5, profile=profile)
 
     def test_run_rejects_profiles_that_resolve_to_network_paths(self):
         with patch.object(Path, "resolve", return_value=Path("//evil/share/.claude")), \
@@ -808,6 +817,8 @@ class InventoryTests(unittest.TestCase):
             child, = started
             self.assertNotEqual(child.wait(timeout=5), 0)
             self.assertEqual(kill.call_args[0][0][0], str(Path(r"C:\Windows") / "System32/taskkill.exe"))
+            self.assertIn("env", kill.call_args[1])
+            self.assertNotIn("SystemRoot", kill.call_args[1]["env"])
 
     def test_windows_environment_ignores_untrusted_systemroot(self):
         for bad in ("", "relative", r"\\evil\share"):
@@ -935,6 +946,15 @@ class InventoryTests(unittest.TestCase):
         with patch.object(cloud.re, "match", wraps=cloud.re.match) as match:
             _, commands = cloud.help_fields(text, "codex")
         self.assertEqual(commands, {"exec", "cloud"})
+        self.assertEqual(match.call_count, 2)
+
+    def test_command_matching_skips_wrapped_descriptions(self):
+        text = ("Usage: codex [OPTIONS]\nCommands:\n    exec   Run\n"
+                + "     cloud   Details\n\t    agents   Details\n" * 15
+                + "\thelp   Show help\n     \n  login   Outside the table\n")
+        with patch.object(cloud.re, "match", wraps=cloud.re.match) as match:
+            _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec", "help"})
         self.assertEqual(match.call_count, 2)
 
     def test_qualified_commands_headings_are_command_tables(self):

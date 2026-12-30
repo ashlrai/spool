@@ -49,7 +49,8 @@ SENSITIVE = re.compile(
 )
 SPEAKER = re.compile(
     r"^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?(?P<heading>#{1,6}[ \t]+)?[*_]{0,2}"
-    r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|gemini|grok|instinct|you(?=[ \t]+said))"
+    r"(?:user|assistant|system|developer|human|tool|"
+    r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
     r"(?:[*_]{1,2})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
@@ -64,7 +65,8 @@ def require(ok, reason="unsupported_format"):
         raise Refused(reason)
 
 
-def only(items, reason):
+def only(items, missing, reason):
+    require(items, missing)
     require(len(items) == 1, reason)
     return items[0]
 
@@ -107,8 +109,9 @@ def safe_text(text):
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
         seen = set()
-        for c in text:
-            if c not in "\t\n\r" and not " " <= c <= "~":
+        # Skip printable ASCII and allowed whitespace in mixed notes.
+        for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
+            for c in run[0]:
                 if c not in seen:
                     require(unicodedata.category(c) not in ("Cc", "Cf", "Cs"), "control_characters")
                     seen.add(c)
@@ -214,8 +217,7 @@ def archive_member(stream, name, limit):
         members = archive.infolist()
         require(expected is None or len(members) == expected, "unsupported_format")
         matches = [entry for entry in members if entry.filename == name]
-        require(matches, "member_not_found_check_full_path_in_zip")
-        item = only(matches, "select_one_member")
+        item = only(matches, "member_not_found_check_full_path_in_zip", "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)
@@ -264,8 +266,7 @@ def chatgpt(raw, args):
         require(isinstance(r, dict))
         if args.conversation in (r.get("id"), r.get("conversation_id")):
             matches.append(r)
-    require(matches, "conversation_not_found_check_id_and_file")
-    row = only(matches, "select_one_conversation")
+    row = only(matches, "conversation_not_found_check_id_and_file", "select_one_conversation")
     require(all(row.get(key) in (None, args.conversation) for key in ("id", "conversation_id")),
             "ambiguous_conversation")
     project = row.get("project_id")
@@ -346,14 +347,13 @@ def section(lines, title):
         elif depth and stripped.startswith(("=", "-")) and stripped[-1] in "=- \t":
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
-            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3,}[^`]*$|~{3})[^ \t]"
+            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|([*_-])(?:[ \t]*\1){2,}[ \t]*$|`{3,}[^`]*$|~{3})[^ \t]"
             if underline and (depth >= 2 or underline[1][0] == "=") and re.match(text, lines[i - 1]):
                 first = i - 1
                 while first and re.match(text, lines[first - 1]):
                     first -= 1
                 end, depth = first, 0
-    require(matches, "select_one_heading")
-    start = only(matches, "duplicate_heading_use_lines")
+    start = only(matches, "select_one_heading", "duplicate_heading_use_lines")
     return lines[start:end]
 
 

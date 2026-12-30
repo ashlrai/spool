@@ -185,6 +185,9 @@ if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rg
 if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
 if (capture({color:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
 if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
+for (const webkitTextSecurity of ["circle", "disc", "square"])
+    if (capture({webkitTextSecurity}) !== "[]") process.exit(8);
+if (capture({webkitTextSecurity:"none"}) !== read) process.exit(9);
 """
         self.node(harness, body)
 
@@ -642,6 +645,8 @@ if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
 if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "") process.exit(4);
 if (capture({filter:"grayscale(1) opacity(0%)"}) !== "") process.exit(5);
+if (capture({webkitTextSecurity:"disc"}) !== "") process.exit(6);
+if (capture({webkitTextSecurity:"none"}) !== row) process.exit(7);
 """
         self.node(harness, body)
 
@@ -869,7 +874,8 @@ function project() {
     let checks = 0;
     const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
     const makeTable = headers => ({
-        tHead:{rows:[{cells:headers.map(cell)}]},
+        reads:0, head:{rows:[{cells:headers.map(cell)}]},
+        get tHead() { this.reads++; return this.head; },
         tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
             getAttribute:()=>null, querySelector:()=>null}]}],
         closest:()=>null, querySelector:()=>null, getAttribute:()=>null
@@ -882,6 +888,7 @@ function project() {
     list.push(makeTable(["Received", "State", "Balance", "Expires"]));
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
+    if (list.some(table => table.reads !== 1)) process.exit(3);
     return {checks, count:rows.length};
 }
 const {checks, count} = project();
@@ -1374,8 +1381,18 @@ class VisibleTests(unittest.TestCase):
             self.observe(error=INVALID_OPTIONS)
         self.spawn.assert_not_called()
 
+    def test_limit_cents_range_is_explained_before_automation(self):
+        for limit in ("-1", "0", str(10**14 + 1)):
+            self.observe(["--limit-cents", limit], error=(
+                "Invalid --limit-cents. Use the original grant amount in whole cents "
+                "(1 to 100000000000000) and retry.\n"))
+        self.spawn.assert_not_called()
+        self.read.return_value = b"$0\n"
+        for limit in ("1", str(10**14)):
+            self.observe(["--limit-cents", limit], expected=0)
+
     def test_reject_bad_options_before_automation(self):
-        for mode in ([], AMOUNT + ["--percent-used"], ["--limit-cents", "0"],
+        for mode in ([], AMOUNT + ["--percent-used"],
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
@@ -1592,7 +1609,10 @@ class VisibleTests(unittest.TestCase):
                     b'[["This week","PRIVATE_BROWSER_DATA","Resets later"]]\n',
                     b'[["This week","101% used","Resets later"]]\n',
                     b'[["This week","100.5%","Resets later"]]\n',
-                    b'[["This week","05% used","Resets later"]]\n'):
+                    b'[["This week","05% used","Resets later"]]\n',
+                    b'[["Fable","$3.48 USD used","Resets later"]]\n',
+                    b'[["Fable","$3.4 / $15 USD used","Resets later"]]\n',
+                    b'[["Fable","$3.48 / $15 EUR used","Resets later"]]\n'):
             self.read.return_value = raw
             with self.assertRaisesRegex(
                     ValueError,
@@ -1600,6 +1620,13 @@ class VisibleTests(unittest.TestCase):
                     "in the front tab, check the account, wait for it to finish loading, "
                     "and retry\\.$"):
                 visible.capture_dashboard("safari", "claude")
+
+    def test_a_credit_in_dollars_is_read_beside_the_week(self):
+        rows = [["This week", "41% used", "Resets Fri 6:00 PM"],
+                ["Claude Duet credit", "$3.48 / $15 USD used", "Resets Fri 6:00 PM"],
+                ["24-hour limit", "$0 / $1,000 USD used", "Resets at 9:08 AM"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "claude"), rows)
 
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],

@@ -258,14 +258,15 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
   After every change of the file you approve it again. A schedule is off until `enabled` is
   `true`.
 - **When.** `kind` is `hourly` with a `minute`, `daily` or `weekdays` with `at`, or `weekly`
-  with a `weekday` and `at`. `offset` is how far your clock is from UTC. It does not
-  follow summer time.
+  with a `weekday` and `at`. `offset` is how far your clock is from UTC, also for the
+  `minute` of an hour. It does not follow summer time.
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
   your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
-  day. If the computer slept at that time, the job is added late, but no later than an
-  hour, or as long as `grace_seconds` says.
+  day. If the computer slept at that time or the queue did not answer, the job is added
+  late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
+  still counts for the day before.
 
 `spool queue stop` ends this for good too, like every kept `queue`.
 

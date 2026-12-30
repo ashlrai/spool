@@ -67,7 +67,7 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
                     much is not known.";
                 (says.into(), None)
             }
-            ("API key" | "API credit", _) => {
+            ("API key" | "API credit" | "Organization", _) => {
                 let says = match money {
                     Some((money, jobs)) => {
                         format!(

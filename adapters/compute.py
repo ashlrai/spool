@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+from functools import cached_property
 from pathlib import Path
 import sys
 import threading
@@ -176,7 +177,7 @@ PRIVATE = re.compile(
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|"
-    r"serial|uuid|udid|(?:asset|service).?tag|"
+    r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
     r"user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
@@ -350,13 +351,17 @@ def proc(name):
     def lines():
         read = 0
         with file:
-            while line := file.readline(1024 * 1024 + 1 - read):
+            while line := optional(file.readline, 1024 * 1024 + 1 - read):
                 read += len(line)
                 if read > 1024 * 1024:
                     raise ValueError
                 yield line.decode("ascii", "replace")
 
     return lines()
+
+
+def linux_lines(raw):
+    return io.StringIO(raw) if isinstance(raw, str) else (raw or ())
 
 
 FIRST_FIELD = re.compile(r"\S+")
@@ -369,8 +374,7 @@ def linux_cpu(raw, selected=None):
     if not wanted:
         return None
     work = idle = 0
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         # A small affinity mask can leave most CPUs outside the sample.
         match = FIRST_FIELD.search(line)
         if not match or match[0] not in wanted:
@@ -392,8 +396,7 @@ def linux_counters(raw, names, unit, size):
     # Bytes for each name, in order. Stop reading once all are found.
     values = {}
     names = tuple(names)
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         if not line.lstrip().startswith(names):
             continue
         parts = line.split()
@@ -415,8 +418,7 @@ def linux_memory(raw):
 def linux_stalls(raw):
     # Use the kernel's 10-second PSI averages, not its cumulative stall time.
     levels = {}
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in linux_lines(raw):
         parts = line.split()
         if len(parts) >= 2 and parts[1].startswith("avg10="):
             percentage = optional(float, parts[1][6:])
@@ -624,7 +626,10 @@ class Windows:
 
     def __init__(self):
         self.kernel = c.WinDLL("kernel32")
-        self.threads = optional(lambda: self.kernel.GetActiveProcessorCount(0xFFFF)) or os.cpu_count()
+
+    @cached_property
+    def threads(self):
+        return optional(lambda: self.kernel.GetActiveProcessorCount(0xFFFF)) or os.cpu_count()
 
     def snapshot(self):
         # GetSystemTimes includes idle in kernel and reports just one
@@ -747,21 +752,22 @@ class ReportedOSError(OSError):
 
 
 def sample(machine):
-    before = machine.snapshot()
-    # Time only the gap between the readings. A slow first reading must not
-    # shorten it, or one tick of work would look like a saturated machine.
-    # Nor may it count as part of the gap, or the rates would be too low.
-    start = time.monotonic()
-    time.sleep(SAMPLE_SECONDS)
-    end = time.monotonic()
-    after = machine.snapshot()
-    elapsed = end - start
-    memory = machine.memory()
-    total = memory.get("ram_total_bytes") or optional(
-        lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
     missing = []
     if not machine.threads or machine.threads < 1:
         missing.append("CPU thread count")
+    else:
+        before = machine.snapshot()
+        # Time only the gap between the readings. A slow first reading must not
+        # shorten it, or one tick of work would look like a saturated machine.
+        # Nor may it count as part of the gap, or the rates would be too low.
+        start = time.monotonic()
+        time.sleep(SAMPLE_SECONDS)
+        end = time.monotonic()
+        after = machine.snapshot()
+        elapsed = end - start
+    memory = machine.memory()
+    total = memory.get("ram_total_bytes") or optional(
+        lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
     if not total or total < 1:
         missing.append("total memory")
     if missing:

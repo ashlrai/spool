@@ -29,6 +29,7 @@ async function openAccount({ subscribed = false, checkout = () => Response.json(
       ],
     })
     if (path === '/api/cloud/resources') return Response.json({ resources: [] })
+    if (path.startsWith('/api/billing/usage')) return Response.json({}, { status: 503 })
     assert.equal(path, '/api/billing/checkout')
     assert.equal(options.method, 'POST')
     assert.equal(options.headers['X-CSRF-Token'], 'c')
