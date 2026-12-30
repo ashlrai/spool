@@ -3175,7 +3175,8 @@ if "--probe" in sys.argv:
 req = json.load(sys.stdin)
 job = Path(".").resolve().name
 with (root / "calls").open("a") as log:
-    print(req.get("goal","")[:40], len(json.dumps(req)), file=log)
+    again = "sent back" if "Write ok, not wrong." in json.dumps(req) else ""
+    print(req.get("goal","")[:40], again, len(json.dumps(req)), file=log)
 if (root / "hold").exists():
     (root / "started").touch()
     while not (root / "release").exists():
@@ -3206,7 +3207,11 @@ fn add_split_job(q: &Queue, id: &str, left: usize, right: usize) {
     add_checked_job(q, id, [left, right], check);
 }
 
-fn add_checked_job(q: &Queue, id: &str, [left, right]: [usize; 2], check: &str) {
+fn add_checked_job(q: &Queue, id: &str, sizes: [usize; 2], check: &str) {
+    add_job_with_budget(q, id, sizes, check, 2);
+}
+
+fn add_job_with_budget(q: &Queue, id: &str, [left, right]: [usize; 2], check: &str, budget: u32) {
     let dir = q.root().join(id);
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("a"), format!("{}\n", "x".repeat(left))).unwrap();
@@ -3214,7 +3219,7 @@ fn add_checked_job(q: &Queue, id: &str, [left, right]: [usize; 2], check: &str) 
     let mission = json!({
         "version":1,"family":"repair","goal":"Make both files ok.",
         "root":".","files":["a","b"],"writable":["a","b"],
-        "budget":2,"timeout_ms":20000,"verify":["python3","-c",check]
+        "budget":budget,"timeout_ms":20000,"verify":["python3","-c",check]
     });
     fs::write(dir.join("m.json"), mission.to_string()).unwrap();
     q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
@@ -3388,6 +3393,103 @@ fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
     q.edit_pool(|pool| pool["resources"]["a"]["context_bytes"] = json!(700_000));
     shift_ends(&q);
     q.status("wide", "verified", 3);
+}
+
+/// What the checks of a job say that wants "ok" in both files, and never passes.
+const NEVER: &str =
+    "from pathlib import Path; print(Path('a').read_text()[:9]); raise SystemExit(1)";
+
+#[test]
+fn a_split_job_spends_no_more_than_its_budget() {
+    // The two smaller jobs get their share, and the last one what is left of it.
+    for (budget, calls) in [(2, 2), (3, 3), (5, 5)] {
+        let q = oversized_queue(393_216);
+        add_job_with_budget(&q, "wide", [220_000; 2], NEVER, budget);
+        shift_ends(&q);
+        let all = q.all();
+        let units = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["units"].as_u64());
+        assert_eq!(units.sum::<Option<u64>>(), Some(calls), "{all}");
+        let whole = q.json(&["status", "wide"]);
+        assert_eq!(whole["status"], "failed", "{whole}");
+        assert_eq!(whole["reason"], "split_failed");
+        assert_eq!(
+            q.calls().matches("Make both files ok.").count() as u64,
+            calls
+        );
+    }
+}
+
+#[test]
+fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
+    let q = oversized_queue(393_216);
+    let check = "from pathlib import Path; raise SystemExit(any(Path(name).read_text() != 'ok\\n' for name in 'ab'))";
+    add_job_with_budget(&q, "wide", [220_000; 2], check, 1);
+    shift_ends(&q);
+    assert_eq!(job_ids(&q), ["wide"]);
+    let whole = q.json(&["status", "wide"]);
+    assert_eq!(whole["status"], "blocked", "{whole}");
+    let why = whole["why"].as_str().unwrap();
+    assert!(
+        why.contains("budget of 1 does not pay for 2 smaller jobs"),
+        "{why}"
+    );
+    assert_eq!(q.calls(), "");
+}
+
+#[test]
+fn a_split_job_that_is_tried_again_is_not_done_twice() {
+    for cancelled in [false, true] {
+        let q = oversized_queue(393_216);
+        let group = |limit: u64, room: u64| {
+            q.edit_pool(|pool| {
+                let group = pool["resources"]["a"]["group"].as_str().unwrap().to_owned();
+                pool["groups"][&group]["limit"] = json!(limit);
+                pool["resources"]["a"]["context_bytes"] = json!(room);
+            });
+        };
+        group(1, 393_216);
+        add_split_job(&q, "wide", 220_000, 220_000);
+        shift_ends(&q);
+        q.status("wide-s1", "verified", 1);
+        if cancelled {
+            q.json(&["cancel", "wide"]);
+        }
+        // Now there is room for all of it at once, too.
+        group(20, 900_000);
+        q.json(&["retry", "wide"]);
+        shift_ends(&q);
+        q.status("wide-s2", "verified", 1);
+        q.status("wide", "verified", 2);
+        assert_eq!(q.calls().lines().count(), 2, "{}", q.calls());
+    }
+}
+
+#[test]
+fn a_split_job_that_failed_is_split_again_for_a_second_try() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("text"), "wrong\n").unwrap();
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    assert_eq!(q.json(&["status", "wide"])["status"], "failed");
+    fs::remove_file(q.root().join("text")).unwrap();
+    let calls = q.calls().lines().count();
+    q.json(&["revise", "wide", "--id", "wide-r2", "Write ok, not wrong."]);
+    shift_ends(&q);
+    let again = q.json(&["status", "wide-r2"]);
+    assert_eq!(again["status"], "verified", "{again}");
+    assert_eq!(again["parts"]["wide-r2-s2"]["status"], "verified");
+    // Each smaller job hears what should be different.
+    let asked = q.calls();
+    let asked = asked.lines().skip(calls).collect::<Vec<_>>();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        asked.iter().all(|call| call.contains("sent back")),
+        "{asked:?}"
+    );
 }
 
 #[test]
