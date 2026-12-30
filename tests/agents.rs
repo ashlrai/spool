@@ -288,7 +288,7 @@ fn it_says_what_is_missing_and_makes_nothing() {
         ("--connect claude", "requires --track claude and --all-in"),
         (
             "--connect claude --project repo",
-            "--project is for agents without --track",
+            "--project is for agents without --track or --limit",
         ),
         ("--connect nobody --project repo", "possible values: claude"),
     ] {

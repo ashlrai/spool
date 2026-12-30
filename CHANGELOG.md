@@ -3,6 +3,45 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.58 (2026-12-30)
+
+What changed since v0.1.57, in the words of those who did it.
+
+### Changed
+
+- `Keep unlimited teammates supplied with free work`
+- `Show a cloud session as work only once something shows that it works`
+- `Draft one issue for each repeated failure`
+- `Let the improve loop write several disjoint areas at once`
+- `Show how a loop releases what it merged`
+- `Split size-blocked jobs that end with a read-only file`
+- `Read teammate Messages replies by handle, any-service guid, looks, and rich links`
+- `Open a teammate app in the background when talk finds no window`
+- `Write down a page element and what should change about it`
+- `Say for each computer how much of today it was idle`
+- `Build the app's engine once for all its checks`
+- `Name the largest allowed route when a job is too large`
+- `Turn mentions in a chosen Slack channel into draft jobs`
+- `Count idle places that an open issue could have used`
+- `Say in the topology how many cloud sessions may still start`
+- `Leave early resets out of how the last periods ended`
+- `Send notes on exact lines of a change as one revision`
+- `Count jobs blocked as too large in spool status`
+- `Plan one change across several repositories and check each one`
+- `Prepare a working copy from the setup a project describes`
+- `See the factories that run on other computers in one list`
+- `Make one repair job when a pull request of the factory fails its checks`
+- `Check a shared pack of mission templates before using it`
+- `Write one issue for changes that came to nothing twice`
+- `Start draft jobs when a maintainer mentions Spool or opens a pull request`
+- `Gather pull request review comments into a revision draft`
+- `Run approved missions on a schedule when a precheck finds work`
+- `Turn chosen Linear and Jira tasks into draft missions`
+- `Name a standstill when places stay free and labeled issues wait`
+- `Take a Repair main issue before every other issue`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.57...v0.1.58)
+
 ## v0.1.57 (2026-12-30)
 
 What changed since v0.1.56, in the words of those who did it.

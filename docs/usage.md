@@ -86,9 +86,9 @@ about all plans together, and each limit has its own sentence below the table.
   not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
-- A reset that comes early ends a period too. You see when it came and what was left. If
-  it brought a new end, Spool gives work there [after a second
-  reading](#when-a-limit-comes-back-early).
+- A reset that comes early ends a period too. You see when it came and what was left, and
+  later it is not among the periods that ended with something left. If it brought a new
+  end, Spool gives work there [after a second reading](#when-a-limit-comes-back-early).
 
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
@@ -197,21 +197,30 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
   one. To change them, use a new name.
 
 Nobody can read the limits of some accounts, such as Claude Code signed in with a token.
-Such an account gets work once a limit of yours replaces the reading. For Claude, delete
-`claude` under `collectors` in `pool.json`, and the windows it names under `windows` and
-in the worker `fable`. Then add a window and name it in the group, which keeps its other
-lines:
+Such an account gets no work until you choose a limit for it. In a new factory, `--limit`
+takes the place of its `--track`:
+
+```sh
+spool init factory --all-in --connect claude --limit claude=12/5h
+```
+
+That allows 12 calls in any five hours, for all workers of the account together. The time
+is a number with `m`, `h`, `d` or `w`. If the account pays for each call, also set a hard
+limit at the provider.
+
+In a factory that you already have, change `pool.json`. Delete `claude` under
+`collectors`, and the windows it names under `windows` and in the worker `fable`. Then
+add a window and name it in the group, which keeps its other lines:
 
 ```json
 {
-  "windows": {"claude-own": {"kind": "rolling", "limit": 12, "seconds": 18000}},
-  "groups": {"claude": {"windows": ["claude-own"]}}
+  "windows": {"claude-your-limit": {"kind": "rolling", "limit": 12, "seconds": 18000}},
+  "groups": {"claude": {"windows": ["claude-your-limit"]}}
 }
 ```
 
-That allows 12 calls in five hours. If the account pays for each call, also set a hard
-limit at the provider. Spool passes no token or key from your terminal to Claude Code, so
-this has to say that you are signed in:
+Spool passes no token or key from your terminal to Claude Code, so this has to say that
+you are signed in:
 
 ```sh
 env -i HOME="$HOME" PATH="$PATH" USER="$USER" claude auth status
