@@ -26,6 +26,7 @@ draft, then `spool queue add` takes it. Every other mail is named with the reaso
 """
 
 import argparse
+from contextlib import suppress
 import email
 import email.policy
 import hashlib
@@ -34,7 +35,6 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 
 if not globals().get("READY"):
@@ -152,36 +152,44 @@ def sender(message):
 
 def results(value):
     """The server that wrote one `Authentication-Results`, and each of its verdicts."""
-    value, before = " ".join(value.split()), None
-    # Comments can hold anything, and other comments.
+    # A server repeats what the sender called itself. In quotes that can look like a verdict,
+    # also within a comment. So what is quoted becomes one plain word first.
+    value = re.sub(r'"(?:[^"\\]|\\.)*"', lambda quoted: re.sub(r"[^\w.@+-]", "", quoted[0]), " ".join(value.split()))
+    before = None
     while value != before:
         value, before = re.sub(r"\([^()]*\)", " ", value), value
-    server, *rows = value.split(";")
-    server = (server.split() or [""])[0].strip('"').lower()
+    server, *rows = value.lower().split(";")
+    server = (server.split() or [""])[0]
+    if re.search(r'["()\\]', value):
+        return server, []
     found = []
     for row in rows:
         words = [w.partition("=") for w in re.sub(r"\s*=\s*", "=", row).split()]
         if words:
             method, _, result = words[0]
-            more = {name.lower(): value.strip('"').lower() for name, _, value in words[1:]}
-            found.append((method.partition("/")[0].lower(), result.lower(), more))
+            found.append((method.partition("/")[0], result, [(name, value) for name, _, value in words[1:]]))
     return server, found
 
 
 def authentic(message, server, address):
     """Whether this server found that the mail comes from that domain."""
     domain = address.rpartition("@")[2]
+
+    def about(more, *names):
+        said = [value.rpartition("@")[2] for name, value in more if name in names]
+        return bool(said) and all(value == domain for value in said)
+
     own = [rows for name, rows in map(results, headers(message, "authentication-results")) if name == server]
     # The server writes one. Another with its name came with the mail.
     if len(own) != 1:
         return False
     dmarc = [(result, more) for method, result, more in own[0] if method == "dmarc"]
-    if any(result == "pass" and more.get("header.from") == domain for result, more in dmarc):
-        return len(dmarc) == 1
-    if any(result != "none" for result, _ in dmarc):
+    if len(dmarc) > 1 or dmarc and dmarc[0][0] not in ("pass", "none"):
         return False
-    return any(method == "dkim" and result == "pass" and domain in (
-        more.get("header.d"), more.get("header.i", "").rpartition("@")[2]) for method, result, more in own[0])
+    if dmarc and dmarc[0][0] == "pass":
+        return about(dmarc[0][1], "header.from")
+    return any(method == "dkim" and result == "pass" and about(more, "header.d", "header.i")
+               for method, result, more in own[0])
 
 
 def words(message):
@@ -243,28 +251,32 @@ def draft(raw, setup):
 def take(name, raw, setup, folder, told):
     try:
         job, template, mission = draft(raw, setup)
-        path = folder / f"{job}.json"
-        row = dict(mail=name, id=job, template=template, file=str(path))
-        try:
-            write_once(path, json.dumps(mission, ensure_ascii=False, indent=2).encode() + b"\n")
-        except FileExistsError:
-            told["left"].append(dict(mail=name, why="Its draft is there already.", id=job))
-        except OSError:
-            path.unlink(missing_ok=True) if path.is_file() and not path.stat().st_size else None
-            raise Stop("a draft cannot be written there") from None
-        else:
-            told["drafts"].append(row)
+        text = json.dumps(mission, ensure_ascii=False, indent=2).encode() + b"\n"
     except Left as why:
         told["left"].append(dict(mail=name, why=str(why)))
+        return
     except (LookupError, ValueError, TypeError, AttributeError, RecursionError):
         # Nobody has to write a mail the way the standard says.
         told["left"].append(dict(mail=name, why="It is damaged."))
+        return
+    path = folder / f"{job}.json"
+    try:
+        write_once(path, text)
+    except FileExistsError:
+        told["left"].append(dict(mail=name, why="Its draft is there already.", id=job))
+    except OSError:
+        # Half a draft would pass for one that is there already.
+        with suppress(OSError):
+            path.unlink()
+        raise Stop("no draft can be written there") from None
+    else:
+        told["drafts"].append(dict(mail=name, id=job, template=template, file=str(path)))
 
 
 def saved(path):
+    need(path.is_file(), f"{path.name} is not a file")
     try:
         with open(path, "rb") as stream:
-            need(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), f"{path.name} is not a file")
             return read_upto(stream, MAIL)
     except OSError:
         raise Stop(f"{path.name} cannot be read") from None
@@ -302,10 +314,8 @@ def unread(setup):
         raise Stop("the mail server did not answer") from None
     finally:
         if box is not None:
-            try:
+            with suppress(imaplib.IMAP4.error, OSError):
                 box.logout()
-            except (imaplib.IMAP4.error, OSError):
-                pass
 
 
 def run(argv):
@@ -320,13 +330,17 @@ def run(argv):
     setup, folder = Setup(options.settings), Path(options.drafts).resolve()
     need(folder.is_dir(), "--drafts is not a folder")
     told = dict(version=1, drafts=[], left=[])
-    for path in map(Path, options.mail):
-        take(path.name, saved(path), setup, folder, told)
-    for name, raw in unread(setup) if options.fetch else ():
-        if name is None:
-            told["not_read"] = raw
-        else:
-            take(name, raw, setup, folder, told)
+    try:
+        for path in map(Path, options.mail):
+            take(path.name, saved(path), setup, folder, told)
+        for name, raw in unread(setup) if options.fetch else ():
+            if name is None:
+                told["not_read"] = raw
+            else:
+                take(name, raw, setup, folder, told)
+    except Stop as why:
+        # The drafts before it are written, so say which.
+        told["stopped"] = str(why)
     return told
 
 
@@ -336,8 +350,8 @@ def main():
     except Stop as why:
         print(f"mail_requests.py: {why}", file=sys.stderr)
         return 2
-    print(json.dumps(told, ensure_ascii=False, indent=2))
-    return 0
+    print(json.dumps(told, indent=2))
+    return 2 if "stopped" in told else 0
 
 
 if __name__ == "__main__":
