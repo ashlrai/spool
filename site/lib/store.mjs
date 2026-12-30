@@ -6,12 +6,17 @@ import { postgres } from './postgres.mjs'
 // a loop puts together, no function would start.
 const schema = [new URL('../cloud/schema.sql', import.meta.url), new URL('../cloud/auth.sql', import.meta.url)]
 
-/** Each statement with the table that it is about, in order. */
+/** Each statement with the table that it is about, in order, and whether it closes that table to others. */
 function statements() {
   return schema.flatMap(file => readFileSync(file, 'utf8').split(/;\s*(?:\n|$)/))
     .map(part => part.replace(/--.*$/gm, '').trim()).filter(Boolean)
-    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1] }))
+    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1], closes: /enable row level security$/i.test(text) }))
 }
+
+/** The tables, and whether each keeps its rows to whoever owns it. Supabase shows all others to anybody with its public key. */
+const THERE = `SELECT relname AS name, relrowsecurity AS closed FROM pg_class
+  WHERE relkind = 'r' AND relnamespace = current_schema()::text::regnamespace`
+const DAY = 24 * 3600_000
 
 function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
@@ -140,13 +145,22 @@ function tables(query) {
   let ready
   const one = async (text, params) => (await query(text, params))[0] ?? null
   const seconds = now => Math.floor(now / 1000)
+  /** What is over says nothing to anybody. It goes when something of its kind comes. */
+  const forget = table => query(`DELETE FROM ${table} WHERE expires_at <= $1`, [seconds(Date.now())])
   return {
-    /** Make the tables that are missing. A new process asks once, and most find them all. */
+    /** Make the tables that are missing, and close those that are not. A new process asks once, and most find nothing to do. */
     async ready() {
       ready ??= (async () => {
-        const rows = await query('SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()')
-        const there = new Set(rows.map(row => row.table_name))
-        for (const { text, table } of statements()) if (!there.has(table)) await query(text)
+        const there = new Map((await query(THERE)).map(row => [row.name, row]))
+        for (const { text, table, closes } of statements()) {
+          if (!there.has(table)) await query(text)
+          else if (closes && !there.get(table).closed) {
+            // Only its owner may do that. Everybody else can go on without it.
+            try { await query(text) } catch (error) {
+              console.error(`The table ${table} may show its rows to others:`, error.code ?? 'no reason given')
+            }
+          }
+        }
       })()
       // The next request tries again.
       try { await ready } catch (error) { ready = undefined; throw error }
@@ -161,27 +175,36 @@ function tables(query) {
       )
       return this.userByGithub(user.github_id)
     },
-    createSession: row => query(
-      'INSERT INTO sessions (user_id, session_hash, expires_at) VALUES ($1, $2, $3)',
-      [row.user_id, row.session_hash, row.expires_at],
-    ),
+    async createSession(row) {
+      await forget('sessions')
+      await query(
+        'INSERT INTO sessions (user_id, session_hash, expires_at) VALUES ($1, $2, $3)',
+        [row.user_id, row.session_hash, row.expires_at],
+      )
+    },
     sessionByHash: (hash, now) => one(
       'SELECT * FROM sessions WHERE session_hash = $1 AND expires_at > $2',
       [hash, seconds(now)],
     ),
     deleteSession: hash => query('DELETE FROM sessions WHERE session_hash = $1', [hash]),
-    saveOauth: row => query(
-      'INSERT INTO oauth_states (state, verifier, next, expires_at) VALUES ($1, $2, $3, $4)',
-      [row.state, row.verifier, row.next, row.expires_at],
-    ),
+    async saveOauth(row) {
+      await forget('oauth_states')
+      await query(
+        'INSERT INTO oauth_states (state, verifier, next, expires_at) VALUES ($1, $2, $3, $4)',
+        [row.state, row.verifier, row.next, row.expires_at],
+      )
+    },
     takeOauth: (state, now) => one(
       'DELETE FROM oauth_states WHERE state = $1 AND expires_at > $2 RETURNING *',
       [state, seconds(now)],
     ),
-    createDevice: row => query(
-      'INSERT INTO login_codes (device_hash, user_code, status, expires_at) VALUES ($1, $2, $3, $4)',
-      [row.device_hash, row.user_code, row.status, row.expires_at],
-    ),
+    async createDevice(row) {
+      await forget('login_codes')
+      await query(
+        'INSERT INTO login_codes (device_hash, user_code, status, expires_at) VALUES ($1, $2, $3, $4)',
+        [row.device_hash, row.user_code, row.status, row.expires_at],
+      )
+    },
     deviceByHash: (hash, now) => one(
       'SELECT * FROM login_codes WHERE device_hash = $1 AND expires_at > $2',
       [hash, seconds(now)],
@@ -209,6 +232,8 @@ function tables(query) {
          RETURNING count`,
         [bucket, windowStart],
       )
+      // A bucket can hold an address, so it stays no longer than anybody counts with it.
+      if (row.count === 1) await query('DELETE FROM rate_limits WHERE window_start < $1', [windowStart - DAY])
       return row.count
     },
     async entitlement(userId) {
