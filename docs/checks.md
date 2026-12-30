@@ -98,7 +98,8 @@ names every program that is missing and, for common ones, how to install it.
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list
 starts from every file, `**`, and only takes away. What is new counts by itself.
-Take away more where you are sure.
+Take away more where you are sure. If a check then fails and names a file of the
+project that it does not get, the last line of what it said tells you.
 
 No disk notes that a check only asked whether a file is there. Most checks that do
 so fail without it, and then get every file. Look out for one that does not mind,
@@ -268,6 +269,15 @@ The same action runs on [a small example](../examples/checks) in
 [this workflow](../.github/workflows/example.yml), on Linux, macOS and Windows.
 [This project's own workflow](../.github/workflows/ci.yml) still does the same
 by hand.
+
+A pull request does not have to run what it cannot change. With `--since` and the commit
+that it begins at, `spool check` leaves out each check that finds all of its files as they
+are there, and `same` says how many that are. Then a red `main` turns no other request red.
+Run everything on `main` after each merge, because only that run looks at them.
+
+```sh
+spool check --since origin/main
+```
 
 CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no

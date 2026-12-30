@@ -33,6 +33,8 @@ from pathlib import Path
 root = Path(sys.argv[1])
 request = json.load(sys.stdin)
 print(json.dumps(dict(n=1, kind="command", at=0, end=1, target="step-canary-aa11")), file=sys.stderr, flush=True)
+with open(root / "calls", "a") as calls:
+    calls.write("one\n")
 (root / "started").touch()
 while (root / "hold").exists():
     time.sleep(.02)
@@ -525,11 +527,7 @@ fn a_factory_can_be_exported_in_the_middle_of_a_call() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let start = Instant::now();
-    while !root.join("started").exists() {
-        assert!(start.elapsed() < Duration::from_secs(20), "no call began");
-        thread::sleep(Duration::from_millis(20));
-    }
+    until(|| root.join("started").exists());
     let cancel = queue(root, &["cancel", "small"]).output().unwrap();
     let out = invoke(root, &["--pool", "pool.json", "peer", "--checkpoint"]);
     fs::remove_file(root.join("hold")).unwrap();
@@ -578,4 +576,242 @@ fn a_file_that_nobody_knows_still_refuses_the_export() {
         fs::remove_file(path).unwrap();
     }
     export(root);
+}
+
+fn restore(root: &Path, checkpoint: &Value) -> std::process::Output {
+    let path = root.join("from-elsewhere.json");
+    fs::write(&path, checkpoint.to_string()).unwrap();
+    let file = path.to_str().unwrap();
+    invoke(
+        root,
+        &[
+            "--pool",
+            "pool.json",
+            "peer",
+            "--checkpoint",
+            "--restore",
+            file,
+        ],
+    )
+}
+
+fn work(root: &Path) -> Value {
+    let out = queue(root, &["--json", "work"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn status_of<'a>(report: &'a Value, id: &str) -> &'a Value {
+    let jobs = report["jobs"].as_array().unwrap();
+    &jobs.iter().find(|job| job["id"] == id).unwrap()["status"]
+}
+
+fn calls(root: &Path) -> usize {
+    fs::read_to_string(root.join("calls")).map_or(0, |all| all.lines().count())
+}
+
+#[test]
+fn a_standby_goes_on_where_a_lost_computer_stopped() {
+    let tmp = working();
+    let laptop = tmp.path();
+    add(laptop, "done", 10);
+    work(laptop);
+    for id in ["asked", "next"] {
+        add(laptop, id, 10);
+    }
+    fs::remove_file(laptop.join("started")).unwrap();
+    fs::write(laptop.join("hold"), "").unwrap();
+    let mut shift = queue(laptop, &["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| laptop.join("started").exists());
+    let checkpoint = export(laptop);
+    // The laptop is gone in the middle of a call.
+    shift.kill().unwrap();
+    shift.wait().unwrap();
+    fs::remove_file(laptop.join("hold")).unwrap();
+
+    let other = working();
+    let standby = other.path();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(standby.join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["local"]["slots"] = json!(2);
+    fs::write(standby.join("pool.json"), pool.to_string()).unwrap();
+    // It was ready before, with nothing to do.
+    work(standby);
+    let out = restore(standby, &checkpoint);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let told: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        told,
+        json!({"version":1,"status":"restored","jobs":3,"runs":2,"paused":false})
+    );
+    assert_eq!(kept(standby), kept(laptop), "nothing got lost on the way");
+
+    let patch = queue(standby, &["patch", "done"]).output().unwrap();
+    let said = String::from_utf8_lossy(&patch.stderr);
+    assert!(patch.status.success(), "{said}");
+    assert!(String::from_utf8_lossy(&patch.stdout).contains("+ok"));
+
+    let report = work(standby);
+    assert_eq!(status_of(&report, "done"), "verified");
+    assert_eq!(status_of(&report, "next"), "verified");
+    // Nobody can know whether that call still counts, so it keeps its place until it has to be over.
+    assert_eq!(status_of(&report, "asked"), "uncertain");
+    assert_eq!(report["counts"], json!({"verified":2,"uncertain":1}));
+    assert_eq!(calls(standby), 1, "only the job that waited was asked for");
+}
+
+#[test]
+fn a_checkpoint_never_covers_what_a_factory_has() {
+    let tmp = working();
+    let laptop = tmp.path();
+    add(laptop, "theirs", 10);
+    work(laptop);
+    let checkpoint = export(laptop);
+
+    let other = working();
+    let own_job = other.path();
+    add(own_job, "mine", 10);
+    let before = export(own_job);
+    refused(&restore(own_job, &checkpoint), "has jobs of its own");
+    assert_eq!(export(own_job), before);
+    assert!(!state(own_job).join("runs").exists());
+
+    let other = working();
+    let own_calls = other.path();
+    write(
+        &state(own_calls).join("capacity.json"),
+        r#"{"spent":{"local":3},"pending":{}}"#,
+    );
+    refused(&restore(own_calls, &checkpoint), "already counted calls");
+    assert!(!state(own_calls).join("queue/jobs").exists());
+
+    let other = working();
+    let own_run = other.path();
+    let record = state(own_run).join("runs/q-theirs/record.json");
+    write(&record, "{}");
+    refused(&restore(own_run, &checkpoint), "q-theirs/record.json");
+    assert_eq!(fs::read_to_string(record).unwrap(), "{}");
+    assert!(!state(own_run).join("queue/jobs").exists());
+
+    // What somebody chose here stays. The laptop knows nothing of it.
+    let other = working();
+    let own_choice = other.path();
+    write(
+        &state(own_choice).join("capacity.json"),
+        r#"{"spent":{},"pending":{},"off":["cpu"],"uses":{"local":{"how":"leftover"}}}"#,
+    );
+    assert!(restore(own_choice, &checkpoint).status.success());
+    let capacity = &export(own_choice)["capacity"];
+    assert_eq!(capacity["off"], json!(["cpu"]));
+    assert_eq!(capacity["uses"]["local"]["how"], "leftover");
+    assert_eq!(capacity["spent"], checkpoint["capacity"]["spent"]);
+}
+
+/// All that is exported but the list of open jobs, which the next shift makes from the jobs.
+fn kept(root: &Path) -> Value {
+    let mut checkpoint = export(root);
+    checkpoint.as_object_mut().unwrap().remove("active");
+    checkpoint
+}
+
+type Spoil = fn(&mut Value);
+
+#[test]
+fn a_damaged_checkpoint_leaves_the_standby_empty() {
+    let tmp = working();
+    let laptop = tmp.path();
+    add(laptop, "theirs", 10);
+    work(laptop);
+    // A pause travels too.
+    assert!(queue(laptop, &["pause"]).status().unwrap().success());
+    let good = export(laptop);
+    let other = working();
+    let standby = other.path();
+    let damage: [(&str, Spoil); 5] = [
+        ("twice", |c| {
+            let job = c["jobs"][0].clone();
+            c["jobs"].as_array_mut().unwrap().push(job);
+        }),
+        ("missing", |c| {
+            let files = c["jobs"][0]["files"].as_object_mut().unwrap();
+            files.remove("receipt.json");
+        }),
+        ("no numbers", |c| c["capacity"]["spent"] = json!("much")),
+        ("outside", |c| {
+            c["runs"][0]["files"]["../../../canary"] = json!(EXTRA);
+        }),
+        ("a file and a folder", |c| {
+            c["jobs"][0]["files"]["source/a/b"] = json!(EXTRA);
+        }),
+    ];
+    for (what, spoil) in damage {
+        let mut bad = good.clone();
+        spoil(&mut bad);
+        assert!(!restore(standby, &bad).status.success(), "{what}");
+        assert!(!state(standby).join("queue/jobs").exists(), "{what}");
+        assert!(!state(standby).join("runs").exists(), "{what}");
+        assert!(!standby.join("canary").exists(), "{what}");
+    }
+    // A restore that was cut off left a part behind. The same one goes on from there.
+    let record = &good["runs"][0]["files"]["record.json"];
+    write(
+        &state(standby).join("runs/q-theirs/record.json"),
+        record.as_str().unwrap(),
+    );
+    assert!(restore(standby, &good).status.success());
+    assert_eq!(kept(standby), kept(laptop));
+}
+
+#[test]
+fn a_plan_goes_on_at_the_standby_too() {
+    let tmp = working();
+    let laptop = tmp.path();
+    add(laptop, "code", 10);
+    let steps = ["a", "b"].map(|name| {
+        let check = format!("raise SystemExit(open({name:?}).read() != 'ok\\n')");
+        let mission = json!({"version":1,"family":"repair","goal":"Make this file ok.","root":".",
+            "files":["a","b"],"writable":[name],"budget":2,"timeout_ms":20000,"verify":[PYTHON,"-c",check]});
+        fs::write(laptop.join(format!("code/{name}.json")), mission.to_string()).unwrap();
+        format!("{name}.json")
+    });
+    let plan = json!({"version":1,"missions":steps,"budget":4});
+    fs::write(laptop.join("code/plan.json"), plan.to_string()).unwrap();
+    let out = queue(
+        laptop,
+        &["advance", "code/plan.json", "--id", "both", "--enqueue"],
+    );
+    let mut out = out;
+    assert!(out.output().unwrap().status.success());
+    let checkpoint = export(laptop);
+    assert_eq!(checkpoint["registered"][0]["id"], "both");
+
+    // A plan was allowed for one pool, so only a standby with the same one goes on with it.
+    let other = working();
+    let standby = other.path();
+    fs::copy(laptop.join("pool.json"), standby.join("pool.json")).unwrap();
+    let out = restore(standby, &checkpoint);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let report = work(standby);
+    assert_eq!(report["plans"]["both"]["status"], "verified", "{report}");
+}
+
+fn refused(out: &std::process::Output, says: &str) {
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(said.contains(says), "{said}");
+}
+
+fn until(there: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !there() {
+        assert!(start.elapsed() < Duration::from_secs(20), "it never came");
+        thread::sleep(Duration::from_millis(20));
+    }
 }

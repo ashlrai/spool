@@ -242,7 +242,8 @@ signed in to it. Then another account is asked.
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
 count. `given_up` counts those that nobody will judge any more. `faults` says how many
-were found, repaired or taken back, and are still open.
+were found, repaired or taken back, and are still open. `open_faults` lists these with their
+area and when a judge found them, the oldest first.
 
 Where one fault would cost more than a slower start, have each change judged before it
 may land:
@@ -272,8 +273,9 @@ one change and no extra commit to put the files in order, Spool can also use an
 earlier pass. If the log points nowhere and Spool remembers the same check passing
 just before the change, it runs that check once more on those files. Only if it
 passes again does the failure count against the change. In either case the change
-gets a second try. If a failure points to it again, Spool leaves it out. Other
-failures and timeouts are left to GitHub.
+gets a second try. If a failure points to it again, Spool leaves it out. Two changes
+that each pass this check alone and fail it together contradict each other, and both
+stay out. Other failures and timeouts are left to GitHub.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. More can land meanwhile. The next request begins
