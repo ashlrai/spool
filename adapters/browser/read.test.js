@@ -866,3 +866,34 @@ test("non-HTML controls and headings without innerText do not break reads", () =
   p.children.unshift(badge);
   assert.deepEqual(run("claude", [p]), [week]);
 });
+
+test("Claude usage rejects headings, meter cards and offers containing nested dialogs", () => {
+  const headingDialog = element("section", { role: "dialog" }, [
+    element("h2", {}, [element("div", { role: "dialog" }, [], "Usage")], "Usage"),
+    element("div", {}, [
+      element("div", { role: "meter", "aria-valuetext": week[1] }),
+    ], [week[0], week[2]].join("\n")),
+  ]);
+  assert.equal(run("claude", [headingDialog]), null);
+
+  const cardDialog = element("section", { role: "dialog" }, [
+    element("h2", {}, [], "Usage"),
+    element("div", {}, [
+      element("div", { role: "meter", "aria-valuetext": week[1] }),
+      element("div", { role: "dialog" }, [], [week[0], week[2]].join("\n")),
+    ], [week[0], week[2]].join("\n")),
+  ]);
+  assert.equal(run("claude", [cardDialog]), null);
+
+  const p = panel([week]);
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [button("Reset for free"), element("div", { role: "dialog" }, [], "Expires Dec 25, 2:59 AM EST")],
+    "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
+    [element("div", { role: "dialog" }, [],
+      "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.")],
+    "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.");
+  for (const item of [reset, gift]) { item.parentElement = p; p.children.push(item); }
+  assert.deepEqual(run("claude", [p], { offers: true }),
+    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+});
