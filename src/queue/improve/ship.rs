@@ -3,7 +3,7 @@
 //! that fails there is looked for, and left out.
 mod repair;
 
-use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
+use super::{Change, Idea, Program, Queue, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, Line, ORDER, mentions};
 use crate::{accounts, checks, flow::Sent, report::countdown, store, transport};
 use anyhow::{Context, Result, bail, ensure};
@@ -1765,6 +1765,43 @@ impl<'a> Hub<'a> {
         Ok(false)
     }
 
+    /// Whether what they have there goes out before the repair that a request waits for. An
+    /// agent that has begun gets the request as it was. One that has not would only repair
+    /// what may work by now. So its job is cancelled, and what that was granted is free again.
+    fn cured(&self, q: &Queue, d: &mut Delivery, granted: &mut u64) -> Result<bool> {
+        let Some(red) = d.red.as_mut().filter(|red| red.repairing()) else {
+            return Ok(false);
+        };
+        let there = self.tree.text(&["rev-parse", "--verify", &self.there()])?;
+        if self.within(&there, &d.commit)? {
+            return Ok(false);
+        }
+        // It keeps to itself what it was made from, and its record says it.
+        let repair = json!(red.repair);
+        let mut cured = repair["base"] != there.as_str();
+        if let Some(job) = repair["job"].as_str() {
+            // One that is not there or cannot be read is told where the repair is looked at.
+            let Ok(entry) = q.get(job) else {
+                return Ok(false);
+            };
+            // Where others merge every few minutes, they always have something new there. So
+            // what they had when the job was made leaves an agent an hour to begin.
+            cured |= store::now() >= entry.submitted_ns / 1_000_000_000 + STUCK_AFTER;
+            if !cured || !entry.waits() || entry.counted() > 0 {
+                return Ok(false);
+            }
+            let budget = q.stored_snapshot(&entry)?.mission.budget;
+            if q.control(job, false).is_err() {
+                return Ok(false);
+            }
+            *granted = granted.saturating_sub(budget.into());
+        }
+        if cured {
+            red.repair = None;
+        }
+        Ok(cured)
+    }
+
     /// What the log of a failed check says about it, as one line of text.
     fn said(&self, check: &Value) -> String {
         let faults = self.faults(check).into_iter().map(|(_, said)| said);
@@ -2219,6 +2256,7 @@ pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
 /// Move the delivery one step on. A failure here never stops the improving.
 /// Returns true when something changed.
 pub fn step(
+    q: &Queue,
     program: &Program,
     tree: &Tree,
     dir: &Path,
@@ -2265,7 +2303,9 @@ pub fn step(
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
+            let cured = failing && hub.cured(q, &mut d, &mut progress.granted)?;
             if failing
+                && !cured
                 && d.red
                     .as_ref()
                     .is_some_and(|r| r.repairing() || r.stuck(store::now()))
@@ -2273,7 +2313,10 @@ pub fn step(
                 return hub.look(&mut d, watch);
             }
             // What came in there since can be the cause, or the cure.
-            if failing && (new || behind) || new && store::now() >= d.at + ship.every_minutes * 60 {
+            if cured
+                || failing && (new || behind)
+                || new && store::now() >= d.at + ship.every_minutes * 60
+            {
                 hub.send(&mut d)?;
             } else if failing {
                 // It may have been a passing trouble, or run again by someone.
@@ -2286,7 +2329,8 @@ pub fn step(
         })();
         match failed {
             Ok(None) => {}
-            Ok(Some(_)) if d.asked != 0 => {}
+            // Whoever gets an area again later is asked then.
+            Ok(Some(_)) if d.asked != 0 || program.areas.is_empty() => {}
             Ok(Some(bad)) => {
                 d.asked = store::now();
                 let log = hub.said(&bad);

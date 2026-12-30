@@ -951,12 +951,16 @@ impl Round<'_> {
         format!("{kind}-{name}-{area}-{}", self.progress.serial)
     }
 
-    /// What an area is made of, or the first of its files that is not there.
+    /// What an area is made of, or the first of its files that is not there, or not as text.
     fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
         for name in area.files.iter().chain(&area.tests) {
-            let Ok(text) = fs::read_to_string(self.tree.dir.join(name)) else {
-                return Ok(Err(name.clone()));
+            let text = match fs::read_to_string(self.tree.dir.join(name)) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                    return Ok(Err(format!("{name} as UTF-8 text")));
+                }
+                Err(_) => return Ok(Err(name.clone())),
             };
             files.insert(name.clone(), text);
         }
@@ -1148,6 +1152,27 @@ impl Round<'_> {
         }
         self.program.areas = areas::fit(&self.listed, &self.tree)?;
         self.fitted = head;
+        self.lacks()
+    }
+
+    /// What areas lack, for status. Nobody looks at one that was left out, and one that has its
+    /// files again can be busy for hours. One that the program does not name lacks nothing.
+    fn lacks(&mut self) -> Result<()> {
+        let areas = self.progress.areas.iter();
+        let look = areas.filter(|(id, t)| t.missing.is_some() || self.program.area(id).is_none());
+        for id in look.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            let fits = self.program.area(&id);
+            let left_out = fits.is_none();
+            let lacks = match fits.or_else(|| self.listed.iter().find(|area| area.id == id)) {
+                Some(area) => self.source(area)?.err(),
+                None => None,
+            };
+            let track = self.progress.areas.entry(id).or_default();
+            // What an area of the program lacks now is told when it is its turn.
+            if left_out || track.missing != lacks {
+                track.missing = lacks.filter(|_| left_out);
+            }
+        }
         Ok(())
     }
 
@@ -1300,7 +1325,7 @@ impl Round<'_> {
             let missing = source.as_ref().err().cloned();
             if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
                 let id = &area.id;
-                eprintln!("area {id} waits for a file that the project does not have: {name}");
+                eprintln!("area {id} waits for {name}, which the project does not have");
             }
             track.missing = missing;
             let Ok(source) = source else {
@@ -1662,15 +1687,33 @@ impl Round<'_> {
             .is_some_and(|w| self.pool.resources.contains_key(w))
     }
 
-    /// Who may judge what this worker wrote.
+    /// Who may judge what this worker wrote, if the project may be shown to them.
     fn judges(&self, writer: &Option<String>) -> Vec<String> {
         // It can have left the pool since. Then nobody is known to be on another account.
         let writer = writer.as_ref().and_then(|w| self.pool.resources.get(w));
         let named = &self.program.judges;
         let may = solo(self.pool).filter(|(id, r)| {
-            writer.is_some_and(|w| r.group != w.group) && (named.is_empty() || named.contains(id))
+            writer.is_some_and(|w| r.group != w.group)
+                && (named.is_empty() || named.contains(id))
+                // More than a review is granted.
+                && r.units <= 2
         });
         may.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Those of them who may read the project. An account that is shared may only if everybody
+    /// can. None if that is all there is, and GitHub does not say now whether everybody can.
+    fn readers(&self, judges: Vec<String>) -> Option<Vec<String>> {
+        let shared = |id: &String| self.pool.groups[&self.pool.resources[id].group].shared;
+        if !judges.iter().any(shared) {
+            return Some(judges);
+        }
+        let open = Source::of(&self.tree.dir).visible();
+        let may = judges
+            .into_iter()
+            .filter(|id| open == Some(true) || !shared(id));
+        let may: Vec<_> = may.collect();
+        (open.is_some() || !may.is_empty()).then_some(may)
     }
 
     /// Those whose last calls did not end before they had read anything.
@@ -1740,7 +1783,7 @@ impl Round<'_> {
             return self.save();
         }
         let change = change.clone();
-        let judges = self.judges(&change.by);
+        let judges = self.readers(self.judges(&change.by)).unwrap_or_default();
         if judges.is_empty() {
             self.progress.log[index].turn(State::Refused);
             self.progress.log[index].why = Some(NOBODY.into());
@@ -3017,6 +3060,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     tree.hosts = crate::fleet::checkers(pool);
     tree.follow(&repo)?;
     let listed = program.areas.clone();
+    if !opts.plan {
+        // From here on it hears an idea for any of them, also while it is paused.
+        for area in &listed {
+            progress.areas.entry(area.id.clone()).or_default();
+        }
+    }
     let mut p = Round {
         q: &queue,
         pool,
@@ -3236,7 +3285,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                     moved |= ship::drain(&p.dir, &mut p.progress, &mut watch);
                 }
             } else {
-                moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
+                moved |= ship::step(
+                    p.q,
+                    &p.program,
+                    &p.tree,
+                    &p.dir,
+                    &mut p.progress,
+                    &mut watch,
+                );
                 p.tree.elsewhere = ship::checked(&p.program, &p.progress);
             }
         }

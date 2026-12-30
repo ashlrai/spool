@@ -125,7 +125,7 @@ pub(crate) fn is_observed(pool: &Pool, id: &str) -> bool {
 pub fn validate(pool: &Pool) -> Result<()> {
     let mut assigned = BTreeSet::new();
     for (id, c) in &pool.collectors {
-        identifier(id)?;
+        named("collector", id)?;
         ensure!(
             c.command.first().is_some_and(|s| !s.trim().is_empty())
                 && c.command.iter().all(|s| !s.contains('\0'))
@@ -133,7 +133,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
             "invalid collector {id}"
         );
         for name in &c.env {
-            identifier(name)?;
+            named(format_args!("env of collector {id}:"), name)?;
         }
         for name in &c.windows {
             ensure!(

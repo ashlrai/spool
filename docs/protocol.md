@@ -68,7 +68,7 @@ One job, with everything needed to do it and to judge it:
 | Field | What it says |
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
-| `root` | Where the files are, from the mission file |
+| `root` | Where the files are, from the mission file. `run` and `plan` refuse one with `..`, because a mission that comes with somebody else's project could lead out of it that way. An absolute path works |
 | `files` | What the agent gets: up to 512 text files of 2 MiB together, also after the change. No links, no `.git`. They have to exist, so make an empty one for a new file |
 | `writable` | Which of them it may change |
 | `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |

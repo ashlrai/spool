@@ -144,9 +144,9 @@ pub(crate) fn origin(dir: &Path) -> Option<String> {
     Some(format!("{scheme}://{host}/{path}"))
 }
 
-/// Whether GitHub says that everybody can read this repository. No answer means no. It is
-/// asked with the account that the folder belongs to.
-pub(crate) fn public(dir: &Path, origin: &str) -> bool {
+/// Whether GitHub says that everybody can read this repository, or None if it says nothing. It
+/// is asked with the account that the folder belongs to.
+pub(crate) fn public(dir: &Path, origin: &str) -> Option<bool> {
     let argv = [
         "gh",
         "repo",
@@ -159,7 +159,8 @@ pub(crate) fn public(dir: &Path, origin: &str) -> bool {
     ];
     let said = Hub::command(dir, &[&argv[..], &[origin]].concat())
         .and_then(|gh| transport::run(gh, &[], VISIBLE_MS, 4096));
-    said.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"PUBLIC")
+    let said = said.ok().filter(|out| out.success)?;
+    Some(said.stdout.trim_ascii() == b"PUBLIC")
 }
 
 /// The project on GitHub, asked and told as the person with their own sign-in.

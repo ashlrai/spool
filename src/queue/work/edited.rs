@@ -35,7 +35,7 @@ impl<'a> Source<'a> {
         crate::io_counts::read(raw.len());
         new.allowed(&raw)?;
         // An edit since then is taken up at the first look.
-        if hash(&serde_json::from_slice::<Pool>(&raw)?)? == hash(pool)? {
+        if hash(&crate::spec::parse::<Pool>(path, &raw)?)? == hash(pool)? {
             (new.seen, new.raw) = (seen, raw);
         }
         Ok(new)
