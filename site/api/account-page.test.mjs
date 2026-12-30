@@ -153,6 +153,13 @@ test('whoever is signed in ends a link, a connection and every sign-in from the 
   assert.equal(page.at(), '/account')
 })
 
+test('the account page still shows the rest when the connections do not answer', async () => {
+  const { call } = await world()
+  const page = await open('/account', (path, options) => path === '/api/cloud/resources' ? Promise.reject(new TypeError('no network')) : call(path, options))
+  assert.equal(page.$('account-login').textContent, 'octocat')
+  assert.equal(page.$('account-connected').hidden, true)
+})
+
 test('a page that could not sign out a lost computer says so', async () => {
   const { store, call } = await world()
   await store.saveInstallation({ user_id: 'u1', installation_id: 'lost', token_hash: 'h' })

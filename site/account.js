@@ -62,7 +62,7 @@ async function end(path, csrf, body, done) {
 
 /** The computers and plans that somebody connected. Without an answer the rest of the page stays as it is. */
 async function connections(csrf) {
-  const { response, body } = await api('/api/cloud/resources')
+  const { response, body } = await api('/api/cloud/resources').catch(() => ({ response: { ok: false } }))
   const all = response.ok && body.resources || []
   show('account-connected', all.length > 0)
   const list = $('account-connections')
