@@ -125,22 +125,42 @@ async function get(request, {user: {user_id}, store, query}) {
 export const GET = request => route('GET', context => get(request, context))(request)
 
 export const POST = route('POST', async ({user: {user_id}, store, body, query}) => {
+  const merge = query.get('merge')
+  const base = query.get('base')
+  if ((merge !== null && merge !== '1') || (merge === '1' && base === null)) {
+    return json({error: 'merge'}, 400)
+  }
   const result = filtered(body)
   if (result.error) return json(result, 400)
   const {factory_id} = body
   if (!factory_id) return json({error: 'missing'}, 400)
   if (!await ownedFactory(store, user_id, factory_id)) return json({error: 'unlinked'}, 400)
-  const base = query.get('base')
   if (base !== null && !/^[0-9a-f]{64}$/.test(base)) return json({error: 'base'}, 400)
-  const stored = JSON.stringify(result.checkpoint)
-  const version = sha256(stored)
   const row = await store.checkpointOf(user_id, factory_id)
   // A named base guards the write: only what it saw may be replaced.
   if (base !== null && (!row || sha256(row.body) !== base)) {
     return json({error: 'checkpoint_changed', version: row ? sha256(row.body) : null}, 409)
   }
+  let checkpoint = result.checkpoint
+  const dropped = new Set(result.dropped)
+  // A merge keeps every stored part the request leaves out.
+  if (merge === '1') {
+    let parsed = null
+    try {
+      parsed = JSON.parse(row.body)
+    } catch {}
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return json({error: 'unavailable'}, 503)
+    }
+    const kept = filtered(parsed)
+    if (kept.error) return json(kept, 400)
+    for (const where of kept.dropped) dropped.add(where)
+    checkpoint = {...kept.checkpoint, ...result.checkpoint}
+  }
+  const stored = JSON.stringify(checkpoint)
+  const version = sha256(stored)
   const response = {stored: true, factory_id}
-  if (result.dropped.length) response.dropped = result.dropped
+  if (dropped.size) response.dropped = [...dropped]
   if (query.get('versioned') === '1') response.version = version
   if (row?.body === stored) response.unchanged = true
   else await store.saveCheckpoint({user_id, factory_id, body: stored})
