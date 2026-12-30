@@ -1584,6 +1584,17 @@ class VisibleTests(unittest.TestCase):
                             "Open the exact page given by --url in the front tab, keep that tab "
                             "focused, check the exact label given by --label, and retry.\n"))
 
+    def test_missing_osascript_names_the_executable(self):
+        self.spawn.side_effect = FileNotFoundError(2, PRIVATE, "/usr/bin/osascript")
+        message = "/usr/bin/osascript was not found. Check your macOS installation and retry."
+        self.observe(error=message + "\n")
+        for read, args in ((visible.read_visible, ("chrome", URL, LABEL)),
+                           (visible.capture_dashboard, ("safari", "claude"))):
+            with self.assertRaises(ValueError) as caught:
+                read(*args)
+            self.assertEqual(str(caught.exception), message)
+            self.assertIsNone(caught.exception.__context__)
+
     def test_osascript_launch_error_reports_browser_read_failure(self):
         self.spawn.side_effect = OSError("missing")
         self.observe(error=READ_FAILED)

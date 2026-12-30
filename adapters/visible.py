@@ -396,6 +396,7 @@ def _read(browser, script, url, limit, extra=None):
     if extra is not None:
         argv.append("stdin")
         payload = json.dumps([extra]).encode() + b"\n"
+    missing = False
     try:
         with subprocess.Popen(argv, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -434,9 +435,12 @@ def _read(browser, script, url, limit, extra=None):
             if expired is not None:
                 raise expired
             reader.join()
-    except OSError:
+    except OSError as error:
         # A failed kill can retain the original timeout and its command.
         status = None
+        missing = isinstance(error, FileNotFoundError) and error.filename == argv[0]
+    if missing:
+        raise _Problem(f"{argv[0]} was not found. Check your macOS installation and retry.")
     if status != 0 or data is None:
         raise _ReadFailed()
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
