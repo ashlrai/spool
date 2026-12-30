@@ -1307,7 +1307,7 @@ fn for_worker(worker: &str) -> Options {
     }
 }
 
-/// Write to a teammate through its app, as `spool hands talk` does.
+/// Write to a teammate through its app, as `spool hands talk` does, also what it heard before.
 pub fn talk_to(
     pool: &Path,
     state: &Path,
@@ -1317,6 +1317,7 @@ pub fn talk_to(
     message: &str,
 ) -> Result<Value> {
     let mut hands = Hands::new(&for_worker(worker), pool, state)?;
+    teammates::forget(state, teammate, app, message)?;
     teammates::talk(&mut hands, pool, state, teammate, app, message)
 }
 

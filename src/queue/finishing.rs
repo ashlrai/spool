@@ -468,8 +468,20 @@ impl Queue<'_> {
         Ok(pairs)
     }
 
-    /// The jobs that an older shift still works on.
+    /// The jobs that an older shift still works on. One that begins, drops a job or ends
+    /// just now changes its files one after the other, so who sees half of that looks again.
     pub(crate) fn finishing(&self) -> Inventory {
+        for _ in 1..LOCK_ATTEMPTS {
+            let found = self.look_at_finishing();
+            if found.is_known() {
+                return found;
+            }
+            thread::sleep(LOCK_WAIT);
+        }
+        self.look_at_finishing()
+    }
+
+    fn look_at_finishing(&self) -> Inventory {
         let Ok(pairs) = self.scan_finishing_entries() else {
             return Inventory::Unknown;
         };
@@ -959,6 +971,26 @@ mod tests {
         assert!(acquire_exclusive_lock(&writer, 3, Duration::from_millis(1)).is_err());
         release.send(()).unwrap();
         reader.join().unwrap();
+    }
+
+    #[test]
+    fn a_shift_that_ends_a_job_at_that_moment_is_not_taken_for_a_broken_one() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let end = std::time::Instant::now() + Duration::from_millis(500);
+        thread::scope(|scope| {
+            // It drops one job, then the other, and then there is another shift like it.
+            scope.spawn(|| {
+                while std::time::Instant::now() < end {
+                    let mut old = Finishing::new(&queue, &BTreeSet::from(["one", "two"])).unwrap();
+                    old.keep(&BTreeSet::from(["two"])).unwrap();
+                    thread::sleep(Duration::from_millis(2));
+                }
+            });
+            while std::time::Instant::now() < end {
+                assert_ne!(queue.finishing(), Inventory::Unknown);
+            }
+        });
     }
 
     #[test]
